@@ -3750,6 +3750,24 @@ async def _analyze_draft_impl(
             or _user_requests_default_availability(edit_text)
         )
     )
+    has_any_followup_avail_cue = bool(
+        has_explicit_new_avail_signal
+        or any(
+            not _is_deadline_or_busy_only_anchor(anchor, normalized_followup or "")
+            for anchor in followup_temporal_anchors
+        )
+        or _user_explicitly_edits_field(edit_text, "availability")
+        or _UF1_FIELD_MENTION_PATTERNS["availability"].search(edit_text)
+    )
+    preserve_pending_avail_review = bool(
+        has_followup_message
+        and not used_fallback
+        and "availability" in review_pending_fields
+        and "availability" not in kept_review_fields
+        and not accepts_avail_proposal_phrase
+        and not has_any_followup_avail_cue
+        and isinstance(current_draft.ai_context.get("availability_proposal"), dict)
+    )
     if (
         accepts_avail_proposal_phrase
         and not has_explicit_new_avail_signal
@@ -3773,6 +3791,12 @@ async def _analyze_draft_impl(
             context.pop("availability_proposal", None)
             context.pop("availability_windows", None)
             avail_review_resolved_by_accept = True
+        unresolved = []
+    elif preserve_pending_avail_review:
+        # Lượt followup phủ định hoặc ngoài lề (không chứa tín hiệu giờ rảnh mới):
+        # bảo toàn nguyên vẹn AI_AVAILABILITY_REVIEW_REQUIRED + availability_proposal cũ,
+        # không để I2 hạ cấp cụm giờ lặp lại từ lượt trước thành AI_AVAILABILITY_INCOMPLETE.
+        availability_state = None
         unresolved = []
     elif availability_state is not None and proposed_availability is not None:
         proposal_windows, unresolved = availability_state
@@ -3985,8 +4009,10 @@ async def _analyze_draft_impl(
     ) or (
         avail_review_resolved_by_accept and has_avail
     )
-    avail_bypass_issues = availability_resolved_cleanly or (
-        availability_kept_by_user and has_avail
+    avail_bypass_issues = (
+        availability_resolved_cleanly
+        or (availability_kept_by_user and has_avail)
+        or preserve_pending_avail_review
     )
     time_kept_by_user = bool(
         ("time_constraint" in kept_review_fields or "time_constraint" in kept_pending_fields)
@@ -4174,7 +4200,7 @@ async def _analyze_draft_impl(
             )
         ):
             continue
-        if availability_resolved_cleanly and any(
+        if (availability_resolved_cleanly or preserve_pending_avail_review) and any(
             kw in q_low
             for kw in ("khung giờ", "giờ rảnh", "lịch rảnh", "lịch mặc định", "rảnh vào")
         ):

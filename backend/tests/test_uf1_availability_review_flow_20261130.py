@@ -2056,3 +2056,149 @@ async def test_ext05_filters_redundant_quantity_with_format_while_keeping_pure_f
         i["code"] == "AI_CLARIFICATION" and i["question"] == "Bạn cần nộp định dạng PDF hay Word?"
         for i in res2["summary"]["clarification_issues"]
     )
+
+
+@pytest.mark.asyncio
+async def test_ca_d_to_ca_c_re_echoed_proposal_under_negated_unrelated_followup_preserves_review_and_accepts(
+    api_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ca D->C: Turn 2 phủ định/ngoài lề dù LLM lặp lại giờ lượt 1 bị I2 đánh ambiguity vẫn phải giữ nguyên AI_AVAILABILITY_REVIEW_REQUIRED + availability_proposal để Turn 3 chốt được."""
+    client: httpx.AsyncClient = api_env["client"]
+    deadline_0412 = datetime(2026, 12, 4, 12, 0, tzinfo=VN_TZ)
+    tc_0412 = ExtractedTimeConstraint(
+        kind="deadline",
+        start_at=TASK_START,
+        deadline_at=deadline_0412,
+        input_timezone="Asia/Ho_Chi_Minh",
+    )
+    created = await client.post(
+        "/api/v1/drafts",
+        headers=_headers(),
+        json={
+            "client_draft_id": uuid4().hex,
+            "input_source": "text",
+            "raw_input": "Làm slide thuyết trình",
+            "summary": {
+                "title": "Làm slide thuyết trình",
+                "description": "Chuẩn bị slide thuyết trình",
+                "scope": "5 slide tóm tắt",
+                "time_constraint": {
+                    "kind": "deadline",
+                    "start_at": TASK_START.isoformat(),
+                    "deadline_at": deadline_0412.isoformat(),
+                    "input_timezone": "Asia/Ho_Chi_Minh",
+                },
+                "availability": {
+                    "timezone": "Asia/Ho_Chi_Minh",
+                    "weekly_rules": [],
+                    "date_overrides": [
+                        {
+                            "date": "2026-12-02",
+                            "intervals": [{"start_local": "18:00", "end_local": "21:00"}],
+                        }
+                    ],
+                },
+            },
+        },
+    )
+    assert created.status_code == 201, created.text
+    draft = created.json()["data"]
+
+    async def _real_guardrail_hedged(**kwargs: Any) -> tuple[Any, str]:
+        return _queue.pop(0), "tier_1_gemini"
+
+    _queue = [
+        # Turn 1: đề xuất 03/12 06:00-08:30 -> AI_AVAILABILITY_REVIEW_REQUIRED
+        LLMTaskExtractionPayload(
+            title="Làm slide thuyết trình",
+            content="Chuẩn bị slide thuyết trình",
+            scope="5 slide tóm tắt",
+            time_constraint=tc_0412,
+            deadline=deadline_0412,
+            availability_update_mode="replace",
+            structured_free_windows=[
+                ExtractedFreeWindowSchema(
+                    kind="specific_date",
+                    date="2026-12-03",
+                    start_local="06:00",
+                    end_local="08:30",
+                    op="replace_day",
+                    raw_phrase="đổi giờ rảnh sang 03/12 06:00-08:30",
+                )
+            ],
+            is_complete=True,
+            summary="Đề xuất đổi sang 03/12 06:00-08:30.",
+        ),
+        # Turn 2: Ca D phủ định + yêu cầu ngoài lề -> LLM lặp lại đúng 03/12 06:00-08:30 (không nằm trong followup -> I2 đánh ambiguous)
+        LLMTaskExtractionPayload(
+            title="Làm slide thuyết trình",
+            content="Chuẩn bị slide thuyết trình",
+            scope="5 slide tóm tắt",
+            extra_requirements=["Áp dụng chuẩn APA cho phần trích dẫn"],
+            time_constraint=tc_0412,
+            deadline=deadline_0412,
+            availability_update_mode="replace",
+            structured_free_windows=[
+                ExtractedFreeWindowSchema(
+                    kind="specific_date",
+                    date="2026-12-03",
+                    start_local="06:00",
+                    end_local="08:30",
+                    op="replace_day",
+                    raw_phrase="đổi giờ rảnh sang 03/12 06:00-08:30",
+                )
+            ],
+            is_complete=False,
+            summary="Giữ đề xuất giờ cũ.",
+        ),
+        # Turn 3: Ca C đồng ý sửa theo đề xuất -> LLM trả ambiguous nhưng proposal vẫn còn để chốt
+        LLMTaskExtractionPayload(
+            title="Làm slide thuyết trình",
+            content="Chuẩn bị slide thuyết trình",
+            scope="5 slide tóm tắt",
+            extra_requirements=["Áp dụng chuẩn APA cho phần trích dẫn"],
+            time_constraint=tc_0412,
+            deadline=deadline_0412,
+            availability_update_mode="replace",
+            structured_free_windows=[
+                ExtractedFreeWindowSchema(
+                    kind="specific_date",
+                    date="2026-12-03",
+                    raw_phrase="03/12: 06:00–08:30",
+                    is_ambiguous=True,
+                )
+            ],
+            is_complete=False,
+            summary="Chốt theo đề xuất.",
+        ),
+    ]
+    monkeypatch.setattr(ai_service, "_execute_hedged_structured", _real_guardrail_hedged)
+
+    d1 = await _analyze(
+        client, draft, "5 slide tóm tắt, hạn 12:00 ngày 04/12, đổi giờ rảnh sang 03/12 06:00-08:30"
+    )
+    assert d1["summary"]["can_plan"] is False
+    assert [i["code"] for i in d1["summary"]["clarification_issues"]] == [
+        "AI_AVAILABILITY_REVIEW_REQUIRED"
+    ]
+
+    d2 = await _analyze(client, d1, "không muốn đồng ý, áp dụng chuẩn APA cho phần trích dẫn")
+    assert d2["summary"]["can_plan"] is False
+    assert [i["code"] for i in d2["summary"]["clarification_issues"]] == [
+        "AI_AVAILABILITY_REVIEW_REQUIRED"
+    ]
+    assert "Áp dụng chuẩn APA cho phần trích dẫn" in d2["summary"]["extra_requirements"]
+    assert d2["summary"]["availability"]["date_overrides"][0]["date"] == "2026-12-02"
+    assert d2["summary"]["availability"]["date_overrides"][0]["intervals"] == [
+        {"start_local": "18:00:00", "end_local": "21:00:00"}
+    ]
+
+    d3 = await _analyze(client, d2, "đồng ý sửa theo đề xuất")
+    assert d3["summary"]["can_plan"] is True
+    assert d3["summary"]["clarification_issues"] == []
+    assert d3["summary"]["availability"]["date_overrides"] == [
+        {
+            "date": "2026-12-03",
+            "intervals": [{"start_local": "06:00:00", "end_local": "08:30:00"}],
+        }
+    ]
