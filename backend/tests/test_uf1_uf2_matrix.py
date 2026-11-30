@@ -193,7 +193,7 @@ class TestUF1HappyPath(unittest.TestCase):
             r = asyncio.run(
                 svc.extract_task_intent(
                     "Tuần này mình cần làm báo cáo môn Phân tích Dữ liệu nộp trước 5h chiều Chủ Nhật, "
-                    "tối thứ 6 và sáng thứ 7 mình rảnh từ 9h đến 11h",
+                    "tối thứ 6 từ 19h đến 21h và sáng thứ 7 mình rảnh từ 9h đến 11h",
                     reference_now=NOW_REF,
                 )
             )
