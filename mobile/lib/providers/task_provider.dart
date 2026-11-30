@@ -10,6 +10,88 @@ import '../models/task_model.dart';
 import '../services/calendar_api.dart';
 import '../services/planning_api.dart';
 
+bool isReviewRequiredIssue(JsonMap issue) {
+  final code = issue['code'];
+  return code is String && code.endsWith('_REVIEW_REQUIRED');
+}
+
+bool isAvailabilityClarificationIssue(JsonMap issue) {
+  final rawCode = (issue['code'] as String?)?.trim() ?? '';
+  final rawPath = (issue['field_path'] as String?)?.trim().toLowerCase() ?? '';
+  final isAvailFieldPath = const {
+    'availability',
+    'availability_ref',
+    'summary.availability',
+    'structured_free_windows',
+    'free_time_slots',
+  }.contains(rawPath) ||
+      rawPath.startsWith('availability.') ||
+      rawPath.startsWith('availability[') ||
+      rawPath.startsWith('summary.availability.') ||
+      rawPath.startsWith('summary.availability[') ||
+      rawPath.startsWith('structured_free_windows.') ||
+      rawPath.startsWith('structured_free_windows[') ||
+      rawPath.startsWith('free_time_slots.') ||
+      rawPath.startsWith('free_time_slots[');
+  if (isAvailFieldPath) return true;
+  if (const {
+    'AI_AVAILABILITY_REVIEW_REQUIRED',
+    'AI_AVAILABILITY_INCOMPLETE',
+    'MISSING_AVAILABILITY',
+    'AI_MISSING_AVAILABILITY',
+    'AI_MISSING_FREE_TIME',
+    'AI_AMBIGUOUS_FREE_TIME',
+    'AI_AMBIGUOUS_AVAILABILITY',
+    'AI_EMPTY_AVAILABILITY',
+    'AI_MISSING_TIME_WINDOW',
+    'AI_AMBIGUOUS_TIME_WINDOW',
+    'AI_INCOMPLETE_TIME_WINDOW',
+  }.contains(rawCode)) {
+    return true;
+  }
+  if (rawCode == 'AI_AMBIGUOUS_TIME' &&
+      rawPath != 'time_constraint' &&
+      !rawPath.startsWith('time_constraint.')) {
+    final text =
+        '${issue['message'] ?? ''} ${issue['question'] ?? ''}'.toLowerCase();
+    return text.contains('giờ rảnh') ||
+        text.contains('thời gian rảnh') ||
+        text.contains('khung giờ') ||
+        text.contains('rảnh');
+  }
+  return false;
+}
+
+final RegExp _keepCurrentAvailabilityPattern = RegExp(
+  r'(?:^|[\s,;.(])(?:'
+  r'giữ\s+(?:nguyên|như\s+cũ|hiện\s+tại|(?:cái|giờ|lịch|khung)\s+cũ'
+  r'|lại(?:\s+(?:cái|giá\s+trị|mức|bản))?(?:\s+(?:cũ|hiện\s+tại)|(?=$|[\s.!?,;\n)]))'
+  r'|giá\s+trị\s+(?:cũ|hiện\s+tại)'
+  r'|(?:lại\s+)?(?:giờ\s+rảnh|thời\s+gian\s+rảnh|lịch\s+rảnh|khung\s+giờ)(?:\s+(?:cũ|hiện\s+tại))?)'
+  r'|để\s+(?:nguyên|như\s+cũ)'
+  r'|(?:không|khỏi|thôi|đừng)\s+(?:(?:cần|muốn)\s+)?(?:đổi|sửa|chỉnh|cập\s+nhật|thay(?:\s+đổi)?)(?:\s+(?:nữa|lại|thêm))?'
+  r')(?=$|[\s.!?,;\n)])',
+  caseSensitive: false,
+);
+
+final RegExp _explicitClockTimeHintPattern = RegExp(
+  r'\d{1,2}\s*(?::\d{2}|h|giờ)',
+  caseSensitive: false,
+);
+
+final RegExp _unrelatedReviewFieldPattern = RegExp(
+  r'(?:^|[\s,;.(])(?:tiêu\s+đề|nội\s+dung|mô\s+tả|mục\s+tiêu|phạm\s+vi|đầu\s+ra|thời\s+gian(?!\s+rảnh)|hạn(?:\s+chót)?|deadline|title|scope)(?=$|[\s.!?,;\n)])',
+  caseSensitive: false,
+);
+
+bool isKeepCurrentAvailabilityAnswer(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return false;
+  if (_explicitClockTimeHintPattern.hasMatch(trimmed)) return false;
+  if (_unrelatedReviewFieldPattern.hasMatch(trimmed)) return false;
+  return _keepCurrentAvailabilityPattern.hasMatch(trimmed);
+}
+
 class AvailabilitySlot {
   const AvailabilitySlot({required this.start, required this.end});
 
@@ -70,7 +152,8 @@ class TaskProvider extends ChangeNotifier {
   bool _isVoiceLowConfidence = false;
   String _scope = '';
   DateTime? _deadline;
-  AvailabilitySlot? _availability;
+  List<AvailabilitySlot> _availabilitySlots = const [];
+  List<AvailabilitySlot> _previousClearedSlots = const [];
   bool _draftSaved = false;
   bool _confirmed = false;
   bool _availabilityCleared = false;
@@ -103,13 +186,56 @@ class TaskProvider extends ChangeNotifier {
   bool get isVoiceLowConfidence => _isVoiceLowConfidence;
   String get scope => _scope;
   DateTime? get deadline => _deadline;
-  AvailabilitySlot? get availability => _availability;
+  AvailabilitySlot? get availability =>
+      _availabilitySlots.isEmpty ? null : _availabilitySlots.first;
+  List<AvailabilitySlot> get availabilitySlots =>
+      List.unmodifiable(_availabilitySlots);
+
+  /// Bản sao `availability` thủ công đang có trên draft server (trả null nếu chưa có hoặc rỗng).
+  JsonMap? get manualDraftAvailability {
+    final raw = draft?.summary['availability'];
+    if (raw is! Map) return null;
+    final tz = raw['timezone'];
+    if (tz is! String || tz.trim().isEmpty) return null;
+    final weekly = raw['weekly_rules'];
+    final overrides = raw['date_overrides'];
+    final hasWeekly = weekly is List && weekly.isNotEmpty;
+    final hasOverrides = overrides is List &&
+        overrides.any(
+          (item) =>
+              item is Map &&
+              item['intervals'] is List &&
+              (item['intervals'] as List).isNotEmpty,
+        );
+    if (!hasWeekly && !hasOverrides) return null;
+    return Map<String, dynamic>.from(jsonDecode(jsonEncode(raw)) as Map);
+  }
+
+  bool get _hasDraftAvailability {
+    final summary = draft?.summary;
+    if (summary == null) return false;
+    if (summary['availability_ref'] != null) return true;
+    if (manualDraftAvailability != null) return true;
+    final raw = summary['availability'];
+    if (raw is! Map) return false;
+    final rules = raw['rules'];
+    final weekly = raw['weekly_rules'];
+    final overrides = raw['date_overrides'];
+    return (rules is List && rules.isNotEmpty) ||
+        (weekly is List && weekly.isNotEmpty) ||
+        (overrides is List &&
+            overrides.any(
+              (item) =>
+                  item is Map &&
+                  item['intervals'] is List &&
+                  (item['intervals'] as List).isNotEmpty,
+            ));
+  }
+
   bool get availabilityCleared => _availabilityCleared;
   bool get hasAvailability =>
-      (!_availabilityCleared && _availability != null) ||
-      (!_availabilityCleared &&
-          (draft?.summary['availability'] != null ||
-              draft?.summary['availability_ref'] != null));
+      !_availabilityCleared &&
+      (_availabilitySlots.isNotEmpty || _hasDraftAvailability);
   bool get draftSaved => _draftSaved;
   bool get draftPersisted =>
       _title.trim().isNotEmpty && _savedEditRevision == _editRevision;
@@ -129,8 +255,9 @@ class TaskProvider extends ChangeNotifier {
     if (_availabilityCleared) {
       return 'Chưa chọn khung giờ rảnh cho công việc này.';
     }
-    final selected = _availability;
-    if (selected != null) return selected.label;
+    if (_availabilitySlots.isNotEmpty) {
+      return _availabilitySlots.map((slot) => slot.label).join(' · ');
+    }
     final summary = _draft?.summary;
     final availability = summary?['availability'] as JsonMap?;
     if (availability != null) {
@@ -174,27 +301,81 @@ class TaskProvider extends ChangeNotifier {
   }
 
   JsonMap? get _pendingAvailability {
-    final slot = _availability;
-    if (slot == null) return null;
-    final start = AvailabilitySlot._inVietnam(slot.start);
-    final end = AvailabilitySlot._inVietnam(slot.end);
+    if (_availabilitySlots.isEmpty) return null;
     String two(int value) => value.toString().padLeft(2, '0');
-    String date(DateTime value) =>
-        '${value.year}-${two(value.month)}-${two(value.day)}';
+    String dateKey(DateTime vn) =>
+        '${vn.year}-${two(vn.month)}-${two(vn.day)}';
+    final grouped = <String, List<({int startMin, int endMin})>>{};
+    void addInterval(DateTime vnDate, int startMin, int endMin) {
+      if (endMin <= startMin) return;
+      grouped.putIfAbsent(dateKey(vnDate), () => []).add((
+        startMin: startMin,
+        endMin: endMin,
+      ));
+    }
+
+    for (final slot in _availabilitySlots) {
+      final start = AvailabilitySlot._inVietnam(slot.start);
+      final end = AvailabilitySlot._inVietnam(slot.end);
+      if (!end.isAfter(start)) continue;
+      final startDay = DateTime.utc(start.year, start.month, start.day);
+      final endDay = DateTime.utc(end.year, end.month, end.day);
+      if (startDay == endDay) {
+        addInterval(
+          start,
+          start.hour * 60 + start.minute,
+          end.hour * 60 + end.minute,
+        );
+      } else {
+        addInterval(start, start.hour * 60 + start.minute, 23 * 60 + 59);
+        var cursor = startDay.add(const Duration(days: 1));
+        while (cursor.isBefore(endDay)) {
+          addInterval(cursor, 0, 23 * 60 + 59);
+          cursor = cursor.add(const Duration(days: 1));
+        }
+        addInterval(end, 0, end.hour * 60 + end.minute);
+      }
+    }
+    if (grouped.isEmpty) return null;
+    final sortedDates = grouped.keys.toList()..sort();
+    String fmtMin(int mins) => '${two(mins ~/ 60)}:${two(mins % 60)}';
     return {
       'timezone': PlanningApi.defaultTimezone,
       'date_overrides': [
-        {
-          'date': date(start),
-          'intervals': [
-            {
-              'start_local': AvailabilitySlot._time(start),
-              'end_local': AvailabilitySlot._time(end),
-            },
-          ],
-        },
+        for (final key in sortedDates)
+          {
+            'date': key,
+            'intervals': [
+              for (final iv in _mergeMinuteIntervals(grouped[key]!))
+                {
+                  'start_local': fmtMin(iv.startMin),
+                  'end_local': fmtMin(iv.endMin),
+                },
+            ],
+          },
       ],
     };
+  }
+
+  static List<({int startMin, int endMin})> _mergeMinuteIntervals(
+    List<({int startMin, int endMin})> raw,
+  ) {
+    final sorted = List<({int startMin, int endMin})>.of(raw)
+      ..sort((a, b) => a.startMin != b.startMin
+          ? a.startMin.compareTo(b.startMin)
+          : a.endMin.compareTo(b.endMin));
+    final merged = <({int startMin, int endMin})>[];
+    for (final item in sorted) {
+      if (merged.isEmpty || item.startMin > merged.last.endMin) {
+        merged.add(item);
+      } else if (item.endMin > merged.last.endMin) {
+        merged[merged.length - 1] = (
+          startMin: merged.last.startMin,
+          endMin: item.endMin,
+        );
+      }
+    }
+    return merged;
   }
 
   Future<void> restoreCurrentDraft() async {
@@ -306,7 +487,8 @@ class TaskProvider extends ChangeNotifier {
       _draftSaved = true;
       _scope = '';
       _deadline = null;
-      _availability = null;
+      _availabilitySlots = const [];
+      _previousClearedSlots = const [];
       _confirmedTask = null;
       _calendarSyncState = null;
       _confirmedScheduleRevision = null;
@@ -385,7 +567,8 @@ class TaskProvider extends ChangeNotifier {
     }
     _draft = current;
     _applyDraftSummary();
-    _availability = null;
+    _availabilitySlots = const [];
+    _previousClearedSlots = const [];
     _availabilityCleared = false;
     _candidate = null;
     await _persist();
@@ -426,12 +609,54 @@ class TaskProvider extends ChangeNotifier {
         revision,
       );
       _draft = current;
-      _availability = null;
+      _availabilitySlots = const [];
+      _previousClearedSlots = const [];
       _availabilityCleared = false;
       _applyDraftSummary();
       _candidate = null;
       await _persist();
     });
+  }
+
+  /// Xác nhận giữ nguyên giờ rảnh hiện tại: ưu tiên PATCH đúng 1 trường `availability`
+  /// để backend chốt `user_confirmed` ngay không qua LLM, chỉ fallback `/analyze` nếu cần.
+  Future<void> confirmKeepCurrentAvailabilityOnBackend({
+    String fallbackMessage = 'giữ nguyên giờ rảnh hiện tại',
+  }) async {
+    final draft = _draft;
+    if (draft == null) {
+      throw const ApiException('Chưa có bản nháp trên máy chủ.');
+    }
+    final existingManual = manualDraftAvailability;
+    if (existingManual != null) {
+      await _runApi((revision) async {
+        final current = await _accept(
+          _planningApi.updateSummary(
+            draft: draft,
+            title: draft.title,
+            scope: draft.scope,
+            deadline: null,
+            availability: existingManual,
+          ),
+          revision,
+        );
+        _draft = current;
+        _availabilitySlots = const [];
+        _previousClearedSlots = const [];
+        _availabilityCleared = false;
+        _applyDraftSummary();
+        _candidate = null;
+        await _persist();
+      });
+      final stillBlockedOnAvailability = _draft?.clarificationIssues.any(
+            (issue) =>
+                issue['blocking'] == true &&
+                isAvailabilityClarificationIssue(issue),
+          ) ??
+          false;
+      if (!stillBlockedOnAvailability) return;
+    }
+    await submitClarification(fallbackMessage);
   }
 
   Future<void> confirmDraftSummaryOnBackend() async {
@@ -719,14 +944,14 @@ class TaskProvider extends ChangeNotifier {
     final deadline = _deadline;
     if (deadline == null) return false;
     if (!deadline.isAfter(DateTime.now())) return true;
-    return _availability != null && _availability!.end.isAfter(deadline);
+    return _availabilitySlots.any((slot) => slot.end.isAfter(deadline));
   }
 
   String get conflictMessage {
     if (_deadline != null && !_deadline!.isAfter(DateTime.now())) {
       return 'Hạn chót đã qua. Hãy chọn một hạn mới.';
     }
-    if (_deadline != null && _availability != null) {
+    if (_deadline != null && _availabilitySlots.isNotEmpty) {
       return 'Khung giờ rảnh kết thúc sau hạn chót đã chọn.';
     }
     return 'Thông tin thời gian chưa khớp.';
@@ -806,41 +1031,228 @@ class TaskProvider extends ChangeNotifier {
         localValue.minute.toString().padLeft(2, '0');
   }
 
-  bool applyExplicitAvailabilityAnswer(String answer) {
+  static final RegExp _availabilityDisqualifyPattern = RegExp(
+    r'(?:^|[\s,;.!?])(?:trừ|bận|không|đừng|chưa|giữ|đồng\s+ý|mặc\s+định|hoặc)(?=$|[\s,;.!?])',
+    caseSensitive: false,
+  );
+  static final RegExp _availabilityClauseSplitPattern = RegExp(
+    r'\s*(?:,\s*và\s+|\s+và\s+|[;\n]+|,)\s*',
+    caseSensitive: false,
+  );
+  static final RegExp _leadingAvailabilityCuePattern = RegExp(
+    r'^(?:(?:tôi|tui|mình|em)\s+)?(?:(?:đổi|sửa|chỉnh)(?:\s+(?:giờ|thời\s+gian|lịch|khung\s+giờ)(?:\s+rảnh)?)?\s+(?:sang|thành|lại\s+thành)|rảnh)\s+',
+    caseSensitive: false,
+  );
+  static const String _dayClausePattern =
+      r'(?:(?:(sáng|trưa|chiều|tối|đêm)\s+(hôm\s+nay|nay|ngày\s+mai|mai|ngày\s+kia|kia|ngày\s+mốt|mốt))'
+      r'|(hôm\s+nay|ngày\s+mai|ngày\s+kia|ngày\s+mốt|mai|mốt)'
+      r'|(?:(sáng|trưa|chiều|tối|đêm)\s+)?(?:ngày\s+)?(\d{1,2})/(\d{1,2})(?:/(\d{4}))?)';
+  static const String _hoursClausePattern =
+      r'(?:từ\s+)?(\d{1,2})(?::([0-5]\d)|(?:\s*(?:h|giờ)(?:\s*([0-5]\d))?(?:\s*phút)?))\s*'
+      r'(?:đến|tới|[-–—])\s*'
+      r'(\d{1,2})(?::([0-5]\d)|(?:\s*(?:h|giờ)(?:\s*([0-5]\d))?(?:\s*phút)?))(?:\s+(sáng|trưa|chiều|tối|đêm))?';
+  static final RegExp _dayFirstClausePattern = RegExp(
+    '^$_dayClausePattern(?:\\s*:\\s*|\\s+)$_hoursClausePattern\$',
+    caseSensitive: false,
+  );
+  static final RegExp _hoursFirstClausePattern = RegExp(
+    '^$_hoursClausePattern\\s+$_dayClausePattern\$',
+    caseSensitive: false,
+  );
+
+  static int _disambiguateVietnameseHour(int hour, String? period) {
+    if (period == null) return hour;
+    switch (period.toLowerCase()) {
+      case 'chiều':
+        return (hour >= 1 && hour <= 6) ? hour + 12 : hour;
+      case 'tối':
+      case 'đêm':
+        return (hour >= 6 && hour <= 11) ? hour + 12 : hour;
+      case 'trưa':
+        return (hour >= 1 && hour <= 2) ? hour + 12 : hour;
+      case 'sáng':
+      default:
+        return hour;
+    }
+  }
+
+  static DateTime? _resolveAvailabilityDate({
+    required DateTime vnNow,
+    String? periodWithRelDay,
+    String? plainRelDay,
+    String? dayStr,
+    String? monthStr,
+    String? yearStr,
+  }) {
+    final vnToday = DateTime.utc(vnNow.year, vnNow.month, vnNow.day);
+    final rel = (periodWithRelDay ?? plainRelDay)?.toLowerCase().replaceAll(
+          RegExp(r'\s+'),
+          ' ',
+        );
+    if (rel != null) {
+      final offset = switch (rel) {
+        'hôm nay' || 'nay' => 0,
+        'ngày mai' || 'mai' => 1,
+        'ngày kia' || 'kia' || 'ngày mốt' || 'mốt' => 2,
+        _ => -1,
+      };
+      if (offset < 0) return null;
+      return vnToday.add(Duration(days: offset));
+    }
+    if (dayStr != null && monthStr != null) {
+      final day = int.tryParse(dayStr);
+      final month = int.tryParse(monthStr);
+      final explicitYear = yearStr == null ? null : int.tryParse(yearStr);
+      if (day == null || month == null || month < 1 || month > 12) {
+        return null;
+      }
+      var year = explicitYear ?? vnNow.year;
+      if (year < 1970 || year > 9999) return null;
+      var resolved = DateTime.utc(year, month, day);
+      if (resolved.year != year ||
+          resolved.month != month ||
+          resolved.day != day) {
+        return null;
+      }
+      if (explicitYear == null &&
+          resolved.isBefore(vnToday) &&
+          month < vnNow.month) {
+        year += 1;
+        resolved = DateTime.utc(year, month, day);
+        if (resolved.year != year ||
+            resolved.month != month ||
+            resolved.day != day) {
+          return null;
+        }
+      }
+      return resolved;
+    }
+    return null;
+  }
+
+  static AvailabilitySlot? _parseExplicitAvailabilityClause(
+    String rawClause,
+    DateTime referenceNow,
+  ) {
+    var clause = rawClause.trim().replaceAll(RegExp(r'[.!]+$'), '').trim();
+    clause = clause.replaceFirst(_leadingAvailabilityCuePattern, '').trim();
+    if (clause.isEmpty || _availabilityDisqualifyPattern.hasMatch(clause)) {
+      return null;
+    }
+    final dayFirst = _dayFirstClausePattern.firstMatch(clause);
+    final hoursFirst =
+        dayFirst == null ? _hoursFirstClausePattern.firstMatch(clause) : null;
+    final match = dayFirst ?? hoursFirst;
+    if (match == null) return null;
+
+    final int dayOffset = dayFirst != null ? 0 : 7;
+    final int hourOffset = dayFirst != null ? 7 : 0;
+
+    final dayPeriod = match[dayOffset + 1] ?? match[dayOffset + 4];
+    final hoursPeriod = match[hourOffset + 7];
+    final effectivePeriod = dayPeriod ?? hoursPeriod;
+
+    final vn = AvailabilitySlot._inVietnam(referenceNow);
+    final date = _resolveAvailabilityDate(
+      vnNow: vn,
+      periodWithRelDay: match[dayOffset + 2],
+      plainRelDay: match[dayOffset + 3],
+      dayStr: match[dayOffset + 5],
+      monthStr: match[dayOffset + 6],
+      yearStr: match[dayOffset + 7],
+    );
+    if (date == null) return null;
+
+    final rawStartHour = int.tryParse(match[hourOffset + 1] ?? '');
+    final rawStartMinute = int.tryParse(
+          match[hourOffset + 2] ?? match[hourOffset + 3] ?? '0',
+        ) ??
+        -1;
+    final rawEndHour = int.tryParse(match[hourOffset + 4] ?? '');
+    final rawEndMinute = int.tryParse(
+          match[hourOffset + 5] ?? match[hourOffset + 6] ?? '0',
+        ) ??
+        -1;
+    if (rawStartHour == null ||
+        rawEndHour == null ||
+        rawStartHour < 0 ||
+        rawStartHour > 23 ||
+        rawEndHour < 0 ||
+        rawEndHour > 23 ||
+        rawStartMinute < 0 ||
+        rawStartMinute > 59 ||
+        rawEndMinute < 0 ||
+        rawEndMinute > 59) {
+      return null;
+    }
+
+    final startHour = _disambiguateVietnameseHour(rawStartHour, effectivePeriod);
+    final endHour = _disambiguateVietnameseHour(rawEndHour, effectivePeriod);
+    if (startHour > 23 || endHour > 23) return null;
+
+    final start = date.add(Duration(
+      hours: startHour - 7,
+      minutes: rawStartMinute,
+    ));
+    final end = date.add(Duration(
+      hours: endHour - 7,
+      minutes: rawEndMinute,
+    ));
+    return AvailabilitySlot(start: start, end: end);
+  }
+
+  /// Parse thử 1 cụm khung giờ rảnh đơn lẻ (không ném exception) để lọc chip gợi ý.
+  static AvailabilitySlot? tryParseSingleExplicitAvailabilitySlot(
+    String text, {
+    DateTime? now,
+  }) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty || _availabilityDisqualifyPattern.hasMatch(trimmed)) {
+      return null;
+    }
+    final parts = trimmed
+        .split(_availabilityClauseSplitPattern)
+        .map((item) => item.trim())
+        .where((item) => item.isNotEmpty)
+        .toList(growable: false);
+    if (parts.length != 1) return null;
+    final slot = _parseExplicitAvailabilityClause(
+      parts.single,
+      now ?? DateTime.now(),
+    );
+    if (slot == null || !slot.end.isAfter(slot.start)) return null;
+    return slot;
+  }
+
+  bool applyExplicitAvailabilityAnswer(String answer, {DateTime? now}) {
     final text = answer.trim();
-    const day = r'(hôm nay|ngày mai|ngày kia)';
-    const hours = r'(?:từ\s+)?([01]?\d|2[0-3]):([0-5]\d)\s*(?:đến|[-–—])\s*'
-        r'([01]?\d|2[0-3]):([0-5]\d)';
-    final dayFirst =
-        RegExp('^$day\\s+$hours[.!]?\$', caseSensitive: false).firstMatch(text);
-    final dayLast =
-        RegExp('^$hours\\s+$day[.!]?\$', caseSensitive: false).firstMatch(text);
-    final match = dayFirst ?? dayLast;
-    if (match == null) return false;
-    final hourIndex = dayFirst == null ? 1 : 2;
-    final dayIndex = dayFirst == null ? 5 : 1;
-    final now = DateTime.now();
-    final vn = AvailabilitySlot._inVietnam(now);
-    final offset = switch (match[dayIndex]!.toLowerCase()) {
-      'ngày mai' => 1,
-      'ngày kia' => 2,
-      _ => 0,
-    };
-    final date = DateTime.utc(vn.year, vn.month, vn.day + offset);
-    DateTime instant(int hourIndex, int minuteIndex) => date.add(Duration(
-          hours: int.parse(match[hourIndex]!) - 7,
-          minutes: int.parse(match[minuteIndex]!),
-        ));
-    final start = instant(hourIndex, hourIndex + 1);
-    final end = instant(hourIndex + 2, hourIndex + 3);
-    if (!end.isAfter(start) || !end.isAfter(now)) {
-      throw const ApiException(
-          'Chọn khung giờ còn hiệu lực, kết thúc sau giờ bắt đầu.');
+    if (text.isEmpty || _availabilityDisqualifyPattern.hasMatch(text)) {
+      return false;
     }
-    if (_deadline case final deadline? when end.isAfter(deadline)) {
-      throw const ApiException('Giờ kết thúc phải trước hoặc bằng hạn chót.');
+    final clauses = text
+        .split(_availabilityClauseSplitPattern)
+        .map((item) => item.trim())
+        .where((item) => item.isNotEmpty)
+        .toList(growable: false);
+    if (clauses.isEmpty) return false;
+    final referenceNow = now ?? DateTime.now();
+    final parsed = <AvailabilitySlot>[];
+    for (final clause in clauses) {
+      final slot = _parseExplicitAvailabilityClause(clause, referenceNow);
+      if (slot == null) return false;
+      parsed.add(slot);
     }
-    setAvailability(AvailabilitySlot(start: start, end: end));
+    for (final slot in parsed) {
+      if (!slot.end.isAfter(slot.start) || !slot.end.isAfter(referenceNow)) {
+        throw const ApiException(
+            'Chọn khung giờ còn hiệu lực, kết thúc sau giờ bắt đầu.');
+      }
+      if (_deadline case final deadline? when slot.end.isAfter(deadline)) {
+        throw const ApiException(
+            'Giờ kết thúc phải trước hoặc bằng hạn chót.');
+      }
+    }
+    setAvailabilitySlots(parsed);
     return true;
   }
 
@@ -923,7 +1335,8 @@ class TaskProvider extends ChangeNotifier {
     if (_draft != null) {
       _scope = '';
       _deadline = null;
-      _availability = null;
+      _availabilitySlots = const [];
+      _previousClearedSlots = const [];
       _availabilityCleared = false;
     }
     _entrySource =
@@ -966,7 +1379,12 @@ class TaskProvider extends ChangeNotifier {
   }
 
   void setAvailability(AvailabilitySlot value) {
-    _availability = value;
+    setAvailabilitySlots([value]);
+  }
+
+  void setAvailabilitySlots(List<AvailabilitySlot> values) {
+    _availabilitySlots = List<AvailabilitySlot>.unmodifiable(values);
+    _previousClearedSlots = const [];
     _availabilityCleared = false;
     _candidate = null;
     _confirmed = false;
@@ -975,8 +1393,9 @@ class TaskProvider extends ChangeNotifier {
 
   AvailabilitySlot? clearAvailability() {
     if (!hasAvailability) return null;
-    final previous = _availability;
-    _availability = null;
+    final previous = availability;
+    _previousClearedSlots = List<AvailabilitySlot>.of(_availabilitySlots);
+    _availabilitySlots = const [];
     _availabilityCleared = true;
     _candidate = null;
     _confirmed = false;
@@ -986,7 +1405,10 @@ class TaskProvider extends ChangeNotifier {
 
   void undoClearAvailability(AvailabilitySlot? previous) {
     if (!_availabilityCleared) return;
-    _availability = previous;
+    _availabilitySlots = _previousClearedSlots.isNotEmpty
+        ? List<AvailabilitySlot>.of(_previousClearedSlots)
+        : (previous == null ? const [] : [previous]);
+    _previousClearedSlots = const [];
     _availabilityCleared = false;
     _candidate = null;
     _confirmed = false;
@@ -1030,14 +1452,29 @@ class TaskProvider extends ChangeNotifier {
       _scope = data['scope'] as String? ?? '';
       final deadline = data['deadline'] as String?;
       _deadline = deadline == null ? null : DateTime.tryParse(deadline);
-      final start = data['availability_start'] as String?;
-      final end = data['availability_end'] as String?;
-      _availability = start == null || end == null
-          ? null
-          : AvailabilitySlot(
-              start: DateTime.parse(start),
-              end: DateTime.parse(end),
-            );
+      final rawSlots = data['availability_slots'];
+      if (rawSlots is List && rawSlots.isNotEmpty) {
+        _availabilitySlots = [
+          for (final item in rawSlots.whereType<Map>())
+            if (item['start'] is String && item['end'] is String)
+              AvailabilitySlot(
+                start: DateTime.parse(item['start'] as String),
+                end: DateTime.parse(item['end'] as String),
+              ),
+        ];
+      } else {
+        final start = data['availability_start'] as String?;
+        final end = data['availability_end'] as String?;
+        _availabilitySlots = start == null || end == null
+            ? const []
+            : [
+                AvailabilitySlot(
+                  start: DateTime.parse(start),
+                  end: DateTime.parse(end),
+                ),
+              ];
+      }
+      _previousClearedSlots = const [];
       _availabilityCleared = data['availability_cleared'] as bool? ?? false;
       _entrySource = data['entry_source'] == 'voice' ? 'voice' : 'text';
       _isVoiceLowConfidence = false;
@@ -1099,6 +1536,12 @@ class TaskProvider extends ChangeNotifier {
       try {
         await _planningApi.deleteDraft(draft.draftId);
       } on ApiException catch (error) {
+        if (error.isConfirmedDraftTransition) {
+          _apiError = 'Bản nháp này đã được chốt thành công việc.';
+          notifyListeners();
+          unawaited(restoreBackendState());
+          return;
+        }
         if (error.statusCode != 404) {
           _isApiBusy = false;
           _apiError = error.message;
@@ -1110,6 +1553,102 @@ class TaskProvider extends ChangeNotifier {
       }
     }
     clearDraft();
+  }
+
+  void clearApiError() {
+    if (_apiError == null) return;
+    _apiError = null;
+    notifyListeners();
+  }
+
+  void clearConfirmedTaskIfMatches(String taskId) {
+    if (_confirmedTask?.taskId != taskId) return;
+    _confirmedTask = null;
+    _calendarSyncState = null;
+    _confirmedScheduleRevision = null;
+    _planLocked = false;
+    _confirmed = false;
+    unawaited(_persist());
+    notifyListeners();
+  }
+
+  Future<List<PlanningDraftModel>> fetchOpenDrafts() async {
+    final all = await _planningApi.listDrafts();
+    return all
+        .where((d) =>
+            (d.confirmedTaskId == null || d.confirmedTaskId!.isEmpty) &&
+            d.stage != 'confirmed' &&
+            d.stage != 'discarded')
+        .toList(growable: false);
+  }
+
+  Future<void> openServerDraft(PlanningDraftModel draft) async {
+    _editRevision++;
+    _activeOperation = null;
+    _isApiBusy = false;
+    _apiError = null;
+    _draft = draft;
+    _clientDraftId =
+        draft.clientDraftId.isNotEmpty ? draft.clientDraftId : null;
+    _clientDraftFingerprint = null;
+    _entrySource = draft.inputSource;
+    _rawInputText = draft.rawInput ?? '';
+    _title = draft.title.isNotEmpty ? draft.title : (draft.rawInput ?? '');
+    _scope = draft.scope;
+    _deadline = null;
+    _availabilitySlots = const [];
+    _previousClearedSlots = const [];
+    _availabilityCleared = false;
+    _applyDraftSummary();
+    _candidate = null;
+    _confirmedTask = null;
+    _calendarSyncState = null;
+    _confirmedScheduleRevision = null;
+    _planLocked = false;
+    _planSavedForLater = false;
+    _confirmed = false;
+    _draftSaved = true;
+    final candidateId = draft.candidateRef?['candidate_id'] as String?;
+    if (candidateId != null && candidateId.isNotEmpty) {
+      try {
+        _candidate = await _planningApi.getCandidate(candidateId);
+      } on ApiException {
+        // Keep draft usable even if candidate cannot be fetched.
+      }
+    }
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> deleteDraftById(String draftId) async {
+    if (_isApiBusy) return;
+    _isApiBusy = true;
+    _apiError = null;
+    notifyListeners();
+    try {
+      try {
+        await _planningApi.deleteDraft(draftId);
+      } on ApiException catch (error) {
+        if (error.isConfirmedDraftTransition) {
+          _apiError = 'Bản nháp này đã được chốt thành công việc.';
+          unawaited(restoreBackendState());
+          notifyListeners();
+          rethrow;
+        }
+        if (error.statusCode != 404) {
+          _apiError = error.message;
+          notifyListeners();
+          rethrow;
+        }
+      }
+    } finally {
+      _isApiBusy = false;
+    }
+    if (_draft?.draftId == draftId) {
+      clearDraft();
+    } else {
+      notifyListeners();
+    }
   }
 
   void clearDraft() {
@@ -1127,7 +1666,8 @@ class TaskProvider extends ChangeNotifier {
     _isVoiceLowConfidence = false;
     _scope = '';
     _deadline = null;
-    _availability = null;
+    _availabilitySlots = const [];
+    _previousClearedSlots = const [];
     _availabilityCleared = false;
     _draftSaved = false;
     _confirmed = false;
@@ -1161,8 +1701,15 @@ class TaskProvider extends ChangeNotifier {
       'entry_source': _entrySource,
       'scope': _scope,
       'deadline': _deadline?.toIso8601String(),
-      'availability_start': _availability?.start.toIso8601String(),
-      'availability_end': _availability?.end.toIso8601String(),
+      'availability_start': availability?.start.toIso8601String(),
+      'availability_end': availability?.end.toIso8601String(),
+      'availability_slots': [
+        for (final slot in _availabilitySlots)
+          {
+            'start': slot.start.toIso8601String(),
+            'end': slot.end.toIso8601String(),
+          },
+      ],
       'availability_cleared': _availabilityCleared,
       'draft_saved': _draftSaved,
       'confirmed': _confirmed,
