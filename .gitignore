@@ -11,7 +11,6 @@ desktop.ini
 *~
 .idea/
 .vscode/*
-!.vscode/settings.json
 !.vscode/tasks.json
 !.vscode/launch.json
 !.vscode/extensions.json
@@ -95,6 +94,8 @@ build/
 
 # Flutter Android
 mobile/android/.gradle/
+mobile/packages/flutter_dnd/android/.gradle/
+mobile/packages/flutter_dnd/android/.settings/
 mobile/android/local.properties
 mobile/android/gradle/
 mobile/android/app/build/
@@ -109,3 +110,17 @@ mobile/ios/Flutter/Generated.xcconfig
 mobile/ios/Flutter/app.framework
 mobile/ios/Flutter/Flutter.framework
 mobile/ios/Flutter/Flutter.podspec
+
+
+
+
+
+
+
+/_temp
+
+# Local-only personal scripts, logs & agent coordination docs (do not push)
+/AGENT.md
+/activate.bat
+debug.log
+*.log
