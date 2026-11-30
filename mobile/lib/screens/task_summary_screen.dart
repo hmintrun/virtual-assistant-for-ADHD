@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -25,6 +27,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   late final TextEditingController _clarificationController;
   late final FocusNode _scopeFocusNode;
   bool _isSubmitting = false;
+  String? _clarificationError;
 
   DateTime? _initialDeadline;
 
@@ -112,6 +115,109 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     task.setAvailability(AvailabilitySlot(start: from, end: to));
   }
 
+  void _showPendingPlanSnackBarIfNeeded(TaskProvider task) {
+    if (task.canPlan) return;
+    final remainingBlockers = task.draft?.clarificationIssues
+            .where((issue) => issue['blocking'] == true)
+            .toList() ??
+        const <JsonMap>[];
+    final onlyReviewRemaining = remainingBlockers.isNotEmpty &&
+        remainingBlockers.every(isReviewRequiredIssue);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(
+          onlyReviewRemaining
+              ? 'Cần xác nhận thông tin trước khi tạo phương án.'
+              : 'Chưa đủ thông tin bắt buộc.',
+        ),
+      ));
+  }
+
+  void _showDraftErrorSnackBar(
+    TaskProvider task,
+    ApiException error, {
+    bool creatingCandidate = false,
+  }) {
+    if (error.isConfirmedDraftTransition) {
+      unawaited(task.restoreBackendState());
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(
+          content: Text('Bản nháp này đã được chốt thành công việc.'),
+        ));
+    } else if (isCalendarUnavailable(error)) {
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      showCalendarFallbackSnackBar(context,
+          onUseManualAvailability: _generateWithManualAvailability);
+    } else {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          content: Text(
+            creatingCandidate
+                ? 'Đã lưu bản nháp, nhưng chưa tạo được phương án lịch: $error'
+                : 'Chưa cập nhật được bản nháp: $error',
+          ),
+        ));
+    }
+  }
+
+  Future<void> _confirmKeepCurrent(
+    TaskProvider task, {
+    required bool availabilityOnly,
+    bool keepAll = false,
+  }) async {
+    if (_isSubmitting || task.isApiBusy) return;
+    setState(() {
+      _clarificationError = null;
+      _isSubmitting = true;
+    });
+    try {
+      if (availabilityOnly) {
+        await task.confirmKeepCurrentAvailabilityOnBackend();
+      } else {
+        await task.submitClarification(
+          keepAll ? 'giữ nguyên tất cả' : 'giữ nguyên',
+        );
+      }
+      if (!mounted) return;
+      _initialDeadline = task.deadline;
+      _clarificationController.clear();
+      _showPendingPlanSnackBarIfNeeded(task);
+      setState(() {});
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      _showDraftErrorSnackBar(task, error);
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
+  Future<void> _submitQuickClarification(
+    TaskProvider task,
+    String message,
+  ) async {
+    if (_isSubmitting || task.isApiBusy) return;
+    setState(() {
+      _clarificationError = null;
+      _isSubmitting = true;
+    });
+    try {
+      await task.submitClarification(message);
+      if (!mounted) return;
+      _initialDeadline = task.deadline;
+      _clarificationController.clear();
+      _showPendingPlanSnackBarIfNeeded(task);
+      setState(() {});
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      _showDraftErrorSnackBar(task, error);
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
   Future<void> _continue({bool createCandidate = true}) async {
     if (_isSubmitting) return;
     final task = context.read<TaskProvider>();
@@ -124,11 +230,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
             .where((issue) => issue['blocking'] == true)
             .toList() ??
         const <JsonMap>[];
-    final onlyAvailabilityIsMissing = blockers.isNotEmpty &&
-        blockers.every((issue) => const {
-              'availability',
-              'availability_ref',
-            }.contains(issue['field_path']));
+    final onlyAvailabilityIsBlocked = blockers.isNotEmpty &&
+        blockers.every(isAvailabilityClarificationIssue);
     final onlyScopeIsMissing = blockers.isNotEmpty &&
         blockers.every((issue) => issue['field_path'] == 'scope') &&
         (draft?.scope.trim().isEmpty ?? false);
@@ -140,52 +243,82 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
             task.availability != null ||
             task.availabilityCleared ||
             task.deadline != _initialDeadline);
+    if (draft != null &&
+        !task.canPlan &&
+        blockers.isNotEmpty &&
+        answer.isEmpty &&
+        !hasFormChanges) {
+      setState(() {
+        _clarificationError = 'Nhập ngắn gọn hoặc chọn 1 gợi ý ở trên nhé.';
+      });
+      return;
+    }
     task.setScope(scope);
-    setState(() => _isSubmitting = true);
+    setState(() {
+      _clarificationError = null;
+      _isSubmitting = true;
+    });
+    var creatingCandidate = false;
     try {
-      final useAnswerAsAvailability = onlyAvailabilityIsMissing &&
+      final keepCurrentAvailability = draft != null &&
+          !task.canPlan &&
+          onlyAvailabilityIsBlocked &&
+          task.hasAvailability &&
           answer.isNotEmpty &&
-          task.applyExplicitAvailabilityAnswer(answer);
-      if (draft != null &&
-          (useAnswerAsAvailability ||
-              useAnswerAsScope ||
-              optionalRequirement.isNotEmpty ||
-              hasFormChanges)) {
-        await task.updateDraftOnBackend(extraRequirement: optionalRequirement);
-        if (mounted &&
-            (optionalRequirement.isNotEmpty ||
-                useAnswerAsAvailability && task.canPlan)) {
-          _clarificationController.clear();
-        }
+          !hasFormChanges &&
+          isKeepCurrentAvailabilityAnswer(answer);
+      if (keepCurrentAvailability) {
+        await task.confirmKeepCurrentAvailabilityOnBackend(
+          fallbackMessage: answer,
+        );
         _initialDeadline = task.deadline;
-        if (!task.canPlan &&
+        if (mounted) _clarificationController.clear();
+      } else {
+        final useAnswerAsAvailability = onlyAvailabilityIsBlocked &&
             answer.isNotEmpty &&
-            !useAnswerAsScope &&
-            !useAnswerAsAvailability) {
+            task.applyExplicitAvailabilityAnswer(answer);
+        if (draft != null &&
+            (useAnswerAsAvailability ||
+                useAnswerAsScope ||
+                optionalRequirement.isNotEmpty ||
+                hasFormChanges)) {
+          await task.updateDraftOnBackend(extraRequirement: optionalRequirement);
+          if (mounted &&
+              (optionalRequirement.isNotEmpty || useAnswerAsAvailability)) {
+            _clarificationController.clear();
+          }
+          _initialDeadline = task.deadline;
+          if (!task.canPlan &&
+              answer.isNotEmpty &&
+              !useAnswerAsScope &&
+              !useAnswerAsAvailability) {
+            await task.submitClarification(answer);
+            _initialDeadline = task.deadline;
+            if (mounted) _clarificationController.clear();
+          }
+          if (mounted && useAnswerAsScope && task.scope.trim() == answer) {
+            _scopeFocusNode.unfocus();
+            _scopeController.text = task.scope;
+            _clarificationController.clear();
+          }
+        } else if (draft != null && !task.canPlan && answer.isNotEmpty) {
           await task.submitClarification(answer);
-          if (mounted && task.canPlan) _clarificationController.clear();
+          _initialDeadline = task.deadline;
+          if (mounted) _clarificationController.clear();
+        } else if (draft == null || !task.canPlan) {
+          await task.prepareDraftAndAnalyze();
+          _initialDeadline = task.deadline;
         }
-        if (mounted && useAnswerAsScope && task.scope.trim() == answer) {
-          _scopeFocusNode.unfocus();
-          _scopeController.text = task.scope;
-          _clarificationController.clear();
-        }
-      } else if (draft != null && !task.canPlan && answer.isNotEmpty) {
-        await task.submitClarification(answer);
-        if (mounted && task.canPlan) _clarificationController.clear();
-      } else if (draft == null || !task.canPlan) {
-        await task.prepareDraftAndAnalyze();
       }
       if (!mounted) return;
       if (!task.canPlan) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Chưa đủ thông tin bắt buộc.'),
-        ));
+        _showPendingPlanSnackBarIfNeeded(task);
         setState(() {});
         return;
       }
       if (!createCandidate) return;
       await task.confirmDraftSummaryOnBackend();
+      creatingCandidate = true;
       await task.generateCandidateOnBackend();
       if (!mounted) return;
       if (widget.returnToReview) {
@@ -199,13 +332,11 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
           ));
     } on ApiException catch (error) {
       if (!mounted) return;
-      if (isCalendarUnavailable(error)) {
-        showCalendarFallbackSnackBar(context,
-            onUseManualAvailability: _generateWithManualAvailability);
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Chưa cập nhật được bản nháp: $error')));
-      }
+      _showDraftErrorSnackBar(
+        task,
+        error,
+        creatingCandidate: creatingCandidate,
+      );
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
@@ -249,6 +380,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     if (day == null || !mounted) return;
     final time = await showMelbelTimePicker(
       context: context,
+      helpText: 'Giờ hạn chót',
       initialTime: TimeOfDay.fromDateTime(initial),
       initialEntryMode: TimePickerEntryMode.input,
     );
@@ -302,14 +434,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
         : title;
     final issues = task.draft?.clarificationIssues ?? const <JsonMap>[];
     final missingRequiredQuestions = _requiredQuestions(
-      issues
-          .where((issue) => issue['code'] != 'AI_FIELD_REVIEW_REQUIRED')
-          .toList(),
+      issues.where((issue) => !isReviewRequiredIssue(issue)).toList(),
     );
     final reviewQuestions = _requiredQuestions(
-      issues
-          .where((issue) => issue['code'] == 'AI_FIELD_REVIEW_REQUIRED')
-          .toList(),
+      issues.where(isReviewRequiredIssue).toList(),
     );
     final hasQuestions =
         missingRequiredQuestions.isNotEmpty || reviewQuestions.isNotEmpty;
@@ -320,22 +448,69 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
         false;
     final blockers =
         issues.where((issue) => issue['blocking'] == true).toList();
-    final onlyAvailabilityIsMissing = blockers.isNotEmpty &&
-        blockers.every((issue) => const {
-              'availability',
-              'availability_ref',
-            }.contains(issue['field_path']));
+    final hasAvailReview = blockers.any(
+      (issue) => issue['code'] == 'AI_AVAILABILITY_REVIEW_REQUIRED',
+    );
+    final hasAvailIncomplete = blockers.any(
+      (issue) => issue['code'] == 'AI_AVAILABILITY_INCOMPLETE',
+    );
+    final hasTimeReview = blockers.any(
+      (issue) => issue['code'] == 'AI_TIME_REVIEW_REQUIRED',
+    );
+    final hasFieldReview = blockers.any(
+      (issue) => issue['code'] == 'AI_FIELD_REVIEW_REQUIRED',
+    );
+    final hasFallbackReview = blockers.any(
+      (issue) => issue['code'] == 'AI_FALLBACK_REVIEW_REQUIRED',
+    );
+    final hasNonFallbackReview =
+        hasAvailReview || hasTimeReview || hasFieldReview;
+    final hasAnyReview = hasNonFallbackReview || hasFallbackReview;
+    final reviewFieldRoots = blockers
+        .where(isReviewRequiredIssue)
+        .map((issue) {
+          final path = (issue['field_path'] as String? ?? '').trim();
+          final field = path.startsWith('summary.') ? path.substring(8) : path;
+          final root = field.split('.').first;
+          return root == 'availability_ref' ? 'availability' : root;
+        })
+        .where((root) => root.isNotEmpty)
+        .toSet();
+    final canKeepCurrentAvailability =
+        (hasAvailReview || hasAvailIncomplete) && task.hasAvailability;
+    final anyAvailabilityNeedsInput = blockers.any(
+      (issue) =>
+          isAvailabilityClarificationIssue(issue) &&
+          issue['code'] != 'AI_AVAILABILITY_REVIEW_REQUIRED',
+    );
+    const defaultAvailabilityQuickOptions = [
+      'Tối nay 20:00–22:00',
+      'Sáng mai 09:00–11:00',
+      'Tối mai 19:30–21:30',
+    ];
+    final now = DateTime.now();
+    final deadline = task.deadline;
+    final filteredDefaultQuickOptions = anyAvailabilityNeedsInput
+        ? (deadline == null
+            ? defaultAvailabilityQuickOptions
+            : defaultAvailabilityQuickOptions.where((option) {
+                final slot =
+                    TaskProvider.tryParseSingleExplicitAvailabilitySlot(
+                  option,
+                  now: now,
+                );
+                return slot != null &&
+                    slot.end.isAfter(now) &&
+                    !slot.end.isAfter(deadline);
+              }).toList(growable: false))
+        : const <String>[];
     final quickOptions = <String>[
       for (final issue in blockers)
         for (final key in const ['options', 'quick_options'])
           if (issue[key] is List)
             for (final item in issue[key] as List)
               if (item is String && item.trim().isNotEmpty) item.trim(),
-      if (onlyAvailabilityIsMissing) ...const [
-        'Tối nay 20:00–22:00',
-        'Sáng mai 09:00–11:00',
-        'Tối mai 19:30–21:30',
-      ],
+      ...filteredDefaultQuickOptions,
     ].toSet().toList(growable: false);
 
     final palette = context.melbel;
@@ -385,7 +560,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'AI đang gián đoạn. Bạn vẫn có thể sửa thông tin.',
+                        'AI tạm gián đoạn · bạn vẫn có thể chỉnh tay.',
                         style: textTheme.bodySmall?.copyWith(
                           color: palette.onAmberSoft,
                         ),
@@ -399,14 +574,11 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
             MelbelEntrance(
               child: MelbelChatBlock(
                 senderLabel: 'Melbel',
-                badge: task.canPlan ? 'Sẵn sàng chia việc' : 'Kiểm tra nhẹ',
                 title: task.canPlan
                     ? 'Đủ thông tin để chia việc'
                     : 'Thông tin công việc',
                 titleIsHeader: true,
-                message: task.canPlan
-                    ? 'Mình đã gom đủ ý chính rồi, bạn lướt qua rồi bấm tạo phương án nhé.'
-                    : 'Bạn xem nhanh các mục dưới đây, thiếu gì mình chỉnh lại ngay.',
+                message: null,
                 tone: task.canPlan
                     ? MelbelCardTone.sage
                     : MelbelCardTone.amber,
@@ -440,6 +612,9 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                         ),
                         children: [
                           TextFormField(
+                            key: ValueKey(
+                              'summary_title_rev_${task.draft?.summaryRevision ?? 0}',
+                            ),
                             initialValue: title,
                             decoration: const InputDecoration(
                               labelText: 'Sửa tên công việc',
@@ -667,6 +842,82 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                           ),
                         ),
                       ),
+                    if (canKeepCurrentAvailability || hasAnyReview) ...[
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (canKeepCurrentAvailability &&
+                              !hasTimeReview &&
+                              !hasFieldReview &&
+                              !hasFallbackReview)
+                            FilledButton.tonalIcon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: palette.sageSoft,
+                                foregroundColor: palette.onSageSoft,
+                                shape: const StadiumBorder(),
+                                minimumSize: const Size(48, 44),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                              ),
+                              onPressed: _isSubmitting || task.isApiBusy
+                                  ? null
+                                  : () => _confirmKeepCurrent(
+                                        task,
+                                        availabilityOnly: true,
+                                      ),
+                              icon: const Icon(Icons.check_rounded, size: 18),
+                              label: const Text('Giữ giờ rảnh hiện tại'),
+                            )
+                          else if (hasAnyReview)
+                            FilledButton.tonalIcon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: palette.sageSoft,
+                                foregroundColor: palette.onSageSoft,
+                                shape: const StadiumBorder(),
+                                minimumSize: const Size(48, 44),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                              ),
+                              onPressed: _isSubmitting || task.isApiBusy
+                                  ? null
+                                  : () => _confirmKeepCurrent(
+                                        task,
+                                        availabilityOnly: false,
+                                        keepAll: reviewFieldRoots.length > 1,
+                                      ),
+                              icon: const Icon(Icons.check_rounded, size: 18),
+                              label: const Text('Giữ hiện tại'),
+                            ),
+                          if (hasNonFallbackReview)
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(48, 44),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                              ),
+                              onPressed: _isSubmitting || task.isApiBusy
+                                  ? null
+                                  : () => _submitQuickClarification(
+                                        task,
+                                        'đồng ý dùng đề xuất',
+                                      ),
+                              icon: const Icon(
+                                Icons.auto_awesome_outlined,
+                                size: 18,
+                              ),
+                              label: const Text('Dùng đề xuất mới'),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                    ],
                     if (quickOptions.isNotEmpty) ...[
                       Wrap(
                         spacing: 8,
@@ -678,14 +929,21 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                               onPressed: _isSubmitting || task.isApiBusy
                                   ? null
                                   : () {
+                                      final current =
+                                          _clarificationController.text.trim();
+                                      final next = current.isEmpty
+                                          ? option
+                                          : current.contains(option)
+                                              ? current
+                                              : '$current, $option';
                                       _clarificationController.value =
                                           TextEditingValue(
-                                        text: option,
+                                        text: next,
                                         selection: TextSelection.collapsed(
-                                          offset: option.length,
+                                          offset: next.length,
                                         ),
                                       );
-                                      setState(() {});
+                                      setState(() => _clarificationError = null);
                                     },
                             ),
                         ],
@@ -696,9 +954,19 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                       controller: _clarificationController,
                       minLines: 1,
                       maxLines: 3,
-                      decoration: const InputDecoration(
-                        labelText: 'Nhập thông tin còn thiếu',
+                      decoration: InputDecoration(
+                        labelText: missingRequiredQuestions.isEmpty &&
+                                reviewQuestions.isNotEmpty
+                            ? 'Hoặc nhập giờ/giá trị mới'
+                            : 'Nhập thông tin còn thiếu',
+                        errorText: _clarificationError,
+                        errorMaxLines: 2,
                       ),
+                      onChanged: (_) {
+                        if (_clarificationError != null) {
+                          setState(() => _clarificationError = null);
+                        }
+                      },
                     ),
                   ],
                 ),
@@ -804,9 +1072,14 @@ List<String> _requiredQuestions(List<JsonMap> issues) {
         fieldGroup(issue),
   };
   final questions = <String>{};
+  final seenGroups = <String>{};
   for (final issue in blockers) {
+    final group = fieldGroup(issue);
     if (genericCodes.contains(issue['code']) &&
-        specificFields.contains(fieldGroup(issue))) {
+        specificFields.contains(group)) {
+      continue;
+    }
+    if (group.isNotEmpty && !seenGroups.add(group)) {
       continue;
     }
     final question = (issue['question'] ?? issue['message'])?.toString().trim();
@@ -842,6 +1115,7 @@ class _TimeConflictScreenState extends State<TimeConflictScreen> {
       if (day == null || !mounted) return;
       final time = await showMelbelTimePicker(
         context: context,
+        helpText: 'Giờ hạn chót',
         initialTime: task.deadline == null
             ? const TimeOfDay(hour: 18, minute: 0)
             : TimeOfDay.fromDateTime(task.deadline!.toLocal()),
