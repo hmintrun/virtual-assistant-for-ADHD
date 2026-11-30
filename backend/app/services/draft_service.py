@@ -1169,6 +1169,54 @@ def _uf1_requested_edits(text: str, summary: TaskSummary) -> tuple[str, ...]:
     return tuple(fields)
 
 
+def _is_availability_clarification_issue(
+    issue: ClarificationIssue,
+    *,
+    code: str | None = None,
+) -> bool:
+    """Nhận diện issue làm rõ thuộc phạm vi giờ rảnh (không chạm vào issue hạn chót)."""
+    normalized_code = code or (issue.code if issue.code.startswith("AI_") else f"AI_{issue.code}")
+    fp_low = (issue.field_path or "").strip().lower()
+    is_avail_field_path = fp_low in {
+        "availability",
+        "availability_ref",
+        "structured_free_windows",
+        "free_time_slots",
+    } or fp_low.startswith(
+        (
+            "availability.",
+            "availability[",
+            "structured_free_windows.",
+            "structured_free_windows[",
+            "free_time_slots.",
+            "free_time_slots[",
+        )
+    )
+    is_avail_ambiguous_time = (
+        normalized_code == "AI_AMBIGUOUS_TIME"
+        and fp_low != "time_constraint"
+        and not fp_low.startswith("time_constraint.")
+        and (
+            is_avail_field_path
+            or any(
+                kw in f"{issue.message} {issue.question}".lower()
+                for kw in ("giờ rảnh", "thời gian rảnh", "khung giờ", "rảnh")
+            )
+        )
+    )
+    return is_avail_field_path or is_avail_ambiguous_time or normalized_code in {
+        "AI_AVAILABILITY_INCOMPLETE",
+        "AI_MISSING_AVAILABILITY",
+        "AI_MISSING_FREE_TIME",
+        "AI_AMBIGUOUS_FREE_TIME",
+        "AI_AMBIGUOUS_AVAILABILITY",
+        "AI_EMPTY_AVAILABILITY",
+        "AI_MISSING_TIME_WINDOW",
+        "AI_AMBIGUOUS_TIME_WINDOW",
+        "AI_INCOMPLETE_TIME_WINDOW",
+    }
+
+
 def _uf1_kept_pending_fields(
     text: str,
     pending_fields: tuple[str, ...],
@@ -3813,8 +3861,14 @@ async def _analyze_draft_impl(
                         )
                     )
             else:
-                context.pop("availability_windows", None)
-                context.pop("availability_proposal", None)
+                keep_avail_proposal_pending = bool(
+                    proposed_availability == old_availability
+                    and "availability" in review_pending_fields
+                    and not resolving_active_avail_prompt
+                )
+                if not keep_avail_proposal_pending:
+                    context.pop("availability_windows", None)
+                    context.pop("availability_proposal", None)
                 if proposed_availability != old_availability:
                     merged_updates["availability"] = proposed_availability
                     merged_updates["availability_ref"] = None
@@ -3969,17 +4023,7 @@ async def _analyze_draft_impl(
         normalized_code = item.code if item.code.startswith("AI_") else f"AI_{item.code}"
         if normalized_code in {"AI_FALLBACK_REVIEW_REQUIRED", "AI_SCOPE_CHOICE_REQUIRED"}:
             continue
-        is_avail_issue = item.field_path in {
-            "availability",
-            "availability_ref",
-        } or normalized_code in {
-            "AI_AVAILABILITY_INCOMPLETE",
-            "AI_MISSING_AVAILABILITY",
-            "AI_MISSING_FREE_TIME",
-            "AI_AMBIGUOUS_FREE_TIME",
-            "AI_AMBIGUOUS_AVAILABILITY",
-            "AI_EMPTY_AVAILABILITY",
-        }
+        is_avail_issue = _is_availability_clarification_issue(item, code=normalized_code)
         if is_avail_issue and (
             avail_bypass_issues
             or any(
@@ -4157,35 +4201,36 @@ async def _analyze_draft_impl(
             )
         ):
             continue
+        _redundant_scope_qty_kws = (
+            "số lượng cụ thể",
+            "bao nhiêu trang",
+            "bao nhiêu câu",
+            "bao nhiêu bài",
+            "bao nhiêu chương",
+            "bao nhiêu slide",
+            "bao nhiêu phần",
+            "mấy trang",
+            "mấy bài",
+            "mấy slide",
+            "mấy phần",
+            "số trang",
+            "số chương",
+            "số bài",
+            "số câu",
+            "chưa rõ phạm vi",
+            "phạm vi công việc là gì",
+            "phạm vi hoặc kết quả đầu ra mong muốn",
+        )
         if (
             has_scope
             and not extracted.has_conflict
             and not any(i.field_path == "scope" for i in ai_issues)
-            and not any(
-                keep_kw in q_low
-                for keep_kw in ("định dạng", "format", "chuẩn", "mẫu nào", "công cụ nào")
-            )
-            and any(
-                kw in q_low
-                for kw in (
-                    "số lượng cụ thể",
-                    "bao nhiêu trang",
-                    "bao nhiêu câu",
-                    "bao nhiêu bài",
-                    "bao nhiêu chương",
-                    "bao nhiêu slide",
-                    "bao nhiêu phần",
-                    "mấy trang",
-                    "mấy bài",
-                    "mấy slide",
-                    "mấy phần",
-                    "số trang",
-                    "số chương",
-                    "số bài",
-                    "số câu",
-                    "chưa rõ phạm vi",
-                    "phạm vi công việc là gì",
-                    "phạm vi hoặc kết quả đầu ra mong muốn",
+            and any(kw in q_low for kw in _redundant_scope_qty_kws)
+            and (
+                (isinstance(eff_scope, str) and bool(re.search(r"\d+", eff_scope)))
+                or not any(
+                    keep_kw in q_low
+                    for keep_kw in ("định dạng", "format", "chuẩn", "mẫu nào", "công cụ nào")
                 )
             )
         ):
@@ -4297,6 +4342,12 @@ async def _analyze_draft_impl(
             and not any(current.code == "AI_AVAILABILITY_INCOMPLETE" for current in ai_issues)
         ):
             continue
+        if (
+            avail_bypass_issues
+            and not issue.code.endswith("_REVIEW_REQUIRED")
+            and _is_availability_clarification_issue(issue)
+        ):
+            continue
         if issue.code == "AI_FALLBACK_REVIEW_REQUIRED":
             kept_by_user = (
                 issue.field_path in kept_pending_fields
@@ -4375,15 +4426,7 @@ async def _analyze_draft_impl(
             continue
         if (
             not issue.code.endswith("_REVIEW_REQUIRED")
-            and (
-                issue.code
-                in {
-                    "AI_AVAILABILITY_INCOMPLETE",
-                    "AI_MISSING_AVAILABILITY",
-                    "AI_MISSING_FREE_TIME",
-                }
-                or issue.field_path == "availability"
-            )
+            and _is_availability_clarification_issue(issue)
             and availability_state is not None
             and not unresolved
             and has_avail
@@ -4422,15 +4465,7 @@ async def _analyze_draft_impl(
                 and not has_tc
             )
             or (
-                (
-                    issue.field_path in {"availability", "availability_ref"}
-                    or issue.code
-                    in {
-                        "AI_AVAILABILITY_INCOMPLETE",
-                        "AI_MISSING_AVAILABILITY",
-                        "AI_MISSING_FREE_TIME",
-                    }
-                )
+                _is_availability_clarification_issue(issue)
                 and (not has_avail or bool(unresolved))
             )
         )

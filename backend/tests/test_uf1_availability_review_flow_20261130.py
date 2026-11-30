@@ -23,6 +23,7 @@ from app.core.database import make_engine, session_factory
 from app.core.errors import register_exception_handlers
 from app.models import Base, User, UserPreference
 from app.schemas.availability import DateOverride, DraftAvailability, LocalInterval, WeeklyRule
+from app.schemas.common import ClarificationIssue
 from app.schemas.draft import PlanningDraft, TaskSummary
 from app.schemas.task import (
     ExtractedFreeWindowSchema,
@@ -1617,3 +1618,441 @@ async def test_live_scenario1b_keep_original_clears_echoed_incomplete_question_a
         if i["code"] == "AI_AVAILABILITY_REVIEW_REQUIRED"
     )
     assert rev_q == rev_q.rstrip()
+
+
+# ==============================================================================
+# Regression: EXT-06, EXT-01, EXT-02, EXT-05 (Real-LLM Adversarial Findings)
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_ext06_availability_proposal_preserved_across_negated_and_unrelated_turns(
+    api_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """EXT-06: Đề xuất availability_proposal không bị xóa khi user từ chối/nhắn ngoài lề trước lúc đồng ý."""
+    client: httpx.AsyncClient = api_env["client"]
+    draft = await _create_protected_draft(
+        client, avail_date="2026-12-01", start_local="21:00", end_local="23:55"
+    )
+    _set_ai_sequence(
+        monkeypatch,
+        [
+            # Turn 1: đề xuất giờ mới 19:00-21:00 -> AI_AVAILABILITY_REVIEW_REQUIRED
+            LLMTaskExtractionPayload(
+                title="Viết báo cáo tiến độ",
+                content="Tổng hợp tiến độ tuần và biểu đồ",
+                scope="4 trang báo cáo",
+                time_constraint=_tc_default(),
+                deadline=TASK_DEADLINE,
+                availability_update_mode="replace",
+                structured_free_windows=[
+                    ExtractedFreeWindowSchema(
+                        kind="specific_date",
+                        date="2026-12-01",
+                        start_local="19:00",
+                        end_local="21:00",
+                        op="replace_day",
+                        raw_phrase="đổi giờ rảnh sang tối mai 19:00-21:00",
+                    )
+                ],
+                is_complete=True,
+                summary="Đề xuất 19:00-21:00.",
+            ),
+            # Turn 2: "không muốn đồng ý" -> AI giữ khung cũ 21:00-23:55; availability_proposal PHẢI còn nguyên
+            LLMTaskExtractionPayload(
+                title="Viết báo cáo tiến độ",
+                content="Tổng hợp tiến độ tuần và biểu đồ",
+                scope="4 trang báo cáo",
+                time_constraint=_tc_default(),
+                deadline=TASK_DEADLINE,
+                availability_update_mode="merge",
+                structured_free_windows=[
+                    ExtractedFreeWindowSchema(
+                        kind="specific_date",
+                        date="2026-12-01",
+                        start_local="21:00",
+                        end_local="23:55",
+                        raw_phrase="2026-12-01: 21:00–23:55",
+                    )
+                ],
+                is_complete=False,
+                summary="Giữ blocker review.",
+            ),
+            # Turn 3: thêm yêu cầu ngoài lề "áp dụng chuẩn APA cho phần trích dẫn" -> blocker vẫn còn nguyên
+            LLMTaskExtractionPayload(
+                title="Viết báo cáo tiến độ",
+                content="Tổng hợp tiến độ tuần và biểu đồ",
+                scope="4 trang báo cáo",
+                extra_requirements=["áp dụng chuẩn APA cho phần trích dẫn"],
+                time_constraint=_tc_default(),
+                deadline=TASK_DEADLINE,
+                availability_update_mode="merge",
+                structured_free_windows=[
+                    ExtractedFreeWindowSchema(
+                        kind="specific_date",
+                        date="2026-12-01",
+                        start_local="21:00",
+                        end_local="23:55",
+                        raw_phrase="2026-12-01: 21:00–23:55",
+                    )
+                ],
+                is_complete=False,
+                summary="Thêm yêu cầu APA.",
+            ),
+            # Turn 4: "đồng ý dùng giờ mới" -> LLM đôi khi trả ambiguous nhưng state machine nạp proposal cũ
+            LLMTaskExtractionPayload(
+                title="Viết báo cáo tiến độ",
+                content="Tổng hợp tiến độ tuần và biểu đồ",
+                scope="4 trang báo cáo",
+                time_constraint=_tc_default(),
+                deadline=TASK_DEADLINE,
+                availability_update_mode="replace",
+                structured_free_windows=[
+                    ExtractedFreeWindowSchema(
+                        kind="specific_date",
+                        date="2026-12-01",
+                        raw_phrase="01/12: 19:00–21:00",
+                        is_ambiguous=True,
+                    )
+                ],
+                is_complete=False,
+                summary="Chốt đề xuất giờ mới.",
+            ),
+        ],
+    )
+
+    d1 = await _analyze(client, draft, "đổi giờ rảnh sang tối mai 19:00-21:00")
+    assert d1["summary"]["can_plan"] is False
+    assert [i["code"] for i in d1["summary"]["clarification_issues"]] == [
+        "AI_AVAILABILITY_REVIEW_REQUIRED"
+    ]
+
+    d2 = await _analyze(client, d1, "không muốn đồng ý")
+    assert d2["summary"]["can_plan"] is False
+    assert [i["code"] for i in d2["summary"]["clarification_issues"]] == [
+        "AI_AVAILABILITY_REVIEW_REQUIRED"
+    ]
+
+    d3 = await _analyze(client, d2, "áp dụng chuẩn APA cho phần trích dẫn")
+    assert d3["summary"]["can_plan"] is False
+    assert [i["code"] for i in d3["summary"]["clarification_issues"]] == [
+        "AI_AVAILABILITY_REVIEW_REQUIRED"
+    ]
+
+    d4 = await _analyze(client, d3, "đồng ý dùng giờ mới")
+    assert d4["summary"]["can_plan"] is True
+    assert d4["summary"]["clarification_issues"] == []
+    ivs = d4["summary"]["availability"]["date_overrides"][0]["intervals"]
+    assert ivs == [{"start_local": "19:00:00", "end_local": "21:00:00"}]
+
+
+@pytest.mark.asyncio
+async def test_ext01_ambiguous_time_on_free_windows_deduped_and_cleared_on_keep(
+    api_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """EXT-01: AI_AMBIGUOUS_TIME trên structured_free_windows được gộp và xóa khi user 'giữ nguyên'; issue deadline giữ nguyên."""
+    client: httpx.AsyncClient = api_env["client"]
+    draft = await _create_protected_draft(
+        client, avail_date="2026-12-01", start_local="21:00", end_local="23:55"
+    )
+    _set_ai_sequence(
+        monkeypatch,
+        [
+            LLMTaskExtractionPayload(
+                title="Viết báo cáo tiến độ",
+                content="Tổng hợp tiến độ tuần và biểu đồ",
+                scope="4 trang báo cáo",
+                time_constraint=_tc_default(),
+                deadline=TASK_DEADLINE,
+                structured_free_windows=[
+                    ExtractedFreeWindowSchema(
+                        kind="specific_date",
+                        date="2026-12-01",
+                        raw_phrase="tối mai",
+                        is_ambiguous=True,
+                    ),
+                    ExtractedFreeWindowSchema(
+                        kind="specific_date",
+                        date="2026-12-02",
+                        raw_phrase="sáng mốt",
+                        is_ambiguous=True,
+                    ),
+                ],
+                clarification_issues=[
+                    ClarificationIssue(
+                        code="AMBIGUOUS_TIME",
+                        field_path="structured_free_windows",
+                        message="Thời gian rảnh vào tối mai và sáng mốt chưa có giờ cụ thể.",
+                        question="Bạn có thể cho mình biết cụ thể từ mấy giờ đến mấy giờ vào tối mai và sáng mốt bạn rảnh không?",
+                        blocking=True,
+                    )
+                ],
+                is_complete=False,
+                summary="Cần làm rõ tối mai và sáng mốt.",
+            ),
+            LLMTaskExtractionPayload(
+                title="Viết báo cáo tiến độ",
+                content="Tổng hợp tiến độ tuần và biểu đồ",
+                scope="4 trang báo cáo",
+                time_constraint=_tc_default(),
+                deadline=TASK_DEADLINE,
+                structured_free_windows=[
+                    ExtractedFreeWindowSchema(
+                        kind="specific_date",
+                        date="2026-12-01",
+                        start_local="21:00",
+                        end_local="23:55",
+                        raw_phrase="2026-12-01: 21:00–23:55",
+                    )
+                ],
+                clarification_issues=[
+                    ClarificationIssue(
+                        code="AMBIGUOUS_TIME",
+                        field_path="structured_free_windows",
+                        message="Thời gian rảnh vào tối mai và sáng mốt chưa có giờ cụ thể.",
+                        question="Bạn có thể cho mình biết cụ thể từ mấy giờ đến mấy giờ vào tối mai và sáng mốt bạn rảnh không?",
+                        blocking=True,
+                    )
+                ],
+                is_complete=False,
+                summary="Echo AMBIGUOUS_TIME khi giữ nguyên.",
+            ),
+        ],
+    )
+
+    d1 = await _analyze(client, draft, "tui rảnh tối mai và sáng mốt")
+    assert d1["summary"]["can_plan"] is False
+    assert [i["code"] for i in d1["summary"]["clarification_issues"]] == [
+        "AI_AVAILABILITY_INCOMPLETE"
+    ]
+
+    d2 = await _analyze(client, d1, "giữ nguyên")
+    assert d2["summary"]["can_plan"] is True
+    assert d2["summary"]["clarification_issues"] == []
+    confirm_res = await client.post(
+        f"/api/v1/drafts/{d2['draft_id']}/confirm-summary",
+        headers=_headers(),
+        json={"expected_summary_revision": d2["summary_revision"]},
+    )
+    assert confirm_res.status_code == 200, confirm_res.text
+
+    # Đảm bảo issue AI_AMBIGUOUS_TIME gắn trên time_constraint KHÔNG bị xóa nhầm
+    assert (
+        draft_service_module._is_availability_clarification_issue(
+            ClarificationIssue(
+                code="AI_AMBIGUOUS_TIME",
+                field_path="time_constraint",
+                message="Mốc hạn chót cần xác nhận rõ AM/PM.",
+                question="Hạn chót là 9 giờ sáng hay 9 giờ tối?",
+                blocking=True,
+            )
+        )
+        is False
+    )
+    tc_pending_res = await client.post(
+        "/api/v1/drafts",
+        headers=_headers(),
+        json={
+            "client_draft_id": uuid4().hex,
+            "input_source": "text",
+            "raw_input": "Viết báo cáo tiến độ tuần",
+            "summary": {
+                "title": "Viết báo cáo tiến độ",
+                "description": "Tổng hợp tiến độ tuần và biểu đồ",
+                "scope": "4 trang báo cáo",
+                "availability": {
+                    "timezone": "Asia/Ho_Chi_Minh",
+                    "weekly_rules": [],
+                    "date_overrides": [
+                        {
+                            "date": "2026-12-01",
+                            "intervals": [{"start_local": "21:00", "end_local": "23:55"}],
+                        }
+                    ],
+                },
+            },
+        },
+    )
+    assert tc_pending_res.status_code == 201, tc_pending_res.text
+    draft_tc = tc_pending_res.json()["data"]
+    _set_ai_sequence(
+        monkeypatch,
+        [
+            LLMTaskExtractionPayload(
+                title="Viết báo cáo tiến độ",
+                content="Tổng hợp tiến độ tuần và biểu đồ",
+                scope="4 trang báo cáo",
+                structured_free_windows=[
+                    ExtractedFreeWindowSchema(
+                        kind="specific_date",
+                        date="2026-12-01",
+                        start_local="21:00",
+                        end_local="23:55",
+                        raw_phrase="2026-12-01: 21:00–23:55",
+                    )
+                ],
+                clarification_issues=[
+                    ClarificationIssue(
+                        code="AMBIGUOUS_TIME",
+                        field_path="time_constraint",
+                        message="Mốc hạn chót cần xác nhận rõ AM/PM.",
+                        question="Hạn chót là 9 giờ sáng hay 9 giờ tối?",
+                        blocking=True,
+                    )
+                ],
+                is_complete=False,
+                summary="Cần rõ hạn chót.",
+            )
+        ],
+    )
+    d_tc = await _analyze(client, draft_tc, "lưu ý hạn chót lúc 9 giờ")
+    assert d_tc["summary"]["can_plan"] is False
+    assert any(
+        i["code"] == "AI_AMBIGUOUS_TIME" and i["field_path"] == "time_constraint"
+        for i in d_tc["summary"]["clarification_issues"]
+    )
+
+
+def test_ext02_prevents_deictic_date_shift_across_anchors_and_abandoned_filter() -> None:
+    """EXT-02: Cửa sổ carryover 'tối mai 20:00-22:00' không bị đẩy sang d2 khi followup là 'sáng mốt 06:00-08:30'."""
+    svc = _mock_ai_service()
+    prev = LLMTaskExtractionPayload(
+        title="Viết báo cáo tiến độ",
+        content="Tổng hợp tiến độ tuần",
+        scope="4 trang báo cáo",
+        structured_free_windows=[
+            ExtractedFreeWindowSchema(
+                kind="specific_date",
+                date="2026-12-01",
+                start_local="20:00",
+                end_local="22:00",
+                op="replace_day",
+                raw_phrase="tối mai 20:00-22:00",
+            ),
+            ExtractedFreeWindowSchema(
+                kind="specific_date",
+                date="2026-12-02",
+                op="add",
+                raw_phrase="sáng mốt",
+                is_ambiguous=True,
+            ),
+        ],
+        time_constraint=_tc_default(),
+        deadline=TASK_DEADLINE,
+        summary="Turn 1 giữ tối mai 20:00-22:00.",
+    )
+    # Mô phỏng trường hợp xấu nhất của EXT-02: LLM đánh dấu nhầm date='2026-12-02' cho 'tối mai 20:00-22:00'
+    # đồng thời đưa 'tối mai 20h-22h' vào abandoned_phrases khiến anchor tương ứng bị lọc khỏi anchors.
+    bad_result = TaskExtractionResult(
+        title="Viết báo cáo tiến độ",
+        content="Tổng hợp tiến độ tuần",
+        scope="4 trang báo cáo",
+        abandoned_phrases=["đổi giờ rảnh sang tối mai 20h-22h"],
+        structured_free_windows=[
+            ExtractedFreeWindowSchema(
+                kind="specific_date",
+                date="2026-12-02",
+                start_local="20:00",
+                end_local="22:00",
+                op="replace_day",
+                raw_phrase="tối mai 20:00-22:00",
+            ),
+            ExtractedFreeWindowSchema(
+                kind="specific_date",
+                date="2026-12-02",
+                start_local="06:00",
+                end_local="08:30",
+                op="add",
+                raw_phrase="sáng mốt 06:00-08:30",
+            ),
+        ],
+        time_constraint=_tc_default(),
+        deadline=TASK_DEADLINE,
+        is_complete=True,
+        summary="Đã đủ 2 khung giờ.",
+    )
+    out = svc._enforce_uf1_temporal_guardrails(
+        bad_result,
+        current_dt=FROZEN_NOW,
+        user_input="Viết báo cáo 4 trang, hạn 02/12 12:00\nđổi giờ rảnh sang tối mai 20h-22h và sáng mốt\nsáng mốt 06:00-08:30",
+        previous_draft=prev,
+        followup_message="sáng mốt 06:00-08:30",
+    )
+    dates_by_phrase = {w.raw_phrase: w.date for w in out.structured_free_windows}
+    assert dates_by_phrase["tối mai 20:00-22:00"] == "2026-12-01"
+    assert dates_by_phrase["sáng mốt 06:00-08:30"] == "2026-12-02"
+
+
+@pytest.mark.asyncio
+async def test_ext05_filters_redundant_quantity_with_format_while_keeping_pure_format_question(
+    api_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """EXT-05: Lọc câu hỏi thừa 'mấy bài và định dạng' khi đã có '2 bài tập', nhưng giữ câu hỏi thuần định dạng PDF/Word."""
+    client: httpx.AsyncClient = api_env["client"]
+    draft1 = await _create_protected_draft(
+        client, avail_date="2026-12-01", start_local="08:00", end_local="11:30"
+    )
+    _set_ai_sequence(
+        monkeypatch,
+        [
+            LLMTaskExtractionPayload(
+                title="Làm 2 bài tập",
+                content="Hoàn thành 2 bài tập được giao",
+                scope="2 bài tập",
+                time_constraint=_tc_default(),
+                deadline=TASK_DEADLINE,
+                structured_free_windows=[
+                    ExtractedFreeWindowSchema(
+                        kind="specific_date",
+                        date="2026-12-01",
+                        start_local="08:00",
+                        end_local="11:30",
+                        raw_phrase="ngày mai 08:00-11:30",
+                    )
+                ],
+                clarification_questions=[
+                    "Bạn ơi, mình cần làm mấy bài và định dạng cụ thể ra sao (ví dụ: 2 bài tập viết, 2 bài trắc nghiệm...) để mình chuẩn bị kỹ hơn nhé?"
+                ],
+                is_complete=False,
+                summary="Cần hỏi thêm phạm vi.",
+            ),
+        ],
+    )
+    res1 = await _analyze(client, draft1, "Làm 2 bài tập")
+    assert res1["summary"]["can_plan"] is True
+    assert res1["summary"]["clarification_issues"] == []
+
+    # Câu hỏi thuần định dạng KHÔNG nhắc số lượng thừa ("Bạn cần nộp định dạng PDF hay Word?") vẫn phải được giữ
+    draft2 = await _create_protected_draft(
+        client, avail_date="2026-12-01", start_local="08:00", end_local="11:30"
+    )
+    _set_ai_sequence(
+        monkeypatch,
+        [
+            LLMTaskExtractionPayload(
+                title="Viết báo cáo tiến độ",
+                content="Tổng hợp tiến độ tuần",
+                scope="4 trang báo cáo",
+                time_constraint=_tc_default(),
+                deadline=TASK_DEADLINE,
+                structured_free_windows=[
+                    ExtractedFreeWindowSchema(
+                        kind="specific_date",
+                        date="2026-12-01",
+                        start_local="08:00",
+                        end_local="11:30",
+                        raw_phrase="2026-12-01: 08:00–11:30",
+                    )
+                ],
+                clarification_questions=["Bạn cần nộp định dạng PDF hay Word?"],
+                is_complete=False,
+                summary="Hỏi định dạng nộp bài.",
+            ),
+        ],
+    )
+    res2 = await _analyze(client, draft2, "bổ sung yêu cầu định dạng")
+    assert res2["summary"]["can_plan"] is False
+    assert any(
+        i["code"] == "AI_CLARIFICATION" and i["question"] == "Bạn cần nộp định dạng PDF hay Word?"
+        for i in res2["summary"]["clarification_issues"]
+    )

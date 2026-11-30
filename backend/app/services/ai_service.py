@@ -848,6 +848,54 @@ def _same_clause_prefix(user_input: str, span_start: int, lookback: int = 25) ->
     return raw
 
 
+def _extract_phrase_deictic_days(text: str) -> set[str]:
+    """Nhận diện các mốc ngày tương đối đơn lẻ trong một cụm mô tả ngắn."""
+    out: set[str] = set()
+    if not text:
+        return out
+    if re.search(
+        r"(?<!\w)(?:hôm\s+nay|(?:sáng|trưa|chiều|tối|đêm|khuya)\s+nay)(?!\w)",
+        text,
+        re.IGNORECASE,
+    ):
+        out.add("today")
+    if re.search(
+        r"(?<!\w)(?:ngày\s+mai|(?:sáng|trưa|chiều|tối|đêm|khuya)\s+mai|\bmai\b)(?!\w)",
+        text,
+        re.IGNORECASE,
+    ):
+        out.add("tomorrow")
+    if re.search(r"(?<!\w)(?:ngày\s+)?mốt(?!\w)", text, re.IGNORECASE):
+        out.add("mot")
+    return out
+
+
+def _windows_clock_disjoint(
+    window: ExtractedFreeWindowSchema,
+    anchor: TemporalAnchor,
+) -> bool:
+    """Trả về True khi cả 4 mốc giờ đều rõ ràng nhưng không trùng bất kỳ đầu mút nào."""
+    if not (
+        window.start_local
+        and window.end_local
+        and anchor.start_local
+        and anchor.end_local
+    ):
+        return False
+    a_start_candidates = {anchor.start_local}
+    shifted_start = _shift_hhmm_plus_12h(anchor.start_local)
+    if shifted_start:
+        a_start_candidates.add(shifted_start)
+    a_end_candidates = {anchor.end_local}
+    shifted_end = _shift_hhmm_plus_12h(anchor.end_local)
+    if shifted_end:
+        a_end_candidates.add(shifted_end)
+    return (
+        window.start_local not in a_start_candidates
+        and window.end_local not in a_end_candidates
+    )
+
+
 def _anchor_matches_window(
     window: ExtractedFreeWindowSchema,
     anchor: TemporalAnchor,
@@ -858,6 +906,13 @@ def _anchor_matches_window(
     phrase = (window.raw_phrase or "").strip()
     phrase_low = phrase.lower()
     span_low = anchor.raw_span.lower()
+
+    phrase_days = _extract_phrase_deictic_days(phrase)
+    span_days = _extract_phrase_deictic_days(anchor.raw_span)
+    if len(phrase_days) == 1 and len(span_days) == 1 and phrase_days != span_days:
+        return 0
+    if _windows_clock_disjoint(window, anchor):
+        return 0
 
     if (
         window.start_local
@@ -905,6 +960,12 @@ def _match_window_to_anchor(
         return best_anchor
     if len(anchors) == 1:
         only = anchors[0]
+        phrase_days = _extract_phrase_deictic_days(window.raw_phrase or "")
+        span_days = _extract_phrase_deictic_days(only.raw_span)
+        if len(phrase_days) == 1 and len(span_days) == 1 and phrase_days != span_days:
+            return None
+        if _windows_clock_disjoint(window, only):
+            return None
         prefix_ctx = _same_clause_prefix(user_input, only.span_start)
         is_dl = bool(_I1_DEADLINE_CUE_RE.search(only.raw_span) or _I1_DEADLINE_CUE_RE.search(prefix_ctx))
         if not is_dl and (
@@ -3624,21 +3685,7 @@ class AIService:
                         w_changed = True
 
                 # I3b: Chỉ từ chỉ định 1 ngày ("hôm nay/tối nay/ngày mai") không đi kèm "hằng/mỗi ngày"
-                phrase_deictic_days: set[str] = set()
-                if re.search(
-                    r"(?<!\w)(?:hôm\s+nay|(?:sáng|trưa|chiều|tối|đêm|khuya)\s+nay)(?!\w)",
-                    raw_phrase,
-                    re.IGNORECASE,
-                ):
-                    phrase_deictic_days.add("today")
-                if re.search(
-                    r"(?<!\w)(?:ngày\s+mai|(?:sáng|trưa|chiều|tối|đêm|khuya)\s+mai|\bmai\b)(?!\w)",
-                    raw_phrase,
-                    re.IGNORECASE,
-                ):
-                    phrase_deictic_days.add("tomorrow")
-                if re.search(r"(?<!\w)(?:ngày\s+)?mốt(?!\w)", raw_phrase, re.IGNORECASE):
-                    phrase_deictic_days.add("mot")
+                phrase_deictic_days = _extract_phrase_deictic_days(raw_phrase)
 
                 if (
                     w_payload.get("kind") == "daily"
@@ -3669,6 +3716,9 @@ class AIService:
 
                 # I1: Kiểm chứng toán lịch học (Thứ ↔ Ngày) cho cửa sổ rảnh
                 current_win_view = ExtractedFreeWindowSchema.model_validate(w_payload)
+                is_prev_concrete_carryover = _window_matches_previous_concrete(
+                    w_payload, prev_concrete_windows
+                )
                 matched_anchor = _match_window_to_anchor(current_win_view, anchors, user_input)
                 conflict_anchor = (
                     matched_anchor
@@ -3704,14 +3754,39 @@ class AIService:
                     ):
                         questions.append(hint)
                 else:
+                    skip_anchor_date_override = bool(
+                        is_prev_concrete_carryover
+                        and followup_message
+                        and followup_message.strip()
+                        and matched_anchor is not None
+                        and _anchor_matches_window(current_win_view, matched_anchor, user_input) < 2
+                    )
                     if (
-                        w_payload.get("kind") == "specific_date"
+                        not skip_anchor_date_override
+                        and w_payload.get("kind") == "specific_date"
                         and matched_anchor is not None
                         and matched_anchor.resolved_date is not None
                         and w_payload.get("date") != matched_anchor.resolved_date
                     ):
                         w_payload["date"] = matched_anchor.resolved_date
                         w_changed = True
+                    elif (
+                        not is_prev_concrete_carryover
+                        and w_payload.get("kind") == "specific_date"
+                        and len(phrase_deictic_days) == 1
+                        and not re.search(r"\b\d{1,2}/\d{1,2}\b|\b\d{4}-\d{2}-\d{2}\b", raw_phrase)
+                    ):
+                        deictic_offset = (
+                            1
+                            if "tomorrow" in phrase_deictic_days
+                            else (2 if "mot" in phrase_deictic_days else 0)
+                        )
+                        expected_deictic_date = (
+                            anchor_ref_for_filter.date() + timedelta(days=deictic_offset)
+                        ).isoformat()
+                        if w_payload.get("date") != expected_deictic_date:
+                            w_payload["date"] = expected_deictic_date
+                            w_changed = True
                     if w_payload.get("kind") == "specific_date" and w_payload.get("date"):
                         try:
                             iso_of_date = date.fromisoformat(str(w_payload["date"])).isoweekday()
