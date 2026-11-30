@@ -53,7 +53,12 @@ from app.schemas.task import (
     LLMTaskExtractionPayload,
     TaskExtractionResult,
 )
-from app.services.ai_service import UF1_FALLBACK_NOTICE, UF1_FALLBACK_QUESTIONS, ai_service
+from app.services.ai_service import (
+    UF1_FALLBACK_NOTICE,
+    UF1_FALLBACK_QUESTIONS,
+    _is_deadline_or_busy_only_anchor,
+    ai_service,
+)
 from app.services.command_service import durable_command, lock_owner
 from app.services.scheduler_engine import validate_planning_prerequisites
 from app.utils.temporal_parser import extract_temporal_anchors
@@ -471,6 +476,42 @@ async def get_user_availability(user_id: str, db: AsyncSession) -> Availability 
     )
 
 
+_WEEKDAY_SHORT_LABELS: dict[int, str] = {
+    1: "T2",
+    2: "T3",
+    3: "T4",
+    4: "T5",
+    5: "T6",
+    6: "T7",
+    7: "CN",
+}
+
+
+def _format_availability_for_review(
+    availability: DraftAvailability,
+    *,
+    reference_tz: str,
+) -> str:
+    """Định dạng ngắn gọn lịch rảnh (T2..CN / DD/MM) cho câu hỏi review; chỉ gắn TZ khi khác múi giờ tham chiếu."""
+    parts: list[str] = []
+    for rule in availability.weekly_rules:
+        day_label = _WEEKDAY_SHORT_LABELS.get(rule.weekday, f"T{rule.weekday + 1}")
+        parts.append(f"{day_label} {rule.start_local:%H:%M}–{rule.end_local:%H:%M}")
+    for override in availability.date_overrides:
+        if not override.intervals:
+            continue
+        iv_text = ", ".join(
+            f"{iv.start_local:%H:%M}–{iv.end_local:%H:%M}" for iv in override.intervals
+        )
+        parts.append(f"{override.date:%d/%m}: {iv_text}")
+    if not parts:
+        return "không còn khung giờ rảnh"
+    summary = "; ".join(parts)
+    if availability.timezone != reference_tz:
+        return f"{summary} ({availability.timezone})"
+    return summary
+
+
 def _free_windows(availability: Availability | DraftAvailability) -> list[dict[str, Any]]:
     windows = []
     for rule in availability.weekly_rules:
@@ -651,11 +692,32 @@ _DEFAULT_AVAIL_EXCLUDE_RE = re.compile(
 _UF1_NEGATED_EDIT_RE = re.compile(r"\b(?:không|đừng|chưa)(?:\s+(?:cần|muốn))?\s*$", re.IGNORECASE)
 _UF1_KEEP_FIELD_RE = re.compile(r"\bgiữ\s+nguyên\s*$", re.IGNORECASE)
 _UF1_KEEP_CURRENT_RE = re.compile(
-    r"\bgiữ\s+(?:nguyên|như\s+cũ"
+    r"\bgiữ\s+(?:nguyên|như\s+cũ|hiện\s+tại|(?:cái|giờ|lịch|khung)\s+cũ"
     r"|lại(?:\s+(?:cái|giá\s+trị|mức|bản))?(?:\s+(?:cũ|hiện\s+tại)|(?=\s*[.!?,;\n]|$))"
     r"|giá\s+trị\s+(?:cũ|hiện\s+tại)"
     r"|(?:lại\s+)?(?:tiêu\s+đề|nội\s+dung|mô\s+tả|mục\s+tiêu|phạm\s+vi|đầu\s+ra|thời\s+gian|hạn(?:\s+chót)?|deadline|giờ\s+rảnh|lịch\s+rảnh|khung\s+giờ)\s+(?:cũ|hiện\s+tại))\b"
-    r"|\b(?:không|khỏi|thôi)\s+(?:(?:cần|muốn)\s+)?(?:đổi|sửa|chỉnh|cập\s+nhật|thay(?:\s+đổi)?)(?:\s+(?:nữa|lại|thêm))?\b",
+    r"|\bđể\s+(?:nguyên|như\s+cũ)\b"
+    r"|\b(?:không|khỏi|thôi|đừng)\s+(?:(?:cần|muốn)\s+)?(?:đổi|sửa|chỉnh|cập\s+nhật|thay(?:\s+đổi)?)(?:\s+(?:nữa|lại|thêm))?\b",
+    re.IGNORECASE,
+)
+_UF1_ACCEPT_PROPOSAL_RE = re.compile(
+    r"\b(?:(?:đồng\s+ý|áp\s+dụng|chấp\s+nhận|dùng|lấy|chốt|sửa|đổi)\s+(?:(?:lại|theo|với)\s+)?(?:(?:cái|giờ|lịch|khung)\s+)?đề\s+xuất"
+    r"|(?:áp\s+dụng|dùng|lấy|chốt|chọn)\s+(?:cái|giờ|lịch|khung|bản|phương\s+án)\s+mới"
+    r"|(?:đồng\s+ý|chấp\s+nhận|áp\s+dụng)\s+(?:(?:đổi|sửa|lấy|dùng)\s+)?(?:giờ(?:\s+rảnh)?|lịch(?:\s+rảnh)?|khung\s+giờ|thời\s+gian|hạn(?:\s+chót)?|deadline|tiêu\s+đề|nội\s+dung|mô\s+tả|mục\s+tiêu|phạm\s+vi|scope)"
+    r"|(?:sửa|đổi)\s+(?:đi|luôn|nhé|nha))\b"
+    r"|^\s*(?:ok(?:ie)?|đồng\s+ý|chấp\s+nhận)(?:\s+(?:sửa|đổi|luôn|nhé|nha|với\s+đề\s+xuất))*\s*[.!]*\s*$",
+    re.IGNORECASE,
+)
+_UF1_ACCEPT_BARE_RE = re.compile(
+    r"\b(?:ok(?:ie)?|đồng\s+ý|chấp\s+nhận)(?:\s+(?:sửa|đổi|luôn|nhé|nha))?\b",
+    re.IGNORECASE,
+)
+_UF1_ACCEPT_UNRELATED_TOPIC_RE = re.compile(
+    r"\b(?:trích\s+dẫn|ghi\s+chú|chuẩn|format|mẫu|apa|ieee)\b",
+    re.IGNORECASE,
+)
+_UF1_NEGATED_ACCEPT_RE = re.compile(
+    r"\b(?:không|chưa|đừng|thôi|khỏi|từ\s+chối)(?:\s+(?:cần|muốn|nên|thể))?\s+(?:đồng\s+ý|áp\s+dụng|chấp\s+nhận|dùng|lấy|chốt|sửa|đổi)\b",
     re.IGNORECASE,
 )
 _UF1_KEEP_ALL_RE = re.compile(r"\b(?:tất\s+cả|toàn\s+bộ|cả\s+hai|hết)\b", re.IGNORECASE)
@@ -1107,6 +1169,54 @@ def _uf1_requested_edits(text: str, summary: TaskSummary) -> tuple[str, ...]:
     return tuple(fields)
 
 
+def _is_availability_clarification_issue(
+    issue: ClarificationIssue,
+    *,
+    code: str | None = None,
+) -> bool:
+    """Nhận diện issue làm rõ thuộc phạm vi giờ rảnh (không chạm vào issue hạn chót)."""
+    normalized_code = code or (issue.code if issue.code.startswith("AI_") else f"AI_{issue.code}")
+    fp_low = (issue.field_path or "").strip().lower()
+    is_avail_field_path = fp_low in {
+        "availability",
+        "availability_ref",
+        "structured_free_windows",
+        "free_time_slots",
+    } or fp_low.startswith(
+        (
+            "availability.",
+            "availability[",
+            "structured_free_windows.",
+            "structured_free_windows[",
+            "free_time_slots.",
+            "free_time_slots[",
+        )
+    )
+    is_avail_ambiguous_time = (
+        normalized_code == "AI_AMBIGUOUS_TIME"
+        and fp_low != "time_constraint"
+        and not fp_low.startswith("time_constraint.")
+        and (
+            is_avail_field_path
+            or any(
+                kw in f"{issue.message} {issue.question}".lower()
+                for kw in ("giờ rảnh", "thời gian rảnh", "khung giờ", "rảnh")
+            )
+        )
+    )
+    return is_avail_field_path or is_avail_ambiguous_time or normalized_code in {
+        "AI_AVAILABILITY_INCOMPLETE",
+        "AI_MISSING_AVAILABILITY",
+        "AI_MISSING_FREE_TIME",
+        "AI_AMBIGUOUS_FREE_TIME",
+        "AI_AMBIGUOUS_AVAILABILITY",
+        "AI_EMPTY_AVAILABILITY",
+        "AI_MISSING_TIME_WINDOW",
+        "AI_AMBIGUOUS_TIME_WINDOW",
+        "AI_INCOMPLETE_TIME_WINDOW",
+    }
+
+
 def _uf1_kept_pending_fields(
     text: str,
     pending_fields: tuple[str, ...],
@@ -1127,6 +1237,64 @@ def _uf1_kept_pending_fields(
     if len(candidates) == 1 or _UF1_KEEP_ALL_RE.search(text):
         return set(candidates)
     return set()
+
+
+def _user_accepts_review_proposal(text: str | None, *, target_field: str) -> bool:
+    """Chỉ nhận câu xác nhận đồng ý đề xuất review (chặn phủ định & câu ngoài lề như 'áp dụng chuẩn APA')."""
+    if not text or not text.strip():
+        return False
+    cleaned = text.strip()
+    if _UF1_KEEP_CURRENT_RE.search(cleaned) or _UF1_NEGATED_ACCEPT_RE.search(cleaned):
+        return False
+    other_field_mentions = any(
+        pattern.search(cleaned)
+        for field, pattern in _UF1_FIELD_MENTION_PATTERNS.items()
+        if field != target_field
+    )
+    if _UF1_ACCEPT_PROPOSAL_RE.search(cleaned):
+        if other_field_mentions and "đề xuất" not in cleaned.lower():
+            return False
+        return True
+    if _UF1_ACCEPT_BARE_RE.search(cleaned):
+        if other_field_mentions or _UF1_ACCEPT_UNRELATED_TOPIC_RE.search(cleaned):
+            return False
+        return len(cleaned.split()) <= 8
+    return False
+
+
+def _user_provides_review_field_value(
+    edit_text: str,
+    field_name: str,
+    proposed_val: str | None,
+    *,
+    single_pending_review: bool,
+) -> bool:
+    """Kiểm tra user có chủ động nhập giá trị thay thế cho trường đang mở AI_FIELD_REVIEW_REQUIRED."""
+    if not edit_text or not edit_text.strip():
+        return False
+    if _UF1_KEEP_CURRENT_RE.search(edit_text) or _UF1_NEGATED_ACCEPT_RE.search(edit_text):
+        return False
+    if (
+        _user_accepts_review_proposal(edit_text, target_field=field_name)
+        and not re.search(r"\d+", edit_text)
+        and not re.search(r"\b(?:sang|thành|là)\b", edit_text, re.IGNORECASE)
+    ):
+        return False
+    if _user_explicitly_edits_field(edit_text, field_name):
+        return True
+    if not single_pending_review or proposed_val is None:
+        return False
+    if any(
+        _user_explicitly_edits_field(edit_text, other)
+        for other in _FIELD_EXPLICIT_EDIT_PATTERNS
+        if other != field_name
+    ):
+        return False
+    if _UF1_ACCEPT_UNRELATED_TOPIC_RE.search(edit_text):
+        return False
+    edit_tokens = set(re.findall(r"[^\W_]+", edit_text.lower()))
+    prop_tokens = set(re.findall(r"[^\W_]+", proposed_val.lower()))
+    return bool(edit_tokens & prop_tokens)
 
 
 def _is_scope_choice_requirement(text: str) -> bool:
@@ -1447,12 +1615,25 @@ def _merge_free_windows(previous, incoming):
         if not item.is_ambiguous and not item.is_excluded and item.op != "reset_override"
     ]
     if resolved_incoming:
+        covered_incoming_dates = {
+            d.isoformat() for ri in resolved_incoming for d in _item_dates(ri)
+        }
         has_concrete_anchor = any(
             ri.kind in ("specific_date", "date_range", "daily", "weekly_rule")
             for ri in resolved_incoming
         )
         cleaned_result: list[ExtractedFreeWindowSchema] = []
         for old in result:
+            # Nếu date_range mơ hồ cũ đã được phủ đủ mọi ngày bằng các cửa sổ rõ giờ mới, loại bỏ để không kẹt unresolved.
+            if (
+                old.is_ambiguous
+                and old.kind == "date_range"
+                and old.start_local is None
+                and old.end_local is None
+            ):
+                old_range_dates = {d.isoformat() for d in _item_dates(old)}
+                if old_range_dates and old_range_dates <= covered_incoming_dates:
+                    continue
             is_unanchored_ambiguous = (
                 old.is_ambiguous
                 and old.weekday is None
@@ -1802,41 +1983,97 @@ def _availability_proposal(
             else:
                 s_time = time.fromisoformat(item.start_local)
                 e_time = time.fromisoformat(item.end_local)
-                for d in target_dates:
-                    d_key = d.isoformat()
-                    if s_time < e_time:
-                        iv = LocalInterval(start_local=s_time, end_local=e_time)
-                        if item.op == "replace_day":
-                            dates[d_key] = [iv]
-                        else:
-                            base_ivs = (
-                                dates[d_key]
-                                if d_key in dates
-                                else list(weekly_map.get(d.isoweekday(), []))
-                            )
-                            dates[d_key] = _merge_intervals_1d(base_ivs + [iv])
+
+                def _apply_day_iv(
+                    day_val: date,
+                    iv: LocalInterval,
+                    *,
+                    replace_day: bool,
+                    replaced: set[str],
+                ) -> None:
+                    day_key = day_val.isoformat()
+                    if replace_day and day_key not in replaced:
+                        dates[day_key] = [iv]
+                        replaced.add(day_key)
                     else:
+                        base_ivs = (
+                            dates[day_key]
+                            if day_key in dates
+                            else list(weekly_map.get(day_val.isoweekday(), []))
+                        )
+                        dates[day_key] = _merge_intervals_1d(base_ivs + [iv])
+
+                replaced_days_l3: set[str] = set()
+                if item.kind == "date_range" and s_time >= e_time and len(target_dates) >= 2:
+                    range_end = target_dates[-1]
+                    is_replace = item.op == "replace_day"
+                    # Một date_range đúng 2 ngày liên tiếp có start >= end là 1 khoảng xuyên đêm duy nhất,
+                    # không tách đêm thứ 2 trên d1 làm tràn sang d1 + 1.
+                    if (
+                        len(target_dates) == 2
+                        and target_dates[1] == target_dates[0] + timedelta(days=1)
+                    ):
                         if s_time < time(23, 59):
-                            iv1 = LocalInterval(start_local=s_time, end_local=time(23, 59))
-                            if item.op == "replace_day":
-                                dates[d_key] = [iv1]
-                            else:
-                                base_ivs = (
-                                    dates[d_key]
-                                    if d_key in dates
-                                    else list(weekly_map.get(d.isoweekday(), []))
-                                )
-                                dates[d_key] = _merge_intervals_1d(base_ivs + [iv1])
-                        d_next = d + timedelta(days=1)
-                        d_next_key = d_next.isoformat()
-                        if e_time > time(0, 0):
-                            iv2 = LocalInterval(start_local=time(0, 0), end_local=e_time)
-                            base_next = (
-                                dates[d_next_key]
-                                if d_next_key in dates
-                                else list(weekly_map.get(d_next.isoweekday(), []))
+                            _apply_day_iv(
+                                target_dates[0],
+                                LocalInterval(start_local=s_time, end_local=time(23, 59)),
+                                replace_day=is_replace,
+                                replaced=replaced_days_l3,
                             )
-                            dates[d_next_key] = _merge_intervals_1d(base_next + [iv2])
+                        if e_time > time(0, 0):
+                            _apply_day_iv(
+                                target_dates[1],
+                                LocalInterval(start_local=time(0, 0), end_local=e_time),
+                                replace_day=is_replace,
+                                replaced=replaced_days_l3,
+                            )
+                    else:
+                        for d in target_dates:
+                            if s_time < time(23, 59):
+                                _apply_day_iv(
+                                    d,
+                                    LocalInterval(start_local=s_time, end_local=time(23, 59)),
+                                    replace_day=is_replace,
+                                    replaced=replaced_days_l3,
+                                )
+                            d_next = d + timedelta(days=1)
+                            if d_next <= range_end and e_time > time(0, 0):
+                                _apply_day_iv(
+                                    d_next,
+                                    LocalInterval(start_local=time(0, 0), end_local=e_time),
+                                    replace_day=is_replace,
+                                    replaced=replaced_days_l3,
+                                )
+                else:
+                    for d in target_dates:
+                        d_key = d.isoformat()
+                        if s_time < e_time:
+                            _apply_day_iv(
+                                d,
+                                LocalInterval(start_local=s_time, end_local=e_time),
+                                replace_day=(item.op == "replace_day"),
+                                replaced=replaced_days_l3,
+                            )
+                        else:
+                            if s_time < time(23, 59):
+                                iv1 = LocalInterval(start_local=s_time, end_local=time(23, 59))
+                                if item.op == "replace_day":
+                                    dates[d_key] = [iv1]
+                                else:
+                                    base_ivs = (
+                                        dates[d_key]
+                                        if d_key in dates
+                                        else list(weekly_map.get(d.isoweekday(), []))
+                                    )
+                                    dates[d_key] = _merge_intervals_1d(base_ivs + [iv1])
+                            d_next = d + timedelta(days=1)
+                            if e_time > time(0, 0):
+                                _apply_day_iv(
+                                    d_next,
+                                    LocalInterval(start_local=time(0, 0), end_local=e_time),
+                                    replace_day=False,
+                                    replaced=replaced_days_l3,
+                                )
         except (ValidationError, ValueError):
             item.is_ambiguous = True
             unresolved.append(item.model_dump(mode="json"))
@@ -2529,9 +2766,19 @@ async def patch_draft(
         edited = payload.changes.summary.model_fields_set
         if "time_constraint" in edited:
             next_context.pop("time_constraint", None)
+            next_context.pop("time_constraint_proposal", None)
         if "availability" in edited:
             next_context.pop("availability_windows", None)
             next_context.pop("availability_proposal", None)
+        if isinstance(next_context.get("field_proposals"), dict):
+            fp = dict(next_context["field_proposals"])
+            for f_name in ("title", "description", "goal", "scope"):
+                if f_name in edited:
+                    fp.pop(f_name, None)
+            if fp:
+                next_context["field_proposals"] = fp
+            else:
+                next_context.pop("field_proposals", None)
     updated_draft = draft.model_copy(
         update={
             "raw_input": new_raw_input,
@@ -2791,6 +3038,42 @@ async def _analyze_draft_impl(
     )
     kept_pending_fields = _uf1_kept_pending_fields(edit_text, pending_fields, requested_edits)
     active_pending_fields = set(pending_fields) - kept_pending_fields
+    review_pending_fields = tuple(
+        dict.fromkeys(
+            issue.field_path
+            for issue in summary.clarification_issues
+            if issue.code
+            in {
+                "AI_AVAILABILITY_REVIEW_REQUIRED",
+                "AI_TIME_REVIEW_REQUIRED",
+                "AI_FIELD_REVIEW_REQUIRED",
+            }
+        )
+    )
+    incomplete_avail_pending = any(
+        issue.code == "AI_AVAILABILITY_INCOMPLETE"
+        for issue in summary.clarification_issues
+    )
+    kept_review_fields = _uf1_kept_pending_fields(
+        edit_text, review_pending_fields, requested_edits
+    )
+    old_avail_is_valid = bool(
+        summary.availability_ref is not None
+        or (
+            summary.availability is not None
+            and (
+                summary.availability.weekly_rules
+                or any(ov.intervals for ov in summary.availability.date_overrides)
+            )
+        )
+    )
+    kept_incomplete_avail = bool(
+        incomplete_avail_pending
+        and old_avail_is_valid
+        and edit_text
+        and _UF1_KEEP_CURRENT_RE.search(edit_text)
+        and "availability" not in requested_edits
+    )
     reviewed_edits = set(requested_edits)
     if pending_fields and not latest_message and new_raw_text:
         reviewed_edits.update(_uf1_requested_edits(new_raw_text, summary))
@@ -2929,11 +3212,41 @@ async def _analyze_draft_impl(
         user_selected_scope = True
         needs_scope_decision = False
     if used_fallback:
-        frozen_fields = set(pending_fields) | set(requested_edits)
+        frozen_fields = set(pending_fields) | set(requested_edits) | set(kept_review_fields)
     else:
-        frozen_fields = set(kept_pending_fields)
+        frozen_fields = set(kept_pending_fields) | set(kept_review_fields)
+    if kept_incomplete_avail:
+        frozen_fields.add("availability")
     if needs_scope_decision:
         frozen_fields.add("scope")
+    context = dict(current_draft.ai_context)
+    resolved_review_fields: set[str] = set()
+    if "availability" in kept_review_fields or kept_incomplete_avail:
+        context.pop("availability_proposal", None)
+        context.pop("availability_windows", None)
+    if "time_constraint" in kept_review_fields:
+        context.pop("time_constraint_proposal", None)
+    if isinstance(context.get("field_proposals"), dict):
+        fp_kept = {
+            k: v
+            for k, v in context["field_proposals"].items()
+            if k not in kept_review_fields
+        }
+        if fp_kept:
+            context["field_proposals"] = fp_kept
+        else:
+            context.pop("field_proposals", None)
+
+    def _clear_field_proposal(f_name: str) -> None:
+        if isinstance(context.get("field_proposals"), dict):
+            fp_next = dict(context["field_proposals"])
+            fp_next.pop(f_name, None)
+            if fp_next:
+                context["field_proposals"] = fp_next
+            else:
+                context.pop("field_proposals", None)
+
+    single_pending_review = len(review_pending_fields) == 1
     for field_name, proposed_val in (
         ("title", extracted.title),
         ("description", extracted.content),
@@ -2956,7 +3269,54 @@ async def _analyze_draft_impl(
                     source_ref=f"summary_revision:{next_summary_rev}",
                 )
             continue
+
+        field_under_review = (
+            field_name in review_pending_fields
+            and field_name not in kept_review_fields
+            and has_followup_message
+            and not used_fallback
+        )
+        if (
+            field_under_review
+            and _user_accepts_review_proposal(edit_text, target_field=field_name)
+            and not _user_provides_review_field_value(
+                edit_text,
+                field_name,
+                proposed_val,
+                single_pending_review=single_pending_review,
+            )
+        ):
+            fp_map = context.get("field_proposals")
+            if isinstance(fp_map, dict) and field_name in fp_map:
+                accepted_val = fp_map[field_name]
+                if accepted_val is not None:
+                    if accepted_val != current_value:
+                        merged_updates[field_name] = accepted_val
+                    new_field_sources[field_name] = FieldSource(
+                        source="user_confirmed",
+                        source_ref=f"summary_revision:{next_summary_rev}",
+                    )
+                    _clear_field_proposal(field_name)
+                    resolved_review_fields.add(field_name)
+                    continue
+
         if proposed_val is None or proposed_val == current_value:
+            if (
+                field_under_review
+                and current_value is not None
+                and _user_provides_review_field_value(
+                    edit_text,
+                    field_name,
+                    str(current_value),
+                    single_pending_review=single_pending_review,
+                )
+            ):
+                new_field_sources[field_name] = FieldSource(
+                    source="user_confirmed",
+                    source_ref=f"summary_revision:{next_summary_rev}",
+                )
+                _clear_field_proposal(field_name)
+                resolved_review_fields.add(field_name)
             continue
         source = current_draft.summary.field_sources.get(field_name)
         if (
@@ -2964,24 +3324,44 @@ async def _analyze_draft_impl(
             and source.source in {"user_confirmed", "user_input"}
             and source.source_ref != "raw_input"
         ):
+            if field_under_review and _user_provides_review_field_value(
+                edit_text,
+                field_name,
+                proposed_val,
+                single_pending_review=single_pending_review,
+            ):
+                merged_updates[field_name] = proposed_val
+                new_field_sources[field_name] = FieldSource(
+                    source="user_confirmed",
+                    source_ref=f"summary_revision:{next_summary_rev}",
+                )
+                _clear_field_proposal(field_name)
+                resolved_review_fields.add(field_name)
+                continue
             if (
                 has_followup_message
                 and field_name not in active_pending_fields
                 and not _user_explicitly_edits_field(payload.message, field_name)
             ):
                 continue
+            fp_next = dict(context.get("field_proposals") or {})
+            fp_next[field_name] = proposed_val
+            context["field_proposals"] = fp_next
+            field_note = extracted.field_review_notes.get(
+                field_name,
+                "Chưa đủ dữ liệu để kết luận bất lợi; bạn có quyền giữ giá trị cũ.",
+            ).strip()
+            field_question = (
+                f"Bạn muốn giữ giá trị hiện tại hay đổi trường {field_name} thành: {proposed_val}?"
+            )
+            if field_note:
+                field_question = f"{field_question} {field_note}"
             ai_issues.append(
                 ClarificationIssue(
                     code="AI_FIELD_REVIEW_REQUIRED",
                     field_path=field_name,
                     message="Kết quả AI khác trường bạn đã chỉnh/xác nhận; giá trị cũ được giữ nguyên.",
-                    question=(
-                        f"Bạn muốn giữ giá trị hiện tại hay đổi trường {field_name} thành: {proposed_val}? "
-                        + extracted.field_review_notes.get(
-                            field_name,
-                            "Chưa đủ dữ liệu để kết luận bất lợi; bạn có quyền giữ giá trị cũ.",
-                        )
-                    ),
+                    question=field_question,
                     blocking=True,
                 )
             )
@@ -2991,6 +3371,7 @@ async def _analyze_draft_impl(
             source="ai_suggested",
             source_ref=f"summary_revision:{next_summary_rev}",
         )
+        _clear_field_proposal(field_name)
     if (
         current_draft.summary.title is not None
         and len(current_draft.summary.title) > 100
@@ -3024,7 +3405,19 @@ async def _analyze_draft_impl(
             source="ai_suggested",
             source_ref=f"summary_revision:{next_summary_rev}",
         )
-    context = dict(current_draft.ai_context)
+    try:
+        avail_tz = ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        avail_tz = UTC
+    followup_temporal_anchors = (
+        extract_temporal_anchors(
+            normalized_followup,
+            reference_now=datetime.now(avail_tz),
+            timezone=timezone_name,
+        )
+        if normalized_followup
+        else []
+    )
     time_ai_issues: list[ClarificationIssue] = []
     complete_time: TimeConstraint | None = None
     proposed_time = extracted.time_constraint
@@ -3032,8 +3425,40 @@ async def _analyze_draft_impl(
         getattr(proposed_time, field) is not None
         for field in ("start_at", "deadline_at", "finish_by_at")
     )
-    if "time_constraint" not in frozen_fields and (
-        has_proposed_time or extracted.deadline is not None
+    tc_under_review = (
+        "time_constraint" in review_pending_fields
+        and "time_constraint" not in kept_review_fields
+        and has_followup_message
+        and not used_fallback
+    )
+    tc_accepted_stored = False
+    if (
+        tc_under_review
+        and _user_accepts_review_proposal(edit_text, target_field="time_constraint")
+        and not followup_temporal_anchors
+        and isinstance(context.get("time_constraint_proposal"), dict)
+    ):
+        try:
+            stored_tc = TimeConstraint.model_validate(context["time_constraint_proposal"])
+        except ValidationError:
+            stored_tc = None
+        if stored_tc is not None:
+            if stored_tc != current_draft.summary.time_constraint:
+                merged_updates["time_constraint"] = stored_tc
+            new_field_sources["time_constraint"] = FieldSource(
+                source="user_confirmed",
+                source_ref=f"summary_revision:{next_summary_rev}",
+            )
+            context["time_constraint"] = stored_tc.model_dump(mode="json")
+            context.pop("time_constraint_proposal", None)
+            complete_time = stored_tc
+            resolved_review_fields.add("time_constraint")
+            tc_accepted_stored = True
+
+    if (
+        not tc_accepted_stored
+        and "time_constraint" not in frozen_fields
+        and (has_proposed_time or extracted.deadline is not None)
     ):
         old_time = current_draft.summary.time_constraint
         values = (
@@ -3110,32 +3535,46 @@ async def _analyze_draft_impl(
                     blocking=True,
                 )
             )
-        if complete_time is not None and complete_time != old_time:
+        if complete_time is not None:
             source = current_draft.summary.field_sources.get("time_constraint")
-            if (
+            tc_protected = (
                 old_time is not None
-                and source
+                and source is not None
                 and source.source in {"user_input", "user_confirmed"}
-            ):
-                if not (
-                    has_followup_message
-                    and "time_constraint" not in active_pending_fields
-                    and not _user_explicitly_edits_field(payload.message, "time_constraint")
-                ):
-                    time_ai_issues.append(
-                        ClarificationIssue(
-                            code="AI_TIME_REVIEW_REQUIRED",
-                            field_path="time_constraint",
-                            message="AI đề xuất thời gian khác bản bạn đã nhập; bản cũ được giữ nguyên.",
-                            question="Bạn muốn giữ thời gian cũ hay sửa theo đề xuất mới?",
-                            blocking=True,
-                        )
-                    )
-            else:
-                merged_updates["time_constraint"] = complete_time
+            )
+            has_explicit_new_time_signal = bool(followup_temporal_anchors)
+            if tc_under_review and has_explicit_new_time_signal:
+                if complete_time != old_time:
+                    merged_updates["time_constraint"] = complete_time
                 new_field_sources["time_constraint"] = FieldSource(
-                    source="ai_suggested", source_ref=f"summary_revision:{next_summary_rev}"
+                    source="user_confirmed",
+                    source_ref=f"summary_revision:{next_summary_rev}",
                 )
+                context.pop("time_constraint_proposal", None)
+                resolved_review_fields.add("time_constraint")
+            elif complete_time != old_time:
+                if tc_protected:
+                    if not (
+                        has_followup_message
+                        and "time_constraint" not in active_pending_fields
+                        and not _user_explicitly_edits_field(payload.message, "time_constraint")
+                    ):
+                        context["time_constraint_proposal"] = complete_time.model_dump(mode="json")
+                        time_ai_issues.append(
+                            ClarificationIssue(
+                                code="AI_TIME_REVIEW_REQUIRED",
+                                field_path="time_constraint",
+                                message="AI đề xuất thời gian khác bản bạn đã nhập; bản cũ được giữ nguyên.",
+                                question="Bạn muốn giữ thời gian cũ hay sửa theo đề xuất mới?",
+                                blocking=True,
+                            )
+                        )
+                else:
+                    merged_updates["time_constraint"] = complete_time
+                    new_field_sources["time_constraint"] = FieldSource(
+                        source="ai_suggested", source_ref=f"summary_revision:{next_summary_rev}"
+                    )
+                    context.pop("time_constraint_proposal", None)
 
     effective_time = complete_time or current_draft.summary.time_constraint
     if (
@@ -3289,71 +3728,184 @@ async def _analyze_draft_impl(
             timezone_name,
             effective_time=effective_time,
         )
-    if availability_state is not None and proposed_availability is not None:
+    avail_review_resolved_by_accept = False
+    accepts_avail_proposal_phrase = bool(
+        has_followup_message
+        and not used_fallback
+        and "availability" in review_pending_fields
+        and "availability" not in kept_review_fields
+        and _user_accepts_review_proposal(edit_text, target_field="availability")
+    )
+    has_explicit_new_avail_signal = bool(
+        has_followup_message
+        and (
+            any(
+                anchor.has_explicit_clock_time
+                and not _is_deadline_or_busy_only_anchor(
+                    anchor, normalized_followup or ""
+                )
+                for anchor in followup_temporal_anchors
+            )
+            or dur is not None
+            or _user_requests_default_availability(edit_text)
+        )
+    )
+    has_any_followup_avail_cue = bool(
+        has_explicit_new_avail_signal
+        or any(
+            not _is_deadline_or_busy_only_anchor(anchor, normalized_followup or "")
+            for anchor in followup_temporal_anchors
+        )
+        or _user_explicitly_edits_field(edit_text, "availability")
+        or _UF1_FIELD_MENTION_PATTERNS["availability"].search(edit_text)
+    )
+    preserve_pending_avail_review = bool(
+        has_followup_message
+        and not used_fallback
+        and "availability" in review_pending_fields
+        and "availability" not in kept_review_fields
+        and not accepts_avail_proposal_phrase
+        and not has_any_followup_avail_cue
+        and isinstance(current_draft.ai_context.get("availability_proposal"), dict)
+    )
+    if (
+        accepts_avail_proposal_phrase
+        and not has_explicit_new_avail_signal
+        and isinstance(current_draft.ai_context.get("availability_proposal"), dict)
+    ):
+        # User chốt phương án đề xuất đang hiển thị trên UI -> nạp thẳng proposal và bỏ qua unresolved của LLM Turn 2.
+        try:
+            stored_prop = DraftAvailability.model_validate(
+                current_draft.ai_context["availability_proposal"]
+            )
+        except ValidationError:
+            stored_prop = None
+        if stored_prop is not None:
+            if stored_prop != current_draft.summary.availability:
+                merged_updates["availability"] = stored_prop
+                merged_updates["availability_ref"] = None
+            new_field_sources["availability"] = FieldSource(
+                source="user_confirmed",
+                source_ref=f"summary_revision:{next_summary_rev}",
+            )
+            context.pop("availability_proposal", None)
+            context.pop("availability_windows", None)
+            avail_review_resolved_by_accept = True
+        unresolved = []
+    elif preserve_pending_avail_review:
+        # Lượt followup phủ định hoặc ngoài lề (không chứa tín hiệu giờ rảnh mới):
+        # bảo toàn nguyên vẹn AI_AVAILABILITY_REVIEW_REQUIRED + availability_proposal cũ,
+        # không để I2 hạ cấp cụm giờ lặp lại từ lượt trước thành AI_AVAILABILITY_INCOMPLETE.
+        availability_state = None
+        unresolved = []
+    elif availability_state is not None and proposed_availability is not None:
         proposal_windows, unresolved = availability_state
         old_availability = current_draft.summary.availability
         source = current_draft.summary.field_sources.get("availability")
         protected = source is not None and source.source in {"user_input", "user_confirmed"}
-        if proposed_availability != old_availability and protected:
-            if not (
-                has_followup_message
-                and "availability" not in active_pending_fields
-                and not _user_explicitly_edits_field(payload.message, "availability")
-            ):
-                context["availability_proposal"] = proposed_availability.model_dump(mode="json")
-                proposed_label = "; ".join(
-                    w["raw_phrase"] for w in _free_windows(proposed_availability)
-                )
-                proposed_label = proposed_label or "không còn khung giờ rảnh"
-                ai_issues.append(
-                    ClarificationIssue(
-                        code="AI_AVAILABILITY_REVIEW_REQUIRED",
-                        field_path="availability",
-                        message="AI đề xuất giờ rảnh khác giá trị bạn đã nhập; giờ cũ được giữ nguyên.",
-                        question=f"Bạn muốn giữ giờ rảnh hiện tại hay sửa thành {proposed_label} "
-                        f"({proposed_availability.timezone})? "
-                        + extracted.field_review_notes.get("availability", ""),
-                        blocking=True,
-                    )
-                )
-        else:
+        if unresolved:
+            # Kiểm tra unresolved trước protected để không bị bỏ qua hoặc nuốt mất khung giờ mơ hồ.
             context["availability_windows"] = [
                 item.model_dump(mode="json") for item in proposal_windows
             ]
-            if unresolved:
-                hints = [
-                    str(item["clarification_hint"]).strip()
-                    for item in unresolved
-                    if item.get("clarification_hint")
-                ]
-                unhinted = [
-                    str(item["raw_phrase"])
-                    for item in unresolved
-                    if not item.get("clarification_hint")
-                ]
-                question_parts: list[str] = list(dict.fromkeys(hints))
-                if unhinted:
-                    phrases = "; ".join(unhinted)
-                    question_parts.append(
-                        f"Bạn làm rõ ngày và giờ bắt đầu–kết thúc cho: {phrases}"
-                    )
-                ai_issues.append(
-                    ClarificationIssue(
-                        code="AI_AVAILABILITY_INCOMPLETE",
-                        field_path="availability",
-                        message="Một số khung giờ rảnh chưa đủ ngày/giờ hợp lệ.",
-                        question=" ".join(question_parts),
-                        blocking=True,
-                    )
+            context.pop("availability_proposal", None)
+            hints = [
+                str(item["clarification_hint"]).strip()
+                for item in unresolved
+                if item.get("clarification_hint")
+            ]
+            unhinted = [
+                str(item["raw_phrase"])
+                for item in unresolved
+                if not item.get("clarification_hint")
+            ]
+            question_parts: list[str] = list(dict.fromkeys(hints))
+            if unhinted:
+                phrases = "; ".join(unhinted)
+                question_parts.append(
+                    f"Bạn làm rõ ngày và giờ bắt đầu–kết thúc cho: {phrases}"
                 )
+            ai_issues.append(
+                ClarificationIssue(
+                    code="AI_AVAILABILITY_INCOMPLETE",
+                    field_path="availability",
+                    message="Một số khung giờ rảnh chưa đủ ngày/giờ hợp lệ.",
+                    question=" ".join(question_parts),
+                    blocking=True,
+                )
+            )
+        else:
+            followup_has_avail_evidence = bool(
+                has_explicit_new_avail_signal
+                or (
+                    has_followup_message
+                    and _user_explicitly_edits_field(edit_text, "availability")
+                )
+            )
+            has_positive_proposal = bool(
+                proposed_availability.weekly_rules
+                or any(ov.intervals for ov in proposed_availability.date_overrides)
+            )
+            resolving_active_avail_prompt = bool(
+                has_followup_message
+                and not used_fallback
+                and ("availability" in review_pending_fields or incomplete_avail_pending)
+                and "availability" not in kept_review_fields
+                and has_positive_proposal
+                and followup_has_avail_evidence
+            )
+            if (
+                proposed_availability != old_availability
+                and protected
+                and not resolving_active_avail_prompt
+            ):
+                if not (
+                    has_followup_message
+                    and "availability" not in active_pending_fields
+                    and not _user_explicitly_edits_field(payload.message, "availability")
+                ):
+                    context["availability_proposal"] = proposed_availability.model_dump(mode="json")
+                    proposed_label = _format_availability_for_review(
+                        proposed_availability,
+                        reference_tz=timezone_name,
+                    )
+                    avail_review_note = extracted.field_review_notes.get("availability", "").strip()
+                    avail_review_question = (
+                        f"Bạn muốn giữ giờ rảnh hiện tại hay sửa thành {proposed_label}?"
+                    )
+                    if avail_review_note:
+                        avail_review_question = f"{avail_review_question} {avail_review_note}"
+                    ai_issues.append(
+                        ClarificationIssue(
+                            code="AI_AVAILABILITY_REVIEW_REQUIRED",
+                            field_path="availability",
+                            message="AI đề xuất giờ rảnh khác giá trị bạn đã nhập; giờ cũ được giữ nguyên.",
+                            question=avail_review_question,
+                            blocking=True,
+                        )
+                    )
             else:
-                context.pop("availability_windows", None)
-            if proposed_availability != old_availability:
-                merged_updates["availability"] = proposed_availability
-                merged_updates["availability_ref"] = None
-                new_field_sources["availability"] = FieldSource(
-                    source="ai_suggested", source_ref=f"summary_revision:{next_summary_rev}"
+                keep_avail_proposal_pending = bool(
+                    proposed_availability == old_availability
+                    and "availability" in review_pending_fields
+                    and not resolving_active_avail_prompt
                 )
+                if not keep_avail_proposal_pending:
+                    context.pop("availability_windows", None)
+                    context.pop("availability_proposal", None)
+                if proposed_availability != old_availability:
+                    merged_updates["availability"] = proposed_availability
+                    merged_updates["availability_ref"] = None
+                    new_field_sources["availability"] = FieldSource(
+                        source="user_confirmed" if resolving_active_avail_prompt else "ai_suggested",
+                        source_ref=f"summary_revision:{next_summary_rev}",
+                    )
+                elif resolving_active_avail_prompt:
+                    new_field_sources["availability"] = FieldSource(
+                        source="user_confirmed",
+                        source_ref=f"summary_revision:{next_summary_rev}",
+                    )
+                    avail_review_resolved_by_accept = True
     else:
         unresolved = []
 
@@ -3441,6 +3993,9 @@ async def _analyze_draft_impl(
                 eff_tc = None
                 has_tc = False
 
+    availability_kept_by_user = bool(
+        "availability" in kept_review_fields or kept_incomplete_avail
+    )
     availability_resolved_cleanly = (
         availability_state is not None
         and not unresolved
@@ -3449,30 +4004,75 @@ async def _analyze_draft_impl(
             proposed_availability.weekly_rules
             or any(ov.intervals for ov in proposed_availability.date_overrides)
         )
-    ) or (cleaned_prev_zone2_windows and not unresolved and has_avail)
+    ) or (
+        cleaned_prev_zone2_windows and not unresolved and has_avail
+    ) or (
+        avail_review_resolved_by_accept and has_avail
+    )
+    avail_bypass_issues = (
+        availability_resolved_cleanly
+        or (availability_kept_by_user and has_avail)
+        or preserve_pending_avail_review
+    )
+    time_kept_by_user = bool(
+        ("time_constraint" in kept_review_fields or "time_constraint" in kept_pending_fields)
+        and has_tc
+    )
+    kept_semantic_fields = {
+        f
+        for f in ("title", "scope", "description", "goal")
+        if f in kept_review_fields or f in kept_pending_fields
+    }
+    prev_avail_issue_questions = {
+        i.question.strip()
+        for i in current_draft.summary.clarification_issues
+        if i.code in {"AI_AVAILABILITY_INCOMPLETE", "AI_AVAILABILITY_REVIEW_REQUIRED"}
+        and i.question
+    }
+    prev_avail_raw_phrases = {
+        str(w.get("raw_phrase") or "").strip().lower()
+        for w in (current_draft.ai_context.get("availability_windows") or [])
+        if isinstance(w, dict) and w.get("raw_phrase")
+    }
+    prev_time_issue_questions = {
+        i.question.strip()
+        for i in current_draft.summary.clarification_issues
+        if i.field_path == "time_constraint" and i.question
+    }
+    prev_kept_field_questions = {
+        i.question.strip()
+        for i in current_draft.summary.clarification_issues
+        if i.field_path in kept_semantic_fields and i.question
+    }
+
     for item in extracted.clarification_issues:
         normalized_code = item.code if item.code.startswith("AI_") else f"AI_{item.code}"
         if normalized_code in {"AI_FALLBACK_REVIEW_REQUIRED", "AI_SCOPE_CHOICE_REQUIRED"}:
             continue
-        is_avail_issue = item.field_path in {
-            "availability",
-            "availability_ref",
-        } or normalized_code in {
-            "AI_AVAILABILITY_INCOMPLETE",
-            "AI_MISSING_AVAILABILITY",
-            "AI_MISSING_FREE_TIME",
-            "AI_AMBIGUOUS_FREE_TIME",
-            "AI_AMBIGUOUS_AVAILABILITY",
-            "AI_EMPTY_AVAILABILITY",
-        }
+        is_avail_issue = _is_availability_clarification_issue(item, code=normalized_code)
         if is_avail_issue and (
-            availability_resolved_cleanly
+            avail_bypass_issues
             or any(
                 i.field_path in {"availability", "availability_ref"}
                 or i.code in {"AI_AVAILABILITY_INCOMPLETE", "AI_AVAILABILITY_REVIEW_REQUIRED"}
                 for i in ai_issues
             )
         ):
+            continue
+        if time_kept_by_user and (
+            item.field_path == "time_constraint"
+            or item.field_path.startswith("time_constraint.")
+            or normalized_code
+            in {
+                "AI_TIME_REVIEW_REQUIRED",
+                "AI_TIME_INCOMPLETE",
+                "AI_MISSING_TIME_CONSTRAINT",
+                "AI_MISSING_DEADLINE",
+                "AI_DEADLINE_CONFIRMATION_NEEDED",
+            }
+        ):
+            continue
+        if item.field_path in kept_semantic_fields:
             continue
         if has_scope and normalized_code in {"AI_MISSING_SCOPE", "AI_SCOPE_REQUIRED"}:
             continue
@@ -3546,7 +4146,7 @@ async def _analyze_draft_impl(
         if any(issue.question == question for issue in ai_issues):
             continue
         if question in generated_availability_questions:
-            if availability_resolved_cleanly or any(
+            if avail_bypass_issues or any(
                 i.field_path == "availability" for i in ai_issues
             ):
                 continue
@@ -3560,8 +4160,47 @@ async def _analyze_draft_impl(
                 )
             )
             continue
-        q_low = question.lower()
-        if availability_resolved_cleanly and any(
+        q_stripped = question.strip()
+        q_low = q_stripped.lower()
+        if availability_kept_by_user and has_avail and (
+            q_stripped in prev_avail_issue_questions
+            or any(
+                kw in q_low
+                for kw in (
+                    "giờ bắt đầu–kết thúc",
+                    "giờ bắt đầu-kết thúc",
+                    "làm rõ ngày và giờ",
+                    "giờ rảnh",
+                    "khung giờ",
+                    "lịch rảnh",
+                    "lịch mặc định",
+                    "rảnh vào",
+                )
+            )
+            or (
+                ("làm rõ" in q_low or "giờ bắt đầu" in q_low or "từ mấy giờ" in q_low)
+                and any(phrase in q_low for phrase in prev_avail_raw_phrases if phrase)
+            )
+        ):
+            continue
+        if time_kept_by_user and (
+            q_stripped in prev_time_issue_questions
+            or any(
+                kw in q_low
+                for kw in ("thời gian cũ", "thời gian hiện tại", "hạn chót", "deadline")
+            )
+        ):
+            continue
+        if kept_semantic_fields and (
+            q_stripped in prev_kept_field_questions
+            or any(
+                pattern.search(q_low)
+                for f in kept_semantic_fields
+                if (pattern := _UF1_FIELD_MENTION_PATTERNS.get(f)) is not None
+            )
+        ):
+            continue
+        if (availability_resolved_cleanly or preserve_pending_avail_review) and any(
             kw in q_low
             for kw in ("khung giờ", "giờ rảnh", "lịch rảnh", "lịch mặc định", "rảnh vào")
         ):
@@ -3588,35 +4227,36 @@ async def _analyze_draft_impl(
             )
         ):
             continue
+        _redundant_scope_qty_kws = (
+            "số lượng cụ thể",
+            "bao nhiêu trang",
+            "bao nhiêu câu",
+            "bao nhiêu bài",
+            "bao nhiêu chương",
+            "bao nhiêu slide",
+            "bao nhiêu phần",
+            "mấy trang",
+            "mấy bài",
+            "mấy slide",
+            "mấy phần",
+            "số trang",
+            "số chương",
+            "số bài",
+            "số câu",
+            "chưa rõ phạm vi",
+            "phạm vi công việc là gì",
+            "phạm vi hoặc kết quả đầu ra mong muốn",
+        )
         if (
             has_scope
             and not extracted.has_conflict
             and not any(i.field_path == "scope" for i in ai_issues)
-            and not any(
-                keep_kw in q_low
-                for keep_kw in ("định dạng", "format", "chuẩn", "mẫu nào", "công cụ nào")
-            )
-            and any(
-                kw in q_low
-                for kw in (
-                    "số lượng cụ thể",
-                    "bao nhiêu trang",
-                    "bao nhiêu câu",
-                    "bao nhiêu bài",
-                    "bao nhiêu chương",
-                    "bao nhiêu slide",
-                    "bao nhiêu phần",
-                    "mấy trang",
-                    "mấy bài",
-                    "mấy slide",
-                    "mấy phần",
-                    "số trang",
-                    "số chương",
-                    "số bài",
-                    "số câu",
-                    "chưa rõ phạm vi",
-                    "phạm vi công việc là gì",
-                    "phạm vi hoặc kết quả đầu ra mong muốn",
+            and any(kw in q_low for kw in _redundant_scope_qty_kws)
+            and (
+                (isinstance(eff_scope, str) and bool(re.search(r"\d+", eff_scope)))
+                or not any(
+                    keep_kw in q_low
+                    for keep_kw in ("định dạng", "format", "chuẩn", "mẫu nào", "công cụ nào")
                 )
             )
         ):
@@ -3689,6 +4329,50 @@ async def _analyze_draft_impl(
                 continue
             if issue not in ai_issues:
                 ai_issues.append(issue)
+            continue
+        if issue.code in {
+            "AI_AVAILABILITY_REVIEW_REQUIRED",
+            "AI_TIME_REVIEW_REQUIRED",
+            "AI_FIELD_REVIEW_REQUIRED",
+        }:
+            if issue.field_path in kept_review_fields or issue.field_path in resolved_review_fields:
+                continue
+            if any(
+                current.code == issue.code and current.field_path == issue.field_path
+                for current in ai_issues
+            ):
+                continue
+            if issue.code == "AI_AVAILABILITY_REVIEW_REQUIRED" and not used_fallback:
+                has_new_avail_review = any(
+                    current.code == "AI_AVAILABILITY_REVIEW_REQUIRED"
+                    for current in ai_issues
+                )
+                has_new_avail_incomplete = any(
+                    current.code == "AI_AVAILABILITY_INCOMPLETE"
+                    for current in ai_issues
+                )
+                if (
+                    ("availability" in merged_updates or avail_review_resolved_by_accept)
+                    and not has_new_avail_review
+                    and not has_new_avail_incomplete
+                ):
+                    continue
+                if has_new_avail_incomplete:
+                    continue
+            if issue not in ai_issues:
+                ai_issues.append(issue)
+            continue
+        if (
+            issue.code == "AI_AVAILABILITY_INCOMPLETE"
+            and kept_incomplete_avail
+            and not any(current.code == "AI_AVAILABILITY_INCOMPLETE" for current in ai_issues)
+        ):
+            continue
+        if (
+            avail_bypass_issues
+            and not issue.code.endswith("_REVIEW_REQUIRED")
+            and _is_availability_clarification_issue(issue)
+        ):
             continue
         if issue.code == "AI_FALLBACK_REVIEW_REQUIRED":
             kept_by_user = (
@@ -3768,15 +4452,7 @@ async def _analyze_draft_impl(
             continue
         if (
             not issue.code.endswith("_REVIEW_REQUIRED")
-            and (
-                issue.code
-                in {
-                    "AI_AVAILABILITY_INCOMPLETE",
-                    "AI_MISSING_AVAILABILITY",
-                    "AI_MISSING_FREE_TIME",
-                }
-                or issue.field_path == "availability"
-            )
+            and _is_availability_clarification_issue(issue)
             and availability_state is not None
             and not unresolved
             and has_avail
@@ -3815,15 +4491,7 @@ async def _analyze_draft_impl(
                 and not has_tc
             )
             or (
-                (
-                    issue.field_path in {"availability", "availability_ref"}
-                    or issue.code
-                    in {
-                        "AI_AVAILABILITY_INCOMPLETE",
-                        "AI_MISSING_AVAILABILITY",
-                        "AI_MISSING_FREE_TIME",
-                    }
-                )
+                _is_availability_clarification_issue(issue)
                 and (not has_avail or bool(unresolved))
             )
         )
