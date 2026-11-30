@@ -1444,6 +1444,26 @@ Toàn bộ các nâng cấp dưới đây giữ nguyên **0 migration Alembic m�
   - `POST /api/v1/calendar/sync-jobs/{job_id}/retry` khóa trong `get_connection_sync_lock` và kiểm tra theo thứ tự OCC: `expected_job_revision` $\rightarrow$ `409 REVISION_CONFLICT` (`current_revisions.job_revision`), tiếp đến `cancelled` $\rightarrow$ `409 JOB_CANCELLED`, `completed`/`running`/active lease $\rightarrow$ `409 INVALID_STATE_TRANSITION`, và `disconnected` $\rightarrow$ `409 CALENDAR_DISCONNECTED` (`H4-05`).
   - Bắt `ValueError` giải mã Fernet & `401` Google API đồng nhất về `connection_state="needs_reconnect"` (`H4-02`, `H4-06`); hỗ trợ `early_completion_pull_forward` và giữ khóa `delete_task` toàn user cho `running`/`paused` (`409 ACTIVE_RUN_EXISTS`, `H4-07`); namespace reminder `dedupe_key` theo `:pref:{effective_revision}:` (`H1-07`, `H2-01`).
 
+---
+
+### 14.6. Cập nhật UF1 Availability Clarification, Review State Machine & I2 Guardrail (`940dc04`..`4921b1e` — 01/12/2026) `[Đã có trong code]`
+
+Toàn bộ các bản vá UF1 dưới đây giữ nguyên **0 migration Alembic mới** (head `20261124_01`) và **giữ nguyên 100% wire DTO** (`TaskSummary`, `ClarificationIssue`, `DraftResponse`):
+
+- **Prompt & Siết Bằng chứng `I2` (`ai_service.py`):**
+  - Siết `UF1_EXTRACTION_SYSTEM_PROMPT` & `UF1_AUDIO_NATIVE_SYSTEM_PROMPT` (Zero Hallucination với cụm rảnh nhiều phần thiếu giờ như `"tối mai và sáng mốt"`).
+  - Bổ sung `_anchor_grounds_window`, `_window_matches_previous_concrete`, cô lập bằng chứng `followup_message`, và loại bỏ các nhánh bypass lỏng lẻo (`prev_has_clock_slots` / ghép chéo anchor).
+  - Thêm `_extract_phrase_deictic_days`, `_windows_clock_disjoint`, và phục hồi ngày tương đối bằng `anchor_ref_for_filter.date()` (đúng múi giờ `anchor_tz`) để tránh ghép chéo `"tối mai"` sang `"sáng mốt"` hoặc lệch ngày qua 00:00.
+- **Lớp 3 `_availability_proposal` & Phát hiện thiếu giờ (`draft_service.py`):**
+  - Kẹp tách khoảng qua đêm của `date_range` không vượt quá `date_to`.
+  - Đưa kiểm tra `unresolved` lên trước `protected` để không nuốt mất cụm giờ mơ hồ khi nháp đã khóa `availability`, trả rõ `AI_AVAILABILITY_INCOMPLETE` cho từng cụm thiếu giờ.
+  - Chuẩn hóa định dạng câu hỏi `AI_AVAILABILITY_REVIEW_REQUIRED` theo mẫu `DD/MM: HH:MM–HH:MM` (`_format_availability_for_review`), ẩn `(Asia/Ho_Chi_Minh)` khi trùng múi giờ phiên làm việc.
+- **State Machine Giải tỏa Review & Bảo toàn qua Follow-up (`draft_service.py`):**
+  - Bổ sung `_user_accepts_review_proposal` và `_user_provides_review_field_value` hỗ trợ xác nhận `"giữ nguyên"` / `"đồng ý sửa theo đề xuất"` cho `AI_AVAILABILITY_REVIEW_REQUIRED`, `AI_AVAILABILITY_INCOMPLETE`, `AI_TIME_REVIEW_REQUIRED`, `AI_FIELD_REVIEW_REQUIRED`, đồng thời chặn nhầm câu phủ định (`"không muốn đồng ý"`) và câu ngoài lề (`"áp dụng chuẩn APA"`).
+  - Bổ sung `_is_availability_clarification_issue` (bao phủ `structured_free_windows`, `free_time_slots` và `AI_AMBIGUOUS_TIME` phạm vi giờ rảnh) để dọn sạch sau `"giữ nguyên"`, nhưng bảo toàn hoàn toàn `AI_AMBIGUOUS_TIME` của `time_constraint` (hạn chót).
+  - Bổ sung `has_any_followup_avail_cue` và `preserve_pending_avail_review`: giữ nguyên `AI_AVAILABILITY_REVIEW_REQUIRED` + `availability_proposal` qua các lượt follow-up phủ định/ngoài lề không chứa tín hiệu giờ rảnh mới, kể cả khi LLM lặp lại cụm giờ lượt 1 và bị `I2` đánh `is_ambiguous=True`.
+  - Lọc câu hỏi thừa về số lượng + định dạng (`"mấy bài và định dạng..."`) khi `scope` đã có con số rõ ràng, giữ nguyên câu hỏi thuần định dạng (`"PDF hay Word"`).
+
 ## 15. W4-02 — Bộ bàn giao OpenAPI và JSON fixtures
 
 Nguồn runtime: `backend` (đã tích hợp `23e856b`, `37c4491` và `BE-03`); contract Auth do VQH chốt tại `ba16055` (mục 14.1). Mã và thời gian trong fixture là dữ liệu giả, không chứa token thật. `scope=runtime` mô tả code hiện tại (đã bao gồm `BE-03`: refresh rotation/reuse detection và `POST /api/v1/auth/logout`). Contract tests đối chiếu OpenAPI runtime và validate DTO/fixtures.

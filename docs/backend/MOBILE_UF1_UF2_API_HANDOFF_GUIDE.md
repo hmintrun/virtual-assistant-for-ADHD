@@ -395,3 +395,13 @@ Cấu hình quãng làm/nghỉ, buffer và nhắc thuộc changes.preferences, c
 - Text chỉ sửa title/output/ước lượng gốc/thứ tự Step đã có theo client_step_key. Session vẫn sửa qua edits.sessions. Đổi giờ rảnh/hạn phải sửa Draft, xác nhận UF1 và tạo lại phương án.
 - Hiển thị câu hỏi/lỗi DECOMPOSITION_REQUIRES_CLARIFICATION, ADJUSTMENT_REQUIRES_CLARIFICATION, DRAFT_UPDATE_REQUIRED, UNSUPPORTED_CANDIDATE_CHANGE; giữ dữ liệu đang xem. AI lỗi hoặc cần hỏi lại không có nghĩa phương án đã đổi.
 - Nếu app/network mất response, retry cùng body/key hoặc tra receipt. Không đổi key rồi tạo Task mới chỉ vì chưa thấy kết quả.
+
+
+## Cập nhật luồng UF1 Review & Làm rõ giờ rảnh — 01/12/2026
+
+1. **Làm rõ cụm rảnh nhiều phần thiếu giờ (`AI_AVAILABILITY_INCOMPLETE`):**
+   - Với đầu vào mơ hồ như `"tối mai và sáng mốt"` ngay cả khi nháp đã có giờ khóa `protected`, Backend kiểm tra `unresolved` trước `protected` và trả `AI_AVAILABILITY_INCOMPLETE` hỏi rõ từng cụm; không tự suy đoán khoảng qua đêm hoặc tràn sau `date_to`.
+   - Nếu nháp đã có `availability` hợp lệ và người dùng trả lời `"giữ nguyên"` (hoặc gửi `PATCH` xác nhận `availability`), Backend gỡ toàn bộ issue giờ rảnh (bao gồm cả `AI_AMBIGUOUS_TIME` gắn trên `structured_free_windows`, không chạm issue hạn chót) để mở khóa `/confirm-summary`.
+2. **Đề xuất đổi giờ trên trường đã khóa (`AI_AVAILABILITY_REVIEW_REQUIRED`):**
+   - Câu hỏi review hiển thị gọn `DD/MM: HH:MM–HH:MM` (bỏ `(Asia/Ho_Chi_Minh)` khi trùng múi giờ phiên).
+   - Khi người dùng xác nhận `"đồng ý sửa theo đề xuất"` (hoặc bấm CTA tương ứng trên Mobile `917ae95`: `"Dùng đề xuất mới"` / `"Giữ hiện tại"`), Backend nạp trực tiếp `availability_proposal` đã lưu; câu `"giữ nguyên"` giữ nguyên lịch cũ và xóa proposal; các lượt follow-up phủ định/ngoài lề (`"không muốn đồng ý, áp dụng chuẩn APA..."`) bảo toàn nguyên trạng `AI_AVAILABILITY_REVIEW_REQUIRED` + `availability_proposal` để lượt sau chốt được ngay mà không bị hạ xuống `AI_AVAILABILITY_INCOMPLETE`.
