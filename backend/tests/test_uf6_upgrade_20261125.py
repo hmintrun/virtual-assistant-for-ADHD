@@ -373,10 +373,13 @@ async def _seed_completed_run_and_checkin(
 # =====================================================================
 
 
-async def test_uf6_01_apply_settings_change_releases_db_tx_during_ai_and_replay_zero_ai():
+async def test_uf6_01_apply_settings_change_releases_db_tx_during_ai_and_replay_zero_ai(
+    simulated_clock,
+):
     engine, sf = await _make_test_env()
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+        simulated_clock.set(now)
         async with sf() as db:
             ids = await _seed_user_task_session(db, now=now, with_future_session=True)
             uid = ids["user_id"]
@@ -501,10 +504,13 @@ async def test_uf6_01_apply_settings_change_releases_db_tx_during_ai_and_replay_
         await engine.dispose()
 
 
-async def test_uf6_01_apply_settings_change_mid_ai_mutation_and_false_to_true_race_409():
+async def test_uf6_01_apply_settings_change_mid_ai_mutation_and_false_to_true_race_409(
+    simulated_clock,
+):
     engine, sf = await _make_test_env()
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+        simulated_clock.set(now)
         # (a) Đột biến PreferenceRow giữa lúc pause AI -> Phase B trả 409 REVISION_CONFLICT
         async with sf() as db:
             ids = await _seed_user_task_session(db, now=now, with_future_session=True)
@@ -613,10 +619,13 @@ async def test_uf6_01_apply_settings_change_mid_ai_mutation_and_false_to_true_ra
         await engine.dispose()
 
 
-async def test_uf6_01_respond_to_suggestion_releases_db_tx_during_ai_and_handles_conflict():
+async def test_uf6_01_respond_to_suggestion_releases_db_tx_during_ai_and_handles_conflict(
+    simulated_clock,
+):
     engine, sf = await _make_test_env()
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+        simulated_clock.set(now)
         async with sf() as db:
             ids = await _seed_user_task_session(db, now=now, with_future_session=True)
             uid = ids["user_id"]
@@ -748,10 +757,13 @@ async def test_uf6_01_respond_to_suggestion_releases_db_tx_during_ai_and_handles
 # =====================================================================
 
 
-async def test_uf6_02_calendar_disconnect_cancels_queued_retry_conflict_jobs_and_preserves_tasks():
+async def test_uf6_02_calendar_disconnect_cancels_queued_retry_conflict_jobs_and_preserves_tasks(
+    simulated_clock,
+):
     engine, sf = await _make_test_env()
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+        simulated_clock.set(now)
         async with sf() as db:
             ids = await _seed_user_task_session(db, now=now, with_future_session=True)
             uid = ids["user_id"]
@@ -829,13 +841,16 @@ async def test_uf6_02_calendar_disconnect_cancels_queued_retry_conflict_jobs_and
         await engine.dispose()
 
 
-async def test_uf6_02_event_change_preview_confirm_binds_event_link_and_blocks_disconnected_and_cancelled_retry():
+async def test_uf6_02_event_change_preview_confirm_binds_event_link_and_blocks_disconnected_and_cancelled_retry(
+    simulated_clock,
+):
     engine, sf = await _make_test_env()
     reset_fake_calendar_client()
     fake_client = get_calendar_client()
     assert isinstance(fake_client, FakeCalendarClient)
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+        simulated_clock.set(now)
         async with sf() as db:
             ids = await _seed_user_task_session(db, now=now, with_future_session=True)
             uid = ids["user_id"]
@@ -1008,10 +1023,13 @@ async def test_uf6_02_event_change_preview_confirm_binds_event_link_and_blocks_d
         await engine.dispose()
 
 
-async def test_uf6_02_load_google_busy_items_filters_valid_preserves_degraded_status_and_ignores_all_disconnected():
+async def test_uf6_02_load_google_busy_items_filters_valid_preserves_degraded_status_and_ignores_all_disconnected(
+    simulated_clock,
+):
     engine, sf = await _make_test_env()
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+        simulated_clock.set(now)
         async with sf() as db:
             ids = await _seed_user_task_session(db, now=now, with_future_session=False)
             uid = ids["user_id"]
