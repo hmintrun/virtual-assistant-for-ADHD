@@ -352,10 +352,13 @@ def _make_proposal_row(
     )
 
 
-async def test_h1_01_approve_rejects_moved_or_cancelled_session_already_completed_or_terminal_step():
+async def test_h1_01_approve_rejects_moved_or_cancelled_session_already_completed_or_terminal_step(
+    simulated_clock,
+):
     engine, sf = await _make_env()
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+        simulated_clock.set(now)
         async with sf() as db:
             base = await _seed_user_base(db, now=now)
             uid = base["user_id"]
@@ -505,10 +508,13 @@ async def test_h1_01_approve_rejects_moved_or_cancelled_session_already_complete
         await engine.dispose()
 
 
-async def test_h1_01_approve_rejects_added_session_targeting_terminal_step_or_task():
+async def test_h1_01_approve_rejects_added_session_targeting_terminal_step_or_task(
+    simulated_clock,
+):
     engine, sf = await _make_env()
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+        simulated_clock.set(now)
         async with sf() as db:
             base = await _seed_user_base(db, now=now)
             uid = base["user_id"]
@@ -574,10 +580,13 @@ async def test_h1_01_approve_rejects_added_session_targeting_terminal_step_or_ta
         await engine.dispose()
 
 
-async def test_h1_02_cancel_surplus_skips_delete_job_when_calendar_disconnected_and_undo_clean():
+async def test_h1_02_cancel_surplus_skips_delete_job_when_calendar_disconnected_and_undo_clean(
+    simulated_clock,
+):
     engine, sf = await _make_env()
     try:
         t0 = datetime(2026, 11, 20, 7, 0, tzinfo=UTC)
+        simulated_clock.set(t0)
         async with sf() as db:
             base = await _seed_user_base(db, now=t0, with_calendar=True)
             uid = base["user_id"]
@@ -869,10 +878,13 @@ async def test_h1_03_streak_late_checkin_on_frozen_day_then_undo_and_actual_corr
         await engine.dispose()
 
 
-async def test_h1_04_settings_and_suggestion_concurrent_same_idempotency_key_replays_200():
+async def test_h1_04_settings_and_suggestion_concurrent_same_idempotency_key_replays_200(
+    simulated_clock,
+):
     engine, sf = await _make_env()
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+        simulated_clock.set(now)
         async with sf() as db:
             base = await _seed_user_base(db, now=now)
             uid = base["user_id"]
@@ -987,10 +999,13 @@ async def test_h1_04_settings_and_suggestion_concurrent_same_idempotency_key_rep
         await engine.dispose()
 
 
-async def test_h1_05_respond_suggestion_immediate_supersedes_other_pending_buffer_suggestions():
+async def test_h1_05_respond_suggestion_immediate_supersedes_other_pending_buffer_suggestions(
+    simulated_clock,
+):
     engine, sf = await _make_env()
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+        simulated_clock.set(now)
         async with sf() as db:
             base = await _seed_user_base(db, now=now)
             uid = base["user_id"]
@@ -1053,11 +1068,13 @@ async def test_h1_05_respond_suggestion_immediate_supersedes_other_pending_buffe
 
 async def test_h1_06_concurrent_get_current_and_detail_proposal_no_stale_data_or_sqlite_lock_error(
     tmp_path: Path,
+    simulated_clock,
 ):
     db_file = tmp_path / "h1_06_concurrent_get.db"
     engine, sf = await _make_env(f"sqlite+aiosqlite:///{db_file.as_posix()}")
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+        simulated_clock.set(now)
         async with sf() as db:
             base = await _seed_user_base(db, now=now)
             uid = base["user_id"]
@@ -1102,10 +1119,13 @@ async def test_h1_06_concurrent_get_current_and_detail_proposal_no_stale_data_or
         await engine.dispose()
 
 
-async def test_h1_07_approve_uf7_reminder_offsets_regenerates_untouched_future_sessions():
+async def test_h1_07_approve_uf7_reminder_offsets_regenerates_untouched_future_sessions(
+    simulated_clock,
+):
     engine, sf = await _make_env()
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+        simulated_clock.set(now)
         async with sf() as db:
             base = await _seed_user_base(db, now=now)
             uid = base["user_id"]
