@@ -125,6 +125,34 @@ class TaskProvider extends ChangeNotifier {
   bool get isApiBusy => _isApiBusy;
   String? get apiError => _apiError;
   bool get canPlan => _draft?.canPlan ?? false;
+  PlanningSuggestionModel? get planningSuggestion {
+    final draft = _draft;
+    final suggestion = draft?.planningSuggestion;
+    if (draft == null || suggestion == null) return null;
+    final end = suggestion.endAt;
+    if (end != null && !end.isAfter(DateTime.now())) return null;
+    final availability = !hasAvailability && !availabilityCleared
+        ? suggestion.availability
+        : null;
+    final timeConstraint = end != null &&
+            _deadline == null &&
+            draft.summary['time_constraint'] == null
+        ? suggestion.timeConstraint
+        : null;
+    if (availability == null &&
+        timeConstraint == null &&
+        (suggestion.calendarState != 'unavailable' ||
+            hasAvailability ||
+            availabilityCleared)) {
+      return null;
+    }
+    return PlanningSuggestionModel(
+      availability: availability,
+      timeConstraint: timeConstraint,
+      calendarState: suggestion.calendarState,
+    );
+  }
+
   String get availabilitySummary {
     if (_availabilityCleared) {
       return 'Chưa chọn khung giờ rảnh cho công việc này.';
@@ -133,28 +161,30 @@ class TaskProvider extends ChangeNotifier {
     if (selected != null) return selected.label;
     final summary = _draft?.summary;
     final availability = summary?['availability'] as JsonMap?;
-    if (availability != null) {
-      final weekly = (availability['weekly_rules'] as List?) ??
-          (availability['rules'] as List?)
-              ?.whereType<JsonMap>()
-              .where((rule) => rule['kind'] == 'weekly_rule')
-              .toList() ??
-          const [];
-      final overrides = (availability['date_overrides'] as List?) ?? const [];
-      final labels = [
-        for (final rule in weekly.whereType<JsonMap>())
-          '${_weekdayLabel(rule['weekday'])} ${_intervalLabel(rule)}',
-        for (final day in overrides.whereType<JsonMap>())
-          for (final interval
-              in (day['intervals'] as List).whereType<JsonMap>())
-            '${_availabilityDayLabel(day['date'], availability['timezone'])} ${_intervalLabel(interval)}',
-      ];
-      if (labels.isNotEmpty) return labels.join(' · ');
-    }
+    final label = availability == null ? null : formatAvailability(availability);
+    if (label != null) return label;
     if (summary?['availability_ref'] != null) {
       return 'Dùng lịch rảnh đã lưu.';
     }
     return 'Chưa chọn khung giờ rảnh cho công việc này.';
+  }
+
+  String? formatAvailability(JsonMap availability) {
+    final weekly = (availability['weekly_rules'] as List?) ??
+        (availability['rules'] as List?)
+            ?.whereType<JsonMap>()
+            .where((rule) => rule['kind'] == 'weekly_rule')
+            .toList() ??
+        const [];
+    final overrides = (availability['date_overrides'] as List?) ?? const [];
+    final labels = [
+      for (final rule in weekly.whereType<JsonMap>())
+        '${_weekdayLabel(rule['weekday'])} ${_intervalLabel(rule)}',
+      for (final day in overrides.whereType<JsonMap>())
+        for (final interval in (day['intervals'] as List).whereType<JsonMap>())
+          '${_availabilityDayLabel(day['date'], availability['timezone'])} ${_intervalLabel(interval)}',
+    ];
+    return labels.isEmpty ? null : labels.join(' · ');
   }
 
   static String _weekdayLabel(Object? weekday) =>
@@ -400,9 +430,13 @@ class TaskProvider extends ChangeNotifier {
     });
   }
 
-  Future<void> updateDraftOnBackend({String? extraRequirement}) async {
+  Future<void> updateDraftOnBackend({
+    String? extraRequirement,
+    bool usePlanningSuggestion = false,
+  }) async {
     final draft = _draft;
-    final availability = _pendingAvailability;
+    final suggestion = usePlanningSuggestion ? planningSuggestion : null;
+    final availability = _pendingAvailability ?? suggestion?.availability;
     final clearAvailability = _availabilityCleared;
     if (draft == null)
       throw const ApiException('Chưa có bản nháp trên máy chủ.');
@@ -420,6 +454,7 @@ class TaskProvider extends ChangeNotifier {
           scope: _scope.trim(),
           deadline: _deadline,
           availability: availability,
+          suggestedTimeConstraint: suggestion?.timeConstraint,
           clearAvailability: clearAvailability,
           extraRequirements: extraRequirements,
         ),

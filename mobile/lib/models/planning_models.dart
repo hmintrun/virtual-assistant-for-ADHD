@@ -34,6 +34,11 @@ class PlanningDraftModel {
   bool get canPlan => summary['can_plan'] == true;
   String get title => summary['title'] as String? ?? '';
   String get scope => summary['scope'] as String? ?? '';
+  PlanningSuggestionModel? get planningSuggestion {
+    final value = summary['planning_suggestion'];
+    return value is JsonMap ? PlanningSuggestionModel.fromJson(value) : null;
+  }
+
   List<JsonMap> get clarificationIssues =>
       (summary['clarification_issues'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
@@ -55,6 +60,33 @@ class PlanningDraftModel {
         candidateRef: json['candidate_ref'] as JsonMap?,
         sourceThoughtId: json['source_thought_id'] as String?,
         confirmedTaskId: json['confirmed_task_id'] as String?,
+      );
+}
+
+class PlanningSuggestionModel {
+  const PlanningSuggestionModel({
+    this.availability,
+    this.timeConstraint,
+    this.calendarState,
+  });
+
+  final JsonMap? availability;
+  final JsonMap? timeConstraint;
+  final String? calendarState;
+
+  DateTime? get startAt =>
+      DateTime.tryParse(timeConstraint?['start_at'] as String? ?? '');
+  DateTime? get endAt => DateTime.tryParse(
+      (timeConstraint?['deadline_at'] ?? timeConstraint?['finish_by_at'])
+              as String? ??
+          '');
+  bool get isTimeWindow => timeConstraint?['kind'] == 'window';
+
+  factory PlanningSuggestionModel.fromJson(JsonMap json) =>
+      PlanningSuggestionModel(
+        availability: json['availability'] as JsonMap?,
+        timeConstraint: json['time_constraint'] as JsonMap?,
+        calendarState: json['calendar_state'] as String?,
       );
 }
 

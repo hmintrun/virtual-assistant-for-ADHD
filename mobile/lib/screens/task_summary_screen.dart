@@ -112,7 +112,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     task.setAvailability(AvailabilitySlot(start: from, end: to));
   }
 
-  Future<void> _continue({bool createCandidate = true}) async {
+  Future<void> _continue({
+    bool createCandidate = true,
+    bool usePlanningSuggestion = false,
+  }) async {
     if (_isSubmitting) return;
     final task = context.read<TaskProvider>();
     if (task.isApiBusy) return;
@@ -146,20 +149,27 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
       final useAnswerAsAvailability = onlyAvailabilityIsMissing &&
           answer.isNotEmpty &&
           task.applyExplicitAvailabilityAnswer(answer);
+      final hasPlanningSuggestion =
+          usePlanningSuggestion && task.planningSuggestion != null;
       if (draft != null &&
           (useAnswerAsAvailability ||
               useAnswerAsScope ||
+              hasPlanningSuggestion ||
               optionalRequirement.isNotEmpty ||
               hasFormChanges)) {
-        await task.updateDraftOnBackend(extraRequirement: optionalRequirement);
+        await task.updateDraftOnBackend(
+          extraRequirement: optionalRequirement,
+          usePlanningSuggestion: hasPlanningSuggestion,
+        );
         if (mounted &&
             (optionalRequirement.isNotEmpty ||
                 useAnswerAsAvailability && task.canPlan)) {
           _clarificationController.clear();
         }
         _initialDeadline = task.deadline;
-        if (!task.canPlan &&
+        if ((!task.canPlan || hasPlanningSuggestion) &&
             answer.isNotEmpty &&
+            optionalRequirement.isEmpty &&
             !useAnswerAsScope &&
             !useAnswerAsAvailability) {
           await task.submitClarification(answer);
@@ -177,6 +187,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
         await task.prepareDraftAndAnalyze();
       }
       if (!mounted) return;
+      _initialDeadline = task.deadline;
       if (!task.canPlan) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Chưa đủ thông tin bắt buộc.'),
@@ -209,6 +220,62 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
+  }
+
+  Widget _planningSuggestionCard(
+    TaskProvider task,
+    PlanningSuggestionModel suggestion,
+  ) {
+    final text = Theme.of(context).textTheme;
+    final availability = suggestion.availability;
+    final availabilityLabel =
+        availability == null ? null : task.formatAvailability(availability);
+    final start = suggestion.startAt;
+    final end = suggestion.endAt;
+    final calendarNote = switch (suggestion.calendarState) {
+      'checked' => 'Đã đối chiếu giờ bận với Google Calendar.',
+      'app_only' when availabilityLabel != null =>
+        'Dựa trên giờ rảnh đã lưu trong app.',
+      'unavailable' => 'Chưa kiểm tra được giờ bận trên Google Calendar.',
+      _ => null,
+    };
+    final canApply = availabilityLabel != null || end != null;
+    return MelbelCard(
+      tone: MelbelCardTone.sage,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (canApply) ...[
+            Text('Đề xuất để bạn duyệt', style: text.titleMedium),
+            const SizedBox(height: 8),
+          ],
+          if (availabilityLabel != null) ...[
+            Text('Giờ rảnh có thể dùng', style: text.labelLarge),
+            Text(availabilityLabel),
+            const SizedBox(height: 8),
+          ],
+          if (end != null) ...[
+            Text(
+              suggestion.isTimeWindow ? 'Mục tiêu hoàn tất' : 'Hạn chót đề xuất',
+              style: text.labelLarge,
+            ),
+            if (start != null)
+              Text('Có thể bắt đầu từ ${task.formatDeadline(start)}'),
+            Text('Hoàn tất trước ${task.formatDeadline(end)}'),
+            const SizedBox(height: 8),
+          ],
+          if (calendarNote != null) Text(calendarNote, style: text.bodySmall),
+          if (canApply)
+            TextButton(
+              onPressed: _isSubmitting || task.isApiBusy
+                  ? null
+                  : () => _continue(usePlanningSuggestion: true),
+              child: const Text('Dùng đề xuất'),
+            ),
+        ],
+      ),
+    );
   }
 
   /// User đã thấy lỗi đọc Google Calendar và chọn xếp theo giờ rảnh nhập tay.
@@ -301,6 +368,11 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
         ? firstSentence
         : title;
     final issues = task.draft?.clarificationIssues ?? const <JsonMap>[];
+    final suggestion = task.planningSuggestion;
+    final savedTime = task.draft?.summary['time_constraint'];
+    final usesTimeWindow = task.deadline == _initialDeadline &&
+        savedTime is JsonMap &&
+        savedTime['kind'] == 'window';
     final missingRequiredQuestions = _requiredQuestions(
       issues
           .where((issue) => issue['code'] != 'AI_FIELD_REVIEW_REQUIRED')
@@ -320,22 +392,12 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
         false;
     final blockers =
         issues.where((issue) => issue['blocking'] == true).toList();
-    final onlyAvailabilityIsMissing = blockers.isNotEmpty &&
-        blockers.every((issue) => const {
-              'availability',
-              'availability_ref',
-            }.contains(issue['field_path']));
     final quickOptions = <String>[
       for (final issue in blockers)
         for (final key in const ['options', 'quick_options'])
           if (issue[key] is List)
             for (final item in issue[key] as List)
               if (item is String && item.trim().isNotEmpty) item.trim(),
-      if (onlyAvailabilityIsMissing) ...const [
-        'Tối nay 20:00–22:00',
-        'Sáng mai 09:00–11:00',
-        'Tối mai 19:30–21:30',
-      ],
     ].toSet().toList(growable: false);
 
     final palette = context.melbel;
@@ -552,7 +614,9 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                         Icons.schedule_outlined,
                         ready: task.deadline != null,
                       ),
-                      title: const Text('Hạn chót'),
+                      title: Text(
+                        usesTimeWindow ? 'Mục tiêu hoàn tất' : 'Hạn chót',
+                      ),
                       subtitle: Text(
                         task.formatDeadline(task.deadline),
                         style: task.deadline == null
@@ -574,6 +638,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                 ),
               ),
             ),
+            if (suggestion != null) ...[
+              const SizedBox(height: 12),
+              _planningSuggestionCard(task, suggestion),
+            ],
             const SizedBox(height: 16),
             if (task.hasConflict ||
                 (task.draft?.clarificationIssues.any((issue) =>

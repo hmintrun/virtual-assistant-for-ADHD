@@ -16,6 +16,7 @@ from app.models.base import Base
 from app.models.calendar import PlanningContext as PlanningContextModel
 from app.models.planning import PlanCandidate as PlanCandidateModel
 from app.models.planning import PlanningDraft as PlanningDraftModel
+from app.models.session import Session as SessionModel
 from app.models.settings import Availability as AvailabilityModel
 from app.models.task import Task as TaskModel
 from app.models.user import User as UserModel
@@ -27,6 +28,13 @@ from app.schemas.availability import (
     LocalInterval,
     WeeklyRule,
 )
+from app.schemas.calendar import (
+    BusyInterval,
+    BusyIntervalSource,
+    CalendarContext,
+    CalendarSource,
+    ManualBusyInterval,
+)
 from app.schemas.common import (
     AvailabilityRef,
     CandidateRef,
@@ -34,6 +42,7 @@ from app.schemas.common import (
     FieldError,
     FieldSource,
     TimeConstraint,
+    TimeInterval,
 )
 from app.schemas.draft import (
     ConfirmSummaryRequest,
@@ -41,6 +50,7 @@ from app.schemas.draft import (
     CreateDraftRequest,
     DraftAnalyzeRequest,
     DraftListData,
+    DraftPlanningSuggestion,
     PlanningDraft,
     SummaryInput,
     TaskSummary,
@@ -53,8 +63,13 @@ from app.schemas.task import (
     TaskExtractionResult,
 )
 from app.services.ai_service import UF1_FALLBACK_NOTICE, UF1_FALLBACK_QUESTIONS, ai_service
+from app.services.calendar_service import CalendarService
 from app.services.command_service import durable_command, lock_owner
-from app.services.scheduler_engine import validate_planning_prerequisites
+from app.services.scheduler_engine import (
+    compute_effective_free_intervals,
+    ingest_calendar_sources,
+    validate_planning_prerequisites,
+)
 from app.utils.vietnamese_itn import normalize_vietnamese_transcript
 
 
@@ -604,6 +619,21 @@ _DEFAULT_AVAIL_EXCLUDE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_UF1_TONIGHT_RE = re.compile(r"\btối\s+nay\b", re.IGNORECASE)
+_UF1_TONIGHT_SPECIFIC_OR_CONFLICTING_RE = re.compile(
+    r"\b(?:deadline|hạn(?:\s+chót)?|thời\s+hạn|trước|mai|hôm\s+(?:kia|sau|khác)|"
+    r"ngày\s+(?:kia|mốt|sau|khác|mùng|\d+)|tuần\s+(?:này|sau|tới)|"
+    r"thứ\s+(?:hai|ba|tư|bốn|năm|sáu|bảy|[2-7])|chủ\s+nhật|"
+    r"hoặc|hay|phân\s+vân|đổi\s+sang|(?:không|đừng|chưa)\s+(?:làm\s+)?tối\s+nay)\b"
+    r"|\b(?:xong|hoàn\s+thành|nộp)\s+(?:trong\s+|vào\s+|hết\s+)?tối\s+nay\b"
+    r"|\b\d{1,2}\s*(?::\s*\d{2}|[hg]\s*\d{1,2}|[hg]\b|giờ\b|[/\-]\s*\d{1,2}\b)",
+    re.IGNORECASE,
+)
+_UF1_TONIGHT_PARTIAL_WORK_RE = re.compile(
+    r"\b(?:bắt\s+đầu|khởi\s+động|(?:làm|viết|đọc|soạn|học)\s+tiếp|"
+    r"(?:một|1)\s+phần|(?:một|1)\s+đoạn|dở\s+dang)\b",
+    re.IGNORECASE,
+)
 _UF1_NEGATED_EDIT_RE = re.compile(r"\b(?:không|đừng|chưa)(?:\s+(?:cần|muốn))?\s*$", re.IGNORECASE)
 _UF1_KEEP_FIELD_RE = re.compile(r"\bgiữ\s+nguyên\s*$", re.IGNORECASE)
 _UF1_KEEP_CURRENT_RE = re.compile(
@@ -1498,6 +1528,180 @@ async def _summary_availability(
     return availability
 
 
+async def _uf1_evening_busy_context(
+    db: AsyncSession,
+    user_id: str,
+    draft: PlanningDraft,
+    window: TimeInterval,
+    timezone_name: str,
+) -> tuple[CalendarContext | None, Literal["checked", "app_only", "unavailable"]]:
+    owner = resolve_user_uuid(user_id)
+    fixed = (
+        await db.execute(
+            select(SessionModel.id, SessionModel.scheduled_start, SessionModel.scheduled_end).where(
+                SessionModel.user_id == owner,
+                SessionModel.status.notin_(("cancelled", "skipped")),
+                SessionModel.scheduled_start < window.end_at,
+                SessionModel.scheduled_end > window.start_at,
+            )
+        )
+    ).all()
+    manual = (
+        await db.scalars(
+            select(PlanningContextModel.manual_busy_intervals).where(
+                PlanningContextModel.user_id == owner,
+                PlanningContextModel.source_draft_id == resolve_draft_uuid(draft.draft_id),
+                PlanningContextModel.source_summary_revision == draft.summary_revision,
+                PlanningContextModel.sync_state == "valid",
+                PlanningContextModel.query_start < window.end_at,
+                PlanningContextModel.query_end > window.start_at,
+            )
+        )
+    ).all()
+    busy = [
+        BusyInterval(
+            start_at=start,
+            end_at=end,
+            source=BusyIntervalSource(kind="confirmed_session", session_id=str(session_id)),
+        )
+        for session_id, start, end in fixed
+    ]
+    for intervals in manual:
+        for value in intervals:
+            interval = ManualBusyInterval.model_validate(value)
+            busy.append(
+                BusyInterval(
+                    start_at=interval.start_at,
+                    end_at=interval.end_at,
+                    source=BusyIntervalSource(
+                        kind="manual", client_interval_id=interval.client_interval_id
+                    ),
+                )
+            )
+    connections = await CalendarService(db).get_connections(owner)
+    sources = [
+        CalendarSource(connection_id=conn.connection_id, google_calendar_id=calendar_id)
+        for conn in connections
+        if conn.connection_state != "disconnected"
+        for calendar_id in conn.read_calendar_ids
+    ]
+    calendar_state: Literal["checked", "app_only"] = "app_only"
+    if sources:
+        await db.rollback()
+        try:
+            async with asyncio.timeout(2):
+                ingestion = await ingest_calendar_sources(
+                    db=db,
+                    user_id=owner,
+                    selected_sources=sources,
+                    excluded_sources=[],
+                    query_start=window.start_at,
+                    query_end=window.end_at,
+                    user_tz_name=timezone_name,
+                )
+        except TimeoutError:
+            await db.rollback()
+            return None, "unavailable"
+        await db.rollback()
+        if ingestion.coverage_state != "complete":
+            return None, "unavailable"
+        calendar_state = "checked"
+        busy.extend(ingestion.busy_intervals)
+
+    # Snapshot chỉ dùng để tính gợi ý, không lưu PlanningContext trước khi duyệt UF1.
+    return CalendarContext(
+        context_id=draft.draft_id,
+        revision=0,
+        query_start_end=window,
+        fetched_at=datetime.now(UTC),
+        sync_state="preview",
+        coverage_state="complete" if sources else "manual_only",
+        busy_intervals=busy,
+    ), calendar_state
+
+
+async def _uf1_evening_planning_suggestion(
+    *,
+    db: AsyncSession | None,
+    user_id: str,
+    draft: PlanningDraft,
+    summary: TaskSummary,
+    saved_availability: Availability | None,
+    timezone_name: str,
+    now: datetime,
+    allow_time_proposal: bool = True,
+) -> DraftPlanningSuggestion | None:
+    wants_time = allow_time_proposal and summary.time_constraint is None
+    wants_availability = summary.availability is None and summary.availability_ref is None
+    if not wants_time and not wants_availability:
+        return None
+    try:
+        zone = ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+    local_now = now.astimezone(zone)
+    start = max(local_now, datetime.combine(local_now.date(), time(18), zone))
+    finish = datetime.combine(local_now.date() + timedelta(days=1), time.min, zone)
+    proposed_time = (
+        TimeConstraint(
+            kind="window", start_at=start, finish_by_at=finish, input_timezone=timezone_name
+        )
+        if wants_time
+        else None
+    )
+    availability = None
+    calendar_state = None
+    if (
+        db is not None
+        and wants_availability
+        and saved_availability is not None
+        and saved_availability.confirmed_at is not None
+    ):
+        existing_time = summary.time_constraint
+        free_start, free_end = start, finish
+        if existing_time is not None:
+            free_start = max(free_start, existing_time.start_at)
+            existing_end = existing_time.deadline_at or existing_time.finish_by_at
+            if existing_end is not None:
+                free_end = min(free_end, existing_end)
+        if free_start < free_end:
+            window = TimeInterval(start_at=free_start, end_at=free_end)
+            context, calendar_state = await _uf1_evening_busy_context(
+                db, user_id, draft, window, timezone_name
+            )
+            if context is not None:
+                free = compute_effective_free_intervals(
+                    saved_availability, free_start, free_end, calendar_context=context
+                )
+                intervals = []
+                for slot in free:
+                    left = slot.start_at.astimezone(zone)
+                    right = slot.end_at.astimezone(zone)
+                    # Giờ rảnh UF1 dùng phút trong cùng ngày. Làm tròn vào trong khe đã kiểm.
+                    if left.second or left.microsecond:
+                        left += timedelta(minutes=1)
+                    left = left.replace(second=0, microsecond=0)
+                    right = min(right, finish - timedelta(minutes=1)).replace(
+                        second=0, microsecond=0
+                    )
+                    if left < right and left.date() == right.date() == local_now.date():
+                        intervals.append(
+                            LocalInterval(start_local=left.time(), end_local=right.time())
+                        )
+                if intervals:
+                    availability = DraftAvailability(
+                        timezone=timezone_name,
+                        date_overrides=[DateOverride(date=local_now.date(), intervals=intervals)],
+                    )
+    if proposed_time is None and availability is None and calendar_state != "unavailable":
+        return None
+    return DraftPlanningSuggestion(
+        time_constraint=proposed_time,
+        availability=availability,
+        calendar_state=calendar_state,
+    )
+
+
 async def _evaluate_summary_for_user(
     summary: TaskSummary,
     user_id: str,
@@ -2029,6 +2233,7 @@ async def patch_draft(
 
     # Sửa raw_input hoặc summary làm mất xác nhận UF1; chỉ sửa user_step_proposal giữ nguyên xác nhận UF1
     if raw_input_changed or summary_changed:
+        new_summary = new_summary.model_copy(update={"planning_suggestion": None})
         new_summary_confirmed_revision = None
         new_stage = "summary_review" if new_summary.can_plan else "collecting"
     else:
@@ -2233,6 +2438,8 @@ async def _analyze_draft_impl(
     user_default_avail = availability or (
         await get_user_availability(user_id, db) if db is not None else None
     )
+    if summary.availability is None and tc is None and user_default_avail is not None:
+        timezone_name = user_default_avail.timezone
     default_free_windows = (
         windows
         if windows
@@ -2326,6 +2533,11 @@ async def _analyze_draft_impl(
     )
     needs_scope_decision = scope_needs_choice or (scope_choice_pending and not user_selected_scope)
     normalized_input = normalize_vietnamese_transcript(input_text)
+    requests_evening = (
+        _UF1_TONIGHT_RE.search(normalized_input) is not None
+        and _UF1_TONIGHT_SPECIFIC_OR_CONFLICTING_RE.search(normalized_input) is None
+        and not _user_requests_default_availability(normalized_input)
+    )
     normalized_followup = (
         normalize_vietnamese_transcript(latest_message) if latest_message else None
     )
@@ -2494,8 +2706,10 @@ async def _analyze_draft_impl(
         getattr(proposed_time, field) is not None
         for field in ("start_at", "deadline_at", "finish_by_at")
     )
-    if "time_constraint" not in frozen_fields and (
-        has_proposed_time or extracted.deadline is not None
+    if (
+        "time_constraint" not in frozen_fields
+        and not (requests_evening and current_draft.summary.time_constraint is None)
+        and (has_proposed_time or extracted.deadline is not None)
     ):
         old_time = current_draft.summary.time_constraint
         values = (
@@ -2680,7 +2894,11 @@ async def _analyze_draft_impl(
                 }
             )
     proposed_availability, availability_state = None, None
-    if "availability" not in frozen_fields:
+    if "availability" not in frozen_fields and not (
+        requests_evening
+        and current_draft.summary.availability is None
+        and current_draft.summary.availability_ref is None
+    ):
         proposed_availability, availability_state = _availability_proposal(
             extracted,
             current_draft,
@@ -3183,10 +3401,29 @@ async def _analyze_draft_impl(
     issues = filtered_issues
     issues.extend(ai_issues)
     can_plan = can_plan and not any(issue.blocking for issue in ai_issues)
+    planning_suggestion = None
+    if (
+        requests_evening
+        and merged_summary.scope
+        and not needs_scope_decision
+        and not extracted.has_conflict
+        and not {"time_constraint", "availability"}.intersection(frozen_fields)
+    ):
+        planning_suggestion = await _uf1_evening_planning_suggestion(
+            db=db,
+            user_id=user_id,
+            draft=current_draft,
+            summary=merged_summary,
+            saved_availability=user_default_avail,
+            timezone_name=timezone_name,
+            now=datetime.now(UTC),
+            allow_time_proposal=_UF1_TONIGHT_PARTIAL_WORK_RE.search(normalized_input) is None,
+        )
     final_summary = merged_summary.model_copy(
         update={
             "clarification_issues": issues,
             "can_plan": can_plan,
+            "planning_suggestion": planning_suggestion,
         }
     )
     new_raw_input = payload.raw_input if payload.raw_input is not None else current_draft.raw_input

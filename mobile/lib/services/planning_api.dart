@@ -186,6 +186,7 @@ class PlanningApi {
         // Validation is always owned by the latest analysis response.
         'can_plan': false,
         'clarification_issues': const [],
+        'planning_suggestion': null,
         ...analyzed,
       },
     });
@@ -197,6 +198,7 @@ class PlanningApi {
     required String scope,
     required DateTime? deadline,
     JsonMap? availability,
+    JsonMap? suggestedTimeConstraint,
     bool clearAvailability = false,
     List<String>? extraRequirements,
   }) async {
@@ -214,7 +216,9 @@ class PlanningApi {
       },
       if (availability != null) 'availability': availability,
       if (extraRequirements != null) 'extra_requirements': extraRequirements,
-      if (deadlineChanged)
+      if (suggestedTimeConstraint != null)
+        'time_constraint': suggestedTimeConstraint
+      else if (deadlineChanged)
         'time_constraint': {
           'kind': 'deadline',
           'start_at': oldTime?['start_at'] ?? _vnIso(_now()),
@@ -233,6 +237,8 @@ class PlanningApi {
       'clear_availability': clearAvailability,
       if (availability != null) 'availability': availability,
       'previous_time_constraint': oldTime,
+      if (suggestedTimeConstraint != null)
+        'suggested_time_constraint': suggestedTimeConstraint,
       if (extraRequirements != null) 'extra_requirements': extraRequirements,
     };
     final json = await _command(

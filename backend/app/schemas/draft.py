@@ -15,6 +15,14 @@ from app.schemas.common import (
 )
 
 
+class DraftPlanningSuggestion(ApiModel):
+    """Đề xuất UF1 chờ người dùng kiểm tra và áp dụng vào tóm tắt."""
+
+    time_constraint: TimeConstraint | None = None
+    availability: DraftAvailability | None = None
+    calendar_state: Literal["checked", "app_only", "unavailable"] | None = None
+
+
 class TaskSummary(ApiModel):
     title: str | None = None
     description: str | None = None
@@ -24,6 +32,7 @@ class TaskSummary(ApiModel):
     time_constraint: TimeConstraint | None = None
     availability: DraftAvailability | None = None
     availability_ref: AvailabilityRef | None = None
+    planning_suggestion: DraftPlanningSuggestion | None = None
     importance: int | None = Field(default=None, ge=1)
     clarification_issues: list[ClarificationIssue] = Field(default_factory=list)
     can_plan: bool
