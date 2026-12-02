@@ -332,14 +332,88 @@ class Uf1VoiceRecorderService {
   }
 }
 
-/// Speech recognition handled by the browser or the device.
+/// Speech recognition handled by the browser or the device, with automatic
+/// silence endpointing so recognition stops shortly after the user finishes
+/// speaking (including web browsers that ignore native `pauseFor` in dictation).
 class OnDeviceSpeechService {
-  final SpeechToText _speech = SpeechToText();
+  OnDeviceSpeechService({
+    SpeechToText? speech,
+    this.silenceTimeout = const Duration(milliseconds: 2200),
+    this.noSpeechTimeout = const Duration(seconds: 7),
+  }) : _speech = speech ?? SpeechToText();
+
+  final SpeechToText _speech;
+  final Duration silenceTimeout;
+  final Duration noSpeechTimeout;
+
   Future<bool>? _initializing;
+  void Function(String words, bool isFinal)? _onWords;
   void Function(String)? _onError;
   void Function()? _onDone;
+  Timer? _silenceTimer;
+  Timer? _noSpeechTimer;
+  bool _sessionActive = false;
+  bool _doneFired = false;
+  bool _hasRecognizedSpeech = false;
 
   bool get isListening => _speech.isListening;
+  @visibleForTesting
+  bool get hasRecognizedSpeech => _hasRecognizedSpeech;
+
+  void _clearTimers() {
+    _silenceTimer?.cancel();
+    _silenceTimer = null;
+    _noSpeechTimer?.cancel();
+    _noSpeechTimer = null;
+  }
+
+  void _notifyDoneOnce() {
+    if (_doneFired) return;
+    _doneFired = true;
+    _sessionActive = false;
+    _clearTimers();
+    _onDone?.call();
+  }
+
+  Future<void> _autoStop() async {
+    if (!_sessionActive) return;
+    _sessionActive = false;
+    _clearTimers();
+    try {
+      await _speech.stop().timeout(const Duration(seconds: 1));
+    } catch (_) {
+      try {
+        await _speech.cancel().timeout(const Duration(milliseconds: 500));
+      } catch (_) {}
+    } finally {
+      _notifyDoneOnce();
+    }
+  }
+
+  void _handleSpeechResult(String words, bool isFinal) {
+    _onWords?.call(words, isFinal);
+    final hasText = words.trim().isNotEmpty;
+    if (hasText) {
+      _hasRecognizedSpeech = true;
+      _noSpeechTimer?.cancel();
+      _noSpeechTimer = null;
+    }
+    if (isFinal) {
+      _clearTimers();
+      _sessionActive = false;
+      _doneFired = true;
+      return;
+    }
+    if (hasText && _sessionActive) {
+      _silenceTimer?.cancel();
+      _silenceTimer = Timer(silenceTimeout, () => unawaited(_autoStop()));
+    }
+  }
+
+  @visibleForTesting
+  void handleSpeechWordsForTest(String words, {bool isFinal = false}) {
+    _handleSpeechResult(words, isFinal);
+  }
 
   Future<void> requestAndroidPermission() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
@@ -352,9 +426,14 @@ class OnDeviceSpeechService {
 
   Future<bool> _initialize() => _initializing ??= _speech
       .initialize(
-        onError: (error) => _onError?.call(error.errorMsg),
+        onError: (error) {
+          _clearTimers();
+          _sessionActive = false;
+          _doneFired = true;
+          _onError?.call(error.errorMsg);
+        },
         onStatus: (status) {
-          if (status == SpeechToText.doneStatus) _onDone?.call();
+          if (status == SpeechToText.doneStatus) _notifyDoneOnce();
         },
       )
       .whenComplete(() => _initializing = null);
@@ -365,6 +444,11 @@ class OnDeviceSpeechService {
     required void Function() onDone,
     void Function(double level)? onSoundLevel,
   }) async {
+    _clearTimers();
+    _doneFired = false;
+    _hasRecognizedSpeech = false;
+    _sessionActive = false;
+    _onWords = onWords;
     _onError = onError;
     _onDone = onDone;
     if (!await _initialize()) return false;
@@ -390,19 +474,37 @@ class OnDeviceSpeechService {
         cancelOnError: true,
         localeId: localeId,
         listenFor: const Duration(seconds: 45),
-        pauseFor: const Duration(seconds: 4),
+        pauseFor: silenceTimeout,
       ),
       onSoundLevelChange: onSoundLevel,
-      onResult: (result) => onWords(result.recognizedWords, result.finalResult),
+      onResult: (result) =>
+          _handleSpeechResult(result.recognizedWords, result.finalResult),
     );
+    _sessionActive = true;
+    _noSpeechTimer = Timer(noSpeechTimeout, () => unawaited(_autoStop()));
     return true;
   }
 
-  Future<void> stop() => _speech.stop();
+  Future<void> stop() {
+    _clearTimers();
+    _sessionActive = false;
+    _doneFired = true;
+    return _speech.stop();
+  }
 
-  Future<void> cancel() => _speech.cancel();
+  Future<void> cancel() {
+    _clearTimers();
+    _sessionActive = false;
+    _doneFired = true;
+    return _speech.cancel();
+  }
 
-  Future<void> dispose() => _speech.cancel();
+  Future<void> dispose() {
+    _clearTimers();
+    _sessionActive = false;
+    _doneFired = true;
+    return _speech.cancel();
+  }
 }
 
 class VoiceTranscriptionService {

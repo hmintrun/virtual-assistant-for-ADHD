@@ -212,7 +212,8 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                                   as String),
                                           ]),
                                       trailing: !_cached &&
-                                              session['status'] == 'scheduled' &&
+                                              session['status'] ==
+                                                  'scheduled' &&
                                               session['task_id'] is String &&
                                               (session['task_id'] as String)
                                                   .isNotEmpty
@@ -228,15 +229,16 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                                 _CalendarDeleteTaskRequest(
                                                   taskId: session['task_id']
                                                       as String,
-                                                  taskTitle: (session[
-                                                              'task_title']
-                                                          as String?) ??
-                                                      (session['step_title']
-                                                          as String?) ??
-                                                      'Công việc',
-                                                  taskRevision: (session[
-                                                          'task_revision']
-                                                      as num?)?.toInt(),
+                                                  taskTitle:
+                                                      (session['task_title']
+                                                              as String?) ??
+                                                          (session['step_title']
+                                                              as String?) ??
+                                                          'Công việc',
+                                                  taskRevision:
+                                                      (session['task_revision']
+                                                              as num?)
+                                                          ?.toInt(),
                                                 ),
                                               ),
                                               icon: const Icon(
@@ -435,7 +437,8 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                   angle: 0.35,
                                   child: MelbelDoodleRays(
                                     size: 19,
-                                    color: isDark ? palette.amber : palette.sage,
+                                    color:
+                                        isDark ? palette.amber : palette.sage,
                                   ),
                                 ),
                               ),
@@ -448,7 +451,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                   Padding(
                     padding: const EdgeInsets.only(top: 62),
                     child: MelbelCard(
-                      borderRadius: 28,
+                      borderRadius: MelbelMetrics.cardRadius,
                       padding: const EdgeInsets.fromLTRB(16, 18, 16, 14),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -458,9 +461,10 @@ class _CalendarScreenState extends State<CalendarScreen> {
                               Expanded(
                                 child: Text(
                                   'Tháng ${_month.month}, ${_month.year}',
-                                  style: theme.textTheme.headlineSmall?.copyWith(
+                                  style:
+                                      theme.textTheme.headlineSmall?.copyWith(
                                     fontSize: 21,
-                                    fontWeight: FontWeight.w800,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
                               ),
@@ -810,8 +814,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                         fillColor: streak != null
                                             ? palette.amberSoft
                                             : colors.primary,
-                                        strokeColor:
-                                            streak != null ? palette.amber : null,
+                                        strokeColor: streak != null
+                                            ? palette.amber
+                                            : null,
                                         strokeWidth: streak != null ? 2.4 : 0,
                                       ),
                                     ),
@@ -819,8 +824,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                   const SizedBox(width: 6),
                                   Text(
                                     'Hôm nay',
-                                    style:
-                                        theme.textTheme.labelSmall?.copyWith(
+                                    style: theme.textTheme.labelSmall?.copyWith(
                                       color: colors.onSurfaceVariant,
                                     ),
                                   ),
@@ -843,8 +847,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                     streak != null
                                         ? 'Đã giữ nhịp'
                                         : 'Ngày có phiên',
-                                    style:
-                                        theme.textTheme.labelSmall?.copyWith(
+                                    style: theme.textTheme.labelSmall?.copyWith(
                                       color: colors.onSurfaceVariant,
                                     ),
                                   ),
@@ -924,7 +927,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 children: [
                   MelbelCard(
                     tone: MelbelCardTone.neutral,
-                    borderRadius: 24,
+                    borderRadius: MelbelMetrics.cardRadius,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 14,
                       vertical: 8,
@@ -978,7 +981,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
               const SizedBox(height: 10),
               MelbelCard(
                 tone: MelbelCardTone.muted,
-                borderRadius: 24,
+                borderRadius: MelbelMetrics.cardRadius,
                 padding: const EdgeInsets.all(12),
                 child: Row(
                   children: [
@@ -1025,32 +1028,34 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 ],
               ),
             ),
-            const SizedBox(height: 10),
-            Stack(
-              clipBehavior: Clip.none,
-              children: [
-                PrimaryCta(
-                  label: 'Thêm việc',
-                  icon: Icons.add_rounded,
-                  height: 52,
-                  onPressed: () =>
-                      _addTaskForDay(DateUtils.dateOnly(DateTime.now())),
-                ),
-                Positioned(
-                  top: 8,
-                  right: 20,
-                  child: IgnorePointer(
-                    child: Transform.rotate(
-                      angle: 0.45,
-                      child: MelbelDoodleRays(
-                        size: 18,
-                        color: Colors.white.withValues(alpha: 0.85),
+            if (!widget.embeddedInShell) ...[
+              const SizedBox(height: 10),
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  PrimaryCta(
+                    label: 'Thêm việc',
+                    icon: Icons.add_rounded,
+                    height: 52,
+                    onPressed: () =>
+                        _addTaskForDay(DateUtils.dateOnly(DateTime.now())),
+                  ),
+                  Positioned(
+                    top: 8,
+                    right: 20,
+                    child: IgnorePointer(
+                      child: Transform.rotate(
+                        angle: 0.45,
+                        child: MelbelDoodleRays(
+                          size: 18,
+                          color: Colors.white.withValues(alpha: 0.85),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -1083,13 +1088,13 @@ class _CalendarPeekerBackdropPainter extends CustomPainter {
     canvas.drawCircle(Offset(w * 0.84, 66), 15, backCloud);
     canvas.drawCircle(Offset(w * 0.73, 58), 18, frontCloud);
 
-    // 3. Two curved sage leaves peeking cleanly from the left cloud
+    // 3. Two curved Purple & Gold leaves peeking cleanly from the left cloud
     final darkLeaf = Paint()
-      ..color = isDark ? const Color(0xFF7D9368) : const Color(0xFF90A678);
+      ..color = isDark ? const Color(0xFF7D62B8) : const Color(0xFF9E84DB);
     final lightLeaf = Paint()
-      ..color = isDark ? const Color(0xFF9BAF85) : const Color(0xFFB2C19A);
+      ..color = isDark ? const Color(0xFFD6AE48) : const Color(0xFFF0C652);
     final veinPaint = Paint()
-      ..color = isDark ? const Color(0xFF667B54) : const Color(0xFF778D60)
+      ..color = isDark ? const Color(0xFF5D4691) : const Color(0xFF7D62B8)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2
       ..strokeCap = StrokeCap.round;
@@ -1110,7 +1115,8 @@ class _CalendarPeekerBackdropPainter extends CustomPainter {
         ..quadraticBezierTo(halfWidth, -len * 0.48, 0, 0)
         ..close();
       canvas.drawPath(path, fill);
-      canvas.drawLine(Offset(0, -len * 0.08), Offset(0, -len * 0.78), veinPaint);
+      canvas.drawLine(
+          Offset(0, -len * 0.08), Offset(0, -len * 0.78), veinPaint);
       canvas.restore();
     }
 

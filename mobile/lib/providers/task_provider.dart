@@ -191,6 +191,52 @@ class TaskProvider extends ChangeNotifier {
   List<AvailabilitySlot> get availabilitySlots =>
       List.unmodifiable(_availabilitySlots);
 
+  /// Khung giờ rảnh hiện có thể chỉnh/xóa (ưu tiên local slots, nếu rỗng thì hydrate từ `date_overrides` trên draft).
+  List<AvailabilitySlot> get editableAvailabilitySlots {
+    if (_availabilityCleared) return const [];
+    if (_availabilitySlots.isNotEmpty) {
+      return List.unmodifiable(_availabilitySlots);
+    }
+    final summary = _draft?.summary;
+    final availability = summary?['availability'] as JsonMap?;
+    if (availability == null) return const [];
+    final timezone = availability['timezone'];
+    if (timezone != null && timezone != PlanningApi.defaultTimezone) {
+      return const [];
+    }
+    final overrides = availability['date_overrides'] as List? ?? const [];
+    final parsed = <AvailabilitySlot>[];
+    for (final day in overrides.whereType<JsonMap>()) {
+      final dateStr = day['date'] as String?;
+      if (dateStr == null) continue;
+      final date = DateTime.tryParse(dateStr);
+      if (date == null) continue;
+      final vnDay = DateTime.utc(date.year, date.month, date.day);
+      final intervals = day['intervals'] as List? ?? const [];
+      for (final interval in intervals.whereType<JsonMap>()) {
+        final s = _parseHm(interval['start_local'] as String?);
+        final e = _parseHm(interval['end_local'] as String?);
+        if (s == null || e == null) continue;
+        final start = vnDay.add(Duration(hours: s.$1 - 7, minutes: s.$2));
+        final end = vnDay.add(Duration(hours: e.$1 - 7, minutes: e.$2));
+        if (end.isAfter(start)) {
+          parsed.add(AvailabilitySlot(start: start, end: end));
+        }
+      }
+    }
+    parsed.sort((a, b) => a.start.compareTo(b.start));
+    return List.unmodifiable(parsed);
+  }
+
+  static (int, int)? _parseHm(String? value) {
+    final m = RegExp(r'^(\d{1,2}):(\d{2})').firstMatch(value?.trim() ?? '');
+    if (m == null) return null;
+    final h = int.tryParse(m[1]!);
+    final min = int.tryParse(m[2]!);
+    if (h == null || min == null || h > 23 || min > 59) return null;
+    return (h, min);
+  }
+
   /// Bản sao `availability` thủ công đang có trên draft server (trả null nếu chưa có hoặc rỗng).
   JsonMap? get manualDraftAvailability {
     final raw = draft?.summary['availability'];
@@ -844,8 +890,17 @@ class TaskProvider extends ChangeNotifier {
   }
 
   Future<void> reviseDeadlineAndRegenerate(DateTime deadline) async {
+    if (!deadline.isAfter(DateTime.now())) {
+      throw const ApiException('Hãy chọn hạn chót trong tương lai.');
+    }
     setDeadline(deadline);
     await updateDraftOnBackend();
+    if (!canPlan) {
+      throw const ApiException(
+        'Đã cập nhật hạn chót mới. Kiểm tra lại giờ rảnh trước khi xếp lịch.',
+        code: 'NEEDS_SUMMARY_REVIEW',
+      );
+    }
     await confirmDraftSummaryOnBackend();
     await generateCandidateOnBackend();
   }
@@ -1060,14 +1115,19 @@ class TaskProvider extends ChangeNotifier {
     caseSensitive: false,
   );
 
+  static final RegExp _hoursOnlyClausePattern = RegExp(
+    '^$_hoursClausePattern\$',
+    caseSensitive: false,
+  );
+
   static int _disambiguateVietnameseHour(int hour, String? period) {
     if (period == null) return hour;
     switch (period.toLowerCase()) {
       case 'chiều':
-        return (hour >= 1 && hour <= 6) ? hour + 12 : hour;
+        return (hour >= 1 && hour <= 7) ? hour + 12 : hour;
       case 'tối':
       case 'đêm':
-        return (hour >= 6 && hour <= 11) ? hour + 12 : hour;
+        return (hour >= 5 && hour <= 11) ? hour + 12 : hour;
       case 'trưa':
         return (hour >= 1 && hour <= 2) ? hour + 12 : hour;
       case 'sáng':
@@ -1142,33 +1202,47 @@ class TaskProvider extends ChangeNotifier {
     final dayFirst = _dayFirstClausePattern.firstMatch(clause);
     final hoursFirst =
         dayFirst == null ? _hoursFirstClausePattern.firstMatch(clause) : null;
-    final match = dayFirst ?? hoursFirst;
+    final hoursOnly = (dayFirst == null && hoursFirst == null)
+        ? _hoursOnlyClausePattern.firstMatch(clause)
+        : null;
+    final match = dayFirst ?? hoursFirst ?? hoursOnly;
     if (match == null) return null;
 
-    final int dayOffset = dayFirst != null ? 0 : 7;
     final int hourOffset = dayFirst != null ? 7 : 0;
-
-    final dayPeriod = match[dayOffset + 1] ?? match[dayOffset + 4];
+    final dayPeriod = dayFirst != null
+        ? (match[1] ?? match[4])
+        : hoursFirst != null
+            ? (match[8] ?? match[11])
+            : null;
     final hoursPeriod = match[hourOffset + 7];
     final effectivePeriod = dayPeriod ?? hoursPeriod;
 
     final vn = AvailabilitySlot._inVietnam(referenceNow);
-    final date = _resolveAvailabilityDate(
-      vnNow: vn,
-      periodWithRelDay: match[dayOffset + 2],
-      plainRelDay: match[dayOffset + 3],
-      dayStr: match[dayOffset + 5],
-      monthStr: match[dayOffset + 6],
-      yearStr: match[dayOffset + 7],
-    );
-    if (date == null) return null;
+    final vnToday = DateTime.utc(vn.year, vn.month, vn.day);
+    final DateTime? explicitDate;
+    if (hoursOnly != null) {
+      explicitDate = null;
+    } else {
+      final dayOffset = dayFirst != null ? 0 : 7;
+      explicitDate = _resolveAvailabilityDate(
+        vnNow: vn,
+        periodWithRelDay: match[dayOffset + 2],
+        plainRelDay: match[dayOffset + 3],
+        dayStr: match[dayOffset + 5],
+        monthStr: match[dayOffset + 6],
+        yearStr: match[dayOffset + 7],
+      );
+      if (explicitDate == null) return null;
+    }
 
-    final rawStartHour = int.tryParse(match[hourOffset + 1] ?? '');
+    final rawStartStr = match[hourOffset + 1] ?? '';
+    final rawEndStr = match[hourOffset + 4] ?? '';
+    final rawStartHour = int.tryParse(rawStartStr);
     final rawStartMinute = int.tryParse(
           match[hourOffset + 2] ?? match[hourOffset + 3] ?? '0',
         ) ??
         -1;
-    final rawEndHour = int.tryParse(match[hourOffset + 4] ?? '');
+    final rawEndHour = int.tryParse(rawEndStr);
     final rawEndMinute = int.tryParse(
           match[hourOffset + 5] ?? match[hourOffset + 6] ?? '0',
         ) ??
@@ -1186,18 +1260,52 @@ class TaskProvider extends ChangeNotifier {
       return null;
     }
 
-    final startHour = _disambiguateVietnameseHour(rawStartHour, effectivePeriod);
-    final endHour = _disambiguateVietnameseHour(rawEndHour, effectivePeriod);
+    var startHour = _disambiguateVietnameseHour(rawStartHour, effectivePeriod);
+    var endHour = _disambiguateVietnameseHour(rawEndHour, effectivePeriod);
+    if (effectivePeriod == null) {
+      if (!rawStartStr.startsWith('0') && startHour >= 1 && startHour <= 6) {
+        startHour += 12;
+      } else if ((explicitDate == null || explicitDate == vnToday) &&
+          !rawStartStr.startsWith('0') &&
+          startHour >= 7 &&
+          startHour <= 11) {
+        final morningEnd = vnToday.add(Duration(
+          hours: endHour - 7,
+          minutes: rawEndMinute,
+        ));
+        if (!morningEnd.isAfter(referenceNow)) {
+          startHour += 12;
+          if (endHour <= 11) endHour += 12;
+        }
+      }
+      if (endHour <= startHour && rawEndHour >= 1 && rawEndHour <= 11) {
+        endHour = rawEndHour + 12;
+      }
+    }
     if (startHour > 23 || endHour > 23) return null;
 
-    final start = date.add(Duration(
+    var resolvedDate = explicitDate ?? vnToday;
+    var start = resolvedDate.add(Duration(
       hours: startHour - 7,
       minutes: rawStartMinute,
     ));
-    final end = date.add(Duration(
+    var end = resolvedDate.add(Duration(
       hours: endHour - 7,
       minutes: rawEndMinute,
     ));
+    if (explicitDate == null &&
+        end.isAfter(start) &&
+        !end.isAfter(referenceNow)) {
+      resolvedDate = vnToday.add(const Duration(days: 1));
+      start = resolvedDate.add(Duration(
+        hours: startHour - 7,
+        minutes: rawStartMinute,
+      ));
+      end = resolvedDate.add(Duration(
+        hours: endHour - 7,
+        minutes: rawEndMinute,
+      ));
+    }
     return AvailabilitySlot(start: start, end: end);
   }
 
@@ -1256,15 +1364,283 @@ class TaskProvider extends ChangeNotifier {
     return true;
   }
 
+  static DateTime defaultQuickDeadline({DateTime? now}) {
+    final ref = (now ?? DateTime.now()).toLocal();
+    return DateTime(ref.year, ref.month, ref.day + 1, 18, 0);
+  }
+
+  static AvailabilitySlot defaultQuickAvailability({
+    DateTime? deadline,
+    DateTime? now,
+  }) {
+    final ref = now ?? DateTime.now();
+    final vn = AvailabilitySlot._inVietnam(ref);
+    final vnToday = DateTime.utc(vn.year, vn.month, vn.day);
+    final deadlineUtc = deadline?.toUtc();
+
+    final tonightStart = vnToday.add(const Duration(hours: 19 - 7, minutes: 30));
+    final tonightEnd = tonightStart.add(const Duration(hours: 2));
+    if (tonightStart.isAfter(ref) &&
+        (deadlineUtc == null || !tonightEnd.isAfter(deadlineUtc))) {
+      return AvailabilitySlot(start: tonightStart, end: tonightEnd);
+    }
+
+    final tomorrowStart =
+        vnToday.add(const Duration(days: 1, hours: 9 - 7));
+    final tomorrowEnd = tomorrowStart.add(const Duration(hours: 2));
+    if (tomorrowEnd.isAfter(ref) &&
+        (deadlineUtc == null || !tomorrowEnd.isAfter(deadlineUtc))) {
+      return AvailabilitySlot(start: tomorrowStart, end: tomorrowEnd);
+    }
+
+    if (deadlineUtc != null && deadlineUtc.isAfter(ref)) {
+      final minStart = ref.toUtc().add(const Duration(minutes: 5));
+      final desiredStart = deadlineUtc.subtract(const Duration(hours: 2));
+      final start = desiredStart.isAfter(minStart) ? desiredStart : ref.toUtc();
+      if (deadlineUtc.isAfter(start)) {
+        return AvailabilitySlot(start: start, end: deadlineUtc);
+      }
+    }
+    return AvailabilitySlot(start: tomorrowStart, end: tomorrowEnd);
+  }
+
+  static bool hasDateOrTimeHint(String text) => RegExp(
+        r'hạn|trước|deadline|nộp|thứ\s*[2-7]|chủ\s*nhật|\bcn\b|ngày\s*(?:mai|kia|mốt|\d)|hôm\s*nay|(?:sáng|trưa|chiều|tối)\s+(?:nay|mai|kia|mốt)|tuần|\d{1,2}/\d{1,2}',
+        caseSensitive: false,
+      ).hasMatch(text);
+
+  static bool hasAvailabilityHint(String text) => RegExp(
+        r'rảnh|trống|từ\s+\d|buổi\s+(?:sáng|trưa|chiều|tối)',
+        caseSensitive: false,
+      ).hasMatch(text);
+
+  static final RegExp _rangeTimePattern = RegExp(
+    r'\d{1,2}(?::[0-5]\d|\s*(?:h|giờ)(?:\s*[0-5]\d)?)?\s*(?:đến|tới|[-–—])\s*\d{1,2}',
+    caseSensitive: false,
+  );
+  static final RegExp _deadlineCuePattern = RegExp(
+    r'\b(?:hạn(?:\s+chót)?|deadline|trước(?:\s+lúc)?|nộp(?:\s+trước)?)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _deadlineTimeFirstPattern = RegExp(
+    r'^(?:(?:hạn(?:\s+chót)?|deadline|trước|nộp(?:\s+trước)?)(?:\s+lúc)?\s+)?'
+    r'(?:lúc\s+)?(\d{1,2})(?::([0-5]\d)|(?:\s*(?:h|giờ)(?:\s*([0-5]\d))?(?:\s*phút)?))'
+    r'(?:\s+(sáng|trưa|chiều|tối|đêm))?'
+    r'(?:\s+(?:(hôm\s+nay|nay|ngày\s+mai|mai|ngày\s+kia|kia|ngày\s+mốt|mốt)'
+    r'|(?:ngày\s+)?(\d{1,2})/(\d{1,2})(?:/(\d{4}))?))?$',
+    caseSensitive: false,
+  );
+  static final RegExp _deadlineDayFirstPattern = RegExp(
+    r'^(?:(?:hạn(?:\s+chót)?|deadline|trước|nộp(?:\s+trước)?)(?:\s+lúc)?\s+)?'
+    r'(?:(sáng|trưa|chiều|tối|đêm)\s+)?'
+    r'(?:(hôm\s+nay|nay|ngày\s+mai|mai|ngày\s+kia|kia|ngày\s+mốt|mốt)'
+    r'|(?:ngày\s+)?(\d{1,2})/(\d{1,2})(?:/(\d{4}))?)'
+    r'(?:\s+(?:lúc\s+)?(\d{1,2})(?::([0-5]\d)|(?:\s*(?:h|giờ)(?:\s*([0-5]\d))?(?:\s*phút)?))(?:\s+(sáng|trưa|chiều|tối|đêm))?)?$',
+    caseSensitive: false,
+  );
+
+  /// Parse thử 1 cụm hạn chót tiếng Việt do người dùng nhập ở màn Tóm tắt
+  /// (ví dụ `"18:00 ngày mai"`, `"trước 21h tối nay"`, `"ngày mai"`, `"15/12 18:00"`).
+  static DateTime? tryParseExplicitDeadline(
+    String text, {
+    DateTime? now,
+  }) {
+    final cleaned = text.trim().replaceAll(RegExp(r'[.!]+$'), '').trim();
+    if (cleaned.isEmpty || _rangeTimePattern.hasMatch(cleaned)) return null;
+    if (cleaned.toLowerCase().contains('rảnh') &&
+        !_deadlineCuePattern.hasMatch(cleaned)) {
+      return null;
+    }
+    final refNow = now ?? DateTime.now();
+    final vn = AvailabilitySlot._inVietnam(refNow);
+    final vnToday = DateTime.utc(vn.year, vn.month, vn.day);
+
+    final timeFirst = _deadlineTimeFirstPattern.firstMatch(cleaned);
+    final dayFirst =
+        timeFirst == null ? _deadlineDayFirstPattern.firstMatch(cleaned) : null;
+    if (timeFirst == null && dayFirst == null) return null;
+
+    int? rawHour;
+    int minute = 0;
+    String rawHourStr = '';
+    String? period;
+    DateTime? explicitDate;
+
+    if (timeFirst != null) {
+      rawHourStr = timeFirst[1] ?? '';
+      rawHour = int.tryParse(rawHourStr);
+      minute = int.tryParse(timeFirst[2] ?? timeFirst[3] ?? '0') ?? 0;
+      period = timeFirst[4];
+      if (timeFirst[5] != null || timeFirst[6] != null) {
+        explicitDate = _resolveAvailabilityDate(
+          vnNow: vn,
+          plainRelDay: timeFirst[5],
+          dayStr: timeFirst[6],
+          monthStr: timeFirst[7],
+          yearStr: timeFirst[8],
+        );
+        if (explicitDate == null) return null;
+      }
+    } else if (dayFirst != null) {
+      final leadingPeriod = dayFirst[1];
+      explicitDate = _resolveAvailabilityDate(
+        vnNow: vn,
+        plainRelDay: dayFirst[2],
+        dayStr: dayFirst[3],
+        monthStr: dayFirst[4],
+        yearStr: dayFirst[5],
+      );
+      if (explicitDate == null) return null;
+      if (dayFirst[6] != null) {
+        rawHourStr = dayFirst[6] ?? '';
+        rawHour = int.tryParse(rawHourStr);
+        minute = int.tryParse(dayFirst[7] ?? dayFirst[8] ?? '0') ?? 0;
+        period = dayFirst[9] ?? leadingPeriod;
+      } else {
+        rawHour = switch (leadingPeriod?.toLowerCase()) {
+          'sáng' => 11,
+          'trưa' => 12,
+          'chiều' => 17,
+          'tối' || 'đêm' => 21,
+          _ => 18,
+        };
+        rawHourStr = rawHour.toString();
+      }
+    }
+
+    if (rawHour == null ||
+        rawHour < 0 ||
+        rawHour > 23 ||
+        minute < 0 ||
+        minute > 59) {
+      return null;
+    }
+    var hour = _disambiguateVietnameseHour(rawHour, period);
+    if (period == null &&
+        !rawHourStr.startsWith('0') &&
+        hour >= 1 &&
+        hour <= 6) {
+      hour += 12;
+    }
+    if (hour > 23) return null;
+
+    var resolvedDate = explicitDate ?? vnToday;
+    var candidateUtc = resolvedDate.add(Duration(
+      hours: hour - 7,
+      minutes: minute,
+    ));
+    if (explicitDate == null && !candidateUtc.isAfter(refNow)) {
+      resolvedDate = vnToday.add(const Duration(days: 1));
+      candidateUtc = resolvedDate.add(Duration(
+        hours: hour - 7,
+        minutes: minute,
+      ));
+    }
+    if (!candidateUtc.isAfter(refNow)) return null;
+    return candidateUtc.toLocal();
+  }
+
+  /// Áp dụng câu trả lời hỗn hợp từ hộp "Cần bổ sung" (hạn chót và/hoặc giờ rảnh)
+  /// thẳng vào bản nháp cục bộ trước khi PATCH, giúp mở khóa `can_plan` ngay.
+  bool applyClarificationAnswerLocally(
+    String answer, {
+    DateTime? now,
+    bool needDeadline = false,
+    bool needAvailability = false,
+  }) {
+    final text = answer.trim();
+    if (text.isEmpty) return false;
+    final refNow = now ?? DateTime.now();
+    final clauses = text
+        .split(_availabilityClauseSplitPattern)
+        .map((item) => item.trim())
+        .where((item) => item.isNotEmpty)
+        .toList(growable: false);
+    if (clauses.isEmpty) return false;
+
+    DateTime? parsedDeadline;
+    final parsedSlots = <AvailabilitySlot>[];
+    for (final clause in clauses) {
+      if (needAvailability && !_availabilityDisqualifyPattern.hasMatch(clause)) {
+        final slot = _parseExplicitAvailabilityClause(clause, refNow);
+        if (slot != null &&
+            slot.end.isAfter(slot.start) &&
+            slot.end.isAfter(refNow)) {
+          parsedSlots.add(slot);
+          continue;
+        }
+      }
+      if (needDeadline && _deadline == null && parsedDeadline == null) {
+        final dl = tryParseExplicitDeadline(clause, now: refNow);
+        if (dl != null) {
+          parsedDeadline = dl;
+          continue;
+        }
+      }
+    }
+    if (parsedDeadline == null && parsedSlots.isEmpty) return false;
+
+    final effectiveDeadline = parsedDeadline ?? _deadline;
+    for (final slot in parsedSlots) {
+      if (effectiveDeadline != null && slot.end.isAfter(effectiveDeadline)) {
+        throw const ApiException(
+          'Giờ kết thúc phải trước hoặc bằng hạn chót.',
+        );
+      }
+    }
+    var changed = false;
+    if (parsedDeadline != null) {
+      setDeadline(parsedDeadline);
+      changed = true;
+    }
+    for (final slot in parsedSlots) {
+      addAvailabilitySlot(slot);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /// Tự điền hạn & giờ rảnh mặc định khi người dùng chưa nhập (tối ưu cho việc lặp hàng tuần).
+  bool applyQuickDefaultsIfMissing({
+    DateTime? now,
+    bool respectTextHints = false,
+    bool fillScopeFromTitle = false,
+  }) {
+    var changed = false;
+    final ref = now ?? DateTime.now();
+    if (_deadline == null &&
+        (!respectTextHints || !hasDateOrTimeHint(inputText))) {
+      setDeadline(defaultQuickDeadline(now: ref));
+      changed = true;
+    }
+    if (!hasAvailability &&
+        (!respectTextHints || !hasAvailabilityHint(inputText))) {
+      addAvailabilitySlot(
+        defaultQuickAvailability(deadline: _deadline, now: ref),
+      );
+      changed = true;
+    }
+    if (fillScopeFromTitle &&
+        _scope.trim().isEmpty &&
+        _title.trim().isNotEmpty) {
+      setScope(_title.trim());
+      changed = true;
+    }
+    return changed;
+  }
+
   /// Prefill only explicit, single clauses in free text. Other wording still
   /// goes through the normal analysis flow, and existing form values win.
-  void fillExplicitPlanningInput() {
+  void fillExplicitPlanningInput({DateTime? now}) {
     final input = inputText;
-    final now = DateTime.now();
-    final vn = AvailabilitySlot._inVietnam(now);
+    final refNow = now ?? DateTime.now();
+    final vn = AvailabilitySlot._inVietnam(refNow);
     final day = DateTime.utc(vn.year, vn.month, vn.day);
-    const relativeDay = r'(hôm nay|ngày mai|ngày kia)';
-    const time = r'([01]?\d|2[0-3]):([0-5]\d)';
+    const periodWord = r'(sáng|trưa|chiều|tối|đêm)';
+    const relativeDay =
+        r'(hôm\s+nay|nay|ngày\s+mai|mai|ngày\s+kia|kia|ngày\s+mốt|mốt)';
+    const timeToken =
+        r'(\d{1,2})(?::([0-5]\d)|(?:\s*(?:h|giờ)(?:\s*([0-5]\d))?(?:\s*phút)?))';
     const clauseStart = r'(?:^|[.!?\n]\s*)';
     const clauseEnd = r'\s*(?:[.!?\n]|$)';
 
@@ -1276,33 +1652,53 @@ class TaskProvider extends ChangeNotifier {
       return iterator.moveNext() ? null : match;
     }
 
-    DateTime instant(String date, String hour, String minute) {
-      final days = switch (date.toLowerCase()) {
-        'ngày mai' => 1,
-        'ngày kia' => 2,
-        _ => 0,
-      };
-      return day.add(Duration(
-        days: days,
-        hours: int.parse(hour) - 7,
-        minutes: int.parse(minute),
-      ));
-    }
-
-    final deadline = single(
-      '${clauseStart}Hạn(?: chót)?(?: lúc)?\\s+$time\\s+$relativeDay$clauseEnd',
+    final deadlineMatch = single(
+      '$clauseStart(?:Hạn(?:\\s+chót)?|Deadline|Trước)(?:\\s+lúc)?\\s+'
+      '$timeToken(?:\\s+$periodWord)?(?:\\s+$relativeDay)?$clauseEnd',
     );
-    if (_deadline == null && deadline != null) {
-      final end = instant(deadline[3]!, deadline[1]!, deadline[2]!);
-      if (end.isAfter(now)) setDeadline(end.toLocal());
+    if (_deadline == null && deadlineMatch != null) {
+      final rawHourStr = deadlineMatch[1] ?? '';
+      final rawHour = int.tryParse(rawHourStr);
+      final minute =
+          int.tryParse(deadlineMatch[2] ?? deadlineMatch[3] ?? '0') ?? 0;
+      final period = deadlineMatch[4];
+      final rel = deadlineMatch[5]?.toLowerCase().replaceAll(
+            RegExp(r'\s+'),
+            ' ',
+          );
+      if (rawHour != null && rawHour >= 0 && rawHour <= 23 && minute <= 59) {
+        var hour = _disambiguateVietnameseHour(rawHour, period);
+        if (period == null &&
+            !rawHourStr.startsWith('0') &&
+            hour >= 1 &&
+            hour <= 6) {
+          hour += 12;
+        }
+        if (hour <= 23) {
+          final days = switch (rel) {
+            'ngày mai' || 'mai' => 1,
+            'ngày kia' || 'kia' || 'ngày mốt' || 'mốt' => 2,
+            _ => 0,
+          };
+          var end = day.add(Duration(
+            days: days,
+            hours: hour - 7,
+            minutes: minute,
+          ));
+          if (rel == null && !end.isAfter(refNow)) {
+            end = end.add(const Duration(days: 1));
+          }
+          if (end.isAfter(refNow)) setDeadline(end.toLocal());
+        }
+      }
     }
 
     final available = single(
-      '${clauseStart}Tôi rảnh\\s+([^.!?\\n]+)$clauseEnd',
+      '(?:^|[.!?,;\\n]\\s*)(?:(?:tôi|mình|em|tui)\\s+)?rảnh\\s+([^.!?\\n]+)$clauseEnd',
     );
     if (!hasAvailability && available != null) {
       try {
-        applyExplicitAvailabilityAnswer(available[1]!);
+        applyExplicitAvailabilityAnswer(available[1]!, now: refNow);
       } on ApiException {
         // Leave invalid ranges to the summary review.
       }
@@ -1380,6 +1776,31 @@ class TaskProvider extends ChangeNotifier {
 
   void setAvailability(AvailabilitySlot value) {
     setAvailabilitySlots([value]);
+  }
+
+  void addAvailabilitySlot(AvailabilitySlot value) {
+    final existing = List<AvailabilitySlot>.of(editableAvailabilitySlots);
+    final duplicate = existing.any(
+      (slot) =>
+          slot.start.isAtSameMomentAs(value.start) &&
+          slot.end.isAtSameMomentAs(value.end),
+    );
+    if (!duplicate) {
+      existing.add(value);
+      existing.sort((a, b) => a.start.compareTo(b.start));
+    }
+    setAvailabilitySlots(existing);
+  }
+
+  void removeAvailabilitySlotAt(int index) {
+    final existing = List<AvailabilitySlot>.of(editableAvailabilitySlots);
+    if (index < 0 || index >= existing.length) return;
+    existing.removeAt(index);
+    if (existing.isEmpty) {
+      clearAvailability();
+    } else {
+      setAvailabilitySlots(existing);
+    }
   }
 
   void setAvailabilitySlots(List<AvailabilitySlot> values) {

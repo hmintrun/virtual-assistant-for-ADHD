@@ -5,15 +5,18 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../core/api_client.dart';
+import '../core/theme.dart';
 import '../providers/task_provider.dart';
 import '../widgets/melbel_ui.dart';
+import '../widgets/streak_widgets.dart';
 import 'calendar_screen.dart';
 import 'home_screen.dart';
 import 'support_screens.dart';
 import 'task_entry_screen.dart';
 
-/// Root navigation shell keeping [MelbelFloatingNavBar] persistent across the
-/// three top-level tabs: Hôm nay (0), Lịch (1), and Tài khoản (3).
+/// Root navigation shell keeping the 5-tab [MelbelFloatingNavBar] persistent across
+/// the top-level tabs: Hôm nay (0), Lịch (1), Thêm việc CTA (2), Nhật ký (3),
+/// and Tài khoản (4).
 class MainShellScreen extends StatefulWidget {
   const MainShellScreen({
     this.initialIndex = 0,
@@ -25,6 +28,8 @@ class MainShellScreen extends StatefulWidget {
   final ApiClient? api;
 
   static _MainShellScreenState? _active;
+
+  static bool get hasActiveShell => _active != null && _active!.mounted;
 
   /// Returns to the shell (defaulting to the "Hôm nay" tab) and refreshes
   /// its schedule without stacking duplicate routes.
@@ -43,16 +48,18 @@ class MainShellScreen extends StatefulWidget {
 }
 
 class _MainShellScreenState extends State<MainShellScreen> {
+  static bool _isShellTab(int index) =>
+      index == 0 || index == 1 || index == 3 || index == 4;
+
   late int _selectedNavIndex =
-      widget.initialIndex == 1 || widget.initialIndex == 3
-          ? widget.initialIndex
-          : 0;
+      _isShellTab(widget.initialIndex) ? widget.initialIndex : 0;
   final ValueNotifier<int> _homeRefreshSignal = ValueNotifier<int>(0);
   final ValueNotifier<int> _calendarRefreshSignal = ValueNotifier<int>(0);
 
   int get _stackIndex => switch (_selectedNavIndex) {
         1 => 1,
         3 => 2,
+        4 => 3,
         _ => 0,
       };
 
@@ -77,7 +84,7 @@ class _MainShellScreenState extends State<MainShellScreen> {
       await _openNewTask();
       return;
     }
-    final target = (navIndex == 1 || navIndex == 3) ? navIndex : 0;
+    final target = _isShellTab(navIndex) ? navIndex : 0;
     if (mounted && _selectedNavIndex != target) {
       setState(() => _selectedNavIndex = target);
     }
@@ -111,7 +118,9 @@ class _MainShellScreenState extends State<MainShellScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
+      backgroundColor: MelbelFinchColors.bg(isDark),
       body: IndexedStack(
         index: _stackIndex,
         children: [
@@ -126,6 +135,7 @@ class _MainShellScreenState extends State<MainShellScreen> {
             embeddedInShell: true,
             refreshSignal: _calendarRefreshSignal,
           ),
+          const MelbelJournalTab(embeddedInShell: true),
           AccountScreen(
             api: widget.api,
             embeddedInShell: true,

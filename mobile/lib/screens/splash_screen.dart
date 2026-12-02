@@ -7,7 +7,7 @@ import '../core/theme.dart';
 import '../services/melbel_sound_service.dart';
 import '../widgets/melbel_ui.dart';
 
-/// Calm, 60 FPS animated launch screen showing the ProPlan VA logo,
+/// Calm, 60 FPS animated launch screen showing the ProPlan VA app logo,
 /// Melbel greeting animation, and app name before entering the app.
 ///
 /// Uses GPU-composited transforms and opacity inside [RepaintBoundary] layers,
@@ -78,7 +78,6 @@ class _MelbelSplashScreenState extends State<MelbelSplashScreen>
   Widget build(BuildContext context) {
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
-    final dark = Theme.of(context).brightness == Brightness.dark;
 
     final logoScale = CurvedAnimation(
       parent: _controller,
@@ -87,10 +86,6 @@ class _MelbelSplashScreenState extends State<MelbelSplashScreen>
     final logoOpacity = CurvedAnimation(
       parent: _controller,
       curve: const Interval(0.0, 0.28, curve: Curves.easeOut),
-    );
-    final haloRipple = CurvedAnimation(
-      parent: _controller,
-      curve: const Interval(0.08, 0.72, curve: Curves.easeOutCubic),
     );
     final titleReveal = CurvedAnimation(
       parent: _controller,
@@ -115,188 +110,140 @@ class _MelbelSplashScreenState extends State<MelbelSplashScreen>
       child: Scaffold(
         backgroundColor: Colors.transparent,
         body: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.canSkip ? _finish : null,
-        child: SafeArea(
-          child: Semantics(
-            label: 'Đang mở ứng dụng ProPlan VA cùng trợ lý Melbel',
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 28),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    RepaintBoundary(
-                      child: SizedBox(
-                        width: 196,
-                        height: 196,
-                        child: AnimatedBuilder(
-                          animation: _controller,
-                          builder: (context, _) {
-                            return Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                // Outer gentle butter-gold ripple ring
-                                Transform.scale(
-                                  scale: 0.78 + 0.36 * haloRipple.value,
-                                  child: Opacity(
-                                    opacity: (1 - haloRipple.value) * 0.48,
-                                    child: DecoratedBox(
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(42),
-                                        border: Border.all(
-                                          color: palette.amber,
-                                          width: 1.6,
-                                        ),
-                                      ),
-                                      child: const SizedBox.square(
-                                        dimension: 172,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                // Animated rounded-squircle brand logo emblem
-                                Transform.translate(
-                                  offset: Offset(
-                                    0,
-                                    12 * (1 - logoOpacity.value),
-                                  ),
-                                  child: Transform.scale(
-                                    scale: 0.86 + 0.14 * logoScale.value,
-                                    child: Opacity(
-                                      opacity: logoOpacity.value,
-                                      child: Container(
-                                        width: 156,
-                                        height: 156,
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFFFCF5EB),
-                                          borderRadius:
-                                              BorderRadius.circular(36),
-                                          border: Border.all(
-                                            color: dark
-                                                ? palette.sage
-                                                    .withValues(alpha: 0.45)
-                                                : palette.hairline,
-                                            width: 1.2,
-                                          ),
-                                          boxShadow: [
-                                            BoxShadow(
-                                              color: Colors.black.withValues(
-                                                alpha: dark ? 0.28 : 0.08,
-                                              ),
-                                              blurRadius: 20,
-                                              offset: const Offset(0, 8),
-                                            ),
-                                          ],
-                                        ),
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.canSkip ? _finish : null,
+          child: SafeArea(
+            child: Semantics(
+              label: 'Đang mở ứng dụng ProPlan VA cùng trợ lý Melbel',
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      RepaintBoundary(
+                        child: SizedBox(
+                          width: 196,
+                          height: 196,
+                          child: AnimatedBuilder(
+                            animation: _controller,
+                            builder: (context, _) {
+                              return Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  Transform.translate(
+                                    offset:
+                                        Offset(0, 12 * (1 - logoOpacity.value)),
+                                    child: Transform.scale(
+                                      scale: 0.86 + 0.14 * logoScale.value,
+                                      child: Opacity(
+                                        opacity: logoOpacity.value,
                                         child: ClipRRect(
                                           borderRadius:
-                                              BorderRadius.circular(35),
+                                              BorderRadius.circular(28),
                                           child: Image.asset(
                                             'assets/branding/app_logo.png',
                                             width: 156,
                                             height: 156,
-                                            fit: BoxFit.cover,
-                                            filterQuality: FilterQuality.medium,
+                                            fit: BoxFit.contain,
                                             excludeFromSemantics: true,
                                           ),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ),
-                                // Calm pastel sparkles
-                                if (sparkleBurst.value > 0 &&
-                                    sparkleBurst.value < 1)
-                                  Positioned.fill(
-                                    child: CustomPaint(
-                                      painter: _SplashSparklePainter(
-                                        progress: sparkleBurst.value,
-                                        sage: palette.sage,
-                                        amber: palette.amber,
+                                  // Calm pastel sparkles
+                                  if (sparkleBurst.value > 0 &&
+                                      sparkleBurst.value < 1)
+                                    Positioned.fill(
+                                      child: CustomPaint(
+                                        painter: _SplashSparklePainter(
+                                          progress: sparkleBurst.value,
+                                          sage: palette.sage,
+                                          amber: palette.amber,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                              ],
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    RepaintBoundary(
-                      child: AnimatedBuilder(
-                        animation: titleReveal,
-                        builder: (context, child) => Transform.translate(
-                          offset: Offset(0, 12 * (1 - titleReveal.value)),
-                          child: Opacity(
-                            opacity: titleReveal.value,
-                            child: child,
-                          ),
-                        ),
-                        child: Text(
-                          'ProPlan VA',
-                          textAlign: TextAlign.center,
-                          style: textTheme.headlineMedium?.copyWith(
-                            fontSize: 28,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.5,
-                            color: palette.onSurface,
+                                ],
+                              );
+                            },
                           ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    RepaintBoundary(
-                      child: AnimatedBuilder(
-                        animation: subtitleReveal,
-                        builder: (context, child) => Transform.translate(
-                          offset: Offset(0, 8 * (1 - subtitleReveal.value)),
-                          child: Opacity(
-                            opacity: subtitleReveal.value,
-                            child: child,
+                      const SizedBox(height: 18),
+                      RepaintBoundary(
+                        child: AnimatedBuilder(
+                          animation: titleReveal,
+                          builder: (context, child) => Transform.translate(
+                            offset: Offset(0, 12 * (1 - titleReveal.value)),
+                            child: Opacity(
+                              opacity: titleReveal.value,
+                              child: child,
+                            ),
                           ),
-                        ),
-                        child: const MelbelStatusPill(
-                          label: 'Trợ lý Melbel · Đồng hành từng bước nhỏ',
-                          icon: Icons.spa_outlined,
-                          tone: MelbelCardTone.sage,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 28),
-                    RepaintBoundary(
-                      child: AnimatedBuilder(
-                        animation: barProgress,
-                        builder: (context, _) => ClipRRect(
-                          borderRadius: BorderRadius.circular(999),
-                          child: SizedBox(
-                            width: 72,
-                            height: 4,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                ColoredBox(color: palette.selectedSurface),
-                                FractionallySizedBox(
-                                  alignment: Alignment.centerLeft,
-                                  widthFactor:
-                                      barProgress.value.clamp(0.05, 1.0),
-                                  child: ColoredBox(color: palette.sage),
-                                ),
-                              ],
+                          child: Text(
+                            'ProPlan VA',
+                            textAlign: TextAlign.center,
+                            style: textTheme.headlineMedium?.copyWith(
+                              fontSize: 28,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.5,
+                              color: palette.onSurface,
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 8),
+                      RepaintBoundary(
+                        child: AnimatedBuilder(
+                          animation: subtitleReveal,
+                          builder: (context, child) => Transform.translate(
+                            offset: Offset(0, 8 * (1 - subtitleReveal.value)),
+                            child: Opacity(
+                              opacity: subtitleReveal.value,
+                              child: child,
+                            ),
+                          ),
+                          child: const MelbelStatusPill(
+                            label: 'Trợ lý Melbel · Đồng hành từng bước nhỏ',
+                            icon: Icons.spa_outlined,
+                            tone: MelbelCardTone.sage,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 28),
+                      RepaintBoundary(
+                        child: AnimatedBuilder(
+                          animation: barProgress,
+                          builder: (context, _) => ClipRRect(
+                            borderRadius: BorderRadius.circular(999),
+                            child: SizedBox(
+                              width: 72,
+                              height: 4,
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  ColoredBox(color: palette.selectedSurface),
+                                  FractionallySizedBox(
+                                    alignment: Alignment.centerLeft,
+                                    widthFactor:
+                                        barProgress.value.clamp(0.05, 1.0),
+                                    child: ColoredBox(color: palette.sage),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
         ),
       ),
-    ),
     );
   }
 }

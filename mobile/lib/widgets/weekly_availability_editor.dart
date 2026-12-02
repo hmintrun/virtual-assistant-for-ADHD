@@ -48,105 +48,136 @@ class _WeeklyAvailabilityEditorState extends State<WeeklyAvailabilityEditor> {
     var start = _parseTime(existing?['start_local'] as String?) ??
         const TimeOfDay(hour: 9, minute: 0);
     var end = _parseTime(existing?['end_local'] as String?) ??
-        const TimeOfDay(hour: 10, minute: 0);
+        const TimeOfDay(hour: 11, minute: 0);
     final rule = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (sheetContext) => StatefulBuilder(
-        builder: (context, setSheetState) => Padding(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            8,
-            20,
-            MediaQuery.viewInsetsOf(context).bottom + 20,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                existing == null ? 'Thêm giờ rảnh' : 'Sửa giờ rảnh',
-                style: TextStyle(
-                  color: MelbelColors.kOnSurface,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 14),
-              DropdownButtonFormField<int>(
-                initialValue: weekday,
-                decoration: const InputDecoration(labelText: 'Ngày trong tuần'),
-                items: _weekdayNames.entries
-                    .map((entry) => DropdownMenuItem<int>(
-                          value: entry.key,
-                          child: Text(entry.value),
-                        ))
-                    .toList(),
-                onChanged: (value) {
-                  if (value != null) setSheetState(() => weekday = value);
-                },
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () async {
-                        final value = await showMelbelTimePicker(
-                          context: context,
-                          initialTime: start,
-                          helpText: 'Giờ bắt đầu rảnh',
-                          confirmText: 'Chọn giờ',
-                        );
-                        if (value != null) setSheetState(() => start = value);
-                      },
-                      icon: const Icon(Icons.access_time, size: 18),
-                      label: Text('Từ ${_formatTime(start)}'),
-                    ),
+        builder: (context, setSheetState) {
+          final palette = context.melbel;
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              8,
+              20,
+              MediaQuery.viewInsetsOf(context).bottom + 20,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  existing == null ? 'Thêm giờ rảnh' : 'Sửa giờ rảnh',
+                  style: TextStyle(
+                    color: MelbelColors.kOnSurface,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () async {
-                        final value = await showMelbelTimePicker(
-                          context: context,
-                          initialTime: end,
-                          helpText: 'Giờ kết thúc rảnh',
-                          confirmText: 'Chọn giờ',
-                        );
-                        if (value != null) setSheetState(() => end = value);
-                      },
-                      icon: const Icon(Icons.access_time_filled, size: 18),
-                      label: Text('Đến ${_formatTime(end)}'),
+                ),
+                const SizedBox(height: 14),
+                DropdownButtonFormField<int>(
+                  initialValue: weekday,
+                  decoration:
+                      const InputDecoration(labelText: 'Ngày trong tuần'),
+                  items: _weekdayNames.entries
+                      .map((entry) => DropdownMenuItem<int>(
+                            value: entry.key,
+                            child: Text(entry.value),
+                          ))
+                      .toList(),
+                  onChanged: (value) {
+                    if (value != null) setSheetState(() => weekday = value);
+                  },
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: palette.sageSoft,
+                          foregroundColor: palette.onSageSoft,
+                        ),
+                        onPressed: () async {
+                          final value = await showMelbelTimePicker(
+                            context: context,
+                            initialTime: start,
+                            helpText: 'Giờ bắt đầu',
+                            confirmText: 'Chọn giờ',
+                          );
+                          if (value != null) {
+                            setSheetState(() {
+                              start = value;
+                              if (_minutes(start) >= _minutes(end)) {
+                                final nextMin =
+                                    (_minutes(start) + 120).clamp(0, 23 * 60 + 55);
+                                end = TimeOfDay(
+                                  hour: nextMin ~/ 60,
+                                  minute: nextMin % 60,
+                                );
+                              }
+                            });
+                          }
+                        },
+                        icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                        label: Text('Bắt đầu ${_formatTime(start)}'),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Icon(
+                        Icons.arrow_forward_rounded,
+                        size: 18,
+                        color: palette.onSurfaceVariant,
+                      ),
+                    ),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: palette.amberSoft,
+                          foregroundColor: palette.onAmberSoft,
+                        ),
+                        onPressed: () async {
+                          final value = await showMelbelTimePicker(
+                            context: context,
+                            initialTime: end,
+                            helpText: 'Giờ kết thúc',
+                            confirmText: 'Chọn giờ',
+                          );
+                          if (value != null) setSheetState(() => end = value);
+                        },
+                        icon: const Icon(Icons.stop_rounded, size: 18),
+                        label: Text('Kết thúc ${_formatTime(end)}'),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_minutes(start) >= _minutes(end)) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Giờ kết thúc cần sau giờ bắt đầu. Khoảng qua đêm hãy tách thành hai ngày.',
+                    style: TextStyle(
+                      color: MelbelColors.kTertiaryFixedDim,
+                      fontSize: 12,
                     ),
                   ),
                 ],
-              ),
-              if (_minutes(start) >= _minutes(end)) ...[
-                const SizedBox(height: 8),
-                Text(
-                  'Giờ kết thúc cần sau giờ bắt đầu. Khoảng qua đêm hãy tách thành hai ngày.',
-                  style: TextStyle(
-                    color: MelbelColors.kTertiaryFixedDim,
-                    fontSize: 12,
-                  ),
+                const SizedBox(height: 16),
+                PrimaryCta(
+                  label: 'Lưu khung giờ',
+                  onPressed: _minutes(start) >= _minutes(end)
+                      ? null
+                      : () => Navigator.pop(sheetContext, {
+                            'weekday': weekday,
+                            'start_local': _formatTime(start),
+                            'end_local': _formatTime(end),
+                          }),
                 ),
               ],
-              const SizedBox(height: 16),
-              PrimaryCta(
-                label: 'Lưu khung giờ',
-                onPressed: _minutes(start) >= _minutes(end)
-                    ? null
-                    : () => Navigator.pop(sheetContext, {
-                          'weekday': weekday,
-                          'start_local': _formatTime(start),
-                          'end_local': _formatTime(end),
-                        }),
-              ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
     if (rule == null || !mounted) return;
@@ -237,9 +268,10 @@ class _WeeklyAvailabilityEditorState extends State<WeeklyAvailabilityEditor> {
                   ),
                 ),
               Flexible(
-                child: ListView.builder(
+                child: ListView.separated(
                   shrinkWrap: true,
                   itemCount: _rules.length,
+                  separatorBuilder: (_, __) => const MelbelFlatDivider(),
                   itemBuilder: (context, index) {
                     final rule = _rules[index];
                     final weekday = rule['weekday'] as int?;

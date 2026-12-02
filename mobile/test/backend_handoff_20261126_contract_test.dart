@@ -1267,10 +1267,10 @@ void main() {
 
       // Expand reminders & buffer section to verify all 3 style chips and PUT upbeat.
       await tester.scrollUntilVisible(
-        find.text('Nhắc nhở và thời gian dự phòng'),
+        find.text('Nhắc nhở'),
         200,
       );
-      await tester.tap(find.text('Nhắc nhở và thời gian dự phòng'));
+      await tester.tap(find.text('Nhắc nhở'));
       await tester.pumpAndSettle();
 
       expect(find.text('Nhẹ nhàng'), findsOneWidget);
@@ -1280,6 +1280,8 @@ void main() {
       await tester.tap(find.text('Tươi vui'));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(find.text('Lưu cài đặt'), 200);
+      await tester.ensureVisible(find.text('Lưu cài đặt'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Lưu cài đặt'));
       await tester.pumpAndSettle();
 

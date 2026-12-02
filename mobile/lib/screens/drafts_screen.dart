@@ -5,6 +5,7 @@ import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../providers/task_provider.dart';
 import '../widgets/melbel_ui.dart';
+import '../widgets/melbel_context_scene.dart';
 import 'main_shell_screen.dart';
 
 class DraftSavedScreen extends StatelessWidget {
@@ -25,56 +26,73 @@ class DraftSavedScreen extends StatelessWidget {
         appBar: const MelbelAppBar(
           title: 'Bản nháp',
           showBack: true,
-          showTitleRays: true,
+          showAccountAction: false,
+          showTitleRays: false,
         ),
         body: SafeArea(
           top: false,
           child: ListView(
-            padding: MelbelLayout.pageInsets(context, top: 20, bottom: 28),
+            padding: MelbelLayout.pageInsets(context,
+                top: MelbelMetrics.pageTop, bottom: 28),
             children: [
-              MelbelChatBlock(
-                expression: CatExpression.sleepy,
-                tone: MelbelCardTone.amber,
-                senderLabel: 'Melbel',
-                badge: 'Bản nháp',
-                title: saved ? 'Đã lưu bản nháp' : 'Bản nháp đang mở',
-                titleIsHeader: true,
-                message: savedOnline
-                    ? 'Đã lưu trên máy chủ. Việc này chưa được xếp lịch.'
-                    : task.draftPersisted
-                        ? 'Đã lưu trên thiết bị. Việc này chưa được xếp lịch.'
-                        : 'Chưa xác nhận được việc lưu. Bạn có thể quay lại chỉnh sửa.',
-                mascotWidth: 58,
-                mascotHeight: 54,
-              ),
-              const SizedBox(height: 14),
-              MelbelCard(
-                borderRadius: 24,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                        task.title.isEmpty
-                            ? 'Công việc chưa đặt tên'
-                            : task.title,
-                        style: textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        )),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Hạn chót · ${task.formatDeadline(task.deadline)}',
-                      style: textTheme.bodyMedium
-                          ?.copyWith(color: palette.onSurfaceVariant),
+              Row(
+                children: [
+                  const MelbelContextScene(
+                    art: MelbelContextArt.inbox,
+                    expression: CatExpression.sleepy,
+                    width: 110,
+                    height: 110,
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          saved ? 'Đã lưu bản nháp' : 'Bản nháp đang mở',
+                          style: textTheme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: palette.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          savedOnline
+                              ? 'Đã lưu trên máy chủ · Chưa xếp lịch.'
+                              : task.draftPersisted
+                                  ? 'Đã lưu trên thiết bị · Chưa xếp lịch.'
+                                  : 'Chưa xác nhận lưu · Quay lại sửa tiếp.',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: palette.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 16),
+              const MelbelFlatDivider(),
+              MelbelFlatRow(
+                icon: Icons.edit_note_rounded,
+                iconColor: palette.accentInk,
+                title: 'Công việc',
+                subtitle: task.title.isEmpty ? 'Chưa đặt tên' : task.title,
+              ),
+              const MelbelFlatDivider(indent: 36),
+              MelbelFlatRow(
+                icon: Icons.flag_outlined,
+                iconColor: palette.onSurfaceVariant,
+                title: 'Hạn chót',
+                subtitle: task.formatDeadline(task.deadline),
+              ),
+              const MelbelFlatDivider(),
+              const SizedBox(height: MelbelMetrics.sectionGap),
               PrimaryCta(
                   label: 'Làm tiếp việc này',
                   icon: Icons.edit_note_rounded,
                   onPressed: () => Navigator.pop(context)),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               SecondaryCta(
                   label: 'Về trang chủ',
                   icon: Icons.home_outlined,

@@ -58,6 +58,8 @@ flutter:
   assets:
     - assets/branding/
     - assets/melbel_svg/
+    - assets/melbel_outfits/
+    - assets/scenes/
     - assets/audio/
     - assets/fonts/OFL.txt
   fonts:
