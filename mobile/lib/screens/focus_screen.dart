@@ -14,6 +14,7 @@ import '../models/planning_models.dart';
 import '../providers/focus_provider.dart';
 import '../providers/streak_provider.dart';
 import '../providers/task_provider.dart';
+import '../services/alarm_service.dart';
 import '../services/audio_recorder_service.dart';
 import '../services/voice_service.dart';
 import '../services/voice_two_tier_service.dart';
@@ -22,6 +23,7 @@ import '../widgets/melbel_ui.dart';
 import '../widgets/undo_snackbar.dart';
 import 'candidate_review_screen.dart';
 import 'focus_review_screens.dart';
+import 'main_shell_screen.dart';
 import 'task_entry_screen.dart';
 import 'task_summary_screen.dart';
 
@@ -69,7 +71,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   String _breakWhisper = 'Chạm nhẹ Melbel để nghỉ ngơi cùng nhau nhé.';
   FocusProvider? _observedFocus;
   String? _spokenCheckInRunId;
-  String? _spokenPromptText;
   bool _speakingCheckIn = false;
   Uf1VoiceRecorderService? _checkInRecorder;
   OnDeviceSpeechService? _checkInSpeech;
@@ -103,12 +104,33 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       focus.refreshDndPermission();
       focus.handleAppResume();
       focus.reportAppVisibility(foreground: true);
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        unawaited(
+            AlarmService.instance.cancelFocusReturnNudge().catchError((_) {}));
+      }
       if (focus.stage == FocusStage.ended) {
         focus.refreshRunCheckIn();
         unawaited(focus.checkCheckInExpiry());
       }
     } else if (state == AppLifecycleState.paused) {
-      context.read<FocusProvider>().reportAppVisibility(foreground: false);
+      final focus = context.read<FocusProvider>();
+      focus.reportAppVisibility(foreground: false);
+      if (!kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          focus.isActiveRun &&
+          focus.stage != FocusStage.breakTime) {
+        final stepTitle = focus.session?.stepTitle ?? 'Phiên tập trung';
+        final remainingMinutes =
+            (focus.remainingSeconds / 60).ceil().clamp(1, 999);
+        unawaited(
+          AlarmService.instance
+              .showFocusReturnNudge(
+                stepTitle: stepTitle,
+                remainingMinutes: remainingMinutes,
+              )
+              .catchError((_) {}),
+        );
+      }
     }
   }
 
@@ -116,7 +138,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _checkInStt?.cancel();
-    unawaited(_checkInRecorder?.dispose().catchError((_) {}) ?? Future<void>.value());
+    unawaited(
+        _checkInRecorder?.dispose().catchError((_) {}) ?? Future<void>.value());
     _checkInSpeech?.dispose();
     if (_observedFocus?.hasVoicePlayback == true) {
       unawaited(_observedFocus!.stopVoicePlayback().catchError((_) {}));
@@ -132,7 +155,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() => _speakingCheckIn = true);
     try {
-      final result = await focus.voicePlayback.speakCheckInPrompt(
+      await focus.voicePlayback.speakCheckInPrompt(
         fallbackText: 'Bạn làm đến đâu rồi? Chọn kết quả của phiên vừa rồi.',
         kind: 'final',
         isFinalSessionOfStep: session?.isLastSessionOfStep ?? false,
@@ -140,7 +163,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       );
       if (!mounted) return;
       setState(() {
-        _spokenPromptText = result.promptText;
         _speakingCheckIn = false;
       });
     } catch (_) {
@@ -171,20 +193,23 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       setState(() => _speakingCheckIn = false);
     }
 
-    final useNativeRecorder =
-        !kIsWeb && defaultTargetPlatform == TargetPlatform.android && !_checkInOnDeviceOnly;
+    final useNativeRecorder = !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        !_checkInOnDeviceOnly;
 
     if (useNativeRecorder) {
       final recorder = _checkInRecorder ??= Uf1VoiceRecorderService();
       recorder.onAutoStopped = (rec) {
-        if (mounted) unawaited(_transcribeCheckInRecording(focus, session, rec));
+        if (mounted)
+          unawaited(_transcribeCheckInRecording(focus, session, rec));
       };
       recorder.onAutoStopFailed = (_) {
         if (!mounted) return;
         setState(() {
           _checkInListening = false;
           _checkInOnDeviceOnly = true;
-          _checkInVoiceHint = 'Chưa thu được ghi âm. Thử nói trực tiếp trên máy nhé.';
+          _checkInVoiceHint =
+              'Chưa thu được ghi âm. Thử nói trực tiếp trên máy nhé.';
         });
       };
       if (_checkInListening) {
@@ -200,7 +225,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           if (mounted) {
             setState(() {
               _checkInOnDeviceOnly = true;
-              _checkInVoiceHint = 'Bạn có thể nói trực tiếp trên máy hoặc chọn thẻ bên dưới.';
+              _checkInVoiceHint =
+                  'Bạn có thể nói trực tiếp trên máy hoặc chọn thẻ bên dưới.';
             });
           }
         }
@@ -218,7 +244,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           setState(() {
             _checkInListening = false;
             _checkInOnDeviceOnly = true;
-            _checkInVoiceHint = 'Chuyển sang nghe trực tiếp trên máy. Chạm mic để nói lại.';
+            _checkInVoiceHint =
+                'Chuyển sang nghe trực tiếp trên máy. Chạm mic để nói lại.';
           });
         }
       }
@@ -252,7 +279,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           if (!mounted) return;
           setState(() {
             _checkInListening = false;
-            _checkInVoiceHint = 'Chưa nhận được giọng nói ($msg). Bạn chạm chọn thẻ bên dưới nhé.';
+            _checkInVoiceHint =
+                'Chưa nhận được giọng nói ($msg). Bạn chạm chọn thẻ bên dưới nhé.';
           });
         },
         onDone: () {
@@ -266,14 +294,16 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       if (!started && mounted) {
         setState(() {
           _checkInListening = false;
-          _checkInVoiceHint = 'Chưa bật được mic. Bạn chạm trực tiếp thẻ bên dưới nhé.';
+          _checkInVoiceHint =
+              'Chưa bật được mic. Bạn chạm trực tiếp thẻ bên dưới nhé.';
         });
       }
     } catch (_) {
       if (mounted) {
         setState(() {
           _checkInListening = false;
-          _checkInVoiceHint = 'Chưa bật được mic. Bạn chạm trực tiếp thẻ bên dưới nhé.';
+          _checkInVoiceHint =
+              'Chưa bật được mic. Bạn chạm trực tiếp thẻ bên dưới nhé.';
         });
       }
     }
@@ -312,7 +342,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       if (mounted) setState(() => _checkInVoiceHint = e.message);
     } catch (_) {
       if (mounted) {
-        setState(() => _checkInVoiceHint = 'Chưa chuyển được lời nói. Bạn thử lại hoặc chọn thẻ nhé.');
+        setState(() => _checkInVoiceHint =
+            'Chưa chuyển được lời nói. Bạn thử lại hoặc chọn thẻ nhé.');
       }
     } finally {
       if (recorder != null) {
@@ -369,100 +400,190 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       );
     }
 
-    return Scaffold(
-      appBar: MelbelAppBar(
-        title: _titleFor(focus.stage, focus.isOffline),
-        showBack: focus.stage != FocusStage.active &&
-            focus.stage != FocusStage.breakTime &&
-            focus.stage != FocusStage.recovery &&
-            focus.stage != FocusStage.saveFailed &&
-            focus.stage != FocusStage.textFallback,
-        showGlobalActions: false,
-        onBack: () => _leave(context, focus),
-      ),
-      body: SafeArea(
-        top: false,
-        child: ListView(
-          padding: MelbelLayout.pageInsets(context, top: 12, bottom: 28),
-          children: [
-            if (focus.isOffline && focus.isActiveRun) ...[
-              const FocusOfflineBanner(),
-              const SizedBox(height: 12),
-            ],
-            if (focus.runCommandBusy)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 10),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.all(Radius.circular(99)),
-                  child: LinearProgressIndicator(
-                    minHeight: 4,
-                    semanticsLabel: 'Đang đồng bộ phiên',
-                  ),
-                ),
-              ),
-            if (focus.runError != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: FocusInfoCard(
-                  icon: Icons.info_outline_rounded,
-                  title: 'Lưu ý đồng bộ',
-                  subtitle: focus.runError!,
-                  tone: MelbelCardTone.amber,
-                ),
-              ),
-            if (focus.startRequiresReplan) ...[
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: PrimaryCta(
-                  label: 'Mở đề xuất xếp lại lịch',
-                  icon: Icons.event_repeat_rounded,
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => ScheduleChangeReasonScreen(
-                        session: session,
-                        initialReason: 'missed_start',
+    final pinnedFocusStage =
+        focus.stage == FocusStage.active || focus.stage == FocusStage.breakTime;
+
+    return MelbelPageBackdrop(
+      showTopCloud: false,
+      showBottomClouds: true,
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: MelbelAppBar(
+          title: _titleFor(focus.stage, focus.isOffline),
+          showBack: focus.stage != FocusStage.active &&
+              focus.stage != FocusStage.breakTime &&
+              focus.stage != FocusStage.recovery &&
+              focus.stage != FocusStage.saveFailed &&
+              focus.stage != FocusStage.textFallback,
+          showGlobalActions: focus.stage != FocusStage.active &&
+              focus.stage != FocusStage.breakTime &&
+              focus.stage != FocusStage.recovery &&
+              focus.stage != FocusStage.saveFailed &&
+              focus.stage != FocusStage.textFallback,
+          showAccountAction: false,
+          onBack: () => _leave(context, focus),
+        ),
+        bottomNavigationBar: pinnedFocusStage
+            ? _buildPinnedFocusBar(context, focus)
+            : null,
+        body: SafeArea(
+          top: false,
+          child: pinnedFocusStage
+              ? LayoutBuilder(
+                  builder: (context, constraints) {
+                    final maxH = constraints.maxHeight;
+                    final adaptiveRing = maxH < 560
+                        ? 192.0
+                        : maxH < 640
+                            ? 216.0
+                            : 242.0;
+                    final pagePad = MelbelLayout.pageInsets(
+                      context,
+                      top: maxH < 600 ? 10 : MelbelMetrics.pageTop,
+                      bottom: 12,
+                    );
+                    return SingleChildScrollView(
+                      physics: const ClampingScrollPhysics(),
+                      padding: pagePad,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: (maxH - pagePad.vertical)
+                              .clamp(0.0, double.infinity),
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (focus.isOffline && focus.isActiveRun) ...[
+                              const FocusOfflineBanner(),
+                              const SizedBox(height: 10),
+                            ],
+                            if (focus.runCommandBusy)
+                              const Padding(
+                                padding: EdgeInsets.only(bottom: 8),
+                                child: ClipRRect(
+                                  borderRadius:
+                                      BorderRadius.all(Radius.circular(99)),
+                                  child: LinearProgressIndicator(
+                                    minHeight: 4,
+                                    semanticsLabel: 'Đang đồng bộ phiên',
+                                  ),
+                                ),
+                              ),
+                            if (focus.runError != null)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: FocusInfoCard(
+                                  icon: Icons.info_outline_rounded,
+                                  title: 'Lưu ý đồng bộ',
+                                  subtitle: focus.runError!,
+                                  tone: MelbelCardTone.amber,
+                                ),
+                              ),
+                            focus.stage == FocusStage.active
+                                ? _active(
+                                    context,
+                                    focus,
+                                    session,
+                                    ringSize: adaptiveRing,
+                                  )
+                                : _break(
+                                    context,
+                                    focus,
+                                    session,
+                                    ringSize: adaptiveRing,
+                                  ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                )
+              : ListView(
+                  padding: MelbelLayout.pageInsets(context,
+                      top: MelbelMetrics.pageTop, bottom: 16),
+                  children: [
+                    if (focus.isOffline && focus.isActiveRun) ...[
+                      const FocusOfflineBanner(),
+                      const SizedBox(height: 12),
+                    ],
+                    if (focus.runCommandBusy)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 10),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.all(Radius.circular(99)),
+                          child: LinearProgressIndicator(
+                            minHeight: 4,
+                            semanticsLabel: 'Đang đồng bộ phiên',
+                          ),
+                        ),
+                      ),
+                    if (focus.runError != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: FocusInfoCard(
+                          icon: Icons.info_outline_rounded,
+                          title: 'Lưu ý đồng bộ',
+                          subtitle: focus.runError!,
+                          tone: MelbelCardTone.amber,
+                        ),
+                      ),
+                    if (focus.startRequiresReplan) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: PrimaryCta(
+                          label: 'Mở đề xuất xếp lại lịch',
+                          icon: Icons.event_repeat_rounded,
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => ScheduleChangeReasonScreen(
+                                session: session,
+                                initialReason: 'missed_start',
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: SecondaryCta(
+                          label: 'Xem lịch',
+                          icon: Icons.calendar_month_outlined,
+                          onPressed: () => Navigator.of(context)
+                              .pushReplacementNamed('/calendar'),
+                        ),
+                      ),
+                    ],
+                    AnimatedSwitcher(
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 240),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, animation) {
+                        if (MediaQuery.disableAnimationsOf(context)) {
+                          return child;
+                        }
+                        return RepaintBoundary(
+                          child: FadeTransition(
+                            opacity: animation,
+                            child: SlideTransition(
+                              position: Tween<Offset>(
+                                begin: const Offset(0, 0.025),
+                                end: Offset.zero,
+                              ).animate(animation),
+                              child: child,
+                            ),
+                          ),
+                        );
+                      },
+                      child: KeyedSubtree(
+                        key: ValueKey(focus.stage),
+                        child: _buildStage(context, focus, session),
                       ),
                     ),
-                  ),
+                  ],
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: SecondaryCta(
-                  label: 'Xem lịch',
-                  icon: Icons.calendar_month_outlined,
-                  onPressed: () =>
-                      Navigator.of(context).pushReplacementNamed('/calendar'),
-                ),
-              ),
-            ],
-            AnimatedSwitcher(
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 240),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeInCubic,
-              transitionBuilder: (child, animation) {
-                if (MediaQuery.disableAnimationsOf(context)) return child;
-                return RepaintBoundary(
-                  child: FadeTransition(
-                    opacity: animation,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0, 0.025),
-                        end: Offset.zero,
-                      ).animate(animation),
-                      child: child,
-                    ),
-                  ),
-                );
-              },
-              child: KeyedSubtree(
-                key: ValueKey(focus.stage),
-                child: _buildStage(context, focus, session),
-              ),
-            ),
-          ],
         ),
       ),
     );
@@ -476,7 +597,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       case FocusStage.lockPreview:
         return 'Thông báo phiên';
       case FocusStage.microTask:
-        return 'Khởi động nhẹ';
+        return 'Khởi động 2 phút';
       case FocusStage.ready:
         return 'Bắt đầu phiên';
       case FocusStage.lateStart:
@@ -837,26 +958,249 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     );
   }
 
+  Widget _flatSessionHeader(
+    BuildContext context,
+    FocusProvider focus,
+    FocusSessionInfo session, {
+    bool showDnd = false,
+    bool showMascot = false,
+  }) {
+    final palette = context.melbel;
+    final text = Theme.of(context).textTheme;
+    final headerInfo = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            if (showDnd && focus.dndApplied)
+              const MelbelStatusPill(
+                label: 'DND BẬT',
+                icon: Icons.do_not_disturb_on_rounded,
+                tone: MelbelCardTone.sage,
+              ),
+            MelbelStatusPill(
+              label:
+                  '${formatFocusClock(session.scheduledStart)} · ${focusMinutes(session.workSeconds)}p',
+              icon: Icons.schedule_rounded,
+              tone: MelbelCardTone.muted,
+            ),
+            if (session.deadline case final deadline?)
+              MelbelStatusPill(
+                label: 'Hạn ${formatFocusDateTime(deadline)}',
+                icon: Icons.flag_outlined,
+                tone: MelbelCardTone.muted,
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Semantics(
+          header: true,
+          child: Text(
+            session.stepTitle,
+            style: text.titleLarge?.copyWith(
+              color: palette.onSurface,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+        if (session.taskTitle != session.stepTitle &&
+            session.taskTitle != 'Phiên tập trung') ...[
+          const SizedBox(height: 2),
+          Text(
+            session.taskTitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: text.bodyMedium?.copyWith(
+              color: palette.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ],
+    );
+
+    if (!showMascot) return headerInfo;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(child: headerInfo),
+        const SizedBox(width: 10),
+        const MelbelMascot(
+          width: 52,
+          height: 46,
+          showBackdrop: false,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPinnedFocusBar(BuildContext context, FocusProvider focus) {
+    final palette = context.melbel;
+    final text = Theme.of(context).textTheme;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final isBreak = focus.stage == FocusStage.breakTime;
+
+    void goHome() {
+      if (MainShellScreen.hasActiveShell) {
+        MainShellScreen.returnHome(context);
+      } else {
+        Navigator.of(context).maybePop();
+      }
+    }
+
+    Widget actionTile({
+      required IconData icon,
+      required String label,
+      required String tooltip,
+      required VoidCallback onPressed,
+      Color? tint,
+      Color? fill,
+      int badgeCount = 0,
+    }) {
+      final fg = tint ?? palette.onSurface;
+      return Expanded(
+        child: Tooltip(
+          message: tooltip,
+          child: Material(
+            color: fill ?? Colors.transparent,
+            borderRadius: BorderRadius.circular(18),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(18),
+              onTap: onPressed,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 54),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(icon, size: 21, color: fg),
+                          if (badgeCount > 0) ...[
+                            const SizedBox(width: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: palette.sage,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '$badgeCount',
+                                style: text.labelSmall?.copyWith(
+                                  fontSize: 10.5,
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: text.labelSmall?.copyWith(
+                          fontSize: 11.5,
+                          color: fg,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return ColoredBox(
+      color: Colors.transparent,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: palette.surface,
+              borderRadius: BorderRadius.circular(24),
+              border: highContrast
+                  ? Border.all(color: palette.controlOutline, width: 1.5)
+                  : null,
+              boxShadow:
+                  MelbelFinchColors.specShadow(highContrast: highContrast),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Row(
+                children: [
+                  actionTile(
+                    icon: Icons.home_outlined,
+                    label: 'Trang chủ',
+                    tooltip: 'Về trang chủ',
+                    onPressed: goHome,
+                  ),
+                  const SizedBox(width: 4),
+                  actionTile(
+                    icon: Icons.inbox_outlined,
+                    label: isBreak ? 'Hộp suy nghĩ' : 'Suy nghĩ',
+                    tooltip: 'Mở hộp suy nghĩ',
+                    tint: palette.onSageSoft,
+                    fill: palette.sageSoft,
+                    badgeCount: focus.thoughts.length,
+                    onPressed: () => _showThoughts(context, focus),
+                  ),
+                  if (!isBreak) ...[
+                    const SizedBox(width: 4),
+                    actionTile(
+                      icon: Icons.stop_circle_outlined,
+                      label: 'Kết thúc',
+                      tooltip: 'Kết thúc phiên sớm',
+                      tint: palette.amberInk,
+                      onPressed: () => _endEarly(context, focus),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _active(
     BuildContext context,
     FocusProvider focus,
-    FocusSessionInfo session,
-  ) {
+    FocusSessionInfo session, {
+    double ringSize = 242,
+  }) {
     final segment = focus.currentSegment;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        MelbelStatusPill(
-          label: focus.dndApplied ? 'DND BẬT' : 'Đang tập trung',
-          icon: focus.dndApplied
-              ? Icons.do_not_disturb_on_rounded
-              : Icons.circle,
-          tone: MelbelCardTone.sage,
+        _flatSessionHeader(
+          context,
+          focus,
+          session,
+          showDnd: true,
+          showMascot: true,
         ),
-        const SizedBox(height: 10),
-        FocusSessionSummaryCard(session: session, compact: true),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         FocusTimerProgressCard(
           segment: segment,
           index: focus.segmentIndex,
@@ -864,9 +1208,10 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           remaining: focus.remainingSeconds,
           progress: focus.progress,
           isOffline: focus.isOffline,
+          ringSize: ringSize,
         ),
         if (focus.alarmScheduled == false) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           const FocusInfoCard(
             icon: Icons.notifications_off_outlined,
             title: 'Chưa đặt được chuông kết thúc',
@@ -875,38 +1220,13 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             tone: MelbelCardTone.amber,
           ),
         ],
-        const SizedBox(height: 18),
+        const SizedBox(height: 14),
         FocusHoldToRecord(
           key: _recordButtonKey,
           isRecording: focus.isRecording,
           onStart: focus.beginRecording,
           onStop: focus.stopAndSaveThought,
           onCancel: focus.cancelRecording,
-        ),
-        const SizedBox(height: 18),
-        Row(
-          children: [
-            Expanded(
-              child: MelbelIconObjectButton(
-                icon: Icons.stop_circle_outlined,
-                label: 'Kết thúc',
-                tooltip: 'Kết thúc phiên sớm',
-                tone: MelbelCardTone.neutral,
-                onPressed: () => _endEarly(context, focus),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: MelbelIconObjectButton(
-                icon: Icons.inbox_outlined,
-                label: 'Suy nghĩ',
-                tooltip: 'Mở hộp suy nghĩ',
-                badgeCount: focus.thoughts.length,
-                tone: MelbelCardTone.sage,
-                onPressed: () => _showThoughts(context, focus),
-              ),
-            ),
-          ],
         ),
       ],
     );
@@ -915,8 +1235,9 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   Widget _break(
     BuildContext context,
     FocusProvider focus,
-    FocusSessionInfo session,
-  ) {
+    FocusSessionInfo session, {
+    double ringSize = 242,
+  }) {
     final palette = context.melbel;
     final text = Theme.of(context).textTheme;
 
@@ -929,12 +1250,15 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             icon: Icons.coffee_outlined,
             tone: MelbelCardTone.amber,
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           Text(
             'Nghỉ một chút nhé',
-            style: text.headlineSmall?.copyWith(color: palette.onSurface),
+            style: text.headlineSmall?.copyWith(
+              color: palette.onSurface,
+              fontWeight: FontWeight.w800,
+            ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           FocusTimerProgressCard(
             segment: focus.currentSegment,
             index: focus.segmentIndex,
@@ -942,31 +1266,45 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             remaining: focus.remainingSeconds,
             progress: focus.progress,
             isOffline: focus.isOffline,
+            ringSize: ringSize,
           ),
           const SizedBox(height: 14),
-          MelbelChatBlock(
-            avatarOnRight: true,
-            expression: CatExpression.sleepy,
-            tone: MelbelCardTone.amber,
-            senderLabel: 'Melbel',
-            badge: 'Giờ nghỉ',
-            title: 'Đứng dậy hoặc uống ngụm nước',
-            message: _breakWhisper,
-            mascotWidth: 72,
-            mascotHeight: 66,
-            onPetted: (whisper) {
-              setState(() => _breakWhisper = whisper);
-            },
-          ),
-          const SizedBox(height: 12),
-          FocusSessionSummaryCard(session: session, compact: true),
-          const SizedBox(height: 14),
-          Center(
-            child: TextButton.icon(
-              onPressed: () => _showThoughts(context, focus),
-              icon: const Icon(Icons.inbox_outlined),
-              label: const Text('Mở hộp suy nghĩ'),
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Đứng dậy hoặc uống ngụm nước',
+                      style: text.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: palette.onSurface,
+                      ),
+                    ),
+                    if (_breakWhisper.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        _breakWhisper,
+                        style: text.bodySmall?.copyWith(
+                          color: palette.accentInk,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              MelbelMascot(
+                expression: CatExpression.sleepy,
+                width: 56,
+                height: 50,
+                onPetted: (whisper) {
+                  setState(() => _breakWhisper = whisper);
+                },
+              ),
+            ],
           ),
         ],
       ),
@@ -987,15 +1325,9 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             icon: Icons.restore_rounded,
             tone: MelbelCardTone.sage,
           ),
-          const SizedBox(height: 12),
-          FocusSessionSummaryCard(session: session, compact: true),
-          const SizedBox(height: 12),
-          PrimaryCta(
-            label: 'Quay lại phiên đang làm',
-            icon: Icons.play_arrow_rounded,
-            onPressed: focus.resumeRecoveredRun,
-          ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
+          _flatSessionHeader(context, focus, session),
+          const SizedBox(height: 14),
           FocusTimerProgressCard(
             segment: focus.currentSegment,
             index: focus.segmentIndex,
@@ -1004,6 +1336,13 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             progress: focus.progress,
             isOffline: focus.isOffline,
           ),
+          const SizedBox(height: 16),
+          PrimaryCta(
+            label: 'Quay lại phiên đang làm',
+            icon: Icons.play_arrow_rounded,
+            onPressed: focus.resumeRecoveredRun,
+          ),
+          const SizedBox(height: 6),
           Center(
             child: TextButton(
               onPressed: () => _showThoughts(context, focus),
@@ -1169,23 +1508,14 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Kết thúc phiên ${focusMinutes(session.workSeconds)} phút',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              if (focus.dndApplied)
-                const MelbelStatusPill(
-                  label: 'DND bật',
-                  icon: Icons.do_not_disturb_on_outlined,
-                  tone: MelbelCardTone.sage,
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
+          if (focus.dndApplied) ...[
+            const MelbelStatusPill(
+              label: 'DND bật',
+              icon: Icons.do_not_disturb_on_outlined,
+              tone: MelbelCardTone.sage,
+            ),
+            const SizedBox(height: 8),
+          ],
           ReviewHeader(
             focus.missedCheckIn
                 ? 'Chưa phản hồi'
@@ -1195,107 +1525,92 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             focus.missedCheckIn
                 ? 'Ghi nhận kết quả khi sẵn sàng.'
                 : focus.hasOpenCheckIn
-                    ? _spokenPromptText
+                    ? 'Chọn kết quả phiên vừa rồi nhé.'
                     : null,
             expression: focus.missedCheckIn
                 ? CatExpression.sleepy
                 : CatExpression.neutral,
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
           ReviewSessionCard(
             session: session,
             actualSeconds: focus.actualWorkSeconds,
           ),
           if (showVoiceDock || focus.serverRunId != null) ...[
             const SizedBox(height: 12),
-            MelbelCard(
-              borderRadius: 22,
-              tone: MelbelCardTone.muted,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    alignment: WrapAlignment.center,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      if (showVoiceDock) ...[
-                        SizedBox(
-                          width: 96,
-                          child: MelbelIconObjectButton(
-                            icon: _checkInListening
-                                ? Icons.stop_rounded
-                                : Icons.mic_rounded,
-                            label: _checkInListening
-                                ? 'Dừng'
-                                : _checkInTranscribing
-                                    ? 'Đang nghe…'
-                                    : 'Nói',
-                            tooltip: _checkInListening
-                                ? 'Dừng nghe'
-                                : _checkInTranscribing
-                                    ? 'Đang chuyển lời…'
-                                    : _checkInOnDeviceOnly
-                                        ? 'Nói trên máy để trả lời'
-                                        : 'Trả lời bằng giọng nói',
-                            tone: _checkInListening
-                                ? MelbelCardTone.amber
-                                : MelbelCardTone.sage,
-                            onPressed: focus.runCommandBusy ||
-                                    _checkInTranscribing
-                                ? null
-                                : () => _toggleCheckInVoice(focus, session),
-                          ),
-                        ),
-                        MelbelIconObjectButton(
-                          icon: isSpeaking
-                              ? Icons.volume_off_rounded
-                              : Icons.volume_up_rounded,
-                          tooltip: isSpeaking ? 'Dừng đọc' : 'Nghe lại',
-                          size: 52,
-                          tone: MelbelCardTone.muted,
-                          onPressed: focus.runCommandBusy
-                              ? null
-                              : () => _replayOrStopPrompt(focus, session),
-                        ),
-                        if (_checkInTranscribing)
-                          MelbelIconObjectButton(
-                            icon: Icons.close_rounded,
-                            tooltip: 'Hủy chuyển lời',
-                            size: 52,
-                            tone: MelbelCardTone.muted,
-                            onPressed: () => _checkInStt?.cancel(),
-                          ),
-                      ],
-                      if (focus.serverRunId != null)
-                        MelbelIconObjectButton(
-                          icon: Icons.edit_outlined,
-                          tooltip: 'Sửa thời gian thực tế',
-                          size: 52,
-                          tone: MelbelCardTone.muted,
-                          onPressed: focus.runCommandBusy
-                              ? null
-                              : () => _openActualCorrectionSheet(focus),
-                        ),
-                    ],
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (showVoiceDock) ...[
+                  _FocusToolbarPill(
+                    icon: _checkInListening
+                        ? Icons.stop_rounded
+                        : Icons.mic_rounded,
+                    label: _checkInListening
+                        ? 'Dừng'
+                        : _checkInTranscribing
+                            ? 'Nghe…'
+                            : 'Nói',
+                    tooltip: _checkInListening
+                        ? 'Dừng nghe'
+                        : _checkInTranscribing
+                            ? 'Đang chuyển lời…'
+                            : _checkInOnDeviceOnly
+                                ? 'Nói trên máy để trả lời'
+                                : 'Trả lời bằng giọng nói',
+                    tone: _checkInListening
+                        ? MelbelCardTone.amber
+                        : MelbelCardTone.sage,
+                    onPressed: focus.runCommandBusy || _checkInTranscribing
+                        ? null
+                        : () => _toggleCheckInVoice(focus, session),
                   ),
-                  if (showVoiceDock && _checkInVoiceHint != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      _checkInVoiceHint!,
-                      textAlign: TextAlign.start,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: palette.onSurfaceVariant,
-                          ),
+                  _FocusToolbarPill(
+                    icon: isSpeaking
+                        ? Icons.volume_off_rounded
+                        : Icons.volume_up_rounded,
+                    label: isSpeaking ? 'Dừng đọc' : 'Nghe lại',
+                    tooltip: isSpeaking ? 'Dừng đọc' : 'Nghe lại',
+                    tone: MelbelCardTone.muted,
+                    onPressed: focus.runCommandBusy
+                        ? null
+                        : () => _replayOrStopPrompt(focus, session),
+                  ),
+                  if (_checkInTranscribing)
+                    _FocusToolbarPill(
+                      icon: Icons.close_rounded,
+                      label: 'Hủy',
+                      tooltip: 'Hủy chuyển lời',
+                      tone: MelbelCardTone.muted,
+                      onPressed: () => _checkInStt?.cancel(),
                     ),
-                  ],
                 ],
-              ),
+                if (focus.serverRunId != null)
+                  _FocusToolbarPill(
+                    icon: Icons.edit_outlined,
+                    label: 'Sửa giờ',
+                    tooltip: 'Sửa thời gian thực tế',
+                    tone: MelbelCardTone.muted,
+                    onPressed: focus.runCommandBusy
+                        ? null
+                        : () => _openActualCorrectionSheet(focus),
+                  ),
+              ],
             ),
+            if (showVoiceDock && _checkInVoiceHint != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _checkInVoiceHint!,
+                textAlign: TextAlign.start,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: palette.onSurfaceVariant,
+                    ),
+              ),
+            ],
           ],
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           if (focus.needsEndSync) ...[
             PrimaryCta(
               label: 'Đồng bộ kết thúc phiên',
@@ -1367,9 +1682,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                     label: 'Bỏ qua',
                     tooltip: 'Bỏ qua phiên',
                     tone: MelbelCardTone.neutral,
-                    onPressed: focus.runCommandBusy
-                        ? null
-                        : () => _chooseSkip(focus),
+                    onPressed:
+                        focus.runCommandBusy ? null : () => _chooseSkip(focus),
                   ),
                 ),
               ],
@@ -1389,21 +1703,20 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             ),
           ],
           if (showVoiceDock || focus.thoughts.isNotEmpty) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             Center(
               child: Wrap(
-                spacing: 12,
-                runSpacing: 10,
+                spacing: 8,
+                runSpacing: 6,
                 alignment: WrapAlignment.center,
                 children: [
                   if (showVoiceDock)
-                    SizedBox(
-                      width: 136,
-                      child: MelbelIconObjectButton(
-                        icon: Icons.coffee_outlined,
-                        label: 'Nghỉ',
-                        tooltip: 'Nghỉ giải lao',
-                        tone: MelbelCardTone.muted,
+                    Tooltip(
+                      message: 'Nghỉ giải lao',
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                        ),
                         onPressed: focus.runCommandBusy
                             ? null
                             : () async {
@@ -1415,18 +1728,47 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                                   ),
                                 );
                               },
+                        icon: const Icon(Icons.coffee_outlined, size: 20),
+                        label: const Text('Nghỉ'),
                       ),
                     ),
                   if (focus.thoughts.isNotEmpty)
-                    SizedBox(
-                      width: 136,
-                      child: MelbelIconObjectButton(
-                        icon: Icons.inbox_outlined,
-                        label: 'Suy nghĩ',
-                        tooltip: 'Mở hộp suy nghĩ',
-                        badgeCount: focus.thoughts.length,
-                        tone: MelbelCardTone.sage,
+                    Tooltip(
+                      message: 'Mở hộp suy nghĩ',
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                        ),
                         onPressed: () => _showThoughts(context, focus),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.inbox_outlined, size: 20),
+                            const SizedBox(width: 6),
+                            const Text('Suy nghĩ'),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: palette.sageSoft,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '${focus.thoughts.length}',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .labelSmall
+                                    ?.copyWith(
+                                      color: palette.onSageSoft,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                 ],
@@ -1571,8 +1913,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       'Làm thêm giờ',
     ];
 
-    final result =
-        await showModalBottomSheet<({int minutes, String reason})>(
+    final result = await showModalBottomSheet<({int minutes, String reason})>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
@@ -1586,8 +1927,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           final isValid = hasValidMinutes && reasonText.isNotEmpty;
 
           void nudgeMinutes(int delta) {
-            final current = int.tryParse(minutesController.text.trim()) ??
-                initialMinutes;
+            final current =
+                int.tryParse(minutesController.text.trim()) ?? initialMinutes;
             final next = (current + delta).clamp(0, 1440);
             minutesController.text = next.toString();
             setSheetState(() {});
@@ -1754,6 +2095,7 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
   bool _isConverting = false;
   List<PlanningDraftModel> _serverDrafts = const [];
   bool _loadingDrafts = false;
+  String _inboxWhisper = 'Cất ý tưởng,\nnhẹ đầu hơn';
 
   @override
   void initState() {
@@ -1907,56 +2249,224 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
   Widget build(BuildContext context) {
     final focus = context.watch<FocusProvider>();
     final task = context.watch<TaskProvider>();
+    final palette = context.melbel;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
     final openDrafts = _mergedOpenDrafts(task);
     final hasUnsavedLocalDraft =
         task.draft == null && task.title.trim().isNotEmpty && !task.planLocked;
+    final now = DateTime.now();
+    final todayThoughts = focus.thoughts
+        .where((t) => DateUtils.isSameDay(t.createdAt.toLocal(), now))
+        .toList(growable: false);
+    final earlierThoughts = focus.thoughts
+        .where((t) => !DateUtils.isSameDay(t.createdAt.toLocal(), now))
+        .toList(growable: false);
+
+    Widget buildThoughtSectionHeader(String label) => MelbelSectionHeader(
+          label,
+          icon: Icons.sticky_note_2_outlined,
+          padding: const EdgeInsets.fromLTRB(2, 4, 2, 2),
+        );
+
+    Widget buildThoughtItem(ThoughtRecord thought) => FocusThoughtTile(
+          thought: thought,
+          isPlaying: _playingThoughtId == thought.id,
+          onPlay:
+              thought.audioPath == null ? null : () => _playThought(thought),
+          onConvert: (!focus.isActiveRun &&
+                  !focus.hasUnfinishedServerRun &&
+                  !focus.awaitingCheckIn &&
+                  !focus.needsEndSync &&
+                  !focus.runCommandBusy &&
+                  !task.hasUnconfirmedDraft &&
+                  thought.serverThoughtId != null &&
+                  !_isConverting &&
+                  !task.isApiBusy)
+              ? () => _convertThought(focus, task, thought)
+              : null,
+          onDelete: () async {
+            if (_playingThoughtId == thought.id) {
+              await _audioPlayer.stop();
+              if (mounted) setState(() => _playingThoughtId = null);
+            }
+            await focus.deleteThought(thought);
+            if (!context.mounted) return;
+            showMelbelUndoSnackBar(
+              context,
+              message: 'Đã xóa ghi chú',
+              onUndo: () => unawaited(focus.undoDeletedThought()),
+            );
+          },
+        );
+
     return FocusReviewPage(
       title: 'Hộp suy nghĩ',
       children: [
-        SegmentedButton<bool>(
-          segments: const [
-            ButtonSegment(value: true, label: Text('Công việc nháp')),
-            ButtonSegment(value: false, label: Text('Suy nghĩ đã cất')),
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 30),
+              child: MelbelCard(
+                flatSpecShadow: true,
+                color: MelbelFinchColors.surface(isDark),
+                borderRadius: MelbelMetrics.cardRadius,
+                padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 98),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Ý tưởng mới',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: palette.amberInk,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            _inboxWhisper.replaceAll('\n', ' '),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: MelbelFinchColors.text(isDark),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? MelbelFinchColors.wall(true)
+                            : palette.mutedSurface,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: highContrast
+                              ? palette.controlOutline
+                              : MelbelFinchColors.line(isDark)
+                                  .withValues(alpha: 0.45),
+                          width: highContrast ? 1.5 : 1,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _quickThoughtController,
+                              textInputAction: TextInputAction.send,
+                              onSubmitted: (_) =>
+                                  unawaited(_submitQuickThought(focus)),
+                              decoration: const InputDecoration(
+                                hintText: 'Ghi nhanh ý tưởng…',
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                filled: false,
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          IconButton(
+                            tooltip: 'Cất suy nghĩ',
+                            constraints: const BoxConstraints(
+                              minWidth: 44,
+                              minHeight: 44,
+                            ),
+                            padding: EdgeInsets.zero,
+                            onPressed: () =>
+                                unawaited(_submitQuickThought(focus)),
+                            icon: Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
+                                color: MelbelFinchColors.primary(isDark),
+                                borderRadius: BorderRadius.circular(13),
+                              ),
+                              alignment: Alignment.center,
+                              child: Icon(
+                                Icons.add_rounded,
+                                color: MelbelFinchColors.onPrimary(isDark),
+                                size: 21,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Positioned(
+              top: 0,
+              right: 12,
+              child: SizedBox(
+                width: 96,
+                height: 70,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.bottomCenter,
+                  children: [
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: RepaintBoundary(
+                          child: CustomPaint(
+                            painter: _InboxBoxBackdropPainter(isDark: isDark),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      bottom: 14,
+                      child: MelbelMascot(
+                        pose: MelbelPose.boxPeek,
+                        width: 58,
+                        height: 48,
+                        showBackdrop: false,
+                        onPetted: (whisper) =>
+                            setState(() => _inboxWhisper = whisper),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: RepaintBoundary(
+                          child: CustomPaint(
+                            painter: _InboxBoxFrontPainter(isDark: isDark),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ],
-          selected: {_showDraft},
-          onSelectionChanged: (value) {
-            final next = value.single;
-            setState(() => _showDraft = next);
-            if (next) unawaited(_loadServerDrafts());
+        ),
+        MelbelMorphSegmentedControl<bool>(
+          options: const [
+            (value: true, label: 'Việc nháp', icon: Icons.edit_note_rounded),
+            (value: false, label: 'Đã cất', icon: Icons.check_rounded),
+          ],
+          selected: _showDraft,
+          onChanged: (value) {
+            setState(() => _showDraft = value);
+            if (value) unawaited(_loadServerDrafts());
           },
         ),
-        if (!_showDraft)
-          MelbelCard(
-            borderRadius: 24,
-            padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _quickThoughtController,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => unawaited(_submitQuickThought(focus)),
-                    decoration: const InputDecoration(
-                      hintText: 'Ghi nhanh ý chợt nảy ra...',
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      filled: false,
-                      isDense: true,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                MelbelIconObjectButton(
-                  icon: Icons.arrow_upward_rounded,
-                  tooltip: 'Cất suy nghĩ',
-                  size: 48,
-                  tone: MelbelCardTone.sage,
-                  onPressed: () => unawaited(_submitQuickThought(focus)),
-                ),
-              ],
-            ),
-          ),
         if (_showDraft &&
             _loadingDrafts &&
             !hasUnsavedLocalDraft &&
@@ -1965,149 +2475,76 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
             borderRadius: BorderRadius.all(Radius.circular(999)),
             child: LinearProgressIndicator(minHeight: 4),
           ),
-        if (_showDraft && hasUnsavedLocalDraft)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: MelbelCard(
-              borderRadius: 24,
-              padding: EdgeInsets.zero,
-              child: ListTile(
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                leading: Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: context.melbel.sageSoft,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Icon(
-                    Icons.edit_note_rounded,
-                    color: context.melbel.sage,
-                  ),
-                ),
-                title: Text(
-                  task.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                subtitle: Text(
-                  'Đang soạn thảo · ${task.formatDeadline(task.deadline)}',
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: 'Xóa bản nháp',
-                      constraints: const BoxConstraints(
-                        minWidth: 48,
-                        minHeight: 48,
-                      ),
-                      padding: EdgeInsets.zero,
-                      onPressed: task.isApiBusy
-                          ? null
-                          : () async {
-                              try {
-                                await task.deleteCurrentDraft();
-                                if (!context.mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content:
-                                        Text('Đã xóa bản nháp công việc.'),
-                                    behavior: SnackBarBehavior.floating,
-                                  ),
-                                );
-                              } catch (error) {
-                                if (!context.mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text('$error')),
-                                );
-                              }
-                            },
-                      icon: const Icon(Icons.delete_outline_rounded),
-                    ),
-                    const Icon(Icons.chevron_right_rounded),
-                  ],
-                ),
-                onTap: () => Navigator.of(context)
-                    .push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const TaskEntryScreen(),
-                      ),
-                    )
-                    .whenComplete(() {
-                  if (mounted) unawaited(_loadServerDrafts());
-                }),
-              ),
+        if (_showDraft && hasUnsavedLocalDraft) ...[
+          _FlatDraftRow(
+            title: task.title,
+            subtitle: Text(
+              'Đang soạn thảo · ${task.formatDeadline(task.deadline)}',
             ),
-          ),
-        if (_showDraft && openDrafts.isNotEmpty) ...[
-          for (final draft in openDrafts)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: MelbelCard(
-                borderRadius: 24,
-                padding: EdgeInsets.zero,
-                child: ListTile(
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                  leading: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: context.melbel.sageSoft,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Icon(
-                      Icons.edit_note_rounded,
-                      color: context.melbel.sage,
-                    ),
-                  ),
-                  title: Text(
-                    _draftDisplayTitle(draft, task),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleSmall
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                  subtitle: Text(_draftStageLabel(draft)),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: 'Xóa bản nháp',
-                        constraints: const BoxConstraints(
-                          minWidth: 48,
-                          minHeight: 48,
+            onDelete: task.isApiBusy
+                ? null
+                : () async {
+                    try {
+                      await task.deleteCurrentDraft();
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Đã xóa bản nháp công việc.'),
+                          behavior: SnackBarBehavior.floating,
                         ),
-                        padding: EdgeInsets.zero,
-                        onPressed: task.isApiBusy
-                            ? null
-                            : () => _deleteServerDraftCard(task, draft),
-                        icon: const Icon(Icons.delete_outline_rounded),
-                      ),
-                      const Icon(Icons.chevron_right_rounded),
-                    ],
+                      );
+                    } catch (error) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('$error')),
+                      );
+                    }
+                  },
+            onTap: () => Navigator.of(context)
+                .push(
+              MaterialPageRoute<void>(
+                builder: (_) => const TaskEntryScreen(),
+              ),
+            )
+                .whenComplete(() {
+              if (mounted) unawaited(_loadServerDrafts());
+            }),
+          ),
+          const MelbelFlatDivider(indent: 52),
+        ],
+        if (_showDraft && openDrafts.isNotEmpty) ...[
+          for (var i = 0; i < openDrafts.length; i++) ...[
+            if (i > 0) const MelbelFlatDivider(indent: 52),
+            _FlatDraftRow(
+              title: _draftDisplayTitle(openDrafts[i], task),
+              subtitle: Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: MelbelStatusPill(
+                    label: _draftStageLabel(openDrafts[i]),
+                    tone: openDrafts[i].canPlan
+                        ? MelbelCardTone.sage
+                        : MelbelCardTone.amber,
                   ),
-                  onTap: task.isApiBusy
-                      ? null
-                      : () => _openServerDraftCard(task, draft),
                 ),
               ),
+              onDelete: task.isApiBusy
+                  ? null
+                  : () => _deleteServerDraftCard(task, openDrafts[i]),
+              onTap: task.isApiBusy
+                  ? null
+                  : () => _openServerDraftCard(task, openDrafts[i]),
             ),
+          ],
+          const MelbelFlatDivider(),
         ],
         if (_showDraft &&
             !hasUnsavedLocalDraft &&
             openDrafts.isEmpty &&
             !_loadingDrafts)
           MelbelCard(
-            borderRadius: 24,
+            borderRadius: MelbelMetrics.cardRadius,
             tone: MelbelCardTone.muted,
             child: Row(
               children: [
@@ -2131,7 +2568,7 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
           ),
         if (!_showDraft && focus.thoughts.isEmpty)
           MelbelCard(
-            borderRadius: 24,
+            borderRadius: MelbelMetrics.cardRadius,
             tone: MelbelCardTone.muted,
             child: Row(
               children: [
@@ -2151,54 +2588,32 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
                 const SizedBox(width: 12),
                 const Expanded(
                   child: Text(
-                    'Chưa có suy nghĩ nào. Gõ nhanh ở trên hoặc giữ mic trong phiên.',
+                    'Gõ ý tưởng ở trên để cất lại.',
                     textAlign: TextAlign.start,
                   ),
                 ),
               ],
             ),
           ),
+        if (!_showDraft && todayThoughts.isNotEmpty) ...[
+          buildThoughtSectionHeader('Hôm nay'),
+          for (final thought in todayThoughts) buildThoughtItem(thought),
+        ],
+        if (!_showDraft && earlierThoughts.isNotEmpty) ...[
+          buildThoughtSectionHeader('Trước đó'),
+          for (final thought in earlierThoughts) buildThoughtItem(thought),
+        ],
         if (!_showDraft)
-          for (final thought in focus.thoughts)
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                FocusThoughtTile(
-                  thought: thought,
-                  isPlaying: _playingThoughtId == thought.id,
-                  onPlay: thought.audioPath == null
-                      ? null
-                      : () => _playThought(thought),
-                  onDelete: () async {
-                    if (_playingThoughtId == thought.id) {
-                      await _audioPlayer.stop();
-                      if (mounted) setState(() => _playingThoughtId = null);
-                    }
-                    await focus.deleteThought(thought);
-                    if (!context.mounted) return;
-                    showMelbelUndoSnackBar(
-                      context,
-                      message: 'Đã xóa ghi chú',
-                      onUndo: () => unawaited(focus.undoDeletedThought()),
-                    );
-                  },
+          IgnorePointer(
+            child: SizedBox(
+              height: 54,
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _InboxPaperPlanePainter(isDark: isDark),
                 ),
-                if (!focus.isActiveRun &&
-                    !focus.hasUnfinishedServerRun &&
-                    !focus.awaitingCheckIn &&
-                    !focus.needsEndSync &&
-                    !focus.runCommandBusy &&
-                    !task.hasUnconfirmedDraft &&
-                    thought.serverThoughtId != null)
-                  TextButton.icon(
-                    onPressed: _isConverting || task.isApiBusy
-                        ? null
-                        : () => _convertThought(focus, task, thought),
-                    icon: const Icon(Icons.edit_note_outlined),
-                    label: const Text('Tạo việc từ suy nghĩ'),
-                  ),
-              ],
+              ),
             ),
+          ),
       ],
     );
   }
@@ -2451,4 +2866,312 @@ class _ThoughtDraftEntryState extends State<_ThoughtDraftEntry> {
           ),
         ],
       );
+}
+
+class _FocusToolbarPill extends StatelessWidget {
+  const _FocusToolbarPill({
+    required this.icon,
+    required this.label,
+    required this.tooltip,
+    this.tone = MelbelCardTone.muted,
+    this.onPressed,
+  });
+
+  final IconData icon;
+  final String label;
+  final String tooltip;
+  final MelbelCardTone tone;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.melbel;
+    final text = Theme.of(context).textTheme;
+    final (bg, fg, borderColor) = switch (tone) {
+      MelbelCardTone.sage => (
+          palette.sageSoft,
+          palette.onSageSoft,
+          palette.sage.withValues(alpha: 0.28),
+        ),
+      MelbelCardTone.amber => (
+          palette.amberSoft,
+          palette.onAmberSoft,
+          palette.amber.withValues(alpha: 0.34),
+        ),
+      MelbelCardTone.neutral => (
+          palette.surface,
+          palette.onSurface,
+          palette.hairline,
+        ),
+      _ => (
+          palette.mutedSurface,
+          palette.onSurface,
+          palette.hairline,
+        ),
+    };
+    final effectiveFg = onPressed == null ? palette.onSurfaceVariant : fg;
+
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: bg,
+        shape: StadiumBorder(side: BorderSide(color: borderColor)),
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          onTap: onPressed,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, size: 19, color: effectiveFg),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: effectiveFg,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FlatDraftRow extends StatelessWidget {
+  const _FlatDraftRow({
+    required this.title,
+    required this.subtitle,
+    required this.onDelete,
+    required this.onTap,
+  });
+
+  final String title;
+  final Widget subtitle;
+  final VoidCallback? onDelete;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.melbel;
+    return Material(
+      color: Colors.transparent,
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        leading: Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: palette.sageSoft,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Icon(Icons.edit_note_rounded, color: palette.sage),
+        ),
+        title: Text(
+          title,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context)
+              .textTheme
+              .titleSmall
+              ?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        subtitle: subtitle,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: 'Xóa bản nháp',
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              padding: EdgeInsets.zero,
+              onPressed: onDelete,
+              icon: const Icon(Icons.delete_outline_rounded),
+            ),
+            Icon(Icons.chevron_right_rounded, color: palette.onSurfaceVariant),
+          ],
+        ),
+        onTap: onTap,
+      ),
+    );
+  }
+}
+
+class _InboxBoxBackdropPainter extends CustomPainter {
+  const _InboxBoxBackdropPainter({required this.isDark});
+  final bool isDark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 142.0, size.height / 110.0);
+    const w = 142.0;
+    const h = 110.0;
+    final cloudPaint = Paint()
+      ..color = isDark
+          ? const Color(0xFF392E54).withValues(alpha: 0.72)
+          : const Color(0xFFE3D7F8).withValues(alpha: 0.85);
+    canvas.drawCircle(const Offset(w * 0.22, h * 0.80), 14, cloudPaint);
+    canvas.drawCircle(const Offset(w * 0.78, h * 0.80), 14, cloudPaint);
+    canvas.drawCircle(const Offset(w * 0.50, h * 0.82), 16, cloudPaint);
+
+    // Inner shadow cavity of the box behind Melbel
+    final innerBox = Paint()
+      ..color = isDark ? const Color(0xFF281D3E) : const Color(0xFF9F7FE3);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: const Offset(w * 0.5, h * 0.62),
+          width: 68,
+          height: 20,
+        ),
+        const Radius.circular(6),
+      ),
+      innerBox,
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_InboxBoxBackdropPainter oldDelegate) =>
+      oldDelegate.isDark != isDark;
+}
+
+class _InboxBoxFrontPainter extends CustomPainter {
+  const _InboxBoxFrontPainter({required this.isDark});
+  final bool isDark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 142.0, size.height / 110.0);
+    const w = 142.0;
+    const h = 110.0;
+    final frontColor = Paint()
+      ..color = isDark ? const Color(0xFF6D51A8) : const Color(0xFFC3A3F5);
+    final flapColor = Paint()
+      ..color = isDark ? const Color(0xFF553C87) : const Color(0xFFAC87EA);
+    final lipHighlight = Paint()
+      ..color = isDark ? const Color(0xFF8C6EC9) : const Color(0xFFDDC8FC)
+      ..strokeWidth = 1.6
+      ..style = PaintingStyle.stroke;
+    final sparkColor = Paint()
+      ..color = isDark ? const Color(0xFFF3CA52) : const Color(0xFFF3B52E)
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+
+    // Box front body covering Melbel's lower waist
+    final boxRect = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(w * 0.5 - 34, h - 30, 68, 24),
+      const Radius.circular(6),
+    );
+    canvas.drawRRect(boxRect, frontColor);
+    canvas.drawLine(
+      const Offset(w * 0.5 - 32, h - 30),
+      const Offset(w * 0.5 + 32, h - 30),
+      lipHighlight,
+    );
+
+    // Left/right open flaps
+    final leftFlap = Path()
+      ..moveTo(w * 0.5 - 34, h - 29)
+      ..lineTo(w * 0.5 - 45, h - 20)
+      ..lineTo(w * 0.5 - 34, h - 13)
+      ..close();
+    canvas.drawPath(leftFlap, flapColor);
+
+    final rightFlap = Path()
+      ..moveTo(w * 0.5 + 34, h - 29)
+      ..lineTo(w * 0.5 + 45, h - 20)
+      ..lineTo(w * 0.5 + 34, h - 13)
+      ..close();
+    canvas.drawPath(rightFlap, flapColor);
+
+    // Cheerful little gold accent lines above right ear
+    canvas.drawLine(
+      const Offset(w * 0.80, h * 0.24),
+      const Offset(w * 0.87, h * 0.16),
+      sparkColor,
+    );
+    canvas.drawLine(
+      const Offset(w * 0.84, h * 0.34),
+      const Offset(w * 0.92, h * 0.32),
+      sparkColor,
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_InboxBoxFrontPainter oldDelegate) =>
+      oldDelegate.isDark != isDark;
+}
+
+class _InboxPaperPlanePainter extends CustomPainter {
+  const _InboxPaperPlanePainter({required this.isDark});
+  final bool isDark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final cloudPaint = Paint()
+      ..color = isDark
+          ? const Color(0xFF2D2440).withValues(alpha: 0.7)
+          : const Color(0xFFEAE0FA).withValues(alpha: 0.9);
+    canvas.drawCircle(Offset(w * 0.18, h + 6), 34, cloudPaint);
+    canvas.drawCircle(Offset(w * 0.42, h + 14), 30, cloudPaint);
+    canvas.drawCircle(Offset(w * 0.78, h + 10), 38, cloudPaint);
+
+    // Dashed curved trail
+    final dashPaint = Paint()
+      ..color = isDark ? const Color(0xFF8C73C7) : const Color(0xFFB39CE8)
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    final trail = Path()
+      ..moveTo(w * 0.34, h * 0.70)
+      ..quadraticBezierTo(w * 0.48, h * 0.92, w * 0.60, h * 0.56);
+    for (final metric in trail.computeMetrics()) {
+      double d = 0;
+      while (d < metric.length) {
+        canvas.drawPath(
+            metric.extractPath(d, (d + 4).clamp(0, metric.length)), dashPaint);
+        d += 9;
+      }
+    }
+
+    // Lavender paper plane
+    final planeLight = Paint()
+      ..color = isDark ? const Color(0xFF9F82E8) : const Color(0xFFD0BEF7);
+    final planeDark = Paint()
+      ..color = isDark ? const Color(0xFF6D48C7) : const Color(0xFFA78AE8);
+    final wing = Path()
+      ..moveTo(w * 0.62, h * 0.52)
+      ..lineTo(w * 0.78, h * 0.24)
+      ..lineTo(w * 0.70, h * 0.68)
+      ..close();
+    canvas.drawPath(wing, planeLight);
+    final fold = Path()
+      ..moveTo(w * 0.66, h * 0.58)
+      ..lineTo(w * 0.78, h * 0.24)
+      ..lineTo(w * 0.70, h * 0.68)
+      ..close();
+    canvas.drawPath(fold, planeDark);
+  }
+
+  @override
+  bool shouldRepaint(_InboxPaperPlanePainter oldDelegate) =>
+      oldDelegate.isDark != isDark;
 }

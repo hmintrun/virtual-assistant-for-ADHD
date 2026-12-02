@@ -370,7 +370,12 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
       final started = await _speechService.start(
         onWords: (words, isFinal) {
           if (!mounted || !_isListening) return;
-          if (words.trim().isNotEmpty) _recognizedWords = words;
+          if (words.trim().isNotEmpty) {
+            _recognizedWords = words;
+            if (!isFinal) {
+              setState(() {});
+            }
+          }
           if (isFinal) _finishSpeechAttempt();
         },
         onError: (_) => _finishSpeechAttempt(failed: true),
@@ -413,7 +418,8 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
         body: SafeArea(
           top: false,
           child: ListView(
-            padding: MelbelLayout.pageInsets(context, top: 16, bottom: 28),
+            padding: MelbelLayout.pageInsets(context,
+                top: MelbelMetrics.pageTop, bottom: 28),
             children: [
               const PlanningStageHeader(step: 1, label: 'Nhập công việc'),
               const SizedBox(height: 16),
@@ -423,8 +429,6 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                   badge: 'Trợ lý VA',
                   message: _melbelHint,
                   tone: MelbelCardTone.sage,
-                  mascotWidth: 80,
-                  mascotHeight: 74,
                   onPetted: (whisper) {
                     setState(() => _melbelHint = whisper);
                   },
@@ -432,10 +436,10 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
               ),
               SizedBox(height: _showEditor ? 10 : 16),
               MelbelCard(
-                borderRadius: 28,
+                borderRadius: MelbelMetrics.cardRadius,
                 padding: EdgeInsets.zero,
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(28),
+                  borderRadius: BorderRadius.circular(MelbelMetrics.cardRadius),
                   child: Stack(
                     children: [
                       Positioned.fill(
@@ -449,8 +453,9 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                       ),
                       Padding(
                         padding: EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: _showEditor ? 18 : 40,
+                          horizontal: MelbelMetrics.cardPadding,
+                          vertical:
+                              _showEditor ? MelbelMetrics.cardPadding : 40,
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -569,154 +574,154 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                                   ),
                                 ),
                               ],
-                    if (_titleController.text.trim().isEmpty &&
-                        !_isListening &&
-                        !_startingSpeech) ...[
-                      const SizedBox(height: 10),
-                      ExpansionTile(
-                        tilePadding: EdgeInsets.zero,
-                        title: const Text('Dùng câu mẫu'),
-                        children: [
-                          for (final sample in _samplePrompts)
-                            ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(sample),
-                              onTap: busy
-                                  ? null
-                                  : () => _applySample(task, sample),
-                            ),
-                        ],
-                      ),
-                    ],
-                    if (task.draftPersisted)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 10),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: MelbelStatusPill(
-                            label: 'Đã lưu nháp',
-                            icon: Icons.check_circle_outline_rounded,
-                            tone: MelbelCardTone.sage,
-                          ),
-                        ),
-                      ),
-                  ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (!_showEditor) ...[
-              const SizedBox(height: 16),
-              Center(
-                child: SizedBox(
-                  width: 112,
-                  child: MelbelIconObjectButton(
-                    icon: Icons.keyboard_alt_outlined,
-                    label: 'Gõ phím',
-                    tooltip: 'Nhập bằng bàn phím',
-                    tone: MelbelCardTone.neutral,
-                    onPressed: busy
-                        ? null
-                        : () => setState(() => _showEditor = true),
-                  ),
-                ),
-              ),
-            ],
-            if (_showEditor) ...[
-              const SizedBox(height: 12),
-              MelbelCard(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                child: Theme(
-                  data: Theme.of(context).copyWith(
-                    dividerColor: Colors.transparent,
-                  ),
-                  child: ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    childrenPadding: const EdgeInsets.only(bottom: 10),
-                    leading: Icon(
-                      Icons.event_available_outlined,
-                      color: task.deadline != null
-                          ? palette.sage
-                          : palette.onSurfaceVariant,
-                    ),
-                    title: Text(
-                      'Hạn chót',
-                      style: textTheme.titleSmall,
-                    ),
-                    subtitle: task.deadline == null
-                        ? null
-                        : Text(
-                            task.formatDeadline(task.deadline),
-                            style: textTheme.bodySmall?.copyWith(
-                              color: palette.sage,
-                            ),
-                          ),
-                    children: [
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: [
-                            for (final option in [
-                              ('18:00 hôm nay', today18),
-                              ('18:00 ngày mai', tomorrow18),
-                              ('Cuối tuần', weekend18),
-                            ])
-                              if (option.$2.isAfter(now))
-                                ChoiceChip(
-                                  label: Text(option.$1),
-                                  selected: task.deadline == option.$2,
-                                  onSelected: busy
-                                      ? null
-                                      : (_) => _onQuickDeadline(option.$2),
+                              if (_titleController.text.trim().isEmpty &&
+                                  !_isListening &&
+                                  !_startingSpeech) ...[
+                                const SizedBox(height: 10),
+                                ExpansionTile(
+                                  tilePadding: EdgeInsets.zero,
+                                  title: const Text('Dùng câu mẫu'),
+                                  children: [
+                                    for (final sample in _samplePrompts)
+                                      ListTile(
+                                        contentPadding: EdgeInsets.zero,
+                                        title: Text(sample),
+                                        onTap: busy
+                                            ? null
+                                            : () => _applySample(task, sample),
+                                      ),
+                                  ],
                                 ),
+                              ],
+                              if (task.draftPersisted)
+                                const Padding(
+                                  padding: EdgeInsets.only(top: 10),
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: MelbelStatusPill(
+                                      label: 'Đã lưu nháp',
+                                      icon: Icons.check_circle_outline_rounded,
+                                      tone: MelbelCardTone.sage,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ],
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          onPressed: busy ? null : _pickDeadline,
-                          icon: const Icon(Icons.edit_calendar_outlined),
-                          label: const Text('Chọn ngày và giờ khác'),
-                        ),
-                      ),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  MelbelIconObjectButton(
-                    icon: Icons.drafts_outlined,
-                    tooltip: 'Lưu vào Hộp nháp',
-                    size: 56,
-                    tone: MelbelCardTone.muted,
-                    onPressed: canSubmit ? _saveDraft : null,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: PrimaryCta(
-                      label: 'Phân tích',
-                      icon: Icons.auto_awesome_rounded,
-                      height: 56,
-                      onPressed: canSubmit ? _continue : null,
+              if (!_showEditor) ...[
+                const SizedBox(height: 16),
+                Center(
+                  child: SizedBox(
+                    width: 112,
+                    child: MelbelIconObjectButton(
+                      icon: Icons.keyboard_alt_outlined,
+                      label: 'Gõ phím',
+                      tooltip: 'Nhập bằng bàn phím',
+                      tone: MelbelCardTone.neutral,
+                      onPressed: busy
+                          ? null
+                          : () => setState(() => _showEditor = true),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
+              if (_showEditor) ...[
+                const SizedBox(height: 12),
+                MelbelCard(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                  child: Theme(
+                    data: Theme.of(context).copyWith(
+                      dividerColor: Colors.transparent,
+                    ),
+                    child: ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      childrenPadding: const EdgeInsets.only(bottom: 10),
+                      leading: Icon(
+                        Icons.event_available_outlined,
+                        color: task.deadline != null
+                            ? palette.sage
+                            : palette.onSurfaceVariant,
+                      ),
+                      title: Text(
+                        'Hạn chót',
+                        style: textTheme.titleSmall,
+                      ),
+                      subtitle: task.deadline == null
+                          ? null
+                          : Text(
+                              task.formatDeadline(task.deadline),
+                              style: textTheme.bodySmall?.copyWith(
+                                color: palette.sage,
+                              ),
+                            ),
+                      children: [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              for (final option in [
+                                ('18:00 hôm nay', today18),
+                                ('18:00 ngày mai', tomorrow18),
+                                ('Cuối tuần', weekend18),
+                              ])
+                                if (option.$2.isAfter(now))
+                                  ChoiceChip(
+                                    label: Text(option.$1),
+                                    selected: task.deadline == option.$2,
+                                    onSelected: busy
+                                        ? null
+                                        : (_) => _onQuickDeadline(option.$2),
+                                  ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton.icon(
+                            onPressed: busy ? null : _pickDeadline,
+                            icon: const Icon(Icons.edit_calendar_outlined),
+                            label: const Text('Chọn ngày và giờ khác'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    MelbelIconObjectButton(
+                      icon: Icons.drafts_outlined,
+                      tooltip: 'Lưu vào Hộp nháp',
+                      size: 56,
+                      tone: MelbelCardTone.muted,
+                      onPressed: canSubmit ? _saveDraft : null,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: PrimaryCta(
+                        label: 'Phân tích',
+                        icon: Icons.auto_awesome_rounded,
+                        height: 56,
+                        onPressed: canSubmit ? _continue : null,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
-    ),
     );
   }
 }
@@ -874,8 +879,7 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
                         ],
                       ),
                       child: IconButton.filled(
-                        tooltip:
-                            widget.listening ? 'Dừng nghe' : 'Bắt đầu nói',
+                        tooltip: widget.listening ? 'Dừng nghe' : 'Bắt đầu nói',
                         iconSize: 44,
                         style: IconButton.styleFrom(
                           minimumSize: const Size.square(102),
@@ -899,7 +903,9 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
           Semantics(
             liveRegion: true,
             child: MelbelStatusPill(
-              label: widget.starting ? 'Đang xử lý…' : 'Đang nghe…',
+              label: widget.starting
+                  ? 'Đang xử lý…'
+                  : 'Đang nghe · tự dừng khi bạn nói xong',
               icon: Icons.graphic_eq_rounded,
               tone: MelbelCardTone.amber,
             ),
@@ -910,7 +916,7 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
             style: Theme.of(context).textTheme.titleMedium?.copyWith(
                   fontSize: 19,
                   color: palette.onSurface,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w700,
                 ),
           ),
       ],
@@ -978,7 +984,8 @@ class _AiLoadingScreenState extends State<AiLoadingScreen> {
         showBottomClouds: true,
         child: Scaffold(
           backgroundColor: Colors.transparent,
-          appBar: const MelbelAppBar(title: 'Chưa kết nối được', showBack: true),
+          appBar:
+              const MelbelAppBar(title: 'Chưa kết nối được', showBack: true),
           body: SafeArea(
             child: Padding(
               padding: const EdgeInsets.all(24),
@@ -986,7 +993,7 @@ class _AiLoadingScreenState extends State<AiLoadingScreen> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   MelbelCard(
-                    borderRadius: 26,
+                    borderRadius: MelbelMetrics.cardRadius,
                     padding: const EdgeInsets.all(22),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1008,17 +1015,19 @@ class _AiLoadingScreenState extends State<AiLoadingScreen> {
                         Text(
                           'Chưa gửi được công việc lên máy chủ.',
                           textAlign: TextAlign.start,
-                          style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
+                          style:
+                              Theme.of(context).textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
                         ),
                         const SizedBox(height: 6),
                         Text(
                           'Bạn có thể thử lại hoặc tiếp tục với bản nháp.',
                           textAlign: TextAlign.start,
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                color: palette.onSurfaceVariant,
-                              ),
+                          style:
+                              Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                    color: palette.onSurfaceVariant,
+                                  ),
                         ),
                       ],
                     ),
@@ -1065,17 +1074,18 @@ class _AiLoadingScreenState extends State<AiLoadingScreen> {
                 const Center(child: _BreathingCircle()),
                 const SizedBox(height: 24),
                 MelbelCard(
-                  borderRadius: 26,
-                  padding: const EdgeInsets.all(20),
+                  borderRadius: MelbelMetrics.cardRadius,
+                  padding: const EdgeInsets.all(MelbelMetrics.cardPadding),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         'AI đang phân tích và gom thông tin',
                         textAlign: TextAlign.start,
-                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
+                        style:
+                            Theme.of(context).textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
                       ),
                       const SizedBox(height: 6),
                       Text(
@@ -1158,7 +1168,6 @@ class _BreathingCircleState extends State<_BreathingCircle>
           ),
           child: const MelbelMascot(
             expression: CatExpression.sleepy,
-            interactive: false,
             showBackdrop: false,
             width: 82,
             height: 74,

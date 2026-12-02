@@ -88,8 +88,33 @@ class AlarmService {
       FlutterLocalNotificationsPlugin();
 
   static const int _endAlarmId = 9001;
+  static const int _focusReturnNudgeId = 9009;
   static const String _channelId = 'focus_session_end';
   static const String _channelName = 'Chuông kết thúc phiên';
+  static const String _nudgeChannelId = 'focus_return_nudge';
+  static const String _nudgeChannelName = 'Nhắc quay lại phiên tập trung';
+
+  /// Nhắc chủ động trên Android khi người dùng thoát app giữa lúc phiên đang chạy.
+  Future<void> showFocusReturnNudge({
+    required String stepTitle,
+    required int remainingMinutes,
+  }) =>
+      _plugin.show(
+        _focusReturnNudgeId,
+        'Phiên tập trung vẫn đang chạy (còn ${remainingMinutes}p)',
+        'Chạm để quay lại "$stepTitle" cùng Melbel.',
+        const NotificationDetails(
+          android: AndroidNotificationDetails(
+            _nudgeChannelId,
+            _nudgeChannelName,
+            importance: Importance.high,
+            priority: Priority.high,
+            category: AndroidNotificationCategory.reminder,
+          ),
+        ),
+      );
+
+  Future<void> cancelFocusReturnNudge() => _plugin.cancel(_focusReturnNudgeId);
 
   final StreamController<String> _taps = StreamController<String>.broadcast();
 

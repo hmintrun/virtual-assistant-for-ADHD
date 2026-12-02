@@ -63,29 +63,32 @@ void main() {
       final name = entry.key;
       final p = entry.value;
 
-      expect(_contrastRatio(p.onSurface, p.background), greaterThanOrEqualTo(4.5),
+      expect(
+          _contrastRatio(p.onSurface, p.background), greaterThanOrEqualTo(4.5),
           reason: '$name: onSurface on background');
       expect(_contrastRatio(p.onSurface, p.surface), greaterThanOrEqualTo(4.5),
           reason: '$name: onSurface on surface');
-      expect(
-          _contrastRatio(p.onSurfaceVariant, p.background), greaterThanOrEqualTo(4.5),
+      expect(_contrastRatio(p.onSurfaceVariant, p.background),
+          greaterThanOrEqualTo(4.5),
           reason: '$name: onSurfaceVariant on background');
-      expect(_contrastRatio(p.onSurfaceVariant, p.surface), greaterThanOrEqualTo(4.5),
+      expect(_contrastRatio(p.onSurfaceVariant, p.surface),
+          greaterThanOrEqualTo(4.5),
           reason: '$name: onSurfaceVariant on surface');
-      expect(
-          _contrastRatio(p.onSurfaceVariant, p.mutedSurface),
+      expect(_contrastRatio(p.onSurfaceVariant, p.mutedSurface),
           greaterThanOrEqualTo(4.5),
           reason: '$name: onSurfaceVariant on mutedSurface');
 
-      expect(_contrastRatio(p.onSurface, p.elevatedSurface), greaterThanOrEqualTo(4.5),
+      expect(_contrastRatio(p.onSurface, p.elevatedSurface),
+          greaterThanOrEqualTo(4.5),
           reason: '$name: onSurface on elevatedSurface');
-      expect(
-          _contrastRatio(p.onSurfaceVariant, p.elevatedSurface),
+      expect(_contrastRatio(p.onSurfaceVariant, p.elevatedSurface),
           greaterThanOrEqualTo(4.5),
           reason: '$name: onSurfaceVariant on elevatedSurface');
-      expect(_contrastRatio(p.onSurface, p.selectedSurface), greaterThanOrEqualTo(4.5),
+      expect(_contrastRatio(p.onSurface, p.selectedSurface),
+          greaterThanOrEqualTo(4.5),
           reason: '$name: onSurface on selectedSurface');
-      expect(_contrastRatio(p.onSageSoft, p.heroSurface), greaterThanOrEqualTo(4.5),
+      expect(_contrastRatio(p.onSageSoft, p.heroSurface),
+          greaterThanOrEqualTo(4.5),
           reason: '$name: onSageSoft on heroSurface');
 
       expect(_contrastRatio(p.onSage, p.sage), greaterThanOrEqualTo(4.5),
@@ -93,14 +96,17 @@ void main() {
       expect(_contrastRatio(MelbelColors.kOnBrandHoney, p.amber),
           greaterThanOrEqualTo(7.0),
           reason: '$name: kOnBrandHoney on amber');
-      expect(_contrastRatio(p.onError, p.softError),
-          greaterThanOrEqualTo(4.5),
+      expect(_contrastRatio(p.onError, p.softError), greaterThanOrEqualTo(4.5),
           reason: '$name: onError on softError');
-      expect(_contrastRatio(p.onSuccess, p.success),
-          greaterThanOrEqualTo(4.5),
+      expect(_contrastRatio(p.onSuccess, p.success), greaterThanOrEqualTo(4.5),
           reason: '$name: onSuccess on success');
 
-      for (final bg in [p.background, p.surface, p.sageSoft, p.selectedSurface]) {
+      for (final bg in [
+        p.background,
+        p.surface,
+        p.sageSoft,
+        p.selectedSurface
+      ]) {
         expect(_contrastRatio(p.accentInk, bg), greaterThanOrEqualTo(4.5),
             reason: '$name: accentInk vs $bg');
       }
@@ -117,7 +123,8 @@ void main() {
             reason: '$name: successInk vs $bg');
       }
 
-      expect(_contrastRatio(p.onSageSoft, p.sageSoft), greaterThanOrEqualTo(4.5),
+      expect(
+          _contrastRatio(p.onSageSoft, p.sageSoft), greaterThanOrEqualTo(4.5),
           reason: '$name: onSageSoft on sageSoft');
       expect(
           _contrastRatio(p.onAmberSoft, p.amberSoft), greaterThanOrEqualTo(4.5),
@@ -148,11 +155,11 @@ void main() {
       ),
     ));
 
-    expect(find.byIcon(Icons.today_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.today_outlined), findsNothing);
+    expect(find.byIcon(Icons.home_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.home_outlined), findsNothing);
     expect(find.byIcon(Icons.calendar_month_outlined), findsOneWidget);
     expect(find.byIcon(Icons.add_circle_outline_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.tune_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.person_outline_rounded), findsOneWidget);
 
     for (final inkWell in tester.widgetList<InkWell>(find.byType(InkWell))) {
       final size = tester.getSize(find.byWidget(inkWell));
@@ -245,7 +252,8 @@ void main() {
       api: ApiClient(dio: dio, bindSession: false),
       thoughtRepository: InMemoryThoughtRepository(),
       outboxRepository: InMemoryOutboxRepository(),
-      nativeRecoveryChecker: NativeRecoveryChecker.fromCallback(() async => null),
+      nativeRecoveryChecker:
+          NativeRecoveryChecker.fromCallback(() async => null),
       repository: runRepo,
     );
 
@@ -597,14 +605,14 @@ void main() {
       expect(theme.textTheme.titleMedium?.fontWeight, FontWeight.w700);
     }
 
-    expect(MelbelPalette.light.background, const Color(0xFFF8F5EE));
-    expect(MelbelPalette.light.surface, const Color(0xFFFFFDFA));
-    expect(MelbelPalette.light.heroSurface, const Color(0xFFEAE1FC));
-    expect(MelbelPalette.dark.background, const Color(0xFF131118));
-    expect(MelbelPalette.dark.surface, const Color(0xFF1E1A27));
-    expect(MelbelPalette.dark.elevatedSurface, const Color(0xFF2A2438));
-    expect(MelbelPalette.dark.heroSurface, const Color(0xFF2E2540));
-    expect(MelbelPalette.dark.sage, const Color(0xFF9F82E8));
-    expect(MelbelPalette.dark.onSage, const Color(0xFF131118));
+    expect(MelbelPalette.light.background, const Color(0xFFF3E7FC));
+    expect(MelbelPalette.light.surface, const Color(0xFFFFFCF6));
+    expect(MelbelPalette.light.heroSurface, const Color(0xFFE8DAFA));
+    expect(MelbelPalette.dark.background, const Color(0xFF251C33));
+    expect(MelbelPalette.dark.surface, const Color(0xFF35283F));
+    expect(MelbelPalette.dark.elevatedSurface, const Color(0xFF43324F));
+    expect(MelbelPalette.dark.heroSurface, const Color(0xFF49335F));
+    expect(MelbelPalette.dark.sage, const Color(0xFFD0ACF5));
+    expect(MelbelPalette.dark.onSage, const Color(0xFF251C33));
   });
 }

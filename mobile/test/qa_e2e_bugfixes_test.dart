@@ -305,6 +305,11 @@ void main() {
       expect(find.byType(MelbelFloatingNavBar), findsOneWidget);
       expect(find.byTooltip('Quay lại'), findsNothing);
 
+      await tester.tap(find.text('Nhật ký'));
+      await tester.pumpAndSettle();
+      expect(find.byType(MelbelFloatingNavBar), findsOneWidget);
+      expect(find.byTooltip('Quay lại'), findsNothing);
+
       await tester.tap(find.text('Tài khoản'));
       await tester.pumpAndSettle();
       expect(find.byType(MelbelFloatingNavBar), findsOneWidget);
@@ -732,7 +737,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Công việc nháp'));
+    await tester.tap(find.text('Việc nháp'));
     await tester.pumpAndSettle();
 
     expect(find.text('Dọn góc học tập cuối tuần'), findsOneWidget);
@@ -949,7 +954,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('Về trang chủ, nhắc trước 15 phút'), findsOneWidget);
+    expect(find.text('Về trang chủ'), findsOneWidget);
     expect(find.text('Xem phiên sắp tới'), findsOneWidget);
     expect(find.textContaining('ngay bây giờ'), findsNothing);
     expect(tester.takeException(), isNull);

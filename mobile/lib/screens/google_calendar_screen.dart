@@ -152,7 +152,8 @@ class _GoogleCalendarScreenState extends State<GoogleCalendarScreen>
         ),
         body: SafeArea(
           child: ListView(
-            padding: MelbelLayout.pageInsets(context, top: 16, bottom: 28),
+            padding: MelbelLayout.pageInsets(context,
+                top: MelbelMetrics.pageTop, bottom: 28),
             children: [
               if (_loading)
                 Padding(
@@ -164,7 +165,7 @@ class _GoogleCalendarScreenState extends State<GoogleCalendarScreen>
                 ),
               if (_error != null) ...[
                 MelbelCard(
-                  borderRadius: 22,
+                  borderRadius: MelbelMetrics.cardRadius,
                   tone: MelbelCardTone.amber,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -194,7 +195,7 @@ class _GoogleCalendarScreenState extends State<GoogleCalendarScreen>
               ],
               if (_pendingConsent) ...[
                 const MelbelCard(
-                  borderRadius: 22,
+                  borderRadius: MelbelMetrics.cardRadius,
                   tone: MelbelCardTone.sage,
                   child: Text(
                     'Sau khi cấp quyền trên Google, quay lại và tải lại kết nối.',
@@ -205,11 +206,11 @@ class _GoogleCalendarScreenState extends State<GoogleCalendarScreen>
               if (!_loading && _error == null && _connections.isEmpty) ...[
                 const MelbelSectionBanner(
                   title: 'Đồng bộ lịch Google',
-                  art: MelbelSectionArt.sprout,
+                  art: MelbelSectionArt.happyMelbel,
                 ),
                 const SizedBox(height: 12),
                 const MelbelCard(
-                  borderRadius: 24,
+                  borderRadius: MelbelMetrics.cardRadius,
                   child: Text(
                     'Kết nối Google Calendar để xem lịch bận và đồng bộ các phiên đã chốt.',
                   ),
@@ -220,7 +221,7 @@ class _GoogleCalendarScreenState extends State<GoogleCalendarScreen>
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: MelbelCard(
-                    borderRadius: 24,
+                    borderRadius: MelbelMetrics.cardRadius,
                     padding: EdgeInsets.zero,
                     child: ListTile(
                       contentPadding: const EdgeInsets.symmetric(
@@ -544,7 +545,7 @@ class _GoogleCalendarAccountState extends State<_GoogleCalendarAccount> {
                 ),
               if (_error != null) ...[
                 MelbelCard(
-                  borderRadius: 22,
+                  borderRadius: MelbelMetrics.cardRadius,
                   tone: MelbelCardTone.amber,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -574,11 +575,11 @@ class _GoogleCalendarAccountState extends State<_GoogleCalendarAccount> {
               if (_calendars.isNotEmpty) ...[
                 const MelbelSectionBanner(
                   title: 'Sự kiện theo ngày',
-                  art: MelbelSectionArt.sprout,
+                  art: MelbelSectionArt.happyMelbel,
                 ),
                 const SizedBox(height: 12),
                 MelbelCard(
-                  borderRadius: 22,
+                  borderRadius: MelbelMetrics.cardRadius,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 16,
                     vertical: 6,
@@ -614,14 +615,14 @@ class _GoogleCalendarAccountState extends State<_GoogleCalendarAccount> {
                 ),
                 if (_loadedEvents && _events.isEmpty && _error == null)
                   const MelbelCard(
-                    borderRadius: 22,
+                    borderRadius: MelbelMetrics.cardRadius,
                     child: Text('Không có sự kiện trong ngày đã chọn.'),
                   ),
                 for (final event in _events)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: MelbelCard(
-                      borderRadius: 22,
+                      borderRadius: MelbelMetrics.cardRadius,
                       padding: EdgeInsets.zero,
                       child: ListTile(
                         title: Text(
@@ -640,7 +641,7 @@ class _GoogleCalendarAccountState extends State<_GoogleCalendarAccount> {
               ],
               const SizedBox(height: 16),
               MelbelCard(
-                borderRadius: 22,
+                borderRadius: MelbelMetrics.cardRadius,
                 tone: MelbelCardTone.sage,
                 child: Text(
                   _writeId == null

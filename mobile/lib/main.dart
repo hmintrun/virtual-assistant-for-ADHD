@@ -41,7 +41,10 @@ Future<void> main() async {
   PaintingBinding.instance.imageCache.maximumSizeBytes = 25 * 1024 * 1024;
   LicenseRegistry.addLicense(() async* {
     final license = await rootBundle.loadString('assets/fonts/OFL.txt');
-    yield LicenseEntryWithLineBreaks(const ['Be Vietnam Pro'], license);
+    yield LicenseEntryWithLineBreaks(
+      const ['Noto Sans', 'Be Vietnam Pro'],
+      license,
+    );
   });
   if (!kIsWeb) {
     unawaited(Uf1VoiceRecorderService.cleanupOrphanRecordings());
@@ -230,7 +233,7 @@ class _OwnerAppState extends State<_OwnerApp> {
                         const MelbelMascot(
                           width: 72,
                           height: 60,
-                          interactive: false,
+                          interactive: true,
                         ),
                         const SizedBox(height: 14),
                         Text(
@@ -400,7 +403,11 @@ class _ProPlanAppState extends State<ProPlanApp> {
         isDark: MelbelColors.isDark,
         highContrast: true,
       ),
-      themeAnimationDuration: Duration.zero,
+      themeAnimationDuration:
+          (MediaQuery.maybeDisableAnimationsOf(context) ?? false)
+              ? Duration.zero
+              : const Duration(milliseconds: 240),
+      themeAnimationCurve: Curves.easeInOut,
       routes: signedIn
           ? {
               '/login': (_) => const MainShellScreen(),

@@ -59,6 +59,24 @@ class StreakTier {
 }
 
 @immutable
+class MelbelMonthlyOutfit {
+  const MelbelMonthlyOutfit({
+    required this.month,
+    required this.name,
+    required this.description,
+  });
+
+  final int month;
+  final String name;
+  final String description;
+
+  int get requiredDays => month * 30;
+  String get shortLabel => 'Th$month';
+  String get assetPath =>
+      'assets/melbel_outfits/outfit_${month.toString().padLeft(2, '0')}.svg';
+}
+
+@immutable
 class StreakCelebrationEvent {
   const StreakCelebrationEvent({
     required this.streakDays,
@@ -141,6 +159,69 @@ class StreakProvider extends ChangeNotifier {
     ),
   ];
 
+  static const List<MelbelMonthlyOutfit> monthlyOutfits = [
+    MelbelMonthlyOutfit(
+      month: 1,
+      name: 'Khăn Len Khởi Đầu',
+      description: 'Mũ len tím ấm áp kèm khăn choàng sọc mật ong.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 2,
+      name: 'Mũ Nồi & Nơ Tím',
+      description: 'Mũ nồi nghệ sĩ cùng chiếc nơ vàng tinh nghịch.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 3,
+      name: 'Hoa Chuông Vàng',
+      description: 'Hoa cúc vàng nở rộ cùng chuông nhỏ leng keng.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 4,
+      name: 'Ô Mây Nhỏ',
+      description: 'Áo mưa bơ vàng và chiếc dù tím che nắng mưa.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 5,
+      name: 'Mũ Cói Nắng Hạ',
+      description: 'Mũ cói rộng vành thắt nơ tím đón nắng đầu hè.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 6,
+      name: 'Mũ Cử Nhân Melbel',
+      description: 'Mũ tốt nghiệp tua vàng và cuộn bằng khen nhỏ.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 7,
+      name: 'Phi Hành Gia Trăng',
+      description: 'Mũ du hành trắng với ăng-ten vàng khám phá sao.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 8,
+      name: 'Đèn Lồng Trung Thu',
+      description: 'Cài trăng khuyết vàng và đèn ông sao tỏa sáng.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 9,
+      name: 'Áo Choàng Học Giả',
+      description: 'Kính tròn vàng dịu dàng bên cuốn sách mở.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 10,
+      name: 'Phù Thủy Nhỏ',
+      description: 'Mũ chóp tím đêm thu cùng đũa phép ánh sao.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 11,
+      name: 'Bịt Tai Hoàng Hôn',
+      description: 'Bịt tai bông kem ấm và áo choàng tím hoàng gia.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 12,
+      name: 'Vương Miện Ngân Hà',
+      description: 'Vương miện vàng rực rỡ và đôi cánh thiên thần.',
+    ),
+  ];
+
   static StreakProvider? maybeOf(
     BuildContext context, {
     bool listen = true,
@@ -173,6 +254,7 @@ class StreakProvider extends ChangeNotifier {
   bool _softResetNotice = false;
   bool _crownEnabled = true;
   bool _introDismissed = false;
+  int? _equippedOutfitMonth;
   bool _restored = false;
   bool _syncing = false;
   bool _repairing = false;
@@ -207,6 +289,19 @@ class StreakProvider extends ChangeNotifier {
   bool get crownEnabled => _crownEnabled;
   bool get introDismissed => _introDismissed;
   StreakCelebrationEvent? get pendingCelebration => _pendingCelebration;
+  int? get equippedOutfitMonth =>
+      (_equippedOutfitMonth != null && isOutfitUnlocked(_equippedOutfitMonth!))
+          ? _equippedOutfitMonth
+          : null;
+
+  int get bestStreakForUnlocks =>
+      math.max(effectiveDisplayStreak, _longestStreak);
+
+  bool isOutfitUnlocked(int month) =>
+      month >= 1 && month <= 12 && bestStreakForUnlocks >= month * 30;
+
+  int get unlockedOutfitCount =>
+      monthlyOutfits.where((o) => isOutfitUnlocked(o.month)).length;
 
   bool get todayDone => dayStatus(_now()) == StreakDayKind.done;
 
@@ -357,6 +452,11 @@ class StreakProvider extends ChangeNotifier {
     _softResetNotice = json['soft_reset_notice'] as bool? ?? false;
     _crownEnabled = json['crown_enabled'] as bool? ?? true;
     _introDismissed = json['intro_dismissed'] as bool? ?? false;
+    final rawOutfit = (json['equipped_outfit_month'] as num?)?.toInt();
+    _equippedOutfitMonth =
+        rawOutfit != null && rawOutfit >= 1 && rawOutfit <= 12
+            ? rawOutfit
+            : null;
 
     _dayRecords.clear();
     final days = json['day_records'];
@@ -639,6 +739,17 @@ class StreakProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<bool> selectOutfit(int? month) async {
+    if (month != null && !isOutfitUnlocked(month)) {
+      return false;
+    }
+    if (_equippedOutfitMonth == month) return true;
+    _equippedOutfitMonth = month;
+    await _persist();
+    notifyListeners();
+    return true;
+  }
+
   Future<void> dismissIntro() => setIntroDismissed(true);
 
   Future<void> restoreIntro() => setIntroDismissed(false);
@@ -833,6 +944,7 @@ class StreakProvider extends ChangeNotifier {
         'soft_reset_notice': _softResetNotice,
         'crown_enabled': _crownEnabled,
         'intro_dismissed': _introDismissed,
+        'equipped_outfit_month': _equippedOutfitMonth,
         'day_records': {
           for (final entry in _dayRecords.entries)
             entry.key: entry.value.toJson(),
