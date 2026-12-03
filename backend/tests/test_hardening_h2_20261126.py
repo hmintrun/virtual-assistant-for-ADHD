@@ -231,13 +231,12 @@ def _make_session(
 
 
 async def test_h2_01_device_reminders_survive_repeated_offset_changes_without_dedupe_collision(
-    monkeypatch: pytest.MonkeyPatch,
+    simulated_clock,
 ):
     engine, sf = await _make_env()
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
-        monkeypatch.setattr(device_service, "_now", lambda: now)
-        monkeypatch.setattr(settings_service, "_utc_now", lambda: now)
+        simulated_clock.set(now)
         sess_start = now + timedelta(hours=2)
 
         async with sf() as db:
@@ -320,13 +319,12 @@ async def test_h2_01_device_reminders_survive_repeated_offset_changes_without_de
 
 
 async def test_h2_01_device_reminders_preserve_snoozed_and_do_not_duplicate_delivered_on_style_change(
-    monkeypatch: pytest.MonkeyPatch,
+    simulated_clock,
 ):
     engine, sf = await _make_env()
     try:
         now = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
-        monkeypatch.setattr(device_service, "_now", lambda: now)
-        monkeypatch.setattr(settings_service, "_utc_now", lambda: now)
+        simulated_clock.set(now)
         sess_start = now + timedelta(hours=2)
 
         async with sf() as db:

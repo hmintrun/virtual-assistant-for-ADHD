@@ -193,7 +193,7 @@ class TestUF1HappyPath(unittest.TestCase):
             r = asyncio.run(
                 svc.extract_task_intent(
                     "Tuần này mình cần làm báo cáo môn Phân tích Dữ liệu nộp trước 5h chiều Chủ Nhật, "
-                    "tối thứ 6 và sáng thứ 7 mình rảnh từ 9h đến 11h",
+                    "tối thứ 6 từ 19h đến 21h và sáng thứ 7 mình rảnh từ 9h đến 11h",
                     reference_now=NOW_REF,
                 )
             )
@@ -1432,6 +1432,7 @@ class TestUF1UF2PDFAlignment(unittest.TestCase):
         # PDF UF2 Lưu ý: Horizon rolling 2-3 tuần (14 ngày)
         from app.schemas.draft import PlanningDraft, TaskSummary
 
+        base_now = datetime.now(UTC).replace(microsecond=0)
         draft = PlanningDraft(
             draft_id="d1",
             client_draft_id="c1",
@@ -1443,8 +1444,8 @@ class TestUF1UF2PDFAlignment(unittest.TestCase):
                 scope="x",
                 time_constraint=TimeConstraint(
                     kind="deadline",
-                    start_at=datetime(2026, 1, 1, 8, tzinfo=UTC),
-                    deadline_at=datetime(2027, 1, 1, 8, tzinfo=UTC),
+                    start_at=base_now,
+                    deadline_at=base_now + timedelta(days=365),
                     input_timezone="UTC",
                 ),
                 availability_ref=AvailabilityRef(availability_id="a", revision=1),

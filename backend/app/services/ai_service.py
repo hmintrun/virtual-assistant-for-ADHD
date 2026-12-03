@@ -848,6 +848,54 @@ def _same_clause_prefix(user_input: str, span_start: int, lookback: int = 25) ->
     return raw
 
 
+def _extract_phrase_deictic_days(text: str) -> set[str]:
+    """Nhận diện các mốc ngày tương đối đơn lẻ trong một cụm mô tả ngắn."""
+    out: set[str] = set()
+    if not text:
+        return out
+    if re.search(
+        r"(?<!\w)(?:hôm\s+nay|(?:sáng|trưa|chiều|tối|đêm|khuya)\s+nay)(?!\w)",
+        text,
+        re.IGNORECASE,
+    ):
+        out.add("today")
+    if re.search(
+        r"(?<!\w)(?:ngày\s+mai|(?:sáng|trưa|chiều|tối|đêm|khuya)\s+mai|\bmai\b)(?!\w)",
+        text,
+        re.IGNORECASE,
+    ):
+        out.add("tomorrow")
+    if re.search(r"(?<!\w)(?:ngày\s+)?mốt(?!\w)", text, re.IGNORECASE):
+        out.add("mot")
+    return out
+
+
+def _windows_clock_disjoint(
+    window: ExtractedFreeWindowSchema,
+    anchor: TemporalAnchor,
+) -> bool:
+    """Trả về True khi cả 4 mốc giờ đều rõ ràng nhưng không trùng bất kỳ đầu mút nào."""
+    if not (
+        window.start_local
+        and window.end_local
+        and anchor.start_local
+        and anchor.end_local
+    ):
+        return False
+    a_start_candidates = {anchor.start_local}
+    shifted_start = _shift_hhmm_plus_12h(anchor.start_local)
+    if shifted_start:
+        a_start_candidates.add(shifted_start)
+    a_end_candidates = {anchor.end_local}
+    shifted_end = _shift_hhmm_plus_12h(anchor.end_local)
+    if shifted_end:
+        a_end_candidates.add(shifted_end)
+    return (
+        window.start_local not in a_start_candidates
+        and window.end_local not in a_end_candidates
+    )
+
+
 def _anchor_matches_window(
     window: ExtractedFreeWindowSchema,
     anchor: TemporalAnchor,
@@ -858,6 +906,13 @@ def _anchor_matches_window(
     phrase = (window.raw_phrase or "").strip()
     phrase_low = phrase.lower()
     span_low = anchor.raw_span.lower()
+
+    phrase_days = _extract_phrase_deictic_days(phrase)
+    span_days = _extract_phrase_deictic_days(anchor.raw_span)
+    if len(phrase_days) == 1 and len(span_days) == 1 and phrase_days != span_days:
+        return 0
+    if _windows_clock_disjoint(window, anchor):
+        return 0
 
     if (
         window.start_local
@@ -905,6 +960,12 @@ def _match_window_to_anchor(
         return best_anchor
     if len(anchors) == 1:
         only = anchors[0]
+        phrase_days = _extract_phrase_deictic_days(window.raw_phrase or "")
+        span_days = _extract_phrase_deictic_days(only.raw_span)
+        if len(phrase_days) == 1 and len(span_days) == 1 and phrase_days != span_days:
+            return None
+        if _windows_clock_disjoint(window, only):
+            return None
         prefix_ctx = _same_clause_prefix(user_input, only.span_start)
         is_dl = bool(_I1_DEADLINE_CUE_RE.search(only.raw_span) or _I1_DEADLINE_CUE_RE.search(prefix_ctx))
         if not is_dl and (
@@ -936,6 +997,154 @@ def _is_deadline_or_busy_only_anchor(anchor: TemporalAnchor, user_input: str = "
         return True
     if _TIER3_BUSY_HINT_RE.search(anchor.raw_span) or _TIER3_BUSY_HINT_RE.search(prefix_ctx):
         return True
+    return False
+
+
+def _anchor_grounds_window(
+    matched_a: TemporalAnchor | None,
+    clock_anchors: Sequence[TemporalAnchor],
+    text: str,
+    s_loc: str,
+    e_loc: str,
+    has_duration_signal: bool,
+) -> bool:
+    """Kiểm tra neo thời gian có căn cứ hợp lệ cho (s_loc, e_loc); cấm ghép chéo giờ từ 2 anchor."""
+    if matched_a is not None and not _is_deadline_or_busy_only_anchor(matched_a, text):
+        if matched_a.has_explicit_clock_time:
+            return True
+        for ca in clock_anchors:
+            if not (
+                ca.start_local == s_loc
+                and (
+                    ca.end_local == e_loc
+                    or (ca.end_local is None and has_duration_signal)
+                )
+            ):
+                continue
+            lo = min(matched_a.span_end, ca.span_end)
+            hi = max(matched_a.span_start, ca.span_start)
+            between = text[lo:hi] if hi >= lo else ""
+            if _COORD_CONNECTOR_RE.match(between):
+                return True
+            # Chấp nhận cụm giờ thuần ("từ 19h đến 21h") đứng ngay sau neo ngày qua dấu phẩy/chấm phẩy.
+            ca_is_pure_clock = (
+                ca.resolved_date is None
+                and ca.iso_weekday is None
+                and not ca.is_single_day_deictic
+            )
+            between_after = (
+                text[matched_a.span_end:ca.span_start]
+                if ca.span_start >= matched_a.span_end
+                else ""
+            )
+            if (
+                ca_is_pure_clock
+                and ca.span_start >= matched_a.span_end
+                and re.match(r"^[\s,;]+$", between_after)
+            ):
+                return True
+        return False
+    if matched_a is None and clock_anchors:
+        return any(
+            ca.start_local == s_loc
+            and (ca.end_local == e_loc or (ca.end_local is None and has_duration_signal))
+            for ca in clock_anchors
+        )
+    return False
+
+
+def _pw_weekdays_set(pw: ExtractedFreeWindowSchema) -> set[int]:
+    out = {w for w in (pw.weekdays or []) if 1 <= w <= 7}
+    if pw.weekday is not None and 1 <= pw.weekday <= 7:
+        out.add(pw.weekday)
+    return out
+
+
+def _pw_covers_date(pw: ExtractedFreeWindowSchema, d_iso: str) -> bool:
+    if pw.kind == "daily":
+        return True
+    if pw.kind == "specific_date":
+        if pw.date == d_iso:
+            return True
+        if (
+            pw.is_ambiguous
+            and pw.clarification_hint
+            and "mâu thuẫn giữa thứ và ngày" in pw.clarification_hint
+            and d_iso in pw.clarification_hint
+        ):
+            return True
+        return False
+    if pw.kind == "date_range":
+        return bool(pw.date_from and pw.date_to and pw.date_from <= d_iso <= pw.date_to)
+    if pw.kind == "weekly_rule":
+        try:
+            wd = date.fromisoformat(d_iso).isoweekday()
+        except ValueError:
+            return False
+        return wd in _pw_weekdays_set(pw)
+    return False
+
+
+def _window_matches_previous_concrete(
+    w_payload: dict[str, Any],
+    prev_concrete_windows: Sequence[ExtractedFreeWindowSchema],
+) -> bool:
+    """Chỉ hợp thức hóa cửa sổ từ previous_draft khi khớp cả cặp giờ LẪN mục tiêu ngày/thứ/kind."""
+    s_loc = w_payload.get("start_local")
+    e_loc = w_payload.get("end_local")
+    if s_loc is None or e_loc is None or not prev_concrete_windows:
+        return False
+    matching_pw = [
+        pw
+        for pw in prev_concrete_windows
+        if pw.start_local == s_loc and pw.end_local == e_loc
+    ]
+    if not matching_pw:
+        return False
+
+    w_kind = w_payload.get("kind")
+    if w_kind == "specific_date":
+        w_date = w_payload.get("date")
+        return bool(
+            isinstance(w_date, str)
+            and any(_pw_covers_date(pw, w_date) for pw in matching_pw)
+        )
+    if w_kind == "date_range":
+        d_from = w_payload.get("date_from")
+        d_to = w_payload.get("date_to")
+        if not (isinstance(d_from, str) and isinstance(d_to, str) and d_from <= d_to):
+            return False
+        try:
+            d_start = date.fromisoformat(d_from)
+            d_end = date.fromisoformat(d_to)
+        except ValueError:
+            return False
+        num_days = (d_end - d_start).days + 1
+        if num_days <= 0 or num_days > 180:
+            return False
+        for offset in range(num_days):
+            d_iso = (d_start + timedelta(days=offset)).isoformat()
+            if not any(_pw_covers_date(pw, d_iso) for pw in matching_pw):
+                return False
+        return True
+    if w_kind == "daily":
+        return any(pw.kind == "daily" for pw in matching_pw)
+    if w_kind == "weekly_rule":
+        target_wds = {
+            w for w in (w_payload.get("weekdays") or []) if isinstance(w, int) and 1 <= w <= 7
+        }
+        wd_single = w_payload.get("weekday")
+        if isinstance(wd_single, int) and not isinstance(wd_single, bool) and 1 <= wd_single <= 7:
+            target_wds.add(wd_single)
+        if not target_wds:
+            return False
+        covered_wds: set[int] = set()
+        for pw in matching_pw:
+            if pw.kind == "daily":
+                covered_wds.update(range(1, 8))
+            elif pw.kind == "weekly_rule":
+                covered_wds.update(_pw_weekdays_set(pw))
+        return target_wds <= covered_wds
     return False
 
 
@@ -1670,7 +1879,7 @@ UF1_EXTRACTION_SYSTEM_PROMPT = """UF1 ProPlan VA(ADHD-I):trích 4 trường từ
 4.`deadline`&`time_constraint`:ISO 8601 có offset(`kind='deadline'|'window'`,chỉ nêu hạn->`start_at=current_datetime`,`deadline_at`/`finish_by_at`,`input_timezone`;làm gọn 1 phiên "làm gọn/một lèo trong [ngày] A-B"->`kind='window',start_at=A,finish_by_at=B`).
 GUARDRAILS:
 - Merge `previous_draft`:giữ trường hợp lệ cũ;`locked_fields`:giữ trừ khi user nói sửa;`field_review_notes` khi lệch cũ;`resolved_issue_keys` khi xong.
-- Zero Hallucination:thiếu->`null`/`[]`;user đòi lịch mặc định & `default_free_windows`!=[]->copy vào `structured_free_windows`;giờ mơ hồ("tối T6","sau 19h30","sau họp")->`null` đầu/cuối thiếu,`is_ambiguous=true`,`is_complete=false`.
+- Zero Hallucination:thiếu->`null`/`[]`;user đòi lịch mặc định & `default_free_windows`!=[]->copy vào `structured_free_windows`;giờ mơ hồ("tối T6","sau 19h30","sau họp")->`null` đầu/cuối thiếu,`is_ambiguous=true`,`is_complete=false`.Cụm đa buổi thiếu giờ("tối nay và sáng mai")->tách từng `specific_date`(`start_local=null,end_local=null,is_ambiguous=true`),CẤM gộp `date_range` xuyên đêm.
 - Conflict(`has_conflict=true`):`deadline<=current_datetime`,giờ rảnh sau `deadline` hoặc trùng kín `busy_intervals_from_calendar`.
 - Đồng âm STT:`rãnh/đánh/đảnh/cảnh` ngay trước khung giờ->giờ rảnh(trừ việc thật:`đánh giá/cảnh báo/đánh máy`);`nam/mời` trước đơn vị việc->`5`/`10` nếu rõ ngữ cảnh,ngược lại hỏi lại;sửa nhẹ thuật ngữ CNTT nghe nhầm rõ trong `title/scope`.
 - Single-Round:`is_complete=true` iff đủ 4 trường+không `is_ambiguous`+`has_conflict=false`(`clarification_questions=[]`);ngược lại `is_complete=false`,gộp câu hỏi ấm áp(W3C COGA) vào `clarification_questions`&`clarification_issues` đúng `field_path`."""
@@ -1688,7 +1897,7 @@ UF1_AUDIO_NATIVE_SYSTEM_PROMPT = """UF1 ProPlan VA(ADHD-I) 1-Hop Audio-Native:ng
 4.`deadline`&`time_constraint`:ISO 8601 có offset(`kind='deadline'|'window'`,chỉ nêu hạn thì `start_at=current_datetime`,`deadline_at`/`finish_by_at`,`input_timezone`;cụm làm gọn 1 phiên VD "làm gọn/một lèo trong [ngày] từ [A] đến [B]"->`time_constraint(kind='window',start_at=A,finish_by_at=B)`).
 GUARDRAILS:
 - Merge `previous_draft`:giữ trường hợp lệ cũ;`locked_fields`:giữ nguyên trừ khi user nói rõ sửa;`field_review_notes` khi lệch cũ;`resolved_issue_keys`(`code|field_path|question`) khi xong.
-- Zero Hallucination:thiếu để `null`/`[]`;user đòi lịch mặc định & `default_free_windows`!=[]->copy nguyên vào `structured_free_windows`;giờ mơ hồ->`null` đầu/cuối thiếu,`is_ambiguous=true`,`is_complete=false`.
+- Zero Hallucination:thiếu để `null`/`[]`;user đòi lịch mặc định & `default_free_windows`!=[]->copy nguyên vào `structured_free_windows`;giờ mơ hồ->`null` đầu/cuối thiếu,`is_ambiguous=true`,`is_complete=false`.Cụm đa buổi thiếu giờ("tối nay và sáng mai")->tách từng `specific_date`(`start_local=null,end_local=null,is_ambiguous=true`),CẤM gộp `date_range` xuyên đêm.
 - Conflict(`has_conflict=true`):`deadline<=current_datetime`,giờ rảnh sau `deadline` hoặc trùng kín `busy_intervals_from_calendar`.
 - Single-Round:`is_complete=true` iff đủ 4 trường+không `is_ambiguous`+`has_conflict=false`(`clarification_questions=[]`);ngược lại `is_complete=false`,gộp câu hỏi ấm áp(W3C COGA) vào `clarification_questions`&`clarification_issues` đúng `field_path`."""
 
@@ -3320,6 +3529,16 @@ class AIService:
             for a in anchors
             if a.has_explicit_clock_time and not _is_deadline_or_busy_only_anchor(a, user_input)
         ]
+        followup_avail_clock_anchors = (
+            [
+                a
+                for a in resolved_followup_anchors
+                if a.has_explicit_clock_time
+                and not _is_deadline_or_busy_only_anchor(a, followup_message or "")
+            ]
+            if (followup_message and followup_message.strip())
+            else []
+        )
         single_day_anchors = [
             a
             for a in anchors
@@ -3340,21 +3559,17 @@ class AIService:
             turn_duration_minutes = _extract_explicit_duration_minutes(user_input)
 
         prev_concrete_pairs: set[tuple[str, str]] = set()
+        prev_concrete_windows: list[ExtractedFreeWindowSchema] = []
         prev_open_windows: list[ExtractedFreeWindowSchema] = []
-        prev_has_clock_slots = False
         if previous_draft is not None:
             for pw in previous_draft.structured_free_windows:
                 if pw.is_excluded:
                     continue
                 if pw.start_local is not None and pw.end_local is not None:
                     prev_concrete_pairs.add((pw.start_local, pw.end_local))
+                    prev_concrete_windows.append(pw)
                 if pw.start_local is not None or pw.end_local is not None:
                     prev_open_windows.append(pw)
-            if not prev_concrete_pairs and previous_draft.free_time_slots:
-                prev_has_clock_slots = any(
-                    re.search(r"\d{1,2}\s*(?::\d{2}|h|giờ)", slot, re.IGNORECASE)
-                    for slot in previous_draft.free_time_slots
-                )
 
         active_conflict_source = (
             resolved_followup_anchors
@@ -3470,21 +3685,7 @@ class AIService:
                         w_changed = True
 
                 # I3b: Chỉ từ chỉ định 1 ngày ("hôm nay/tối nay/ngày mai") không đi kèm "hằng/mỗi ngày"
-                phrase_deictic_days: set[str] = set()
-                if re.search(
-                    r"(?<!\w)(?:hôm\s+nay|(?:sáng|trưa|chiều|tối|đêm|khuya)\s+nay)(?!\w)",
-                    raw_phrase,
-                    re.IGNORECASE,
-                ):
-                    phrase_deictic_days.add("today")
-                if re.search(
-                    r"(?<!\w)(?:ngày\s+mai|(?:sáng|trưa|chiều|tối|đêm|khuya)\s+mai|\bmai\b)(?!\w)",
-                    raw_phrase,
-                    re.IGNORECASE,
-                ):
-                    phrase_deictic_days.add("tomorrow")
-                if re.search(r"(?<!\w)(?:ngày\s+)?mốt(?!\w)", raw_phrase, re.IGNORECASE):
-                    phrase_deictic_days.add("mot")
+                phrase_deictic_days = _extract_phrase_deictic_days(raw_phrase)
 
                 if (
                     w_payload.get("kind") == "daily"
@@ -3515,6 +3716,9 @@ class AIService:
 
                 # I1: Kiểm chứng toán lịch học (Thứ ↔ Ngày) cho cửa sổ rảnh
                 current_win_view = ExtractedFreeWindowSchema.model_validate(w_payload)
+                is_prev_concrete_carryover = _window_matches_previous_concrete(
+                    w_payload, prev_concrete_windows
+                )
                 matched_anchor = _match_window_to_anchor(current_win_view, anchors, user_input)
                 conflict_anchor = (
                     matched_anchor
@@ -3550,14 +3754,39 @@ class AIService:
                     ):
                         questions.append(hint)
                 else:
+                    skip_anchor_date_override = bool(
+                        is_prev_concrete_carryover
+                        and followup_message
+                        and followup_message.strip()
+                        and matched_anchor is not None
+                        and _anchor_matches_window(current_win_view, matched_anchor, user_input) < 2
+                    )
                     if (
-                        w_payload.get("kind") == "specific_date"
+                        not skip_anchor_date_override
+                        and w_payload.get("kind") == "specific_date"
                         and matched_anchor is not None
                         and matched_anchor.resolved_date is not None
                         and w_payload.get("date") != matched_anchor.resolved_date
                     ):
                         w_payload["date"] = matched_anchor.resolved_date
                         w_changed = True
+                    elif (
+                        not is_prev_concrete_carryover
+                        and w_payload.get("kind") == "specific_date"
+                        and len(phrase_deictic_days) == 1
+                        and not re.search(r"\b\d{1,2}/\d{1,2}\b|\b\d{4}-\d{2}-\d{2}\b", raw_phrase)
+                    ):
+                        deictic_offset = (
+                            1
+                            if "tomorrow" in phrase_deictic_days
+                            else (2 if "mot" in phrase_deictic_days else 0)
+                        )
+                        expected_deictic_date = (
+                            anchor_ref_for_filter.date() + timedelta(days=deictic_offset)
+                        ).isoformat()
+                        if w_payload.get("date") != expected_deictic_date:
+                            w_payload["date"] = expected_deictic_date
+                            w_changed = True
                     if w_payload.get("kind") == "specific_date" and w_payload.get("date"):
                         try:
                             iso_of_date = date.fromisoformat(str(w_payload["date"])).isoweekday()
@@ -3620,50 +3849,73 @@ class AIService:
                                 grounded_by_prev_open = True
                                 break
 
-                    grounded_by_anchor = False
-                    if matched_anchor is not None and not _is_deadline_or_busy_only_anchor(
-                        matched_anchor, user_input
+                    grounded_by_anchor = _anchor_grounds_window(
+                        matched_anchor,
+                        avail_clock_anchors,
+                        user_input,
+                        s_loc_final,
+                        e_loc_final,
+                        has_duration_signal,
+                    )
+                    if (
+                        not grounded_by_anchor
+                        and matched_anchor is not None
+                        and not _is_deadline_or_busy_only_anchor(matched_anchor, user_input)
+                        and (avail_clock_anchors or prev_concrete_pairs)
+                        and (_SAME_TIME_INHERIT_RE.search(raw_phrase) or _SAME_TIME_INHERIT_RE.search(user_input))
                     ):
-                        if matched_anchor.has_explicit_clock_time:
-                            grounded_by_anchor = True
-                        elif avail_clock_anchors:
-                            for ca in avail_clock_anchors:
-                                lo = min(matched_anchor.span_end, ca.span_end)
-                                hi = max(matched_anchor.span_start, ca.span_start)
-                                between = user_input[lo:hi] if hi >= lo else ""
-                                if _COORD_CONNECTOR_RE.match(between):
-                                    grounded_by_anchor = True
-                                    break
-                        if not grounded_by_anchor and (avail_clock_anchors or prev_concrete_pairs):
-                            if _SAME_TIME_INHERIT_RE.search(raw_phrase) or _SAME_TIME_INHERIT_RE.search(
-                                user_input
-                            ):
-                                grounded_by_anchor = True
-                    elif matched_anchor is None and avail_clock_anchors:
-                        avail_starts = {ca.start_local for ca in avail_clock_anchors if ca.start_local}
-                        avail_ends = {
-                            t
-                            for ca in avail_clock_anchors
-                            for t in (ca.start_local, ca.end_local)
-                            if t
-                        }
-                        if any(
-                            ca.start_local == s_loc_final
-                            and (
-                                ca.end_local == e_loc_final
-                                or (ca.end_local is None and has_duration_signal)
-                            )
-                            for ca in avail_clock_anchors
-                        ) or (s_loc_final in avail_starts and e_loc_final in avail_ends):
-                            grounded_by_anchor = True
+                        grounded_by_anchor = True
 
+                    matched_prev_concrete = _window_matches_previous_concrete(
+                        w_payload, prev_concrete_windows
+                    )
                     is_window_grounded = (
                         default_avail_ok
-                        or (s_loc_final, e_loc_final) in prev_concrete_pairs
-                        or prev_has_clock_slots
+                        or matched_prev_concrete
                         or grounded_by_prev_open
                         or grounded_by_anchor
                     )
+                    if (
+                        is_window_grounded
+                        and followup_message
+                        and followup_message.strip()
+                        and not matched_prev_concrete
+                    ):
+                        # Cô lập bằng chứng lượt followup để giờ cũ trong raw_input không hợp thức hóa giờ mới bịa.
+                        followup_text = followup_message.strip()
+                        followup_default_avail_ok = bool(
+                            _requests_default_availability(followup_text)
+                        ) or (
+                            default_avail_ok
+                            and not resolved_followup_anchors
+                            and not _UF1_FOLLOWUP_FIELDS[1].search(followup_text)
+                        )
+                        followup_same_time = bool(
+                            (followup_avail_clock_anchors or prev_concrete_pairs)
+                            and (
+                                _SAME_TIME_INHERIT_RE.search(raw_phrase)
+                                or _SAME_TIME_INHERIT_RE.search(followup_text)
+                            )
+                        )
+                        matched_followup_anchor = _match_window_to_anchor(
+                            current_win_view, resolved_followup_anchors, followup_text
+                        )
+                        followup_anchor_ok = _anchor_grounds_window(
+                            matched_followup_anchor,
+                            followup_avail_clock_anchors,
+                            followup_text,
+                            s_loc_final,
+                            e_loc_final,
+                            has_duration_signal,
+                        )
+                        followup_grounded = bool(
+                            followup_default_avail_ok
+                            or grounded_by_prev_open
+                            or followup_same_time
+                            or followup_anchor_ok
+                        )
+                        if not followup_grounded:
+                            is_window_grounded = False
                     if not is_window_grounded:
                         phrase_label = raw_phrase or "này"
                         hint = (
@@ -3671,6 +3923,8 @@ class AIService:
                             "để mình xếp lịch chuẩn xác?"
                         )
                         w_payload["is_ambiguous"] = True
+                        w_payload["start_local"] = None
+                        w_payload["end_local"] = None
                         guardrail_forced_ambiguous = True
                         if not w_payload.get("clarification_hint"):
                             w_payload["clarification_hint"] = hint
