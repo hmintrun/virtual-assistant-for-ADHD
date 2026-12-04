@@ -20,13 +20,17 @@ class LockScreenService {
   bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  Future<bool> setVisible(bool visible) async {
+  /// [expiresAt]: sau mốc này native tự tắt cờ khi Activity hiện lại, phòng
+  /// trường hợp app còn chạy ngầm lúc báo thức nền trả DND (không gọi được Dart UI).
+  Future<bool> setVisible(bool visible, {DateTime? expiresAt}) async {
     if (!_isAndroid) return false;
     try {
       await _channel.invokeMethod<bool>('setLockScreenVisible', {
         'visible': visible,
         // Bật sáng màn hình chỉ dành cho chuông (do native tự bật khi chuông mở app).
         'turnScreenOn': false,
+        if (visible && expiresAt != null)
+          'expiresAtMs': expiresAt.millisecondsSinceEpoch,
       });
       return visible;
     } catch (_) {

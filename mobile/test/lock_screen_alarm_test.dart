@@ -84,6 +84,14 @@ void main() {
           {'visible': true, 'turnScreenOn': false});
     });
 
+    test('gửi hạn tự tắt cho native (phòng báo thức nền không chạm được UI)',
+        () async {
+      final expiresAt = DateTime.utc(2026, 12, 4, 10, 30);
+      await LockScreenService.instance.setVisible(true, expiresAt: expiresAt);
+      expect((deviceCalls.single.arguments as Map)['expiresAtMs'],
+          expiresAt.millisecondsSinceEpoch);
+    });
+
     test('native lỗi → nuốt lỗi, timer không bị ảnh hưởng', () async {
       messenger.setMockMethodCallHandler(deviceChannel, (_) async {
         throw PlatformException(code: 'boom');
@@ -99,16 +107,25 @@ void main() {
     });
 
     test('đọc quyền full-screen intent (Android 14+)', () async {
-      expect(await LockScreenService.instance.canUseFullScreenIntent(), isFalse);
+      expect(
+          await LockScreenService.instance.canUseFullScreenIntent(), isFalse);
     });
   });
 
   group('FocusNativeController giữ cờ màn khóa đúng vòng đời', () {
     test('mở app trong 5 phút Check-in → vẫn hiện trên màn khóa', () async {
-      seedActiveRun(DateTime.now().subtract(const Duration(minutes: 2)));
+      final endsAt = DateTime.now().subtract(const Duration(minutes: 2));
+      seedActiveRun(endsAt);
       final recovery = await FocusNativeController.instance.recoverOnAppStart();
       expect(recovery.state, FocusRecoveryState.awaitingCheckIn);
       expect(lockScreenToggles(), [true]);
+      // Hạn tự tắt = hết phiên + 5 phút Check-in.
+      final args = deviceCalls.last.arguments as Map;
+      final expectedMs = AlarmService.alignToSecond(endsAt)
+          .add(FocusNativeController.checkInDndTimeout)
+          .millisecondsSinceEpoch;
+      expect((args['expiresAtMs'] as int) - expectedMs,
+          inInclusiveRange(-1000, 1000));
     });
 
     test('mở app không còn phiên → tắt cờ màn khóa', () async {

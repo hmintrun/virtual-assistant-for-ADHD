@@ -233,7 +233,10 @@ class FocusNativeController {
       // Phiên còn giờ: Wakelock mất theo tiến trình → bật lại. Đặt lại chuông
       // và báo thức ngầm cùng mốc (ID cố định nên không bao giờ bị nhân đôi).
       await _setWakelock(true);
-      await _lockScreen.setVisible(true);
+      await _lockScreen.setVisible(
+        true,
+        expiresAt: active.endsAt.add(checkInDndTimeout),
+      );
       await _scheduleAlarms(
         active.runId,
         active.endsAt,
@@ -250,7 +253,10 @@ class FocusNativeController {
     if (now.isBefore(active.endsAt.add(checkInDndTimeout))) {
       // Đang trong 5 phút hỏi Check-in: giữ nguyên DND, vẫn hiện trên màn khóa
       // để trả lời Check-in mà không cần mở khóa.
-      await _lockScreen.setVisible(true);
+      await _lockScreen.setVisible(
+        true,
+        expiresAt: active.endsAt.add(checkInDndTimeout),
+      );
       return FocusRecovery(
         FocusRecoveryState.awaitingCheckIn,
         runId: active.runId,
@@ -287,7 +293,8 @@ class FocusNativeController {
         await _scheduleAlarms(runId, endsAt, stepTitle, validPhases);
     final dndApplied = dndAlreadyHeld || await _dnd.enable(runId: runId);
     final wakelockOn = await _setWakelock(true);
-    await _lockScreen.setVisible(true);
+    await _lockScreen.setVisible(true,
+        expiresAt: endsAt.add(checkInDndTimeout));
 
     return FocusStartResult(
       endsAt: endsAt,
