@@ -252,6 +252,7 @@ class FocusHoldToRecord extends StatefulWidget {
     required this.onStop,
     required this.onCancel,
     this.label = 'Cất suy nghĩ',
+    this.minimal = false,
     super.key,
   });
 
@@ -260,6 +261,7 @@ class FocusHoldToRecord extends StatefulWidget {
   final Future<void> Function() onStop;
   final Future<void> Function() onCancel;
   final String label;
+  final bool minimal;
 
   @override
   State<FocusHoldToRecord> createState() => _FocusHoldToRecordState();
@@ -336,64 +338,113 @@ class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
             onLongPressStart: _startHold,
             onLongPressEnd: (_) => _finishHold(),
             onLongPressCancel: () => _finishHold(cancel: true),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                RepaintBoundary(
-                  child: AnimatedScale(
-                    scale: isRecording && !reducedMotion ? 1.05 : 1.0,
-                    duration: reducedMotion
-                        ? Duration.zero
-                        : const Duration(milliseconds: 140),
-                    curve: Curves.easeOutCubic,
-                    child: AnimatedContainer(
-                      duration: reducedMotion
-                          ? Duration.zero
-                          : const Duration(milliseconds: 160),
-                      width: 78,
-                      height: 78,
-                      decoration: BoxDecoration(
-                        color: isRecording ? palette.amber : palette.sageSoft,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: _showFocus
-                              ? palette.onSurface
-                              : isRecording
-                                  ? palette.amber
-                                  : palette.sage.withValues(alpha: 0.45),
-                          width: _showFocus ? 3 : 2,
+            child: widget.minimal
+                ? Tooltip(
+                    message:
+                        isRecording ? 'Thả tay để lưu' : 'Nhấn giữ để cất suy nghĩ',
+                    child: RepaintBoundary(
+                      child: AnimatedScale(
+                        scale: isRecording && !reducedMotion ? 1.06 : 1.0,
+                        duration: reducedMotion
+                            ? Duration.zero
+                            : const Duration(milliseconds: 140),
+                        curve: Curves.easeOutCubic,
+                        child: AnimatedContainer(
+                          duration: reducedMotion
+                              ? Duration.zero
+                              : const Duration(milliseconds: 160),
+                          width: 56,
+                          height: 56,
+                          decoration: BoxDecoration(
+                            color: isRecording
+                                ? palette.amber
+                                : palette.surface,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: _showFocus
+                                  ? palette.onSurface
+                                  : isRecording
+                                      ? palette.amber
+                                      : palette.hairline,
+                              width: _showFocus ? 2.5 : 1.2,
+                            ),
+                          ),
+                          child: Icon(
+                            isRecording
+                                ? Icons.graphic_eq_rounded
+                                : Icons.mic_none_rounded,
+                            size: 24,
+                            color: isRecording
+                                ? MelbelColors.kOnBrandHoney
+                                : palette.onSurfaceVariant,
+                          ),
                         ),
                       ),
-                      child: Icon(
-                        isRecording
-                            ? Icons.graphic_eq_rounded
-                            : Icons.mic_none_rounded,
-                        size: 30,
-                        color: isRecording
-                            ? MelbelColors.kOnBrandHoney
-                            : palette.accentInk,
-                      ),
                     ),
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      RepaintBoundary(
+                        child: AnimatedScale(
+                          scale: isRecording && !reducedMotion ? 1.05 : 1.0,
+                          duration: reducedMotion
+                              ? Duration.zero
+                              : const Duration(milliseconds: 140),
+                          curve: Curves.easeOutCubic,
+                          child: AnimatedContainer(
+                            duration: reducedMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 160),
+                            width: 78,
+                            height: 78,
+                            decoration: BoxDecoration(
+                              color: isRecording
+                                  ? palette.amber
+                                  : palette.sageSoft,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: _showFocus
+                                    ? palette.onSurface
+                                    : isRecording
+                                        ? palette.amber
+                                        : palette.sage.withValues(alpha: 0.45),
+                                width: _showFocus ? 3 : 2,
+                              ),
+                            ),
+                            child: Icon(
+                              isRecording
+                                  ? Icons.graphic_eq_rounded
+                                  : Icons.mic_none_rounded,
+                              size: 30,
+                              color: isRecording
+                                  ? MelbelColors.kOnBrandHoney
+                                  : palette.accentInk,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        isRecording ? 'Đang cất suy nghĩ' : label,
+                        style:
+                            text.titleMedium?.copyWith(color: palette.onSurface),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _showFocus
+                            ? (isRecording
+                                ? 'Nhấn Enter để lưu'
+                                : 'Nhấn Enter để nói')
+                            : (isRecording
+                                ? 'Thả tay để lưu'
+                                : 'Nhấn giữ để nói'),
+                        style: text.bodySmall?.copyWith(
+                          color: palette.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  isRecording ? 'Đang cất suy nghĩ' : label,
-                  style: text.titleMedium?.copyWith(color: palette.onSurface),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  _showFocus
-                      ? (isRecording
-                          ? 'Nhấn Enter để lưu'
-                          : 'Nhấn Enter để nói')
-                      : (isRecording ? 'Thả tay để lưu' : 'Nhấn giữ để nói'),
-                  style: text.bodySmall?.copyWith(
-                    color: palette.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
           ),
         ),
       ),
@@ -429,140 +480,210 @@ class FocusThoughtTile extends StatelessWidget {
         ? formatFocusClock(created)
         : formatFocusThoughtTime(created, now: now);
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final (badgeBg, badgeFg, ribbonColor) =
+        switch (thought.id.hashCode.abs() % 4) {
+      0 => (
+          palette.sageSoft,
+          palette.accentInk,
+          palette.sage,
+        ),
+      1 => (
+          palette.amberSoft,
+          palette.amberInk,
+          palette.amber,
+        ),
+      2 => (
+          Color.lerp(palette.sageSoft, palette.amberSoft, 0.35)!,
+          palette.accentInk,
+          palette.sage.withValues(alpha: 0.85),
+        ),
+      _ => (
+          Color.lerp(palette.amberSoft, palette.sageSoft, 0.25)!,
+          palette.amberInk,
+          palette.amber.withValues(alpha: 0.9),
+        ),
+    };
+    const noteIcon = Icons.lightbulb_outline_rounded;
+
     return MelbelCard(
       flatSpecShadow: true,
-      color: MelbelFinchColors.surface(isDark),
+      color: palette.surface,
       borderRadius: 18,
-      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (hasAudio)
-            IconButton(
-              tooltip: isPlaying ? 'Dừng phát' : 'Phát ghi âm',
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              padding: EdgeInsets.zero,
-              onPressed: onPlay,
-              color: palette.sage,
-              icon: Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: palette.sageSoft,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(
-                  isPlaying ? Icons.stop_rounded : Icons.play_arrow_rounded,
-                  color: palette.accentInk,
-                ),
-              ),
-            )
-          else
+      padding: EdgeInsets.zero,
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
             Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color: palette.amberSoft,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              alignment: Alignment.center,
-              child: Icon(
-                Icons.lightbulb_outline_rounded,
-                size: 19,
-                color: palette.amberInk,
-              ),
+              width: 4.5,
+              color: hasAudio ? palette.sage : ribbonColor,
             ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  thought.text ?? 'Ghi âm suy nghĩ',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: text.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: palette.onSurface,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  timeLabel,
-                  style: text.labelSmall?.copyWith(
-                    color: palette.onSurfaceVariant,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-                if (onConvert != null) ...[
-                  const SizedBox(height: 8),
-                  Material(
-                    color: palette.sageSoft,
-                    borderRadius: BorderRadius.circular(999),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: onConvert,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 5,
-                        ),
-                        child: Text(
-                          'Tạo công việc →',
-                          style: text.labelMedium?.copyWith(
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (hasAudio)
+                      IconButton(
+                        tooltip: isPlaying ? 'Dừng phát' : 'Phát ghi âm',
+                        constraints:
+                            const BoxConstraints(minWidth: 48, minHeight: 48),
+                        padding: EdgeInsets.zero,
+                        onPressed: onPlay,
+                        color: palette.sage,
+                        icon: Container(
+                          width: 42,
+                          height: 42,
+                          decoration: BoxDecoration(
+                            color: palette.sageSoft,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Icon(
+                            isPlaying
+                                ? Icons.stop_rounded
+                                : Icons.play_arrow_rounded,
+                            size: 22,
                             color: palette.accentInk,
-                            fontWeight: FontWeight.w700,
                           ),
                         ),
+                      )
+                    else
+                      Container(
+                        width: 42,
+                        height: 42,
+                        decoration: BoxDecoration(
+                          color: badgeBg,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          noteIcon,
+                          size: 21,
+                          color: badgeFg,
+                        ),
+                      ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            thought.text ?? 'Ghi âm suy nghĩ',
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.titleSmall?.copyWith(
+                              fontSize: 16.5,
+                              height: 1.32,
+                              fontWeight: FontWeight.w700,
+                              color: palette.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.schedule_rounded,
+                                size: 15,
+                                color: palette.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  timeLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: text.labelMedium?.copyWith(
+                                    fontSize: 15,
+                                    color: palette.onSurfaceVariant,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (onConvert != null) ...[
+                            const SizedBox(height: 8),
+                            Material(
+                              color: badgeBg,
+                              shape: StadiumBorder(
+                                side: BorderSide(
+                                  color: badgeFg.withValues(alpha: 0.18),
+                                ),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                onTap: onConvert,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 6,
+                                  ),
+                                  child: Text(
+                                    'Tạo công việc →',
+                                    style: text.labelMedium?.copyWith(
+                                      fontSize: 15,
+                                      color: badgeFg,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          PopupMenuButton<String>(
-            tooltip: 'Tùy chọn ghi chú',
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            icon: Icon(
-              Icons.more_horiz_rounded,
-              color: palette.onSurfaceVariant,
-            ),
-            onSelected: (value) {
-              if (value == 'convert') {
-                onConvert?.call();
-              } else if (value == 'delete') {
-                onDelete();
-              }
-            },
-            itemBuilder: (_) => [
-              if (onConvert != null)
-                const PopupMenuItem<String>(
-                  value: 'convert',
-                  child: Row(
-                    children: [
-                      Icon(Icons.playlist_add_rounded, size: 18),
-                      SizedBox(width: 8),
-                      Text('Tạo việc từ suy nghĩ'),
-                    ],
-                  ),
-                ),
-              const PopupMenuItem<String>(
-                value: 'delete',
-                child: Row(
-                  children: [
-                    Icon(Icons.delete_outline_rounded, size: 18),
-                    SizedBox(width: 8),
-                    Text('Xóa ghi chú'),
+                    PopupMenuButton<String>(
+                      tooltip: 'Tùy chọn ghi chú',
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 48, minHeight: 48),
+                      icon: Icon(
+                        Icons.more_horiz_rounded,
+                        color: palette.onSurfaceVariant,
+                      ),
+                      onSelected: (value) {
+                        if (value == 'convert') {
+                          onConvert?.call();
+                        } else if (value == 'delete') {
+                          onDelete();
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        if (onConvert != null)
+                          const PopupMenuItem<String>(
+                            value: 'convert',
+                            child: Row(
+                              children: [
+                                Icon(Icons.playlist_add_rounded, size: 18),
+                                SizedBox(width: 8),
+                                Text('Tạo việc từ suy nghĩ'),
+                              ],
+                            ),
+                          ),
+                        const PopupMenuItem<String>(
+                          value: 'delete',
+                          child: Row(
+                            children: [
+                              Icon(Icons.delete_outline_rounded, size: 18),
+                              SizedBox(width: 8),
+                              Text('Xóa ghi chú'),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ],
                 ),
               ),
-            ],
-          ),
-        ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -871,7 +992,7 @@ class FocusLaunchpadHero extends StatelessWidget {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: text.titleLarge?.copyWith(
-                fontSize: 18,
+                fontSize: 17,
                 fontWeight: FontWeight.w700,
                 color: MelbelFinchColors.text(isDark),
               ),
@@ -885,7 +1006,7 @@ class FocusLaunchpadHero extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: text.bodyMedium?.copyWith(
-                fontSize: 13.5,
+                fontSize: 15,
                 color: MelbelFinchColors.secondary(isDark),
               ),
             ),

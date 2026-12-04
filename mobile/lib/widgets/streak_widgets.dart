@@ -9,6 +9,7 @@ import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../providers/streak_provider.dart';
 import '../services/melbel_sound_service.dart';
+import 'melbel_artwork.dart';
 import 'melbel_ui.dart';
 
 /// Paints Melbel's rounded cat paw outline/fill matching the `38x43` geometry
@@ -434,6 +435,7 @@ class _MelbelStreakJournalBodyState extends State<MelbelStreakJournalBody> {
       GlobalKey<MelbelMascotState>();
   bool _showTiers = false;
   bool _showWeekDetail = false;
+  String? _heroWhisper;
 
   @override
   Widget build(BuildContext context) {
@@ -451,7 +453,7 @@ class _MelbelStreakJournalBodyState extends State<MelbelStreakJournalBody> {
         final unlocked = streak.isUnlocked;
         final tier = streak.currentTier;
         final now = DateTime.now();
-        final cardColor = MelbelFinchColors.cardSurface(isDark);
+        final cardColor = palette.surface;
         final lipColor = MelbelFinchColors.streakCardLip(isDark);
         final claspColor = MelbelFinchColors.streakClasp(isDark);
         final equippedMonth = streak.equippedOutfitMonth;
@@ -473,19 +475,10 @@ class _MelbelStreakJournalBodyState extends State<MelbelStreakJournalBody> {
           progressLabel = 'Bền vững';
           progressRatioText = '$days ngày';
         } else {
-          final span = (tier.nextTarget - tier.minDays).clamp(1, 999);
-          progressRatio = ((days - tier.minDays) / span)
-              .clamp(0.08, 1.0)
-              .toDouble();
+          progressRatio = (days / tier.nextTarget).clamp(0.0, 1.0).toDouble();
           progressLabel = 'Mốc ${tier.nextTarget} ngày';
-          progressRatioText = '$days / ${tier.nextTarget}';
+          progressRatioText = '$days/${tier.nextTarget}';
         }
-
-        final expression = streak.repairPending
-            ? CatExpression.sleepy
-            : streak.todayDone
-                ? CatExpression.happy
-                : CatExpression.neutral;
 
         final hasAlertNotice = streak.usedFreezeNotice ||
             streak.repairPending ||
@@ -498,810 +491,917 @@ class _MelbelStreakJournalBodyState extends State<MelbelStreakJournalBody> {
           now.month,
           now.day - mondayOffset,
         );
+        const weekdayLabels = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+        const milestoneBadges = [3, 7, 14, 30, 60, 100];
         final daysToTarget = (tier.nextTarget - days).clamp(0, 999);
         final milestoneText = !unlocked
-            ? 'Thêm ${(StreakProvider.unlockDays - days).clamp(1, 3)} ngày để mở chuỗi ${StreakProvider.unlockDays}'
+            ? 'Còn ${(StreakProvider.unlockDays - days).clamp(1, 3)} ngày mở chuỗi'
             : days >= 100
-                ? 'Đã chạm mốc ${tier.name} ($days ngày)'
-                : 'Thêm $daysToTarget ngày để đạt mốc ${tier.nextTarget}';
+                ? 'Mốc ${tier.name} · $days ngày'
+                : 'Còn $daysToTarget ngày · mốc ${tier.nextTarget}';
 
-        Widget buildCompactMetric({
-          required IconData icon,
+        Widget buildIntegratedStat({
+          required String iconName,
+          required Color iconColor,
           required String label,
           required String value,
         }) =>
             Expanded(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(icon, size: 15, color: palette.accentInk),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: palette.onSurfaceVariant,
-                            fontWeight: FontWeight.w600,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        MelbelPackIcon(
+                          iconName,
+                          size: 18,
+                          color: iconColor,
+                        ),
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                fontSize: 14.5,
+                                color: palette.onSurfaceVariant,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    value,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: palette.onSurface,
-                      fontWeight: FontWeight.w900,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                      ],
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 3),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        value,
+                        maxLines: 1,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontSize: 17.5,
+                          color: palette.onSurface,
+                          fontWeight: FontWeight.w900,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             );
 
         return ListView(
           padding: widget.padding,
           children: [
-                      // 1. Podium Hero (Finch-inspired purple/gold celebration podium)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              flex: 6,
-                              child: SizedBox(
-                                height: 108,
-                                child: Stack(
-                                  clipBehavior: Clip.none,
-                                  alignment: Alignment.bottomCenter,
-                                  children: [
-                                    Positioned.fill(
-                                      child: IgnorePointer(
-                                        child: RepaintBoundary(
-                                          child: CustomPaint(
-                                            painter: _StreakPodiumPainter(
-                                              isDark: isDark,
+            // 1. Illustrated Sanctuary Hero Card
+            MelbelCard(
+              color: cardColor,
+              lipColor: lipColor,
+              borderRadius: 24,
+              padding: EdgeInsets.zero,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(23),
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: RepaintBoundary(
+                          child: CustomPaint(
+                            painter: _StreakPodiumPainter(
+                              isDark: isDark,
+                              showPodium: false,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_heroWhisper != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Center(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        palette.surface.withValues(alpha: 0.96),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: palette.hairline,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    _heroWhisper!,
+                                    maxLines: 2,
+                                    textAlign: TextAlign.center,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      fontSize: 14,
+                                      color: palette.onSurface,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Expanded(
+                                flex: 6,
+                                child: SizedBox(
+                                  height: 114,
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
+                                    alignment: Alignment.bottomCenter,
+                                    children: [
+                                      Positioned.fill(
+                                        child: IgnorePointer(
+                                          child: RepaintBoundary(
+                                            child: CustomPaint(
+                                              painter: _HeroLaurelPodiumPainter(
+                                                isDark: isDark,
+                                              ),
                                             ),
                                           ),
                                         ),
                                       ),
-                                    ),
-                                    Positioned(
-                                      bottom: 22,
-                                      child: MelbelMascot(
-                                        key: _portraitKey,
-                                        pose: equippedMonth == null
-                                            ? MelbelPose.proudScarf
-                                            : MelbelPose.sitting,
-                                        expression: unlocked
-                                            ? CatExpression.happy
-                                            : expression,
-                                        outfitMonth: equippedMonth,
-                                        width: 80,
-                                        height: 70,
-                                        showBackdrop: false,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              flex: 5,
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Text(
-                                      unlocked
-                                          ? '$days ngày'
-                                          : '$days/${StreakProvider.unlockDays}',
-                                      style: theme.textTheme.displaySmall
-                                          ?.copyWith(
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: -0.8,
-                                        color: palette.onSurface,
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: isDark
-                                          ? const Color(0xFF4D3769)
-                                          : const Color(0xFFE2D0FA),
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(
-                                        color: palette.sage.withValues(
-                                          alpha: isDark ? 0.45 : 0.24,
+                                      Positioned(
+                                        bottom: 14,
+                                        child: MelbelMascot(
+                                          key: _portraitKey,
+                                          pose: equippedMonth == null
+                                              ? MelbelPose.proudScarf
+                                              : MelbelPose.sitting,
+                                          expression: CatExpression.neutral,
+                                          outfitMonth: equippedMonth,
+                                          width: 96,
+                                          height: 88,
+                                          showBackdrop: false,
+                                          onPetted: (whisper) => setState(
+                                            () => _heroWhisper = whisper,
+                                          ),
                                         ),
                                       ),
-                                    ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                flex: 5,
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: palette.amberSoft,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
                                     child: Text(
-                                      unlocked ? 'liên tiếp' : 'khởi động',
+                                      'Lv.${tier.level} · ${tier.name}',
+                                      maxLines: 1,
                                       style:
-                                          theme.textTheme.labelLarge?.copyWith(
-                                        color: palette.accentInk,
+                                          theme.textTheme.labelSmall?.copyWith(
+                                        fontSize: 13.5,
+                                        color: palette.onAmberSoft,
                                         fontWeight: FontWeight.w800,
                                       ),
                                     ),
                                   ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (hasAlertNotice) ...[
-                        const SizedBox(height: 10),
-                        _StreakNoticeBanner(streak: streak),
-                      ],
-                      const SizedBox(height: 10),
-                      // 2. 7-day circle check strip card
-                      MelbelCard(
-                        color: cardColor,
-                        lipColor: lipColor,
-                        borderRadius: 20,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 12,
-                        ),
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          setState(() => _showWeekDetail = !_showWeekDetail);
-                        },
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                for (var i = 0; i < 7; i++)
-                                  () {
-                                    final day = DateTime(
-                                      weekStart.year,
-                                      weekStart.month,
-                                      weekStart.day + i,
-                                    );
-                                    final status = streak.dayStatus(day);
-                                    final isToday =
-                                        DateUtils.isSameDay(day, now);
-                                    final isDone =
-                                        status == StreakDayKind.done;
-                                    final isFreeze =
-                                        status == StreakDayKind.freeze;
-                                    final isRepair =
-                                        status == StreakDayKind.repair;
-                                    return Container(
-                                      width: 34,
-                                      height: 34,
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        color: isDone
-                                            ? const Color(0xFFF5B923)
-                                            : isFreeze
-                                                ? palette.sageSoft
-                                                : isRepair
-                                                    ? palette.amberSoft
-                                                    : isToday
-                                                        ? palette.amberSoft
-                                                        : (isDark
-                                                            ? const Color(
-                                                                0xFF433257)
-                                                            : const Color(
-                                                                0xFFF0E6FC)),
-                                        border: isDone
-                                            ? null
-                                            : Border.all(
-                                                color: isFreeze
-                                                    ? palette.sage
-                                                    : isRepair || isToday
-                                                        ? palette.amber
-                                                        : (isDark
-                                                            ? const Color(
-                                                                0xFF6B538C)
-                                                            : const Color(
-                                                                0xFFD8C6F2)),
-                                                width: isToday || isFreeze
-                                                    ? 1.5
-                                                    : 1.2,
-                                              ),
-                                      ),
-                                      alignment: Alignment.center,
-                                      child: isDone
-                                          ? const Icon(
-                                              Icons.check_rounded,
-                                              size: 18,
-                                              color: MelbelColors.kOnBrandHoney,
-                                            )
-                                          : isFreeze
-                                              ? Icon(
-                                                  Icons.shield_outlined,
-                                                  size: 16,
-                                                  color: palette.accentInk,
-                                                )
-                                              : isRepair
-                                                  ? Icon(
-                                                      Icons.refresh_rounded,
-                                                      size: 16,
-                                                      color: palette.amberInk,
-                                                    )
-                                                  : null,
-                                    );
-                                  }(),
-                              ],
-                            ),
-                            AnimatedSize(
-                              duration: reducedMotion
-                                  ? Duration.zero
-                                  : const Duration(milliseconds: 220),
-                              curve: Curves.easeOutCubic,
-                              alignment: Alignment.topCenter,
-                              child: !_showWeekDetail
-                                  ? const SizedBox(
-                                      width: double.infinity,
-                                      height: 0,
-                                    )
-                                  : Padding(
-                                      padding: const EdgeInsets.only(top: 14),
-                                      child: Column(
-                                        children: [
-                                          Row(
-                                            mainAxisAlignment:
-                                                MainAxisAlignment.spaceBetween,
-                                            children: [
-                                              Text(
-                                                progressLabel,
-                                                style: theme
-                                                    .textTheme.labelMedium
-                                                    ?.copyWith(
-                                                  fontWeight: FontWeight.w700,
-                                                  color: palette.onSurface,
-                                                ),
-                                              ),
-                                              Text(
-                                                progressRatioText,
-                                                style: theme
-                                                    .textTheme.labelMedium
-                                                    ?.copyWith(
-                                                  color: palette.accentInk,
-                                                  fontWeight: FontWeight.w800,
-                                                  fontFeatures: const [
-                                                    FontFeature
-                                                        .tabularFigures(),
-                                                  ],
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 6),
-                                          MelbelAnimatedProgressBar(
-                                            value: progressRatio,
-                                            height: 10,
-                                            semanticsLabel: progressLabel,
-                                          ),
-                                          const SizedBox(height: 14),
-                                          _WeekStreakStrip(
-                                            streak: streak,
-                                            today: now,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      // 3. 3-column summary stats card
-                      MelbelCard(
-                        color: cardColor,
-                        lipColor: lipColor,
-                        borderRadius: 20,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 12,
-                        ),
-                        child: IntrinsicHeight(
-                          child: Row(
-                            children: [
-                              buildCompactMetric(
-                                icon: Icons.emoji_events_outlined,
-                                label: 'Kỷ lục',
-                                value: '${streak.longestStreak}',
-                              ),
-                              VerticalDivider(
-                                width: 12,
-                                thickness: 1,
-                                color: palette.hairline,
-                              ),
-                              buildCompactMetric(
-                                icon: Icons.shield_outlined,
-                                label: 'Khiên',
-                                value:
-                                    '${streak.freezeCount}/${StreakProvider.maxFreeze}',
-                              ),
-                              VerticalDivider(
-                                width: 12,
-                                thickness: 1,
-                                color: palette.hairline,
-                              ),
-                              buildCompactMetric(
-                                icon: Icons.calendar_today_outlined,
-                                label: 'Tháng này',
-                                value: '${streak.activeDaysInMonth(now)}/30',
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      // 4. Honey milestone banner
-                      MelbelCard(
-                        tone: MelbelCardTone.amber,
-                        lipColor: lipColor,
-                        borderRadius: 18,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 11,
-                        ),
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          setState(() => _showTiers = !_showTiers);
-                        },
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.bolt_rounded,
-                              size: 18,
-                              color: palette.amberInk,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                milestoneText,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  color: palette.onAmberSoft,
-                                  fontWeight: FontWeight.w800,
                                 ),
-                              ),
-                            ),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 20,
-                              color: palette.amberInk,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      // Card 3: 12-Month Outfit Collection (locked = dark silhouette)
-                      MelbelSectionHeader(
-                        'Tủ đồ của Melbel',
-                        icon: Icons.checkroom_rounded,
-                        padding: const EdgeInsets.fromLTRB(2, 0, 2, 10),
-                        trailing: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? const Color(0xFF4D3769)
-                                : const Color(0xFFE2D0FA),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: palette.sage.withValues(
-                                alpha: isDark ? 0.45 : 0.24,
-                              ),
-                            ),
-                          ),
-                          child: Text(
-                            '${streak.unlockedOutfitCount}/12',
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              color: palette.accentInk,
-                              fontWeight: FontWeight.w800,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(top: 10),
-                            child: MelbelCard(
-                              color: cardColor,
-                              lipColor: lipColor,
-                              borderRadius: 26,
-                              padding: const EdgeInsets.fromLTRB(
-                                14,
-                                20,
-                                14,
-                                16,
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          'Trang phục 12 tháng',
-                                          style: theme.textTheme.titleSmall
-                                              ?.copyWith(
-                                            fontWeight: FontWeight.w800,
-                                            color: palette.onSurface,
-                                          ),
-                                        ),
-                                      ),
-                                      IconButton(
-                                        tooltip: 'Cách mở khóa trang phục',
-                                        constraints: const BoxConstraints(
-                                          minWidth: 36,
-                                          minHeight: 36,
-                                        ),
-                                        padding: EdgeInsets.zero,
-                                        onPressed: () {
-                                          ScaffoldMessenger.maybeOf(context)
-                                              ?.showSnackBar(
-                                            const SnackBar(
-                                              content: Text(
-                                                'Mỗi 30 ngày giữ chuỗi (1 tháng) sẽ mở khóa 1 trang phục mới cho Melbel.',
-                                              ),
-                                              behavior:
-                                                  SnackBarBehavior.floating,
-                                            ),
-                                          );
-                                        },
-                                        icon: Icon(
-                                          Icons.info_rounded,
-                                          size: 20,
-                                          color: claspColor,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Column(
-                                    children: [
-                                      for (var row = 0; row < 4; row++) ...[
-                                        if (row > 0)
-                                          const SizedBox(height: 10),
-                                        Row(
-                                          children: [
-                                            for (var col = 0; col < 3; col++) ...[
-                                              if (col > 0)
-                                                const SizedBox(width: 10),
-                                              Expanded(
-                                                child: SizedBox(
-                                                  height: 104,
-                                                  child: () {
-                                                    final outfit = StreakProvider
-                                                            .monthlyOutfits[
-                                                        row * 3 + col];
-                                                    final outfitUnlocked = streak
-                                                        .isOutfitUnlocked(
-                                                            outfit.month);
-                                                    final isEquipped =
-                                                        equippedMonth ==
-                                                            outfit.month;
-                                                    return _OutfitCollectionSlot(
-                                                      outfit: outfit,
-                                                      unlocked: outfitUnlocked,
-                                                      equipped: isEquipped,
-                                                      isDark: isDark,
-                                                      highContrast:
-                                                          highContrast,
-                                                      onTap: () {
-                                                        HapticFeedback
-                                                            .selectionClick();
-                                                        if (!outfitUnlocked) {
-                                                          ScaffoldMessenger.maybeOf(
-                                                                  context)
-                                                              ?.showSnackBar(
-                                                            SnackBar(
-                                                              content: Text(
-                                                                'Giữ chuỗi ${outfit.requiredDays} ngày (Tháng ${outfit.month}) để mở "${outfit.name}" cho Melbel!',
-                                                              ),
-                                                              behavior:
-                                                                  SnackBarBehavior
-                                                                      .floating,
-                                                            ),
-                                                          );
-                                                          return;
-                                                        }
-                                                        unawaited(
-                                                          streak.selectOutfit(
-                                                            isEquipped
-                                                                ? null
-                                                                : outfit.month,
-                                                          ),
-                                                        );
-                                                        if (!isEquipped) {
-                                                          _portraitKey
-                                                              .currentState
-                                                              ?.pet();
-                                                        }
-                                                      },
-                                                    );
-                                                  }(),
-                                                ),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
+                                const SizedBox(height: 4),
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    unlocked
+                                        ? '$days ngày'
+                                        : '$days/${StreakProvider.unlockDays}',
+                                    style:
+                                        theme.textTheme.displaySmall?.copyWith(
+                                      fontSize: 29,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: -0.7,
+                                      color: palette.onSurface,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
                                       ],
-                                    ],
-                                  ),
-                                  const SizedBox(height: 10),
-                                  Text(
-                                    equippedOutfit != null
-                                        ? 'Đang mặc: ${equippedOutfit.name} · Chạm để đổi'
-                                        : 'Mở trang phục khi đủ 30 ngày',
-                                    textAlign: TextAlign.center,
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: palette.onSurfaceVariant,
-                                      fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          Positioned(
-                            top: 0,
-                            left: 28,
-                            right: 28,
-                            child: IgnorePointer(
-                              child: Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  for (var i = 0; i < 4; i++)
-                                    Container(
-                                      width: 11,
-                                      height: 22,
-                                      decoration: BoxDecoration(
-                                        color: claspColor,
-                                        borderRadius: BorderRadius.circular(6),
+                                ),
+                                const SizedBox(height: 5),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: palette.sageSoft,
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: palette.sage.withValues(
+                                        alpha: isDark ? 0.45 : 0.24,
                                       ),
                                     ),
-                                ],
-                              ),
+                                  ),
+                                  child: Text(
+                                    unlocked ? 'liên tiếp' : 'khởi động',
+                                    style: theme.textTheme.labelLarge?.copyWith(
+                                      fontSize: 15,
+                                      color: palette.accentInk,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 12),
-                      MelbelCard(
-                        color: cardColor,
-                        lipColor: lipColor,
-                        borderRadius: 20,
-                        padding: EdgeInsets.zero,
-                        child: SwitchListTile(
-                          secondary: Icon(
-                            streak.introDismissed
-                                ? Icons.push_pin_outlined
-                                : Icons.push_pin_rounded,
-                            color: palette.accentInk,
-                          ),
-                          value: !streak.introDismissed,
-                          onChanged: (show) => unawaited(
-                            streak.setIntroDismissed(!show),
-                          ),
-                          title: Text(
-                            'Hiện thẻ ở Trang chủ',
-                            style: theme.textTheme.labelLarge?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: palette.onSurface,
-                            ),
+                    ],
+                  ),
+                ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            // 1b. Compact 3-column stats card
+            MelbelCard(
+              color: cardColor,
+              lipColor: lipColor,
+              borderRadius: 20,
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+              child: IntrinsicHeight(
+                child: Row(
+                  children: [
+                    buildIntegratedStat(
+                      iconName: 'trophy',
+                      iconColor: palette.amberInk,
+                      label: 'Kỷ lục',
+                      value: '${streak.longestStreak}',
+                    ),
+                    VerticalDivider(
+                      width: 6,
+                      thickness: 1,
+                      color: palette.hairline,
+                    ),
+                    buildIntegratedStat(
+                      iconName: 'shield',
+                      iconColor: palette.accentInk,
+                      label: 'Khiên',
+                      value:
+                          '${streak.freezeCount}/${StreakProvider.maxFreeze}',
+                    ),
+                    VerticalDivider(
+                      width: 6,
+                      thickness: 1,
+                      color: palette.hairline,
+                    ),
+                    buildIntegratedStat(
+                      iconName: 'calendar',
+                      iconColor: palette.amberInk,
+                      label: 'Tháng này',
+                      value: '${streak.activeDaysInMonth(now)}/30',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (hasAlertNotice) ...[
+              const SizedBox(height: 10),
+              _StreakNoticeBanner(streak: streak),
+            ],
+            const SizedBox(height: 8),
+            // 2. Illustrated 7-Day Cat-Paw Medallion & Progress Card
+            MelbelCard(
+              color: cardColor,
+              lipColor: lipColor,
+              borderRadius: 22,
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _showWeekDetail = !_showWeekDetail);
+              },
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      const MelbelPackIcon('paw_done', size: 22),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Nhịp tuần này',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.w800,
+                            color: palette.onSurface,
                           ),
                         ),
                       ),
-                      if (days >= 30) ...[
-                        const SizedBox(height: 12),
-                        MelbelCard(
-                          color: cardColor,
-                          lipColor: lipColor,
-                          borderRadius: 20,
-                          padding: EdgeInsets.zero,
-                          child: SwitchListTile(
-                            value: streak.crownEnabled,
-                            onChanged: (value) => unawaited(
-                              streak.setCrownEnabled(value),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.sageSoft,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          progressRatioText,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            fontSize: 14.5,
+                            color: palette.accentInk,
+                            fontWeight: FontWeight.w800,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      for (var i = 0; i < 7; i++)
+                        () {
+                          final day = DateTime(
+                            weekStart.year,
+                            weekStart.month,
+                            weekStart.day + i,
+                          );
+                          final status = streak.dayStatus(day);
+                          final isToday = DateUtils.isSameDay(day, now);
+                          final isDone = status == StreakDayKind.done;
+                          final isFreeze = status == StreakDayKind.freeze;
+                          final isRepair = status == StreakDayKind.repair;
+                          final pawIconName = isDone
+                              ? 'paw_done'
+                              : isFreeze
+                                  ? 'paw_protected'
+                                  : isRepair || isToday
+                                      ? 'paw_today'
+                                      : 'paw_pending';
+                          return Expanded(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  MelbelPackIcon(
+                                    pawIconName,
+                                    size: 30,
+                                    bounceOnTap: true,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 1.5,
+                                    ),
+                                    decoration: isToday
+                                        ? BoxDecoration(
+                                            color: palette.amberSoft,
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          )
+                                        : null,
+                                    child: Text(
+                                      weekdayLabels[i],
+                                      style:
+                                          theme.textTheme.labelSmall?.copyWith(
+                                        fontSize: 14,
+                                        fontWeight: isToday || isDone
+                                            ? FontWeight.w800
+                                            : FontWeight.w600,
+                                        color: isToday
+                                            ? palette.onAmberSoft
+                                            : palette.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                            title: Text(
-                              'Nơ sao Bạn tri kỷ (30+ ngày)',
-                              style: theme.textTheme.labelLarge?.copyWith(
-                                fontWeight: FontWeight.w700,
-                                color: palette.onSurface,
+                          );
+                        }(),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  MelbelAnimatedProgressBar(
+                    value: progressRatio,
+                    height: 10,
+                    semanticsLabel: progressLabel,
+                  ),
+                  AnimatedSize(
+                    duration: reducedMotion
+                        ? Duration.zero
+                        : const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: !_showWeekDetail
+                        ? const SizedBox(width: double.infinity, height: 0)
+                        : Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 9,
+                              ),
+                              decoration: BoxDecoration(
+                                color: palette.mutedSurface,
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: Text(
+                                'Hoàn thành phiên ≥ 2 phút mỗi ngày để thắp sáng dấu chân Melbel.',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontSize: 15,
+                                  color: palette.onSurface,
+                                ),
+                              ),
+                            ),
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            // 3. Illustrated Milestone Medal Shelf
+            MelbelCard(
+              tone: MelbelCardTone.amber,
+              lipColor: lipColor,
+              borderRadius: 20,
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _showTiers = !_showTiers);
+              },
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const MelbelPackIcon('medal_unlocked', size: 24),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          milestoneText,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontSize: 15.5,
+                            color: palette.onAmberSoft,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      MelbelPackIcon(
+                        'chevron',
+                        size: 18,
+                        color: palette.amberInk,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      for (final targetDays in milestoneBadges)
+                        Expanded(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                MelbelPackIcon(
+                                  days >= targetDays
+                                      ? 'medal_unlocked'
+                                      : 'medal_locked',
+                                  size: 36,
+                                  bounceOnTap: true,
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${targetDays}n',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    fontSize: 13.5,
+                                    fontWeight: days >= targetDays
+                                        ? FontWeight.w800
+                                        : FontWeight.w600,
+                                    color: days >= targetDays
+                                        ? palette.onAmberSoft
+                                        : palette.amberInk
+                                            .withValues(alpha: 0.72),
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            // 4. 12-Month Outfit Collection Closet (locked = dark silhouette)
+            MelbelSectionHeader(
+              'Tủ đồ của Melbel',
+              leading: MelbelPackIcon(
+                'hanger',
+                size: 20,
+                color: palette.onSurface,
+              ),
+              padding: const EdgeInsets.fromLTRB(2, 0, 2, 8),
+              trailing: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: palette.sageSoft,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: palette.sage.withValues(alpha: isDark ? 0.45 : 0.24),
+                  ),
+                ),
+                child: Text(
+                  '${streak.unlockedOutfitCount}/12',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontSize: 15,
+                    color: palette.accentInk,
+                    fontWeight: FontWeight.w800,
+                    fontFeatures: const [
+                      FontFeature.tabularFigures(),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: MelbelCard(
+                    color: cardColor,
+                    lipColor: lipColor,
+                    borderRadius: 26,
+                    padding: const EdgeInsets.fromLTRB(
+                      12,
+                      18,
+                      12,
+                      14,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Trang phục 12 tháng',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontSize: 16.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: palette.onSurface,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Cách mở khóa trang phục',
+                              constraints: const BoxConstraints(
+                                minWidth: 44,
+                                minHeight: 44,
+                              ),
+                              padding: EdgeInsets.zero,
+                              onPressed: () {
+                                ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Mỗi 30 ngày giữ chuỗi (1 tháng) sẽ mở khóa 1 trang phục mới cho Melbel.',
+                                    ),
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
+                              },
+                              icon: Icon(
+                                Icons.info_rounded,
+                                size: 21,
+                                color: claspColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                        SizedBox(
+                          height: 12,
+                          child: RepaintBoundary(
+                            child: CustomPaint(
+                              painter: _ClosetRodPainter(
+                                railColor: palette.hairline,
+                                accentColor: palette.amber,
                               ),
                             ),
                           ),
                         ),
-                      ],
-                      const SizedBox(height: 12),
-                      MelbelCard(
-                        color: cardColor,
-                        lipColor: lipColor,
-                        borderRadius: 20,
-                        padding: EdgeInsets.zero,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
+                        const SizedBox(height: 6),
+                        Column(
                           children: [
-                            InkWell(
-                              borderRadius: BorderRadius.circular(20),
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                setState(() => _showTiers = !_showTiers);
-                              },
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(minHeight: 52),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Container(
-                                        width: 30,
-                                        height: 30,
-                                        decoration: BoxDecoration(
-                                          color: palette.sageSoft,
-                                          shape: BoxShape.circle,
-                                        ),
-                                        child: Icon(
-                                          Icons.eco_rounded,
-                                          size: 17,
-                                          color: palette.accentInk,
-                                        ),
+                            for (var row = 0; row < 4; row++) ...[
+                              if (row > 0) const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  for (var col = 0; col < 3; col++) ...[
+                                    if (col > 0) const SizedBox(width: 8),
+                                    Expanded(
+                                      child: SizedBox(
+                                        height: 94,
+                                        child: () {
+                                          final outfit =
+                                              StreakProvider.monthlyOutfits[
+                                                  row * 3 + col];
+                                          final outfitUnlocked = streak
+                                              .isOutfitUnlocked(outfit.month);
+                                          final isEquipped =
+                                              equippedMonth == outfit.month;
+                                          return _OutfitCollectionSlot(
+                                            outfit: outfit,
+                                            unlocked: outfitUnlocked,
+                                            equipped: isEquipped,
+                                            isDark: isDark,
+                                            highContrast: highContrast,
+                                            onTap: () {
+                                              HapticFeedback.selectionClick();
+                                              if (!outfitUnlocked) {
+                                                ScaffoldMessenger.maybeOf(
+                                                        context)
+                                                    ?.showSnackBar(
+                                                  SnackBar(
+                                                    content: Text(
+                                                      'Giữ chuỗi ${outfit.requiredDays} ngày (Tháng ${outfit.month}) để mở "${outfit.name}" cho Melbel!',
+                                                    ),
+                                                    behavior: SnackBarBehavior
+                                                        .floating,
+                                                  ),
+                                                );
+                                                return;
+                                              }
+                                              unawaited(
+                                                streak.selectOutfit(
+                                                  isEquipped
+                                                      ? null
+                                                      : outfit.month,
+                                                ),
+                                              );
+                                              if (!isEquipped) {
+                                                _portraitKey.currentState
+                                                    ?.pet();
+                                              }
+                                            },
+                                          );
+                                        }(),
                                       ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Text(
-                                          'Các chặng tiến hoá cùng Melbel',
-                                          style: theme.textTheme.titleSmall
-                                              ?.copyWith(
-                                            fontWeight: FontWeight.w700,
-                                            color: palette.onSurface,
-                                          ),
-                                        ),
-                                      ),
-                                      AnimatedRotation(
-                                        turns: _showTiers ? 0.25 : 0.0,
-                                        duration: reducedMotion
-                                            ? Duration.zero
-                                            : const Duration(milliseconds: 200),
-                                        child: Icon(
-                                          Icons.chevron_right_rounded,
-                                          color: palette.onSurfaceVariant,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          equippedOutfit != null
+                              ? equippedOutfit.name
+                              : 'Mở khóa mỗi 30 ngày',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 15,
+                            color: palette.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 0,
+                  left: 28,
+                  right: 28,
+                  child: IgnorePointer(
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        for (var i = 0; i < 4; i++)
+                          Container(
+                            width: 11,
+                            height: 22,
+                            decoration: BoxDecoration(
+                              color: claspColor,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            MelbelCard(
+              color: cardColor,
+              lipColor: lipColor,
+              borderRadius: 20,
+              padding: EdgeInsets.zero,
+              child: SwitchListTile(
+                secondary: Icon(
+                  streak.introDismissed
+                      ? Icons.push_pin_outlined
+                      : Icons.push_pin_rounded,
+                  color: palette.accentInk,
+                ),
+                value: !streak.introDismissed,
+                onChanged: (show) => unawaited(
+                  streak.setIntroDismissed(!show),
+                ),
+                title: Text(
+                  'Hiện thẻ ở Trang chủ',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: palette.onSurface,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            MelbelCard(
+              color: cardColor,
+              lipColor: lipColor,
+              borderRadius: 20,
+              padding: EdgeInsets.zero,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _showTiers = !_showTiers);
+                    },
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 54),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 32,
+                              height: 32,
+                              decoration: BoxDecoration(
+                                color: palette.sageSoft,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                Icons.eco_rounded,
+                                size: 18,
+                                color: palette.accentInk,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Các chặng tiến hoá cùng Melbel',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: palette.onSurface,
                                 ),
                               ),
                             ),
-                            AnimatedSize(
+                            AnimatedRotation(
+                              turns: _showTiers ? 0.25 : 0.0,
                               duration: reducedMotion
                                   ? Duration.zero
-                                  : const Duration(milliseconds: 220),
-                              curve: Curves.easeOutCubic,
-                              alignment: Alignment.topCenter,
-                              child: !_showTiers
-                                  ? const SizedBox(
-                                      width: double.infinity,
-                                      height: 0,
-                                    )
-                                  : Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        12,
-                                        0,
-                                        12,
-                                        12,
-                                      ),
-                                      child: Column(
-                                        children: [
-                                          for (final t in StreakProvider.tiers)
-                                            Padding(
-                                              padding: const EdgeInsets.only(
-                                                top: 6,
-                                              ),
-                                              child: Container(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                  horizontal: 12,
-                                                  vertical: 9,
-                                                ),
-                                                decoration: BoxDecoration(
-                                                  color: tier.level == t.level
-                                                      ? palette.sageSoft
-                                                      : palette.mutedSurface,
-                                                  borderRadius:
-                                                      BorderRadius.circular(14),
-                                                ),
-                                                child: Row(
-                                                  children: [
-                                                    Icon(
-                                                      days >= t.minDays
-                                                          ? Icons
-                                                              .check_circle_rounded
-                                                          : Icons
-                                                              .lock_outline_rounded,
-                                                      size: 17,
-                                                      color: days >= t.minDays
-                                                          ? palette.accentInk
-                                                          : palette
-                                                              .onSurfaceVariant,
-                                                    ),
-                                                    const SizedBox(width: 8),
-                                                    Expanded(
-                                                      child: Text(
-                                                        'Lv.${t.level} · ${t.name}',
-                                                        style: theme.textTheme
-                                                            .labelMedium
-                                                            ?.copyWith(
-                                                          fontWeight:
-                                                              FontWeight.w700,
-                                                          color:
-                                                              palette.onSurface,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                    const SizedBox(width: 8),
-                                                    Text(
-                                                      days >= t.minDays
-                                                          ? 'Đã mở'
-                                                          : '${t.minDays} ngày',
-                                                      style: theme
-                                                          .textTheme.labelSmall
-                                                          ?.copyWith(
-                                                        color:
-                                                            palette.accentInk,
-                                                        fontWeight:
-                                                            FontWeight.w700,
-                                                        fontFeatures: const [
-                                                          FontFeature
-                                                              .tabularFigures(),
-                                                        ],
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ),
+                                  : const Duration(milliseconds: 200),
+                              child: Icon(
+                                Icons.chevron_right_rounded,
+                                color: palette.onSurfaceVariant,
+                              ),
                             ),
                           ],
                         ),
                       ),
+                    ),
+                  ),
+                  AnimatedSize(
+                    duration: reducedMotion
+                        ? Duration.zero
+                        : const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: !_showTiers
+                        ? const SizedBox(width: double.infinity, height: 0)
+                        : Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                            child: Column(
+                              children: [
+                                for (final t in StreakProvider.tiers)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 10,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: tier.level == t.level
+                                            ? palette.sageSoft
+                                            : palette.mutedSurface,
+                                        borderRadius: BorderRadius.circular(14),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            days >= t.minDays
+                                                ? Icons.check_circle_rounded
+                                                : Icons.lock_outline_rounded,
+                                            size: 18,
+                                            color: days >= t.minDays
+                                                ? palette.accentInk
+                                                : palette.onSurfaceVariant,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              'Lv.${t.level} · ${t.name}',
+                                              style: theme.textTheme.labelLarge
+                                                  ?.copyWith(
+                                                fontSize: 16,
+                                                fontWeight: FontWeight.w700,
+                                                color: palette.onSurface,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            days >= t.minDays
+                                                ? 'Đã mở'
+                                                : '${t.minDays} ngày',
+                                            style: theme.textTheme.labelMedium
+                                                ?.copyWith(
+                                              fontSize: 15,
+                                              color: palette.accentInk,
+                                              fontWeight: FontWeight.w700,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                  ),
+                ],
+              ),
+            ),
           ],
         );
       },
@@ -1309,7 +1409,7 @@ class _MelbelStreakJournalBodyState extends State<MelbelStreakJournalBody> {
   }
 }
 
-class _OutfitCollectionSlot extends StatelessWidget {
+class _OutfitCollectionSlot extends StatefulWidget {
   const _OutfitCollectionSlot({
     required this.outfit,
     required this.unlocked,
@@ -1327,30 +1427,57 @@ class _OutfitCollectionSlot extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
+  State<_OutfitCollectionSlot> createState() => _OutfitCollectionSlotState();
+}
+
+class _OutfitCollectionSlotState extends State<_OutfitCollectionSlot>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 420),
+  );
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  void _handleTap() {
+    if (!MediaQuery.disableAnimationsOf(context)) {
+      _anim.forward(from: 0);
+    }
+    widget.onTap();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
     return Semantics(
       button: true,
-      label: unlocked
-          ? 'Tháng ${outfit.month}, ${outfit.name}${equipped ? ', đang mặc' : ''}'
-          : 'Tháng ${outfit.month}, ${outfit.name}, cần ${outfit.requiredDays} ngày để mở',
+      label: widget.unlocked
+          ? 'Tháng ${widget.outfit.month}, ${widget.outfit.name}${widget.equipped ? ', đang mặc' : ''}'
+          : 'Tháng ${widget.outfit.month}, ${widget.outfit.name}, cần ${widget.outfit.requiredDays} ngày để mở',
       child: Material(
-        color: MelbelFinchColors.streakSlotBg(isDark),
+        color: widget.unlocked && widget.equipped
+            ? Color.lerp(palette.sageSoft, palette.amberSoft, 0.25)
+            : palette.sageSoft,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          side: equipped
+          side: widget.equipped
               ? BorderSide(color: palette.sage, width: 2.0)
-              : highContrast
+              : widget.highContrast
                   ? BorderSide(color: palette.controlOutline, width: 1.2)
                   : BorderSide.none,
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: onTap,
+          onTap: _handleTap,
           borderRadius: BorderRadius.circular(18),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+            padding: const EdgeInsets.fromLTRB(6, 5, 6, 5),
             child: Stack(
               children: [
                 Column(
@@ -1358,15 +1485,52 @@ class _OutfitCollectionSlot extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Center(
-                        child: MelbelMascot(
-                          interactive: false,
-                          showBackdrop: false,
-                          outfitMonth: outfit.month,
-                          silhouetteColor: unlocked
-                              ? null
-                              : MelbelFinchColors.silhouetteColor(isDark),
-                          width: 62,
-                          height: 56,
+                        child: AnimatedBuilder(
+                          animation: _anim,
+                          builder: (context, child) {
+                            final t = _anim.value;
+                            if (t == 0 || t == 1 || reducedMotion) {
+                              return child!;
+                            }
+                            if (widget.unlocked) {
+                              final hop = math.sin(t * math.pi) * (1 - t * 0.4);
+                              final wave =
+                                  math.sin(t * math.pi * 2) * (1 - t);
+                              return Transform.translate(
+                                offset: Offset(0, -5.5 * hop),
+                                child: Transform.rotate(
+                                  angle:
+                                      0.07 * math.sin(t * math.pi * 3) * (1 - t),
+                                  child: Transform.scale(
+                                    scaleX: 1.0 + 0.1 * wave,
+                                    scaleY: 1.0 - 0.08 * wave,
+                                    child: child,
+                                  ),
+                                ),
+                              );
+                            }
+                            final shake =
+                                math.sin(t * math.pi * 4) * (1 - t);
+                            return Transform.translate(
+                              offset: Offset(4.5 * shake, 0),
+                              child: Transform.rotate(
+                                angle: 0.06 * shake,
+                                child: child,
+                              ),
+                            );
+                          },
+                          child: MelbelMascot(
+                            interactive: false,
+                            showBackdrop: false,
+                            outfitMonth: widget.outfit.month,
+                            silhouetteColor: widget.unlocked
+                                ? null
+                                : MelbelFinchColors.silhouetteColor(
+                                    widget.isDark,
+                                  ),
+                            width: 58,
+                            height: 52,
+                          ),
                         ),
                       ),
                     ),
@@ -1374,15 +1538,16 @@ class _OutfitCollectionSlot extends StatelessWidget {
                     FittedBox(
                       fit: BoxFit.scaleDown,
                       child: Text(
-                        unlocked
-                            ? '${outfit.shortLabel} · ${outfit.name}'
-                            : '${outfit.shortLabel} · ${outfit.requiredDays}n',
+                        widget.unlocked
+                            ? '${widget.outfit.shortLabel} · ${widget.outfit.name}'
+                            : '${widget.outfit.shortLabel} · ${widget.outfit.requiredDays}n',
                         maxLines: 1,
                         style: textTheme.labelSmall?.copyWith(
-                          fontSize: 11,
-                          fontWeight:
-                              equipped ? FontWeight.w800 : FontWeight.w700,
-                          color: unlocked
+                          fontSize: 14,
+                          fontWeight: widget.equipped
+                              ? FontWeight.w800
+                              : FontWeight.w700,
+                          color: widget.unlocked
                               ? palette.onSurface
                               : palette.onSurfaceVariant,
                           fontFeatures: const [FontFeature.tabularFigures()],
@@ -1394,8 +1559,8 @@ class _OutfitCollectionSlot extends StatelessWidget {
                 Positioned(
                   top: 0,
                   right: 0,
-                  child: unlocked
-                      ? (equipped
+                  child: widget.unlocked
+                      ? (widget.equipped
                           ? Container(
                               width: 18,
                               height: 18,
@@ -1411,10 +1576,11 @@ class _OutfitCollectionSlot extends StatelessWidget {
                               ),
                             )
                           : const SizedBox.shrink())
-                      : Icon(
-                          Icons.lock_outline_rounded,
+                      : MelbelPackIcon(
+                          'lock',
                           size: 13,
-                          color: palette.onSurfaceVariant.withValues(alpha: 0.7),
+                          color:
+                              palette.onSurfaceVariant.withValues(alpha: 0.72),
                         ),
                 ),
               ],
@@ -1427,21 +1593,180 @@ class _OutfitCollectionSlot extends StatelessWidget {
 }
 
 class _StreakPodiumPainter extends CustomPainter {
-  const _StreakPodiumPainter({required this.isDark});
+  const _StreakPodiumPainter({
+    required this.isDark,
+    this.showPodium = true,
+  });
   final bool isDark;
+  final bool showPodium;
 
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
 
+    // 1. Twilight / sunlit lavender sky backdrop gradient
+    final skyPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: isDark
+            ? const [Color(0xFF2B2040), Color(0xFF3E2D59)]
+            : const [Color(0xFFEDE0FC), Color(0xFFFFF8EB)],
+      ).createShader(Rect.fromLTWH(0, 0, w, h));
+    canvas.drawRect(Rect.fromLTWH(0, 0, w, h), skyPaint);
+
+    // 2. Layered rolling pastel meadow hills
+    final farHill = Path()
+      ..moveTo(0, h * 0.72)
+      ..quadraticBezierTo(w * 0.28, h * 0.56, w * 0.56, h * 0.68)
+      ..quadraticBezierTo(w * 0.82, h * 0.78, w, h * 0.62)
+      ..lineTo(w, h)
+      ..lineTo(0, h)
+      ..close();
+    canvas.drawPath(
+      farHill,
+      Paint()
+        ..color = isDark
+            ? const Color(0xFF473364).withValues(alpha: 0.72)
+            : const Color(0xFFE4D2FC).withValues(alpha: 0.7),
+    );
+
+    final nearHill = Path()
+      ..moveTo(0, h * 0.84)
+      ..quadraticBezierTo(w * 0.34, h * 0.74, w * 0.68, h * 0.84)
+      ..quadraticBezierTo(w * 0.86, h * 0.88, w, h * 0.80)
+      ..lineTo(w, h)
+      ..lineTo(0, h)
+      ..close();
+    canvas.drawPath(
+      nearHill,
+      Paint()
+        ..color = isDark
+            ? const Color(0xFF533B74).withValues(alpha: 0.65)
+            : const Color(0xFFFFF1CE).withValues(alpha: 0.72),
+    );
+
+    // 3. Twinkling 4-point stars + crescent moon / sun halo
+    final starColor =
+        isDark ? const Color(0xFFF3CA52) : const Color(0xFFF5B923);
+    void drawStar(Offset c, double r, Color color) {
+      final path = Path()
+        ..moveTo(c.dx, c.dy - r)
+        ..quadraticBezierTo(c.dx, c.dy, c.dx + r, c.dy)
+        ..quadraticBezierTo(c.dx, c.dy, c.dx, c.dy + r)
+        ..quadraticBezierTo(c.dx, c.dy, c.dx - r, c.dy)
+        ..quadraticBezierTo(c.dx, c.dy, c.dx, c.dy - r)
+        ..close();
+      canvas.drawPath(path, Paint()..color = color);
+    }
+
+    drawStar(Offset(w * 0.12, h * 0.22), 5.5, starColor.withValues(alpha: 0.9));
+    drawStar(
+      Offset(w * 0.45, h * 0.16),
+      4.0,
+      (isDark ? const Color(0xFFD0ACF5) : const Color(0xFF8B62D9))
+          .withValues(alpha: 0.75),
+    );
+    drawStar(Offset(w * 0.88, h * 0.20), 6.0, starColor.withValues(alpha: 0.9));
+    drawStar(
+      Offset(w * 0.72, h * 0.30),
+      3.5,
+      (isDark ? const Color(0xFFD0ACF5) : const Color(0xFF8B62D9))
+          .withValues(alpha: 0.6),
+    );
+
+    // Podium center under Melbel when custom outfit MelbelMascot is active
+    if (showPodium) {
+      final podiumCx = w * 0.29;
+      final haloPaint = Paint()
+        ..color = isDark
+            ? const Color(0xFF594480).withValues(alpha: 0.58)
+            : const Color(0xFFFFF3C8).withValues(alpha: 0.92);
+      canvas.drawCircle(Offset(podiumCx, h * 0.48), 44, haloPaint);
+
+      // Gold laurel sprigs flanking the podium
+      final leafPaint = Paint()
+        ..color = isDark ? const Color(0xFFEBC76D) : const Color(0xFFF3C64E);
+      final stemPaint = Paint()
+        ..color = isDark ? const Color(0xFFD9AE48) : const Color(0xFFE0B23A)
+        ..strokeWidth = 2.0
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round;
+
+      for (final side in [-1.0, 1.0]) {
+        final stem = Path()
+          ..moveTo(podiumCx + side * 36, h * 0.78)
+          ..quadraticBezierTo(
+            podiumCx + side * 52,
+            h * 0.56,
+            podiumCx + side * 44,
+            h * 0.34,
+          );
+        canvas.drawPath(stem, stemPaint);
+        for (var i = 0; i < 4; i++) {
+          final t = i / 3.0;
+          final cx = podiumCx + side * (40 + (1 - (t - 0.5).abs() * 1.4) * 8);
+          final cy = h * (0.70 - t * 0.32);
+          canvas.save();
+          canvas.translate(cx, cy);
+          canvas.rotate(side * 0.55);
+          canvas.drawOval(
+            Rect.fromCenter(center: Offset.zero, width: 8.5, height: 4.5),
+            leafPaint,
+          );
+          canvas.restore();
+        }
+      }
+
+      // Cream-gold tiered podium base
+      final podiumTop = Paint()
+        ..color = isDark ? const Color(0xFF58472C) : const Color(0xFFFFF0C2);
+      final podiumSide = Paint()
+        ..color = isDark ? const Color(0xFF3E311E) : const Color(0xFFF3D58D);
+      final podiumRect = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+            center: Offset(podiumCx, h * 0.83), width: 96, height: 22),
+        const Radius.circular(11),
+      );
+      canvas.drawRRect(podiumRect, podiumSide);
+      canvas.drawOval(
+        Rect.fromCenter(
+            center: Offset(podiumCx, h * 0.75), width: 96, height: 18),
+        podiumTop,
+      );
+
+      // Center gold star medal on podium front
+      canvas.drawCircle(
+        Offset(podiumCx, h * 0.85),
+        9,
+        Paint()
+          ..color = isDark ? const Color(0xFFF3CA52) : const Color(0xFFF5B722),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_StreakPodiumPainter oldDelegate) =>
+      oldDelegate.isDark != isDark || oldDelegate.showPodium != showPodium;
+}
+
+class _HeroLaurelPodiumPainter extends CustomPainter {
+  const _HeroLaurelPodiumPainter({required this.isDark});
+  final bool isDark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+    final h = size.height;
+
     final haloPaint = Paint()
       ..color = isDark
-          ? const Color(0xFF423462).withValues(alpha: 0.7)
-          : const Color(0xFFFFF4CC);
-    canvas.drawCircle(Offset(w * 0.5, h * 0.44), 38, haloPaint);
+          ? const Color(0xFF594480).withValues(alpha: 0.62)
+          : const Color(0xFFFFF3C8).withValues(alpha: 0.94);
+    canvas.drawCircle(Offset(cx, h * 0.45), 46, haloPaint);
 
-    // Gold laurel sprigs flanking the podium
+    // Symmetrical golden laurel sprigs behind Melbel
     final leafPaint = Paint()
       ..color = isDark ? const Color(0xFFEBC76D) : const Color(0xFFF3C64E);
     final stemPaint = Paint()
@@ -1452,53 +1777,86 @@ class _StreakPodiumPainter extends CustomPainter {
 
     for (final side in [-1.0, 1.0]) {
       final stem = Path()
-        ..moveTo(w * 0.5 + side * 34, h * 0.72)
+        ..moveTo(cx + side * 36, h * 0.80)
         ..quadraticBezierTo(
-          w * 0.5 + side * 48,
-          h * 0.52,
-          w * 0.5 + side * 42,
+          cx + side * 56,
+          h * 0.56,
+          cx + side * 46,
           h * 0.30,
         );
       canvas.drawPath(stem, stemPaint);
-      for (var i = 0; i < 4; i++) {
-        final t = i / 3.0;
-        final cx = w * 0.5 + side * (38 + (1 - (t - 0.5).abs() * 1.4) * 8);
-        final cy = h * (0.64 - t * 0.30);
+      for (var i = 0; i < 5; i++) {
+        final t = i / 4.0;
+        final lx = cx + side * (40 + (1 - (t - 0.48).abs() * 1.3) * 10);
+        final ly = h * (0.72 - t * 0.38);
         canvas.save();
-        canvas.translate(cx, cy);
-        canvas.rotate(side * 0.55);
+        canvas.translate(lx, ly);
+        canvas.rotate(side * (0.58 - t * 0.14));
         canvas.drawOval(
-          Rect.fromCenter(center: Offset.zero, width: 8, height: 4.5),
+          Rect.fromCenter(center: Offset.zero, width: 9.0, height: 4.8),
           leafPaint,
         );
         canvas.restore();
       }
     }
 
-    // Cream-gold tiered podium base
+    // Warm cream-gold tiered pedestal with center gold star emblem
     final podiumTop = Paint()
-      ..color = isDark ? const Color(0xFF4F4028) : const Color(0xFFFFF0C2);
+      ..color = isDark ? const Color(0xFF58472C) : const Color(0xFFFFF0C2);
     final podiumSide = Paint()
-      ..color = isDark ? const Color(0xFF392D1B) : const Color(0xFFF3D58D);
+      ..color = isDark ? const Color(0xFF3E311E) : const Color(0xFFF3D58D);
     final podiumRect = RRect.fromRectAndRadius(
-      Rect.fromCenter(center: Offset(w * 0.5, h * 0.78), width: 88, height: 22),
+      Rect.fromCenter(center: Offset(cx, h * 0.86), width: 102, height: 22),
       const Radius.circular(11),
     );
     canvas.drawRRect(podiumRect, podiumSide);
     canvas.drawOval(
-      Rect.fromCenter(center: Offset(w * 0.5, h * 0.70), width: 88, height: 18),
+      Rect.fromCenter(center: Offset(cx, h * 0.78), width: 102, height: 18),
       podiumTop,
     );
-
-    // Center gold star badge
-    final badgePaint = Paint()
-      ..color = isDark ? const Color(0xFFF3CA52) : const Color(0xFFF5B722);
-    canvas.drawCircle(Offset(w * 0.5, h * 0.80), 8.5, badgePaint);
+    canvas.drawCircle(
+      Offset(cx, h * 0.88),
+      9,
+      Paint()
+        ..color = isDark ? const Color(0xFFF3CA52) : const Color(0xFFF5B722),
+    );
   }
 
   @override
-  bool shouldRepaint(_StreakPodiumPainter oldDelegate) =>
+  bool shouldRepaint(_HeroLaurelPodiumPainter oldDelegate) =>
       oldDelegate.isDark != isDark;
+}
+
+class _ClosetRodPainter extends CustomPainter {
+  const _ClosetRodPainter({
+    required this.railColor,
+    required this.accentColor,
+  });
+
+  final Color railColor;
+  final Color accentColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final y = size.height * 0.5;
+    final railPaint = Paint()
+      ..color = railColor
+      ..strokeWidth = 2.5
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(4, y), Offset(size.width - 4, y), railPaint);
+
+    final hookPaint = Paint()
+      ..color = accentColor.withValues(alpha: 0.72)
+      ..style = PaintingStyle.fill;
+    for (final fx in const [0.16, 0.50, 0.84]) {
+      canvas.drawCircle(Offset(size.width * fx, y), 3.0, hookPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ClosetRodPainter oldDelegate) =>
+      oldDelegate.railColor != railColor ||
+      oldDelegate.accentColor != accentColor;
 }
 
 class _StreakNoticeBanner extends StatelessWidget {
@@ -1536,14 +1894,28 @@ class _StreakNoticeBanner extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            text,
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: tone == MelbelCardTone.amber
-                  ? palette.onAmberSoft
-                  : palette.onSurface,
-              fontWeight: FontWeight.w600,
-            ),
+          Row(
+            children: [
+              MelbelPackIcon(
+                'shield_check',
+                size: 22,
+                color: tone == MelbelCardTone.amber
+                    ? palette.onAmberSoft
+                    : palette.accentInk,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  text,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: tone == MelbelCardTone.amber
+                        ? palette.onAmberSoft
+                        : palette.onSurface,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
           ),
           if (streak.canRepairNow) ...[
             const SizedBox(height: 10),
@@ -1575,145 +1947,6 @@ class _StreakNoticeBanner extends StatelessWidget {
       ),
     );
   }
-}
-
-class _WeekStreakStrip extends StatelessWidget {
-  const _WeekStreakStrip({required this.streak, required this.today});
-
-  final StreakProvider streak;
-  final DateTime today;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.melbel;
-    final theme = Theme.of(context);
-    final mondayOffset = today.weekday - 1;
-    final weekStart = DateTime(
-      today.year,
-      today.month,
-      today.day - mondayOffset,
-    );
-    const labels = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
-
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        for (var i = 0; i < 7; i++)
-          () {
-            final day = DateTime(
-              weekStart.year,
-              weekStart.month,
-              weekStart.day + i,
-            );
-            final status = streak.dayStatus(day);
-            final isToday = DateUtils.isSameDay(day, today);
-            final fillColor = switch (status) {
-              StreakDayKind.done => palette.sage,
-              StreakDayKind.freeze => palette.surface,
-              StreakDayKind.repair => palette.amberSoft,
-              null => isToday ? palette.amberSoft : palette.mutedSurface,
-            };
-            final strokeColor = switch (status) {
-              StreakDayKind.freeze => palette.sage,
-              StreakDayKind.repair => palette.amber,
-              StreakDayKind.done => null,
-              null => isToday ? palette.amber : null,
-            };
-
-            return Expanded(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.center,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      width: 32,
-                      height: 34,
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        alignment: Alignment.bottomCenter,
-                        children: [
-                          if (isToday)
-                            Positioned(
-                              top: -4,
-                              child: IgnorePointer(
-                                child: CustomPaint(
-                                  size: const Size(24, 9),
-                                  painter:
-                                      _MiniPawRaysPainter(color: palette.amber),
-                                ),
-                              ),
-                            ),
-                          SizedBox(
-                            width: 28,
-                            height: 30,
-                            child: CustomPaint(
-                              painter: MelbelPawPainter(
-                                fillColor: fillColor,
-                                strokeColor: strokeColor,
-                                strokeWidth: strokeColor != null ? 2.2 : 0,
-                                dashed: status == StreakDayKind.repair,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 1,
-                      ),
-                      decoration: isToday
-                          ? BoxDecoration(
-                              color: palette.amberSoft,
-                              borderRadius: BorderRadius.circular(999),
-                            )
-                          : null,
-                      child: Text(
-                        labels[i],
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontWeight:
-                              isToday ? FontWeight.w800 : FontWeight.w500,
-                          color: isToday
-                              ? palette.amberInk
-                              : palette.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }(),
-      ],
-    );
-  }
-}
-
-class _MiniPawRaysPainter extends CustomPainter {
-  const _MiniPawRaysPainter({required this.color});
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.6
-      ..strokeCap = StrokeCap.round;
-    final cx = size.width / 2;
-    canvas.drawLine(Offset(cx, 1), Offset(cx, 6), paint);
-    canvas.drawLine(Offset(cx - 8, 3.5), Offset(cx - 4.5, 7), paint);
-    canvas.drawLine(Offset(cx + 8, 3.5), Offset(cx + 4.5, 7), paint);
-  }
-
-  @override
-  bool shouldRepaint(_MiniPawRaysPainter oldDelegate) =>
-      oldDelegate.color != color;
 }
 
 /// Calm celebration sheet shown once per day upon completing a focus session

@@ -81,14 +81,33 @@ class _LoginScreenState extends State<LoginScreen> {
                       const GoogleLoginButton(),
                       if (auth.error != null) ...[
                         const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          child: Text(
-                            auth.error!,
-                            textAlign: TextAlign.start,
-                            style: textTheme.bodySmall?.copyWith(
-                              color: palette.amberInk,
-                            ),
+                        MelbelCard(
+                          tone: MelbelCardTone.amber,
+                          elevated: false,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.info_outline_rounded,
+                                size: 18,
+                                color: palette.amberInk,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  auth.error!,
+                                  textAlign: TextAlign.start,
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: palette.amberInk,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],

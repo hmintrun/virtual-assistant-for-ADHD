@@ -167,7 +167,7 @@ class _RoomSceneViewState extends State<_RoomSceneView> {
   @override
   Widget build(BuildContext context) {
     final fadeDuration =
-        widget.reducedMotion ? Duration.zero : const Duration(milliseconds: 240);
+        widget.reducedMotion ? Duration.zero : const Duration(milliseconds: 140);
     final bubbleText =
         (widget.whisper != null && widget.whisper!.trim().isNotEmpty)
             ? widget.whisper!.trim()
@@ -194,17 +194,21 @@ class _RoomSceneViewState extends State<_RoomSceneView> {
                   image: _daySceneAsset,
                   fit: BoxFit.cover,
                   filterQuality: FilterQuality.medium,
+                  gaplessPlayback: true,
                   excludeFromSemantics: true,
                 ),
                 AnimatedOpacity(
                   opacity: widget.isDark ? 1.0 : 0.0,
                   duration: fadeDuration,
-                  curve: Curves.easeInOut,
-                  child: const Image(
-                    image: _nightSceneAsset,
-                    fit: BoxFit.cover,
-                    filterQuality: FilterQuality.medium,
-                    excludeFromSemantics: true,
+                  curve: Curves.easeOut,
+                  child: const RepaintBoundary(
+                    child: Image(
+                      image: _nightSceneAsset,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.medium,
+                      gaplessPlayback: true,
+                      excludeFromSemantics: true,
+                    ),
                   ),
                 ),
                 Positioned(
@@ -260,18 +264,16 @@ class _RoomSpeechBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final duration =
-        reducedMotion ? Duration.zero : const Duration(milliseconds: 220);
-    final bubbleBg = MelbelFinchColors.surface(isDark);
-    final highContrast = MediaQuery.highContrastOf(context);
+        reducedMotion ? Duration.zero : const Duration(milliseconds: 140);
     final palette = context.melbel;
+    final bubbleBg = palette.surface;
+    final highContrast = MediaQuery.highContrastOf(context);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        AnimatedContainer(
-          duration: duration,
-          curve: Curves.easeInOut,
+        Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
           decoration: BoxDecoration(
             color: bubbleBg,
@@ -290,10 +292,10 @@ class _RoomSpeechBubble extends StatelessWidget {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    fontSize: 12.5,
-                    height: 16 / 12.5,
+                    fontSize: 15,
+                    height: 1.25,
                     fontWeight: FontWeight.w700,
-                    color: MelbelFinchColors.text(isDark),
+                    color: palette.onSurface,
                   ),
             ),
           ),
@@ -449,8 +451,8 @@ class _HabitatRhythmFooter extends StatelessWidget {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: textTheme.titleMedium?.copyWith(
-                                    fontSize: 16,
-                                    height: 20 / 16,
+                                    fontSize: 17.5,
+                                    height: 22 / 17.5,
                                     color: fgColor,
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -460,8 +462,8 @@ class _HabitatRhythmFooter extends StatelessWidget {
                               Text(
                                 ratioText,
                                 style: textTheme.labelMedium?.copyWith(
-                                  fontSize: 12,
-                                  height: 16 / 12,
+                                  fontSize: 13.5,
+                                  height: 18 / 13.5,
                                   color: subColor,
                                   fontWeight: FontWeight.w700,
                                   fontFeatures: const [

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PathMetric;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -7,8 +8,10 @@ import '../core/api_client.dart';
 import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../models/planning_models.dart';
+import '../providers/streak_provider.dart';
 import '../providers/task_provider.dart';
 import '../widgets/calendar_fallback.dart';
+import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
 import 'candidate_review_screen.dart';
 import 'drafts_screen.dart';
@@ -28,6 +31,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   late final TextEditingController _clarificationController;
   late final FocusNode _scopeFocusNode;
   bool _isSubmitting = false;
+  bool _editingTitle = false;
   String? _clarificationError;
 
   DateTime? _initialDeadline;
@@ -580,6 +584,9 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
 
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final equippedMonth = StreakProvider.maybeOf(context)?.equippedOutfitMonth;
     final editableSlots = task.editableAvailabilitySlots;
     final canUseQuickDefaults =
         !task.canPlan && (task.deadline == null || !task.hasAvailability);
@@ -599,193 +606,405 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
           top: false,
           child: ListView(
             padding: MelbelLayout.pageInsets(context,
-                top: MelbelMetrics.pageTop, bottom: 32),
+                top: MelbelMetrics.pageTop, bottom: 24),
             children: [
-              const PlanningStageHeader(
-                step: 2,
-                label: 'Kiểm tra thông tin',
-                showMascot: true,
+              // Step 2/3 Hero card with folded sticky-note corner + Melbel checklist art
+              _SummaryFoldedCard(
+                foldColor: palette.amberSoft,
+                foldEdgeColor: palette.amber.withValues(alpha: 0.45),
+                padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const MelbelStatusPill(
+                                label: 'Bước 2/3',
+                                tone: MelbelCardTone.sage,
+                              ),
+                              const SizedBox(height: 6),
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  'Kiểm tra thông tin',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style: textTheme.titleLarge?.copyWith(
+                                    fontSize: 19,
+                                    fontWeight: FontWeight.w800,
+                                    color: palette.onSurface,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              const MelbelStepProgressBar(
+                                totalSteps: 3,
+                                currentStep: 2,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (equippedMonth == null)
+                          const MelbelArtwork(
+                            asset: MelbelAssets.summaryCatChecklist,
+                            width: 112,
+                            height: 76,
+                            semanticLabel: 'Melbel kiểm tra danh sách',
+                          )
+                        else
+                          MelbelMascot(
+                            width: 74,
+                            height: 64,
+                            showBackdrop: false,
+                            outfitMonth: equippedMonth,
+                          ),
+                      ],
+                    ),
+                    if (task.canPlan) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.check_circle_outline_rounded,
+                            size: 18,
+                            color: palette.accentInk,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Đủ thông tin để chia việc',
+                              style: textTheme.titleSmall?.copyWith(
+                                color: palette.onSurface,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
               ),
               if (usedFallback) ...[
                 const SizedBox(height: 10),
                 MelbelCard(
                   tone: MelbelCardTone.amber,
-                  borderRadius: MelbelMetrics.cardRadius,
-                  padding: const EdgeInsets.all(14),
+                  flatSpecShadow: true,
+                  borderRadius: 18,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
                   child: Row(
                     children: [
-                      Icon(Icons.info_outline_rounded,
-                          size: 18, color: palette.amberInk),
+                      MelbelPackIcon(
+                        'info',
+                        size: 20,
+                        color: palette.onAmberSoft,
+                      ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'AI tạm gián đoạn · bạn vẫn có thể chỉnh tay.',
+                          'AI tạm gián đoạn · Chỉnh tay',
                           style: textTheme.bodySmall?.copyWith(
                             color: palette.onAmberSoft,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
+                      ),
+                      const SizedBox(width: 8),
+                      Opacity(
+                        opacity: isDark ? 0.45 : 0.35,
+                        child: const MelbelPackIcon('paw_done', size: 20),
                       ),
                     ],
                   ),
                 ),
               ],
-              const SizedBox(height: 12),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                      task.canPlan
-                          ? Icons.check_circle_outline_rounded
-                          : Icons.pending_actions_rounded,
-                      color:
-                          task.canPlan ? palette.accentInk : palette.amberInk),
-                  const SizedBox(width: 10),
-                  Expanded(
-                      child: Text(
-                          task.canPlan
-                              ? 'Đủ thông tin để chia việc'
-                              : 'Kiểm tra các mục còn thiếu',
-                          style: textTheme.titleSmall)),
-                ],
-              ),
-              if (canUseQuickDefaults)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    icon: const Icon(Icons.bolt_rounded),
-                    label: const Text('Dùng giờ mặc định'),
-                    onPressed: _isSubmitting || task.isApiBusy
-                        ? null
-                        : () => _skipWithDefaults(task),
-                  ),
-                ),
-              const SizedBox(height: 14),
-              const MelbelFlatDivider(),
-              Theme(
-                data: Theme.of(context)
-                    .copyWith(dividerColor: Colors.transparent),
-                child: ExpansionTile(
-                  tilePadding:
-                      const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                  childrenPadding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
-                  leading: Icon(
-                    Icons.title_rounded,
-                    size: 21,
-                    color: displayTitle.isNotEmpty
-                        ? palette.accentInk
-                        : palette.amberInk,
-                  ),
-                  title: const Text('Tên công việc'),
-                  subtitle: Text(
-                    displayTitle.isEmpty ? 'Chưa có tên' : displayTitle,
-                    style: textTheme.titleSmall?.copyWith(
-                      color: palette.onSurface,
-                    ),
-                  ),
-                  children: [
-                    TextFormField(
-                      key: ValueKey(
-                        'summary_title_rev_${task.draft?.summaryRevision ?? 0}',
-                      ),
-                      initialValue: title,
-                      decoration: const InputDecoration(
-                        labelText: 'Sửa tên công việc',
-                      ),
-                      onChanged: task.setSummaryTitle,
-                    ),
-                  ],
-                ),
-              ),
-              const MelbelFlatDivider(),
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Icon(
-                        Icons.track_changes_rounded,
-                        size: 21,
-                        color: _scopeController.text.trim().isNotEmpty
-                            ? palette.accentInk
-                            : palette.amberInk,
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Phạm vi', style: textTheme.bodyLarge),
-                          const SizedBox(height: 6),
-                          TextField(
-                            controller: _scopeController,
-                            focusNode: _scopeFocusNode,
-                            minLines: 1,
-                            maxLines: null,
-                            keyboardType: TextInputType.multiline,
-                            decoration: const InputDecoration(
-                              hintText: 'VD: 5 trang Word, kèm biểu đồ',
-                              isDense: true,
-                            ),
-                            onChanged: (value) {
-                              task.setScope(value);
-                              setState(() {});
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const MelbelFlatDivider(),
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+              const SizedBox(height: 9),
+
+              // 1. Task Title Card with color swatches artwork & inline edit toggle
+              _SummaryFoldedCard(
+                foldColor: palette.sageSoft,
+                foldEdgeColor: palette.sage.withValues(alpha: 0.35),
+                padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        Icons.event_available_outlined,
-                        size: 21,
-                        color: task.hasAvailability
-                            ? palette.accentInk
-                            : palette.amberInk,
-                      ),
-                      title: const Text('Giờ rảnh'),
-                      subtitle: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (editableSlots.isEmpty)
-                            Text(task.availabilitySummary),
-                          const SizedBox(height: 2),
-                          Text(
-                            task.hasAvailability
-                                ? 'Đổi khung giờ'
-                                : 'Chọn khung giờ',
-                            style: textTheme.labelLarge?.copyWith(
-                              color: task.hasAvailability
-                                  ? palette.accentInk
-                                  : palette.amberInk,
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: _isSubmitting || task.isApiBusy
+                          ? null
+                          : () =>
+                              setState(() => _editingTitle = !_editingTitle),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      MelbelPackIcon(
+                                        'document',
+                                        size: 18,
+                                        color: palette.accentInk,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          'Tên công việc',
+                                          style: textTheme.labelMedium
+                                              ?.copyWith(
+                                            color: palette.onSurfaceVariant,
+                                            fontWeight: FontWeight.w800,
+                                            letterSpacing: 0.4,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    displayTitle.isEmpty
+                                        ? 'Chưa có tên'
+                                        : displayTitle,
+                                    style: textTheme.titleMedium?.copyWith(
+                                      color: palette.onSurface,
+                                      fontWeight: FontWeight.w800,
+                                      height: 1.3,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
+                            const SizedBox(width: 8),
+                            const MelbelArtwork(
+                              asset: MelbelAssets.summaryColorSwatches,
+                              width: 66,
+                              height: 72,
+                              semanticLabel: 'Bảng màu công việc',
+                            ),
+                            const SizedBox(width: 4),
+                            IconButton(
+                              tooltip: 'Sửa tên công việc',
+                              constraints: const BoxConstraints(
+                                minWidth: 44,
+                                minHeight: 44,
+                              ),
+                              padding: EdgeInsets.zero,
+                              onPressed: _isSubmitting || task.isApiBusy
+                                  ? null
+                                  : () => setState(
+                                      () => _editingTitle = !_editingTitle),
+                              icon: Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  color: palette.mutedSurface,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: palette.sage.withValues(
+                                      alpha: highContrast ? 0.85 : 0.35,
+                                    ),
+                                  ),
+                                ),
+                                alignment: Alignment.center,
+                                child: MelbelPackIcon(
+                                  _editingTitle ? 'check' : 'edit',
+                                  size: 18,
+                                  color: palette.accentInk,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (_editingTitle) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        'Sửa tên công việc',
+                        style: textTheme.labelMedium?.copyWith(
+                          color: palette.onSurfaceVariant,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                        key: ValueKey(
+                          'summary_title_rev_${task.draft?.summaryRevision ?? 0}',
+                        ),
+                        initialValue: title,
+                        decoration: const InputDecoration(
+                          hintText: 'Nhập tên công việc',
+                        ),
+                        onChanged: task.setSummaryTitle,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 9),
+
+              // 2. Scope / Desired Outcome Card with target checklist + dashed input box
+              MelbelCard(
+                color: palette.surface,
+                flatSpecShadow: true,
+                borderRadius: MelbelMetrics.cardRadius,
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        const MelbelArtwork(
+                          asset: MelbelAssets.summaryTargetChecklist,
+                          width: 68,
+                          height: 60,
+                          semanticLabel: 'Phạm vi công việc',
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Phạm vi',
+                                style: textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                  color: palette.onSurface,
+                                ),
+                              ),
+                              if (_scopeController.text.trim().isEmpty) ...[
+                                const SizedBox(height: 4),
+                                const MelbelStatusPill(
+                                  label: 'Cần bổ sung',
+                                  tone: MelbelCardTone.amber,
+                                ),
+                              ],
+                            ],
                           ),
-                        ],
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _SummaryDashedBox(
+                      borderColor: palette.sage.withValues(
+                        alpha: highContrast
+                            ? 0.9
+                            : isDark
+                                ? 0.55
+                                : 0.42,
                       ),
-                      trailing: Icon(
-                        Icons.add_circle_outline_rounded,
-                        color: palette.accentInk,
+                      fillColor: isDark
+                          ? MelbelFinchColors.wall(true).withValues(alpha: 0.72)
+                          : palette.mutedSurface.withValues(alpha: 0.65),
+                      onTap: () => _scopeFocusNode.requestFocus(),
+                      child: TextField(
+                        controller: _scopeController,
+                        focusNode: _scopeFocusNode,
+                        minLines: 1,
+                        maxLines: null,
+                        keyboardType: TextInputType.multiline,
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: palette.onSurface,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: 'VD: 5 trang Word',
+                          hintStyle: textTheme.bodySmall?.copyWith(
+                            color: palette.onSurfaceVariant,
+                          ),
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          filled: false,
+                          isDense: true,
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                        onChanged: (value) {
+                          task.setScope(value);
+                          setState(() {});
+                        },
                       ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 9),
+
+              // 3. Availability Card with calendar artwork & pill CTA
+              MelbelCard(
+                color: palette.surface,
+                flatSpecShadow: true,
+                borderRadius: MelbelMetrics.cardRadius,
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    InkWell(
+                      borderRadius: BorderRadius.circular(14),
                       onTap: _isSubmitting || task.isApiBusy
                           ? null
                           : () => _pickAvailability(task),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          const MelbelArtwork(
+                            asset: MelbelAssets.sharedCalendar,
+                            width: 68,
+                            height: 56,
+                            semanticLabel: 'Lịch giờ rảnh',
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Giờ rảnh',
+                                  style: textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                    color: palette.onSurface,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                if (editableSlots.isEmpty)
+                                  Text(
+                                    task.availabilitySummary,
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: palette.onSurfaceVariant,
+                                    ),
+                                  ),
+                                Text(
+                                  task.hasAvailability
+                                      ? 'Đổi khung giờ'
+                                      : 'Chọn khung giờ',
+                                  style: textTheme.labelLarge?.copyWith(
+                                    color: task.hasAvailability
+                                        ? palette.accentInk
+                                        : palette.amberInk,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                     if (editableSlots.isNotEmpty) ...[
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 8),
                       Wrap(
                         spacing: 8,
                         runSpacing: 6,
@@ -800,80 +1019,166 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                         ],
                       ),
                     ],
-                    const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        ActionChip(
-                          avatar: const Icon(Icons.add_rounded, size: 16),
-                          label: const Text('Thêm khung giờ'),
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: palette.sageSoft.withValues(
+                          alpha: isDark ? 0.55 : 0.72,
+                        ),
+                        foregroundColor: palette.accentInk,
+                        minimumSize: const Size(double.infinity, 48),
+                        shape: const StadiumBorder(),
+                        side: BorderSide(
+                          color: palette.sage.withValues(
+                            alpha: highContrast ? 0.9 : 0.38,
+                          ),
+                          width: 1.4,
+                        ),
+                      ),
+                      onPressed: _isSubmitting || task.isApiBusy
+                          ? null
+                          : () => _pickAvailability(task),
+                      icon: MelbelPackIcon(
+                        'plus',
+                        size: 16,
+                        color: palette.accentInk,
+                      ),
+                      label: const Text('Thêm khung giờ'),
+                    ),
+                    if (task.hasAvailability)
+                      Align(
+                        alignment: Alignment.center,
+                        child: TextButton.icon(
                           onPressed: _isSubmitting || task.isApiBusy
                               ? null
-                              : () => _pickAvailability(task),
+                              : () {
+                                  final previous = task.clearAvailability();
+                                  if (previous == null &&
+                                      !task.availabilityCleared) return;
+                                  ScaffoldMessenger.of(context)
+                                    ..hideCurrentSnackBar()
+                                    ..showSnackBar(SnackBar(
+                                      content: const Text(
+                                        'Đã xóa giờ rảnh khỏi bản nháp.',
+                                      ),
+                                      duration: const Duration(seconds: 5),
+                                      action: SnackBarAction(
+                                        label: 'Hoàn tác',
+                                        onPressed: () => task
+                                            .undoClearAvailability(previous),
+                                      ),
+                                    ));
+                                },
+                          icon: const Icon(Icons.delete_outline),
+                          label: const Text('Xóa giờ rảnh'),
                         ),
-                        if (task.hasAvailability)
-                          TextButton.icon(
-                            onPressed: _isSubmitting || task.isApiBusy
-                                ? null
-                                : () {
-                                    final previous = task.clearAvailability();
-                                    if (previous == null &&
-                                        !task.availabilityCleared) return;
-                                    ScaffoldMessenger.of(context)
-                                      ..hideCurrentSnackBar()
-                                      ..showSnackBar(SnackBar(
-                                        content: const Text(
-                                          'Đã xóa giờ rảnh khỏi bản nháp.',
-                                        ),
-                                        duration: const Duration(seconds: 5),
-                                        action: SnackBarAction(
-                                          label: 'Hoàn tác',
-                                          onPressed: () => task
-                                              .undoClearAvailability(previous),
-                                        ),
-                                      ));
-                                  },
-                            icon: const Icon(Icons.delete_outline),
-                            label: const Text('Xóa giờ rảnh'),
+                      ),
+                    if (canUseQuickDefaults)
+                      Align(
+                        alignment: Alignment.center,
+                        child: TextButton.icon(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(48, 44),
                           ),
-                      ],
+                          icon: MelbelPackIcon(
+                            'bolt',
+                            size: 18,
+                            color: palette.amberInk,
+                          ),
+                          label: Text(
+                            'Dùng giờ mặc định',
+                            style: textTheme.labelLarge?.copyWith(
+                              color: palette.amberInk,
+                            ),
+                          ),
+                          onPressed: _isSubmitting || task.isApiBusy
+                              ? null
+                              : () => _skipWithDefaults(task),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 9),
+
+              // 4. Deadline Card with alarm clock artwork & picker button
+              MelbelCard(
+                color: palette.surface,
+                flatSpecShadow: true,
+                borderRadius: MelbelMetrics.cardRadius,
+                padding: const EdgeInsets.all(12),
+                onTap: _isSubmitting || task.isApiBusy
+                    ? null
+                    : () => _pickSummaryDeadline(task),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    const MelbelArtwork(
+                      asset: MelbelAssets.sharedAlarmClock,
+                      width: 52,
+                      height: 62,
+                      semanticLabel: 'Đồng hồ hạn chót',
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Hạn chót',
+                            style: textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              color: palette.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            task.formatDeadline(task.deadline),
+                            style: task.deadline == null
+                                ? textTheme.bodySmall?.copyWith(
+                                    color: palette.amberInk,
+                                    fontWeight: FontWeight.w600,
+                                  )
+                                : textTheme.bodySmall?.copyWith(
+                                    color: palette.onSurface,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 44),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        side: BorderSide(
+                          color: palette.sage.withValues(
+                            alpha: highContrast ? 0.9 : 0.45,
+                          ),
+                          width: 1.4,
+                        ),
+                      ),
+                      onPressed: _isSubmitting || task.isApiBusy
+                          ? null
+                          : () => _pickSummaryDeadline(task),
+                      icon: MelbelPackIcon(
+                        'calendar',
+                        size: 17,
+                        color: palette.accentInk,
+                      ),
+                      label: const Text('Chọn ngày'),
                     ),
                   ],
                 ),
               ),
-              const MelbelFlatDivider(),
-              ListTile(
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                leading: Icon(
-                  Icons.schedule_outlined,
-                  size: 21,
-                  color: task.deadline != null
-                      ? palette.accentInk
-                      : palette.amberInk,
-                ),
-                title: const Text('Hạn chót'),
-                subtitle: Text(
-                  task.formatDeadline(task.deadline),
-                  style: task.deadline == null
-                      ? textTheme.bodySmall?.copyWith(
-                          color: palette.amberInk,
-                          fontWeight: FontWeight.w600,
-                        )
-                      : null,
-                ),
-                trailing: Icon(
-                  Icons.edit_outlined,
-                  color: palette.onSurfaceVariant,
-                ),
-                onTap: _isSubmitting || task.isApiBusy
-                    ? null
-                    : () => _pickSummaryDeadline(task),
-              ),
-              const MelbelFlatDivider(),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               if (task.hasConflict ||
                   (task.draft?.clarificationIssues.any((issue) =>
                           issue['blocking'] == true &&
@@ -905,213 +1210,367 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                 const SizedBox(height: 12),
               ],
               if (task.draft != null && !task.canPlan && hasQuestions) ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 MelbelCard(
-                  tone: MelbelCardTone.amber,
+                  color: palette.surface,
+                  flatSpecShadow: true,
                   borderRadius: MelbelMetrics.cardRadius,
-                  padding: const EdgeInsets.all(MelbelMetrics.cardPadding),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.help_outline_rounded,
-                            size: 18,
-                            color: palette.amberInk,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              missingRequiredQuestions.isEmpty
-                                  ? 'Cần xác nhận'
-                                  : 'Cần bổ sung',
-                              style: textTheme.titleMedium?.copyWith(
-                                color: palette.onAmberSoft,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      for (final question in missingRequiredQuestions)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Text(
-                            question,
-                            style: textTheme.bodyMedium?.copyWith(
-                              color: palette.onAmberSoft,
-                            ),
-                          ),
+                  borderColor:
+                      palette.amber.withValues(alpha: isDark ? 0.55 : 0.42),
+                  borderWidth: 1.2,
+                  padding: EdgeInsets.zero,
+                  child: IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Container(
+                          width: 4.5,
+                          color: palette.amber,
                         ),
-                      if (missingRequiredQuestions.isNotEmpty &&
-                          reviewQuestions.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Text(
-                            'Thông tin cần xác nhận',
-                            style: textTheme.titleSmall?.copyWith(
-                              color: palette.onAmberSoft,
-                            ),
-                          ),
-                        ),
-                      for (final question in reviewQuestions)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Text(
-                            question,
-                            style: textTheme.bodyMedium?.copyWith(
-                              color: palette.onAmberSoft,
-                            ),
-                          ),
-                        ),
-                      if (canKeepCurrentAvailability || hasAnyReview) ...[
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            if (canKeepCurrentAvailability &&
-                                !hasTimeReview &&
-                                !hasFieldReview &&
-                                !hasFallbackReview)
-                              FilledButton.tonalIcon(
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: palette.sageSoft,
-                                  foregroundColor: palette.onSageSoft,
-                                  shape: const StadiumBorder(),
-                                  minimumSize: const Size(48, 44),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
+                                    horizontal: 10,
+                                    vertical: 4,
                                   ),
-                                ),
-                                onPressed: _isSubmitting || task.isApiBusy
-                                    ? null
-                                    : () => _confirmKeepCurrent(
-                                          task,
-                                          availabilityOnly: true,
-                                        ),
-                                icon: const Icon(Icons.check_rounded, size: 18),
-                                label: const Text('Giữ giờ rảnh hiện tại'),
-                              )
-                            else if (hasAnyReview)
-                              FilledButton.tonalIcon(
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: palette.sageSoft,
-                                  foregroundColor: palette.onSageSoft,
-                                  shape: const StadiumBorder(),
-                                  minimumSize: const Size(48, 44),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
+                                  decoration: BoxDecoration(
+                                    color: palette.amberSoft,
+                                    borderRadius: BorderRadius.circular(999),
                                   ),
-                                ),
-                                onPressed: _isSubmitting || task.isApiBusy
-                                    ? null
-                                    : () => _confirmKeepCurrent(
-                                          task,
-                                          availabilityOnly: false,
-                                          keepAll: reviewFieldRoots.length > 1,
-                                        ),
-                                icon: const Icon(Icons.check_rounded, size: 18),
-                                label: const Text('Giữ hiện tại'),
-                              ),
-                            if (hasNonFallbackReview)
-                              OutlinedButton.icon(
-                                style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(48, 44),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
-                                  ),
-                                ),
-                                onPressed: _isSubmitting || task.isApiBusy
-                                    ? null
-                                    : () => _submitQuickClarification(
-                                          task,
-                                          'đồng ý dùng đề xuất',
-                                        ),
-                                icon: const Icon(
-                                  Icons.auto_awesome_outlined,
-                                  size: 18,
-                                ),
-                                label: const Text('Dùng đề xuất mới'),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (quickOptions.isNotEmpty ||
-                          missingRequiredQuestions.isNotEmpty ||
-                          hasAnyReview) ...[
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: [
-                            for (final option in quickOptions)
-                              ActionChip(
-                                label: Text(option),
-                                onPressed: _isSubmitting || task.isApiBusy
-                                    ? null
-                                    : () {
-                                        final current = _clarificationController
-                                            .text
-                                            .trim();
-                                        final next = current.isEmpty
-                                            ? option
-                                            : current.contains(option)
-                                                ? current
-                                                : '$current, $option';
-                                        _clarificationController.value =
-                                            TextEditingValue(
-                                          text: next,
-                                          selection: TextSelection.collapsed(
-                                            offset: next.length,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.help_outline_rounded,
+                                        size: 16,
+                                        color: palette.amberInk,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          missingRequiredQuestions.isEmpty
+                                              ? 'Cần xác nhận'
+                                              : 'Cần bổ sung',
+                                          style: textTheme.titleSmall?.copyWith(
+                                            fontSize: 15.5,
+                                            color: palette.onAmberSoft,
+                                            fontWeight: FontWeight.w800,
                                           ),
-                                        );
-                                        setState(
-                                            () => _clarificationError = null);
-                                      },
-                              ),
-                            ActionChip(
-                              avatar: Icon(
-                                Icons.bolt_rounded,
-                                size: 16,
-                                color: palette.amberInk,
-                              ),
-                              label: Text(
-                                missingRequiredQuestions.isEmpty
-                                    ? 'Bỏ qua · Giữ hiện tại'
-                                    : 'Bỏ qua · Dùng mặc định',
-                              ),
-                              onPressed: _isSubmitting || task.isApiBusy
-                                  ? null
-                                  : () => _skipWithDefaults(task),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                for (final question in missingRequiredQuestions)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 7),
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 9),
+                                          child: Container(
+                                            width: 6,
+                                            height: 6,
+                                            decoration: BoxDecoration(
+                                              color: palette.amber,
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 9),
+                                        Expanded(
+                                          child: Text(
+                                            question,
+                                            style: textTheme.bodyMedium
+                                                ?.copyWith(
+                                              color: palette.onSurface,
+                                              height: 1.42,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                if (missingRequiredQuestions.isNotEmpty &&
+                                    reviewQuestions.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 6),
+                                    child: Text(
+                                      'Thông tin cần xác nhận',
+                                      style: textTheme.titleSmall?.copyWith(
+                                        color: palette.amberInk,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                for (final question in reviewQuestions)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 7),
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 9),
+                                          child: Container(
+                                            width: 6,
+                                            height: 6,
+                                            decoration: BoxDecoration(
+                                              color: palette.amber,
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 9),
+                                        Expanded(
+                                          child: Text(
+                                            question,
+                                            style: textTheme.bodyMedium
+                                                ?.copyWith(
+                                              color: palette.onSurface,
+                                              height: 1.42,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                if (canKeepCurrentAvailability ||
+                                    hasAnyReview) ...[
+                                  const SizedBox(height: 2),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: [
+                                      if (canKeepCurrentAvailability &&
+                                          !hasTimeReview &&
+                                          !hasFieldReview &&
+                                          !hasFallbackReview)
+                                        FilledButton.tonalIcon(
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: palette.sageSoft,
+                                            foregroundColor: palette.onSageSoft,
+                                            shape: const StadiumBorder(),
+                                            minimumSize: const Size(48, 44),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 10,
+                                            ),
+                                          ),
+                                          onPressed: _isSubmitting ||
+                                                  task.isApiBusy
+                                              ? null
+                                              : () => _confirmKeepCurrent(
+                                                    task,
+                                                    availabilityOnly: true,
+                                                  ),
+                                          icon: const Icon(Icons.check_rounded,
+                                              size: 18),
+                                          label:
+                                              const Text('Giữ giờ rảnh hiện tại'),
+                                        )
+                                      else if (hasAnyReview)
+                                        FilledButton.tonalIcon(
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: palette.sageSoft,
+                                            foregroundColor: palette.onSageSoft,
+                                            shape: const StadiumBorder(),
+                                            minimumSize: const Size(48, 44),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 10,
+                                            ),
+                                          ),
+                                          onPressed:
+                                              _isSubmitting || task.isApiBusy
+                                                  ? null
+                                                  : () => _confirmKeepCurrent(
+                                                        task,
+                                                        availabilityOnly: false,
+                                                        keepAll:
+                                                            reviewFieldRoots
+                                                                    .length >
+                                                                1,
+                                                      ),
+                                          icon: const Icon(Icons.check_rounded,
+                                              size: 18),
+                                          label: const Text('Giữ hiện tại'),
+                                        ),
+                                      if (hasNonFallbackReview)
+                                        OutlinedButton.icon(
+                                          style: OutlinedButton.styleFrom(
+                                            minimumSize: const Size(48, 44),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 10,
+                                            ),
+                                          ),
+                                          onPressed:
+                                              _isSubmitting || task.isApiBusy
+                                                  ? null
+                                                  : () =>
+                                                      _submitQuickClarification(
+                                                        task,
+                                                        'đồng ý dùng đề xuất',
+                                                      ),
+                                          icon: const Icon(
+                                            Icons.auto_awesome_outlined,
+                                            size: 18,
+                                          ),
+                                          label:
+                                              const Text('Dùng đề xuất mới'),
+                                        ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                ],
+                                if (quickOptions.isNotEmpty ||
+                                    missingRequiredQuestions.isNotEmpty ||
+                                    hasAnyReview) ...[
+                                  const SizedBox(height: 2),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    children: [
+                                      for (final option in quickOptions)
+                                        ActionChip(
+                                          backgroundColor: palette.sageSoft,
+                                          side: BorderSide(
+                                            color: palette.sage.withValues(
+                                              alpha: isDark ? 0.55 : 0.30,
+                                            ),
+                                          ),
+                                          labelStyle:
+                                              textTheme.labelLarge?.copyWith(
+                                            color: palette.onSageSoft,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                          label: Text(option),
+                                          onPressed: _isSubmitting ||
+                                                  task.isApiBusy
+                                              ? null
+                                              : () {
+                                                  final current =
+                                                      _clarificationController
+                                                          .text
+                                                          .trim();
+                                                  final next = current.isEmpty
+                                                      ? option
+                                                      : current.contains(option)
+                                                          ? current
+                                                          : '$current, $option';
+                                                  _clarificationController
+                                                          .value =
+                                                      TextEditingValue(
+                                                    text: next,
+                                                    selection:
+                                                        TextSelection.collapsed(
+                                                      offset: next.length,
+                                                    ),
+                                                  );
+                                                  setState(() =>
+                                                      _clarificationError =
+                                                          null);
+                                                },
+                                        ),
+                                      ActionChip(
+                                        backgroundColor: palette.amberSoft,
+                                        side: BorderSide(
+                                          color: palette.amber.withValues(
+                                            alpha: isDark ? 0.65 : 0.45,
+                                          ),
+                                        ),
+                                        labelStyle:
+                                            textTheme.labelLarge?.copyWith(
+                                          color: palette.onAmberSoft,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                        avatar: Icon(
+                                          Icons.bolt_rounded,
+                                          size: 17,
+                                          color: palette.amberInk,
+                                        ),
+                                        label: Text(
+                                          missingRequiredQuestions.isEmpty
+                                              ? 'Bỏ qua · Giữ hiện tại'
+                                              : 'Bỏ qua · Dùng mặc định',
+                                        ),
+                                        onPressed: _isSubmitting ||
+                                                task.isApiBusy
+                                            ? null
+                                            : () => _skipWithDefaults(task),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                ],
+                                TextField(
+                                  controller: _clarificationController,
+                                  minLines: 1,
+                                  maxLines: 3,
+                                  style: textTheme.bodyMedium?.copyWith(
+                                    color: palette.onSurface,
+                                  ),
+                                  decoration: InputDecoration(
+                                    filled: true,
+                                    fillColor: isDark
+                                        ? palette.background
+                                        : palette.mutedSurface,
+                                    labelText:
+                                        missingRequiredQuestions.isEmpty &&
+                                                reviewQuestions.isNotEmpty
+                                            ? 'Hoặc nhập giờ/giá trị mới'
+                                            : 'Nhập thông tin còn thiếu',
+                                    labelStyle: textTheme.bodyMedium?.copyWith(
+                                      color: palette.onSurfaceVariant,
+                                    ),
+                                    enabledBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(
+                                        MelbelMetrics.inputRadius,
+                                      ),
+                                      borderSide: BorderSide(
+                                        color: palette.controlOutline
+                                            .withValues(
+                                          alpha: isDark ? 0.72 : 0.48,
+                                        ),
+                                        width: 1.2,
+                                      ),
+                                    ),
+                                    focusedBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(
+                                        MelbelMetrics.inputRadius,
+                                      ),
+                                      borderSide: BorderSide(
+                                        color: palette.sage,
+                                        width: 1.8,
+                                      ),
+                                    ),
+                                    errorText: _clarificationError,
+                                    errorMaxLines: 2,
+                                  ),
+                                  onChanged: (_) {
+                                    if (_clarificationError != null) {
+                                      setState(
+                                          () => _clarificationError = null);
+                                    }
+                                  },
+                                ),
+                              ],
                             ),
-                          ],
+                          ),
                         ),
-                        const SizedBox(height: 10),
                       ],
-                      TextField(
-                        controller: _clarificationController,
-                        minLines: 1,
-                        maxLines: 3,
-                        decoration: InputDecoration(
-                          labelText: missingRequiredQuestions.isEmpty &&
-                                  reviewQuestions.isNotEmpty
-                              ? 'Hoặc nhập giờ/giá trị mới'
-                              : 'Nhập thông tin còn thiếu',
-                          errorText: _clarificationError,
-                          errorMaxLines: 2,
-                        ),
-                        onChanged: (_) {
-                          if (_clarificationError != null) {
-                            setState(() => _clarificationError = null);
-                          }
-                        },
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ],
@@ -1497,4 +1956,156 @@ class _ConflictResolutionOption extends StatelessWidget {
       ),
     );
   }
+}
+
+class _SummaryFoldedCard extends StatelessWidget {
+  const _SummaryFoldedCard({
+    required this.foldColor,
+    required this.foldEdgeColor,
+    required this.padding,
+    required this.child,
+  });
+
+  final Color foldColor;
+  final Color foldEdgeColor;
+  final EdgeInsetsGeometry padding;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.melbel;
+    return MelbelCard(
+      color: palette.surface,
+      flatSpecShadow: true,
+      borderRadius: MelbelMetrics.cardRadius,
+      padding: EdgeInsets.zero,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(MelbelMetrics.cardRadius - 1),
+        child: Stack(
+          children: [
+            Positioned(
+              top: 0,
+              right: 0,
+              child: IgnorePointer(
+                child: CustomPaint(
+                  size: const Size(26, 26),
+                  painter: _FoldedCornerPainter(
+                    fillColor: foldColor,
+                    edgeColor: foldEdgeColor,
+                  ),
+                ),
+              ),
+            ),
+            Padding(padding: padding, child: child),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FoldedCornerPainter extends CustomPainter {
+  const _FoldedCornerPainter({
+    required this.fillColor,
+    required this.edgeColor,
+  });
+
+  final Color fillColor;
+  final Color edgeColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final fold = Path()
+      ..moveTo(0, 0)
+      ..lineTo(w, 0)
+      ..lineTo(w, h)
+      ..quadraticBezierTo(w * 0.25, h * 0.78, 0, 0)
+      ..close();
+    canvas.drawPath(fold, Paint()..color = fillColor);
+    canvas.drawLine(
+      Offset.zero,
+      Offset(w, h),
+      Paint()
+        ..color = edgeColor
+        ..strokeWidth = 1.2,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_FoldedCornerPainter oldDelegate) =>
+      oldDelegate.fillColor != fillColor || oldDelegate.edgeColor != edgeColor;
+}
+
+class _SummaryDashedBox extends StatelessWidget {
+  const _SummaryDashedBox({
+    required this.borderColor,
+    required this.fillColor,
+    required this.onTap,
+    required this.child,
+  });
+
+  final Color borderColor;
+  final Color fillColor;
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: fillColor,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: CustomPaint(
+          painter: _DashedRRectPainter(color: borderColor, radius: 16),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DashedRRectPainter extends CustomPainter {
+  const _DashedRRectPainter({
+    required this.color,
+    required this.radius,
+  });
+
+  final Color color;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(
+          Offset.zero & size,
+          Radius.circular(radius),
+        ),
+      );
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    for (final PathMetric metric in path.computeMetrics()) {
+      var distance = 0.0;
+      const dash = 6.0;
+      const gap = 4.5;
+      while (distance < metric.length) {
+        final next = (distance + dash).clamp(0.0, metric.length).toDouble();
+        canvas.drawPath(metric.extractPath(distance, next), paint);
+        distance += dash + gap;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedRRectPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.radius != radius;
 }

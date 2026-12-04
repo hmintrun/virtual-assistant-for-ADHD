@@ -44,6 +44,16 @@ class _MelbelSplashScreenState extends State<MelbelSplashScreen>
     if (_started) return;
     _started = true;
     unawaited(
+      precacheImage(const AssetImage('assets/scenes/room_day_bg.jpg'), context)
+          .catchError((_) {}),
+    );
+    unawaited(
+      precacheImage(
+        const AssetImage('assets/scenes/room_night_bg.jpg'),
+        context,
+      ).catchError((_) {}),
+    );
+    unawaited(
       MelbelSoundService.instance.playMeow(
         volume: 0.55,
         bypassThrottle: true,
@@ -127,7 +137,21 @@ class _MelbelSplashScreenState extends State<MelbelSplashScreen>
                           height: 196,
                           child: AnimatedBuilder(
                             animation: _controller,
-                            builder: (context, _) {
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(28),
+                              child: Image.asset(
+                                'assets/branding/app_logo.png',
+                                width: 156,
+                                height: 156,
+                                fit: BoxFit.contain,
+                                cacheWidth: 320,
+                                cacheHeight: 320,
+                                filterQuality: FilterQuality.medium,
+                                gaplessPlayback: true,
+                                excludeFromSemantics: true,
+                              ),
+                            ),
+                            builder: (context, logoChild) {
                               return Stack(
                                 alignment: Alignment.center,
                                 children: [
@@ -138,17 +162,7 @@ class _MelbelSplashScreenState extends State<MelbelSplashScreen>
                                       scale: 0.86 + 0.14 * logoScale.value,
                                       child: Opacity(
                                         opacity: logoOpacity.value,
-                                        child: ClipRRect(
-                                          borderRadius:
-                                              BorderRadius.circular(28),
-                                          child: Image.asset(
-                                            'assets/branding/app_logo.png',
-                                            width: 156,
-                                            height: 156,
-                                            fit: BoxFit.contain,
-                                            excludeFromSemantics: true,
-                                          ),
-                                        ),
+                                        child: logoChild,
                                       ),
                                     ),
                                   ),

@@ -118,27 +118,34 @@ class _MainShellScreenState extends State<MainShellScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: MelbelFinchColors.bg(isDark),
+      backgroundColor: context.melbel.background,
       body: IndexedStack(
         index: _stackIndex,
         children: [
-          HomeScreen(
-            api: widget.api,
-            embeddedInShell: true,
-            refreshSignal: _homeRefreshSignal,
-            onSwitchTab: (index) => unawaited(switchToTab(index)),
+          RepaintBoundary(
+            child: HomeScreen(
+              api: widget.api,
+              embeddedInShell: true,
+              refreshSignal: _homeRefreshSignal,
+              onSwitchTab: (index) => unawaited(switchToTab(index)),
+            ),
           ),
-          CalendarScreen(
-            client: widget.api,
-            embeddedInShell: true,
-            refreshSignal: _calendarRefreshSignal,
+          RepaintBoundary(
+            child: CalendarScreen(
+              client: widget.api,
+              embeddedInShell: true,
+              refreshSignal: _calendarRefreshSignal,
+            ),
           ),
-          const MelbelJournalTab(embeddedInShell: true),
-          AccountScreen(
-            api: widget.api,
-            embeddedInShell: true,
+          const RepaintBoundary(
+            child: MelbelJournalTab(embeddedInShell: true),
+          ),
+          RepaintBoundary(
+            child: AccountScreen(
+              api: widget.api,
+              embeddedInShell: true,
+            ),
           ),
         ],
       ),

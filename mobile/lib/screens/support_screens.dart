@@ -20,6 +20,7 @@ import 'package:provider/provider.dart';
 import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../providers/theme_provider.dart';
+import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/shimmer_loading.dart';
 import '../widgets/streak_widgets.dart';
@@ -44,15 +45,15 @@ class _HelpScreenState extends State<HelpScreen> {
     ),
     (
       'Nếu tôi trễ giờ hẹn thì sao?',
-      'Bắt đầu khi sẵn sàng, hoặc duyệt đề xuất đổi lịch.',
+      'Bắt đầu ngay hoặc bấm Đổi lịch.',
     ),
     (
       'Dữ liệu của tôi được lưu ở đâu?',
-      'Lưu trên thiết bị · xem lại tại Cá nhân → Hộp suy nghĩ.',
+      'Lưu cục bộ · Cá nhân → Hộp suy nghĩ.',
     ),
     (
       'Tôi có thể bỏ qua quyền hệ thống không?',
-      'Có, bạn có thể bật sau trong Cài đặt thiết bị.',
+      'Có, bật lại sau trong Cài đặt.',
     ),
   ];
 
@@ -130,7 +131,7 @@ class _HelpScreenState extends State<HelpScreen> {
           showTitleRays: false,
         ),
         body: ListView(
-          padding: MelbelLayout.pageInsets(context, top: 4, bottom: 28),
+          padding: MelbelLayout.pageInsets(context, top: 4, bottom: 20),
           children: [
             Stack(
               clipBehavior: Clip.none,
@@ -232,9 +233,9 @@ class _HelpScreenState extends State<HelpScreen> {
               ],
             ),
             if (visibleTiles.isNotEmpty) ...[
-              const SizedBox(height: 14),
+              const SizedBox(height: 10),
               for (var row = 0; row < visibleTiles.length; row += 2) ...[
-                if (row > 0) const SizedBox(height: 10),
+                if (row > 0) const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
@@ -245,7 +246,7 @@ class _HelpScreenState extends State<HelpScreen> {
                         onTap: visibleTiles[row].$4,
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: row + 1 < visibleTiles.length
                           ? _HelpQuickCard(
@@ -260,11 +261,15 @@ class _HelpScreenState extends State<HelpScreen> {
                 ),
               ],
             ],
-            const SizedBox(height: 18),
-            const MelbelSectionHeader(
+            const SizedBox(height: 12),
+            MelbelSectionHeader(
               'Câu hỏi thường gặp',
-              icon: Icons.help_outline_rounded,
-              padding: EdgeInsets.fromLTRB(2, 4, 2, 8),
+              leading: MelbelPackIcon(
+                'document',
+                size: 18,
+                color: palette.accentInk,
+              ),
+              padding: const EdgeInsets.fromLTRB(2, 2, 2, 6),
             ),
             if (filteredFaqs.isEmpty)
               MelbelCard(
@@ -278,7 +283,7 @@ class _HelpScreenState extends State<HelpScreen> {
                   ),
                 ),
               )
-            else
+            else ...[
               MelbelCard(
                 flatSpecShadow: true,
                 color: palette.surface,
@@ -293,12 +298,13 @@ class _HelpScreenState extends State<HelpScreen> {
                       _Faq(
                         question: filteredFaqs[i].$1,
                         answer: filteredFaqs[i].$2,
-                        initiallyExpanded: i == 0,
+                        initiallyExpanded: false,
                         showDivider: i + 1 < filteredFaqs.length,
                       ),
                   ],
                 ),
               ),
+            ],
           ],
         ),
       ),
@@ -401,7 +407,7 @@ class _AccountScreenState extends State<AccountScreen> {
           showTitleRays: false,
         ),
         body: ListView(
-          padding: const EdgeInsets.only(bottom: 36),
+          padding: const EdgeInsets.only(bottom: 20),
           children: [
             MelbelCurvedHillHeader(
               skyColors: MelbelFinchColors.accountSky(isDark),
@@ -511,10 +517,10 @@ class _AccountScreenState extends State<AccountScreen> {
                   const MelbelSectionHeader(
                     'Giao diện',
                     icon: Icons.contrast_rounded,
-                    padding: EdgeInsets.fromLTRB(2, 16, 2, 8),
+                    padding: EdgeInsets.fromLTRB(2, 12, 2, 6),
                   ),
                   const _AppearanceSettingsPanel(),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   if (auth?.needsSignIn ?? false) ...[
                     const Text(
                       'Hãy đăng nhập lại bằng tài khoản hiện tại để đồng bộ.',
@@ -562,6 +568,109 @@ class _AccountScreenState extends State<AccountScreen> {
                         onTap: () => Navigator.of(context).pushNamed('/help'),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 10),
+                  MelbelCard(
+                    flatSpecShadow: true,
+                    color: palette.surface,
+                    borderRadius: MelbelMetrics.cardRadius,
+                    padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+                    child: Row(
+                      children: [
+                        const MelbelArtwork(
+                          asset: MelbelAssets.diaryCatPodium,
+                          width: 54,
+                          height: 42,
+                          semanticLabel: 'Melbel đồng hành mỗi ngày',
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const MelbelPackIcon('paw_done', size: 15),
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerLeft,
+                                      child: Text(
+                                        'Nhịp đồng hành',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        style: theme.textTheme.titleSmall
+                                            ?.copyWith(
+                                          fontSize: 15.5,
+                                          color: palette.onSurface,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                streak != null
+                                    ? '${streak.effectiveDisplayStreak} ngày · ${streak.freezeCount}/${StreakProvider.maxFreeze} khiên'
+                                    : '2p/ngày',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontSize: 13.5,
+                                  color: palette.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        FilledButton.tonal(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: palette.amberSoft,
+                            foregroundColor: palette.onAmberSoft,
+                            minimumSize: const Size(48, 44),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          onPressed: () {
+                            if (streak != null) {
+                              showMelbelStreakSheet(context, streak);
+                            } else {
+                              Navigator.of(context).pushNamed('/thoughts');
+                            }
+                          },
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  streak != null ? 'Xem nhịp' : 'Ghi chú',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style: theme.textTheme.labelMedium?.copyWith(
+                                    color: palette.onAmberSoft,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                MelbelPackIcon(
+                                  'chevron',
+                                  size: 14,
+                                  color: palette.amberInk,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),

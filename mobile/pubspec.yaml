@@ -59,6 +59,10 @@ flutter:
     - assets/branding/
     - assets/melbel_svg/
     - assets/melbel_outfits/
+    - assets/melbel/summary/
+    - assets/melbel/diary/
+    - assets/melbel/shared/
+    - assets/melbel/icons/
     - assets/scenes/
     - assets/audio/
     - assets/fonts/OFL.txt

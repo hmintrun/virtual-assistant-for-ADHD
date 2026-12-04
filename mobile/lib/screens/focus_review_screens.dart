@@ -186,13 +186,13 @@ class FocusReviewPage extends StatelessWidget {
             child: ListView(
               padding: MelbelLayout.pageInsets(
                 context,
-                top: 12,
+                top: 8,
                 bottom: bottomBar != null ? 20 : 28,
               ),
               children: [
                 for (final child in children)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.only(bottom: 9),
                     child: child,
                   ),
               ],

@@ -16,6 +16,7 @@ import '../providers/theme_provider.dart';
 import '../services/adaptation_api.dart';
 import '../services/pre_session_reminder_sync.dart';
 import '../services/schedule_service.dart';
+import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_habitat_banner.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/shimmer_loading.dart';
@@ -372,10 +373,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final horizontalPad =
         MelbelLayout.pageInsets(context, top: 0, bottom: 0).horizontal / 2;
 
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    final animDuration =
-        reducedMotion ? Duration.zero : const Duration(milliseconds: 240);
-
     return Scaffold(
       backgroundColor: Colors.transparent,
       bottomNavigationBar: widget.embeddedInShell
@@ -384,17 +381,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               selectedIndex: 0,
               onSelected: _onTabSelected,
             ),
-      body: AnimatedContainer(
-        duration: animDuration,
-        curve: Curves.easeInOut,
-        color: MelbelFinchColors.bg(isDark),
+      body: ColoredBox(
+        color: palette.background,
         child: SafeArea(
           top: false,
           child: RefreshIndicator(
-            color: MelbelFinchColors.primary(isDark),
-            backgroundColor: MelbelFinchColors.surface(isDark),
+            color: palette.sage,
+            backgroundColor: palette.surface,
             onRefresh: _refreshAll,
             child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
               padding: EdgeInsets.zero,
               children: [
                 Consumer<FocusProvider>(
@@ -484,11 +480,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.headlineSmall?.copyWith(
-                            fontSize: 24,
-                            height: 32 / 24,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.3,
-                            color: MelbelFinchColors.text(isDark),
+                            fontSize: MelbelMetrics.pageTitleSize,
+                            height: 1.25,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.35,
+                            color: palette.onSurface,
                           ),
                         ),
                       ),
@@ -519,7 +515,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           width: 40,
                           height: 40,
                           decoration: BoxDecoration(
-                            color: MelbelFinchColors.surface(isDark),
+                            color: palette.surface,
                             shape: BoxShape.circle,
                             border: highContrast
                                 ? Border.all(
@@ -535,7 +531,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           child: Icon(
                             Icons.help_outline_rounded,
                             size: 20,
-                            color: MelbelFinchColors.text(isDark),
+                            color: palette.onSurface,
                           ),
                         ),
                       ),
@@ -554,7 +550,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     horizontalPad,
                     12,
                     horizontalPad,
-                    12,
+                    MelbelMetrics.pageBottom,
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -578,72 +574,171 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       else
                         upcoming,
                       if (hasDraft) ...[
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
                         MelbelCard(
                           flatSpecShadow: true,
-                          color: MelbelFinchColors.surface(isDark),
+                          color: palette.surface,
                           borderRadius: MelbelMetrics.cardRadius,
                           padding: EdgeInsets.zero,
-                          child: ListTile(
-                            dense: true,
-                            visualDensity: VisualDensity.compact,
-                            leading: MelbelStickerBadge(
-                              icon: Icons.edit_note_rounded,
-                              backgroundColor: MelbelFinchColors.stickerPair(
-                                1,
-                                isDark: isDark,
-                              ).$1,
-                              iconColor: MelbelFinchColors.stickerPair(
-                                1,
-                                isDark: isDark,
-                              ).$2,
-                              size: 38,
-                            ),
-                            title: const Text('Làm tiếp bản nháp'),
-                            subtitle: Text(
-                              context.read<TaskProvider>().title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
+                          child: IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                IconButton(
-                                  tooltip: 'Ẩn bản nháp',
-                                  constraints: const BoxConstraints(
-                                    minWidth: 40,
-                                    minHeight: 40,
-                                  ),
-                                  padding: EdgeInsets.zero,
-                                  onPressed:
-                                      context.read<TaskProvider>().isApiBusy
-                                          ? null
-                                          : () async {
-                                              final task =
-                                                  context.read<TaskProvider>();
-                                              try {
-                                                await task.deleteCurrentDraft();
-                                              } catch (_) {
-                                                task.clearDraft();
-                                              }
-                                            },
-                                  icon: Icon(
-                                    Icons.close_rounded,
-                                    size: 18,
-                                    color: palette.onSurfaceVariant,
+                                Container(
+                                  width: 4.5,
+                                  color: palette.amber,
+                                ),
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      14,
+                                      12,
+                                      12,
+                                      12,
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Flexible(
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 10,
+                                                  vertical: 4,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: palette.amberSoft,
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                          999),
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    MelbelPackIcon(
+                                                      'edit',
+                                                      size: 15,
+                                                      color: palette.onAmberSoft,
+                                                    ),
+                                                    const SizedBox(width: 5),
+                                                    Flexible(
+                                                      child: Text(
+                                                        'Bản nháp',
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: theme.textTheme
+                                                            .labelMedium
+                                                            ?.copyWith(
+                                                          fontSize: 13.5,
+                                                          color: palette
+                                                              .onAmberSoft,
+                                                          fontWeight:
+                                                              FontWeight.w800,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            IconButton(
+                                              tooltip: 'Ẩn bản nháp',
+                                              constraints: const BoxConstraints(
+                                                minWidth: 44,
+                                                minHeight: 44,
+                                              ),
+                                              padding: EdgeInsets.zero,
+                                              onPressed: context
+                                                      .read<TaskProvider>()
+                                                      .isApiBusy
+                                                  ? null
+                                                  : () async {
+                                                      final task = context.read<
+                                                          TaskProvider>();
+                                                      try {
+                                                        await task
+                                                            .deleteCurrentDraft();
+                                                      } catch (_) {
+                                                        task.clearDraft();
+                                                      }
+                                                    },
+                                              icon: Icon(
+                                                Icons.close_rounded,
+                                                size: 20,
+                                                color: palette.onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.center,
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                context
+                                                    .read<TaskProvider>()
+                                                    .title,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: theme
+                                                    .textTheme.titleMedium
+                                                    ?.copyWith(
+                                                  fontSize: 18,
+                                                  height: 1.3,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: palette.onSurface,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 10),
+                                            const MelbelArtwork(
+                                              asset: MelbelAssets
+                                                  .summaryColorSwatches,
+                                              width: 52,
+                                              height: 56,
+                                              semanticLabel:
+                                                  'Bản nháp công việc',
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 12),
+                                        PrimaryCta(
+                                          label: 'Làm tiếp bản nháp',
+                                          icon: Icons.play_arrow_rounded,
+                                          height: 44,
+                                          minHitHeight: 44,
+                                          borderRadius:
+                                              MelbelMetrics.buttonRadius,
+                                          flatSpecStyle: true,
+                                          backgroundColor: palette.sage,
+                                          foregroundColor: palette.onSage,
+                                          onPressed: context
+                                                  .read<TaskProvider>()
+                                                  .isApiBusy
+                                              ? null
+                                              : _resumeDraft,
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
-                                const Icon(Icons.chevron_right_rounded),
                               ],
                             ),
-                            onTap: context.read<TaskProvider>().isApiBusy
-                                ? null
-                                : _resumeDraft,
                           ),
                         ),
                       ],
                       if (_showPendingProposal) ...[
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
                         _AdaptationBanner(
                           eyebrow: 'Lịch chờ duyệt',
                           message: '',
@@ -653,7 +748,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                       ],
                       if (_showSuggestion) ...[
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
                         _AdaptationBanner(
                           eyebrow: 'Gợi ý nhịp học',
                           message: '',
@@ -662,6 +757,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           onTap: () => _openAdaptation('/settings'),
                         ),
                       ],
+                      const SizedBox(height: 10),
+                      _HomeQuickDockCard(
+                        palette: palette,
+                        isDark: isDark,
+                        onOpenCalendar: () {
+                          if (widget.onSwitchTab != null) {
+                            widget.onSwitchTab!(1);
+                          } else {
+                            unawaited(_onTabSelected(1));
+                          }
+                        },
+                        onOpenThoughts: () =>
+                            Navigator.of(context).pushNamed('/thoughts'),
+                        onOpenJournal: () {
+                          if (widget.onSwitchTab != null) {
+                            widget.onSwitchTab!(3);
+                          } else {
+                            unawaited(_onTabSelected(3));
+                          }
+                        },
+                      ),
                     ],
                   ),
                 ),
@@ -705,26 +821,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Chưa tải được lịch',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontSize: 16,
-                              height: 24 / 16,
-                              fontWeight: FontWeight.w700,
-                              color: MelbelFinchColors.text(isDark),
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Thử tải lại hoặc thêm việc mới.',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: MelbelFinchColors.secondary(isDark),
-                            ),
-                          ),
-                        ],
+                      child: Text(
+                        'Chưa tải được lịch',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontSize: 16,
+                          height: 24 / 16,
+                          fontWeight: FontWeight.w700,
+                          color: MelbelFinchColors.text(isDark),
+                        ),
                       ),
                     ),
                   ],
@@ -844,19 +948,43 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             if (sessions.isEmpty)
               MelbelCard(
                 flatSpecShadow: true,
-                color: MelbelFinchColors.surface(isDark),
+                color: palette.surface,
                 borderRadius: MelbelMetrics.cardRadius,
                 padding: const EdgeInsets.all(MelbelMetrics.cardPadding),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Bạn chưa có phiên sắp tới',
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Chưa có phiên',
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: palette.onSurface,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: palette.sageSoft,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            Icons.spa_outlined,
+                            size: 22,
+                            color: palette.accentInk,
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 12),
                     Row(
                       children: [
                         Expanded(
@@ -872,8 +1000,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           padding: const EdgeInsets.symmetric(horizontal: 4),
                           child: Icon(
                             Icons.arrow_forward_rounded,
-                            size: 14,
-                            color: MelbelFinchColors.secondary(isDark),
+                            size: 16,
+                            color: palette.onSurfaceVariant,
                           ),
                         ),
                         Expanded(
@@ -889,8 +1017,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           padding: const EdgeInsets.symmetric(horizontal: 4),
                           child: Icon(
                             Icons.arrow_forward_rounded,
-                            size: 14,
-                            color: MelbelFinchColors.secondary(isDark),
+                            size: 16,
+                            color: palette.onSurfaceVariant,
                           ),
                         ),
                         Expanded(
@@ -904,30 +1032,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 16),
-                    if (widget.embeddedInShell)
-                      Center(
-                        child: Text(
-                          'Chạm nút + ở thanh dưới để bắt đầu việc mới.',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: MelbelFinchColors.secondary(isDark),
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      )
-                    else
+                    if (!widget.embeddedInShell) ...[
+                      const SizedBox(height: 14),
                       PrimaryCta(
                         label: 'Thêm việc',
                         icon: Icons.add_rounded,
-                        height: 44,
+                        height: 46,
                         minHitHeight: 48,
                         borderRadius: MelbelMetrics.buttonRadius,
                         flatSpecStyle: true,
-                        backgroundColor: MelbelFinchColors.primary(isDark),
-                        foregroundColor: MelbelFinchColors.onPrimary(isDark),
+                        backgroundColor: palette.sage,
+                        foregroundColor: palette.onSage,
                         onPressed: _openNewTask,
                       ),
+                    ],
                   ],
                 ),
               )
@@ -939,53 +1057,78 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 padding: const EdgeInsets.symmetric(horizontal: 4),
                 child: InkWell(
                   borderRadius: BorderRadius.circular(12),
-                  onTap: () => setState(
-                    () => _showLaterToday = !_showLaterToday,
-                  ),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _showLaterToday = !_showLaterToday);
+                  },
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 48),
-                    child: Row(
-                      children: [
-                        Expanded(
-                            child: Text(
-                          'Còn lại hôm nay',
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            fontSize: 12,
-                            height: 16 / 12,
-                            color: MelbelFinchColors.secondary(isDark),
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.6,
-                          ),
-                        )),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Container(
-                            height: 1,
-                            color: MelbelFinchColors.line(isDark),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Icon(
-                          _showLaterToday
-                              ? Icons.keyboard_arrow_up_rounded
-                              : Icons.keyboard_arrow_down_rounded,
-                          size: 16,
-                          color: MelbelFinchColors.secondary(isDark),
-                        ),
-                      ],
+                    child: LayoutBuilder(
+                      builder: (context, rowConstraints) {
+                        final maxLabelWidth =
+                            (rowConstraints.maxWidth - 56).clamp(80.0, 600.0);
+                        return Row(
+                          children: [
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: maxLabelWidth,
+                              ),
+                              child: Text(
+                                'Còn lại hôm nay',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  fontSize: 15,
+                                  height: 1.3,
+                                  color: palette.onSurfaceVariant,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Container(
+                                height: 1,
+                                color: palette.hairline,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Icon(
+                              _showLaterToday
+                                  ? Icons.keyboard_arrow_up_rounded
+                                  : Icons.keyboard_arrow_down_rounded,
+                              size: 18,
+                              color: palette.onSurfaceVariant,
+                            ),
+                          ],
+                        );
+                      },
                     ),
                   ),
                 ),
               ),
-              if (_showLaterToday) ...[
-                const SizedBox(height: 8),
-                for (var i = 0; i < today.length; i++)
-                  _sessionTile(
-                    today[i],
-                    badgeIndex: i + 1,
-                    isLastUpcoming: i == today.length - 1,
-                  ),
-              ],
+              AnimatedSize(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: _showLaterToday
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const SizedBox(height: 8),
+                          for (var i = 0; i < today.length; i++)
+                            _sessionTile(
+                              today[i],
+                              badgeIndex: i + 1,
+                              isLastUpcoming: i == today.length - 1,
+                            ),
+                        ],
+                      )
+                    : const SizedBox.shrink(),
+              ),
             ],
           ],
         );
@@ -1049,198 +1192,259 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (isNextHero) {
       return MelbelCard(
         flatSpecShadow: true,
-        color: MelbelFinchColors.surface(isDark),
+        color: palette.surface,
         borderRadius: MelbelMetrics.cardRadius,
-        padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                MelbelStickerBadge(
-                  icon: stickerIcon,
-                  backgroundColor: stickerBg,
-                  iconColor: stickerFg,
-                  size: 40,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
+        padding: EdgeInsets.zero,
+        child: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                width: 4.5,
+                color: palette.sage,
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        '$date${clock(start)} – ${clock(end)}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: text.labelMedium?.copyWith(
-                          fontSize: 12,
-                          height: 16 / 12,
-                          color: MelbelFinchColors.secondary(isDark),
-                          fontWeight: FontWeight.w700,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        session.stepTitle,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: text.titleMedium?.copyWith(
-                          fontSize: 16,
-                          height: 24 / 16,
-                          color: MelbelFinchColors.text(isDark),
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      if (session.taskTitle != session.stepTitle &&
-                          session.taskTitle != 'Phiên tập trung') ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          session.taskTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: text.labelMedium?.copyWith(
-                            fontSize: 13,
-                            height: 18 / 13,
-                            color: MelbelFinchColors.secondary(isDark),
-                            fontWeight: FontWeight.w500,
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          MelbelStickerBadge(
+                            icon: stickerIcon,
+                            backgroundColor: stickerBg,
+                            iconColor: stickerFg,
+                            size: 44,
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: palette.sageSoft,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    '$date${clock(start)} – ${clock(end)}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: text.labelMedium?.copyWith(
+                                      fontSize: 14.5,
+                                      height: 1.25,
+                                      color: palette.accentInk,
+                                      fontWeight: FontWeight.w700,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                Text(
+                                  session.stepTitle,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: text.titleMedium?.copyWith(
+                                    fontSize: 18.5,
+                                    height: 1.28,
+                                    color: palette.onSurface,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                if (session.taskTitle != session.stepTitle &&
+                                    session.taskTitle != 'Phiên tập trung') ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    session.taskTitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: text.bodySmall?.copyWith(
+                                      fontSize: 14.5,
+                                      height: 1.35,
+                                      color: palette.onSurfaceVariant,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          if (canDelete)
+                            PopupMenuButton<String>(
+                              tooltip: 'Tùy chọn',
+                              constraints: const BoxConstraints(
+                                minWidth: 44,
+                                minHeight: 44,
+                              ),
+                              padding: EdgeInsets.zero,
+                              icon: Icon(
+                                Icons.more_horiz_rounded,
+                                color: palette.onSurfaceVariant,
+                              ),
+                              onSelected: (value) {
+                                if (value == 'delete') {
+                                  _confirmDeleteSessionTask(session);
+                                }
+                              },
+                              itemBuilder: (_) => const [
+                                PopupMenuItem<String>(
+                                  value: 'delete',
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 18,
+                                      ),
+                                      SizedBox(width: 8),
+                                      Text('Xóa công việc'),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      PrimaryCta(
+                        label: durationMinutes > 0
+                            ? 'Bắt đầu · ${durationMinutes}p'
+                            : 'Bắt đầu',
+                        icon: Icons.play_arrow_rounded,
+                        height: 46,
+                        minHitHeight: 48,
+                        borderRadius: MelbelMetrics.buttonRadius,
+                        flatSpecStyle: true,
+                        backgroundColor: palette.sage,
+                        foregroundColor: palette.onSage,
+                        onPressed: () => _openFocus(session),
+                      ),
                     ],
                   ),
                 ),
-                if (canDelete)
-                  PopupMenuButton<String>(
-                    tooltip: 'Tùy chọn',
-                    constraints: const BoxConstraints(
-                      minWidth: 44,
-                      minHeight: 44,
-                    ),
-                    padding: EdgeInsets.zero,
-                    icon: Icon(
-                      Icons.more_horiz_rounded,
-                      color: MelbelFinchColors.secondary(isDark),
-                    ),
-                    onSelected: (value) {
-                      if (value == 'delete') {
-                        _confirmDeleteSessionTask(session);
-                      }
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem<String>(
-                        value: 'delete',
-                        child: Row(
-                          children: [
-                            Icon(Icons.delete_outline_rounded, size: 18),
-                            SizedBox(width: 8),
-                            Text('Xóa công việc'),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            PrimaryCta(
-              label: durationMinutes > 0
-                  ? 'Bắt đầu · ${durationMinutes}p'
-                  : 'Bắt đầu',
-              icon: Icons.play_arrow_rounded,
-              height: 40,
-              minHitHeight: 44,
-              borderRadius: MelbelMetrics.buttonRadius,
-              flatSpecStyle: true,
-              backgroundColor: MelbelFinchColors.primary(isDark),
-              foregroundColor: MelbelFinchColors.onPrimary(isDark),
-              onPressed: () => _openFocus(session),
-            ),
-          ],
+              ),
+            ],
+          ),
         ),
       );
     }
 
     return Padding(
-      padding: EdgeInsets.only(bottom: isLastUpcoming ? 0 : 12),
+      padding: EdgeInsets.only(bottom: isLastUpcoming ? 0 : 10),
       child: GestureDetector(
         onLongPress:
             canDelete ? () => _confirmDeleteSessionTask(session) : null,
         child: MelbelCard(
           flatSpecShadow: true,
-          color: MelbelFinchColors.surface(isDark),
+          color: palette.surface,
           borderRadius: 18,
-          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+          padding: EdgeInsets.zero,
           onTap: () => _openFocus(session),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 44),
+          child: IntrinsicHeight(
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                MelbelStickerBadge(
-                  icon: stickerIcon,
-                  backgroundColor: stickerBg,
-                  iconColor: stickerFg,
-                  size: 40,
+                Container(
+                  width: 4,
+                  color: stickerFg.withValues(alpha: 0.72),
                 ),
-                const SizedBox(width: 12),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        session.stepTitle,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: text.titleSmall?.copyWith(
-                          fontSize: 14,
-                          height: 20 / 14,
-                          color: MelbelFinchColors.text(isDark),
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '$date${clock(start)} · ${durationMinutes}p',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: text.labelSmall?.copyWith(
-                          fontSize: 12,
-                          height: 16 / 12,
-                          color: MelbelFinchColors.secondary(isDark),
-                          fontWeight: FontWeight.w400,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                ExcludeSemantics(
-                  child: SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: Center(
-                      child: Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: MelbelFinchColors.soft(isDark),
-                          borderRadius: BorderRadius.circular(14),
-                          border: highContrast
-                              ? Border.all(
-                                  color: palette.controlOutline,
-                                  width: 1.5,
-                                )
-                              : null,
-                        ),
-                        alignment: Alignment.center,
-                        child: Icon(
-                          Icons.play_arrow_rounded,
-                          size: 20,
-                          color: MelbelFinchColors.primary(isDark),
-                        ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      child: Row(
+                        children: [
+                          MelbelStickerBadge(
+                            icon: stickerIcon,
+                            backgroundColor: stickerBg,
+                            iconColor: stickerFg,
+                            size: 42,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  session.stepTitle,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: text.titleSmall?.copyWith(
+                                    fontSize: 16.5,
+                                    height: 1.3,
+                                    color: palette.onSurface,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.schedule_rounded,
+                                      size: 15,
+                                      color: palette.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Flexible(
+                                      child: Text(
+                                        '$date${clock(start)} · ${durationMinutes}p',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: text.labelMedium?.copyWith(
+                                          fontSize: 15,
+                                          height: 1.25,
+                                          color: palette.onSurfaceVariant,
+                                          fontWeight: FontWeight.w600,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          ExcludeSemantics(
+                            child: SizedBox(
+                              width: 44,
+                              height: 44,
+                              child: Center(
+                                child: Container(
+                                  width: 40,
+                                  height: 40,
+                                  decoration: BoxDecoration(
+                                    color: palette.sageSoft,
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: highContrast
+                                        ? Border.all(
+                                            color: palette.controlOutline,
+                                            width: 1.5,
+                                          )
+                                        : null,
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Icon(
+                                    Icons.play_arrow_rounded,
+                                    size: 21,
+                                    color: palette.accentInk,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -1274,7 +1478,7 @@ class _FinchHomeGoalHeader extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final palette = context.melbel;
     final highContrast = MediaQuery.highContrastOf(context);
-    final ink = MelbelFinchColors.text(isDark);
+    final ink = palette.onSurface;
 
     Widget quickBtn({
       required IconData iconData,
@@ -1290,7 +1494,7 @@ class _FinchHomeGoalHeader extends StatelessWidget {
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: MelbelFinchColors.surface(isDark),
+              color: palette.surface,
               shape: BoxShape.circle,
               border: highContrast
                   ? Border.all(color: palette.controlOutline, width: 1.5)
@@ -1299,7 +1503,7 @@ class _FinchHomeGoalHeader extends StatelessWidget {
                   MelbelFinchColors.specShadow(highContrast: highContrast),
             ),
             alignment: Alignment.center,
-            child: Icon(iconData, size: 19, color: ink),
+            child: Icon(iconData, size: 20, color: ink),
           ),
         );
 
@@ -1309,7 +1513,7 @@ class _FinchHomeGoalHeader extends StatelessWidget {
         constraints: const BoxConstraints(minHeight: 44),
         child: Row(
           children: [
-            Icon(icon, size: 18, color: ink),
+            Icon(icon, size: 20, color: ink),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
@@ -1317,10 +1521,10 @@ class _FinchHomeGoalHeader extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: textTheme.titleMedium?.copyWith(
-                  fontSize: 16,
-                  height: 24 / 16,
+                  fontSize: MelbelMetrics.sectionTitleSize,
+                  height: 1.3,
                   color: ink,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w800,
                 ),
               ),
             ),
@@ -1372,11 +1576,11 @@ class _AdaptationBanner extends StatelessWidget {
       onTap: onTap,
       child: Row(
         children: [
-          MelbelStickerBadge(
-            icon: icon,
-            backgroundColor: palette.amber.withValues(alpha: 0.24),
-            iconColor: palette.amberInk,
-            size: 36,
+          const MelbelArtwork(
+            asset: MelbelAssets.sharedAlarmClock,
+            width: 42,
+            height: 48,
+            semanticLabel: 'Gợi ý điều chỉnh',
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -1389,17 +1593,20 @@ class _AdaptationBanner extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: text.titleSmall?.copyWith(
+                    fontSize: 16.5,
                     color: palette.onAmberSoft,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
                 if (message.trim().isNotEmpty) ...[
-                  const SizedBox(height: 1),
+                  const SizedBox(height: 2),
                   Text(
                     message,
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: text.labelSmall?.copyWith(
+                    style: text.bodySmall?.copyWith(
+                      fontSize: 14,
+                      height: 1.32,
                       color: palette.amberInk,
                       fontWeight: FontWeight.w600,
                     ),
@@ -1408,7 +1615,7 @@ class _AdaptationBanner extends StatelessWidget {
               ],
             ),
           ),
-          Icon(Icons.chevron_right_rounded, color: palette.amberInk),
+          MelbelPackIcon('chevron', size: 17, color: palette.amberInk),
         ],
       ),
     );
@@ -1440,19 +1647,120 @@ class _HomeLoopStepChip extends StatelessWidget {
           icon: icon,
           backgroundColor: bg,
           iconColor: fg,
-          size: 42,
+          size: 44,
         ),
         const SizedBox(height: 6),
         Text(
           label,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+          style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                fontSize: 13.5,
                 color: palette.onSurface,
                 fontWeight: FontWeight.w700,
               ),
         ),
       ],
+    );
+  }
+}
+
+class _HomeQuickDockCard extends StatelessWidget {
+  const _HomeQuickDockCard({
+    required this.palette,
+    required this.isDark,
+    required this.onOpenCalendar,
+    required this.onOpenThoughts,
+    required this.onOpenJournal,
+  });
+
+  final MelbelPalette palette;
+  final bool isDark;
+  final VoidCallback onOpenCalendar;
+  final VoidCallback onOpenThoughts;
+  final VoidCallback onOpenJournal;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    Widget tile({
+      required MelbelAssetSpec asset,
+      required String label,
+      required Color bg,
+      required VoidCallback onTap,
+    }) =>
+        Expanded(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () {
+              HapticFeedback.selectionClick();
+              onTap();
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: palette.hairline),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  MelbelArtwork(
+                    asset: asset,
+                    width: 44,
+                    height: 36,
+                    semanticLabel: label,
+                  ),
+                  const SizedBox(height: 5),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: textTheme.labelMedium?.copyWith(
+                        fontSize: 13.5,
+                        color: palette.onSurface,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+    return MelbelCard(
+      flatSpecShadow: true,
+      color: palette.surface,
+      borderRadius: MelbelMetrics.cardRadius,
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+      child: Row(
+        children: [
+          tile(
+            asset: MelbelAssets.sharedCalendar,
+            label: 'Lịch tuần',
+            bg: palette.sageSoft.withValues(alpha: isDark ? 0.52 : 0.68),
+            onTap: onOpenCalendar,
+          ),
+          const SizedBox(width: 8),
+          tile(
+            asset: MelbelAssets.summaryTargetChecklist,
+            label: 'Suy nghĩ',
+            bg: palette.amberSoft.withValues(alpha: isDark ? 0.72 : 0.85),
+            onTap: onOpenThoughts,
+          ),
+          const SizedBox(width: 8),
+          tile(
+            asset: MelbelAssets.diaryCatPodium,
+            label: 'Sổ nhịp',
+            bg: palette.heroSurface.withValues(alpha: isDark ? 0.55 : 0.65),
+            onTap: onOpenJournal,
+          ),
+        ],
+      ),
     );
   }
 }

@@ -10,6 +10,7 @@ import '../providers/streak_provider.dart';
 import '../providers/theme_provider.dart';
 import '../services/adaptation_api.dart';
 import '../services/pre_session_reminder_sync.dart';
+import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/shimmer_loading.dart';
 import 'focus_review_screens.dart';
@@ -655,31 +656,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Semantics(
-                    header: true,
-                    child: Text(
-                      'Nhịp làm việc',
-                      style: textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        color: palette.onSurface,
-                      ),
-                    ),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  'Nhịp làm việc',
+                  style: textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: palette.onSurface,
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Áp dụng từ phiên sau.',
-                    style: textTheme.bodyMedium?.copyWith(
-                      color: palette.onSurfaceVariant,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
             if (_suggestion == null) ...[
               const SizedBox(width: 10),
+              if (_suggestion == null) ...[
+                const MelbelArtwork(
+                  asset: MelbelAssets.sharedAlarmClock,
+                  width: 44,
+                  height: 52,
+                  semanticLabel: 'Nhịp thời gian làm việc',
+                ),
+                const SizedBox(width: 6),
+              ],
               const MelbelMascot(
                 width: 56,
                 height: 48,
@@ -741,7 +739,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   if (pendingProposalId != null) ...[
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                     SecondaryCta(
                       label: 'Xem thay đổi chờ duyệt',
                       icon: Icons.event_repeat_rounded,
@@ -781,12 +779,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               clipBehavior: Clip.none,
               children: [
                 Padding(
-                  padding: const EdgeInsets.only(top: 26),
+                  padding: const EdgeInsets.only(top: 20),
                   child: MelbelCard(
                     tone: MelbelCardTone.amber,
                     flatSpecShadow: true,
                     borderRadius: MelbelMetrics.cardRadius,
-                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -834,7 +832,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                           ),
                         ],
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,
                           runSpacing: 8,
@@ -883,10 +881,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const MelbelSectionHeader(
+              MelbelSectionHeader(
                 'Tập trung & nghỉ',
-                icon: Icons.timer_outlined,
-                padding: EdgeInsets.fromLTRB(2, 0, 2, 8),
+                leading: MelbelPackIcon(
+                  'bolt',
+                  size: 18,
+                  color: palette.amberInk,
+                ),
+                padding: const EdgeInsets.fromLTRB(2, 0, 2, 6),
               ),
               MelbelCard(
                 color: palette.surface,
@@ -965,15 +967,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       child: Divider(),
                     ),
                     Text('Mốc nhắc trước phiên', style: textTheme.titleSmall),
-                    if (_reminders != null && _reminders!.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        'Đang chọn: ${_reminders!.map((seconds) => '${seconds ~/ 60} phút').join(', ')}',
-                        style: textTheme.bodySmall?.copyWith(
-                          color: palette.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,

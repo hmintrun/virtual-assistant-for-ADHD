@@ -11,6 +11,7 @@ import '../providers/task_provider.dart';
 import '../services/audio_recorder_service.dart';
 import '../services/voice_service.dart';
 import '../services/voice_two_tier_service.dart';
+import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
 import 'drafts_screen.dart';
 import 'task_summary_screen.dart';
@@ -65,7 +66,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
   int _voiceFailures = 0;
   bool _showEditor = false;
   String? _voiceHint;
-  String _melbelHint = 'Bạn muốn làm việc gì?';
+  String _melbelHint = 'Bạn cần làm gì?';
 
   static const List<String> _samplePrompts = [
     'Viết báo cáo trước 18:00 ngày mai',
@@ -419,14 +420,13 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
           top: false,
           child: ListView(
             padding: MelbelLayout.pageInsets(context,
-                top: MelbelMetrics.pageTop, bottom: 28),
+                top: MelbelMetrics.pageTop, bottom: 20),
             children: [
               const PlanningStageHeader(step: 1, label: 'Nhập công việc'),
-              const SizedBox(height: 16),
+              const SizedBox(height: 10),
               MelbelEntrance(
                 child: MelbelChatBlock(
                   senderLabel: 'Melbel',
-                  badge: 'Trợ lý VA',
                   message: _melbelHint,
                   tone: MelbelCardTone.sage,
                   onPetted: (whisper) {
@@ -434,7 +434,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                   },
                 ),
               ),
-              SizedBox(height: _showEditor ? 10 : 16),
+              SizedBox(height: _showEditor ? 10 : 12),
               MelbelCard(
                 borderRadius: MelbelMetrics.cardRadius,
                 padding: EdgeInsets.zero,
@@ -455,7 +455,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                         padding: EdgeInsets.symmetric(
                           horizontal: MelbelMetrics.cardPadding,
                           vertical:
-                              _showEditor ? MelbelMetrics.cardPadding : 40,
+                              _showEditor ? MelbelMetrics.cardPadding : 22,
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -497,8 +497,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                                     TextCapitalization.sentences,
                                 decoration: InputDecoration(
                                   labelText: 'Nội dung công việc',
-                                  hintText:
-                                      'Ví dụ: Viết báo cáo 3 trang trước 17:00 thứ Sáu.',
+                                  hintText: 'VD: Viết báo cáo trước 17:00 T6',
                                   alignLabelWithHint: true,
                                   suffixIcon: _titleController.text.isEmpty
                                       ? null
@@ -614,7 +613,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                 ),
               ),
               if (!_showEditor) ...[
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
                 Center(
                   child: SizedBox(
                     width: 112,
@@ -627,6 +626,107 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                           ? null
                           : () => setState(() => _showEditor = true),
                     ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                MelbelCard(
+                  flatSpecShadow: true,
+                  color: palette.surface,
+                  borderRadius: MelbelMetrics.cardRadius,
+                  padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Expanded(
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                MelbelPackIcon(
+                                  'bolt',
+                                  size: 16,
+                                  color: palette.amberInk,
+                                ),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    'Gợi ý nhanh',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: textTheme.titleSmall?.copyWith(
+                                      color: palette.onSurface,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          const MelbelArtwork(
+                            asset: MelbelAssets.summaryCatChecklist,
+                            width: 72,
+                            height: 48,
+                            semanticLabel: 'Melbel gợi ý việc mới',
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      for (var i = 0; i < 2; i++) ...[
+                        if (i > 0) const SizedBox(height: 6),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: busy
+                              ? null
+                              : () => _applySample(task, _samplePrompts[i]),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: i == 0
+                                  ? palette.sageSoft
+                                      .withValues(alpha: isDark ? 0.55 : 0.7)
+                                  : palette.amberSoft
+                                      .withValues(alpha: isDark ? 0.65 : 0.85),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: palette.hairline),
+                            ),
+                            child: Row(
+                              children: [
+                                MelbelPackIcon(
+                                  i == 0 ? 'document' : 'calendar',
+                                  size: 16,
+                                  color: i == 0
+                                      ? palette.accentInk
+                                      : palette.amberInk,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _samplePrompts[i],
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: textTheme.labelMedium?.copyWith(
+                                      color: palette.onSurface,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                MelbelPackIcon(
+                                  'chevron',
+                                  size: 14,
+                                  color: palette.onSurfaceVariant,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ],

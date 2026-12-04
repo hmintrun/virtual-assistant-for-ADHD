@@ -418,11 +418,7 @@ class _ProPlanAppState extends State<ProPlanApp> {
         isDark: MelbelColors.isDark,
         highContrast: true,
       ),
-      themeAnimationDuration:
-          (MediaQuery.maybeDisableAnimationsOf(context) ?? false)
-              ? Duration.zero
-              : const Duration(milliseconds: 240),
-      themeAnimationCurve: Curves.easeInOut,
+      themeAnimationDuration: Duration.zero,
       routes: signedIn
           ? {
               '/login': (_) => const MainShellScreen(),
@@ -466,6 +462,8 @@ class _ProPlanAppState extends State<ProPlanApp> {
           ),
           child: LayoutBuilder(
             builder: (context, constraints) {
+              final palette = Theme.of(context).extension<MelbelPalette>();
+              final bgColor = palette?.background ?? MelbelColors.kBackground;
               final isWide =
                   constraints.maxWidth > MelbelLayout.maxContentWidth + 16;
               final frameBackdrop = MelbelColors.isDark
@@ -476,7 +474,7 @@ class _ProPlanAppState extends State<ProPlanApp> {
                   Expanded(child: child ?? const SizedBox.shrink()),
                   if (needsSignIn)
                     Material(
-                      color: MelbelColors.kSurface,
+                      color: palette?.surface ?? MelbelColors.kSurface,
                       child: SafeArea(
                         top: false,
                         child: ListTile(
@@ -493,7 +491,10 @@ class _ProPlanAppState extends State<ProPlanApp> {
               );
 
               if (!isWide) {
-                return ColoredBox(color: MelbelColors.kBackground, child: shell);
+                return ColoredBox(
+                  color: bgColor,
+                  child: shell,
+                );
               }
 
               return ColoredBox(
@@ -502,7 +503,7 @@ class _ProPlanAppState extends State<ProPlanApp> {
                   child: Container(
                     width: MelbelLayout.maxContentWidth,
                     decoration: BoxDecoration(
-                      color: MelbelColors.kBackground,
+                      color: bgColor,
                       boxShadow: [
                         BoxShadow(
                           color: Colors.black.withValues(

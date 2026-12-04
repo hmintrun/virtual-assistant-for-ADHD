@@ -28,7 +28,7 @@ class MelbelColors {
   static Color get kSurfaceContainerHigh => _pick(0xFFFFFCF6, 0xFF43324F);
   static Color get kSurfaceContainerHighest => kSelectedSurface;
   static Color get kOnSurface => _pick(0xFF321344, 0xFFF4F1FA);
-  static Color get kOnSurfaceVariant => _pick(0xFF705582, 0xFFC5B3D6);
+  static Color get kOnSurfaceVariant => _pick(0xFF6B5380, 0xFFCBBAD9);
   static Color get kTextPrimary => kOnSurface;
   static Color get kTextSecondary => kOnSurfaceVariant;
 
@@ -45,7 +45,7 @@ class MelbelColors {
 
   static Color get kTertiary => _pick(0xFFD9AE48, 0xFFDDB657);
   static Color get kOnTertiary => kOnBrandHoney;
-  static Color get kTertiaryContainer => _pick(0xFFFFF2D5, 0xFF594424);
+  static Color get kTertiaryContainer => _pick(0xFFFFF3D4, 0xFF473725);
   static Color get kOnTertiaryContainer => _pick(0xFF3B2E14, 0xFFF5E6C4);
   static Color get kTertiaryFixedDim => kTertiary;
   static Color get kAmber => kTertiary;
@@ -54,7 +54,7 @@ class MelbelColors {
       ? const Color.fromRGBO(255, 255, 255, 0.08)
       : const Color.fromRGBO(30, 26, 38, 0.06);
   static Color get kOutlineVariant => kOutline;
-  static Color get kMutedSurface => _pick(0xFFEDE1F5, 0xFF3D2D4B);
+  static Color get kMutedSurface => _pick(0xFFF2E8FA, 0xFF3A2B48);
   static Color get kSelectedSurface => _pick(0xFFE3CFF8, 0xFF4F365F);
   static Color get kControlOutline => _pick(0xFF9B82B2, 0xFF8F86A3);
   static Color get kShadow => const Color(0xFF000000);
@@ -134,16 +134,16 @@ class MelbelPalette extends ThemeExtension<MelbelPalette> {
     surface: Color(0xFFFFFCF6),
     elevatedSurface: Color(0xFFFFFCF6),
     heroSurface: Color(0xFFE8DAFA),
-    mutedSurface: Color(0xFFEDE1F5),
+    mutedSurface: Color(0xFFF2E8FA),
     selectedSurface: Color(0xFFE3CFF8),
     onSurface: Color(0xFF321344),
-    onSurfaceVariant: Color(0xFF705582),
+    onSurfaceVariant: Color(0xFF6B5380),
     sage: Color(0xFF7040CB),
     onSage: Color(0xFFFFFCF6),
     sageSoft: Color(0xFFE8DAFA),
     onSageSoft: Color(0xFF321344),
     amber: Color(0xFFD9AE48),
-    amberSoft: Color(0xFFFFF2D5),
+    amberSoft: Color(0xFFFFF3D4),
     onAmberSoft: Color(0xFF3B2E14),
     success: Color(0xFF3E7A5F),
     onSuccess: Color(0xFFFFFCF6),
@@ -157,7 +157,7 @@ class MelbelPalette extends ThemeExtension<MelbelPalette> {
     accentInk: Color(0xFF5A239B),
     amberInk: Color(0xFF7D590E),
     errorInk: Color(0xFF963633),
-    hairline: Color.fromRGBO(30, 26, 38, 0.06),
+    hairline: Color(0xFFE6D8F3),
     controlOutline: Color(0xFF9B82B2),
   );
 
@@ -166,16 +166,16 @@ class MelbelPalette extends ThemeExtension<MelbelPalette> {
     surface: Color(0xFF35283F),
     elevatedSurface: Color(0xFF43324F),
     heroSurface: Color(0xFF49335F),
-    mutedSurface: Color(0xFF3D2D4B),
+    mutedSurface: Color(0xFF3A2B48),
     selectedSurface: Color(0xFF4F365F),
     onSurface: Color(0xFFF4F1FA),
-    onSurfaceVariant: Color(0xFFC5B3D6),
+    onSurfaceVariant: Color(0xFFCBBAD9),
     sage: Color(0xFFD0ACF5),
     onSage: Color(0xFF251C33),
     sageSoft: Color(0xFF49335F),
     onSageSoft: Color(0xFFF4F1FA),
     amber: Color(0xFFDDB657),
-    amberSoft: Color(0xFF594424),
+    amberSoft: Color(0xFF473725),
     onAmberSoft: Color(0xFFF5E6C4),
     success: Color(0xFF7BC4A1),
     onSuccess: Color(0xFF251C33),
@@ -189,7 +189,7 @@ class MelbelPalette extends ThemeExtension<MelbelPalette> {
     accentInk: Color(0xFFE4CEFF),
     amberInk: Color(0xFFEBC76D),
     errorInk: Color(0xFFF09B97),
-    hairline: Color.fromRGBO(255, 255, 255, 0.08),
+    hairline: Color(0xFF523E66),
     controlOutline: Color(0xFF8F86A3),
   );
 
@@ -515,41 +515,42 @@ class MelbelTheme {
 
     final textTheme = baseTextTheme.copyWith(
       headlineMedium: baseTextTheme.headlineMedium?.copyWith(
+        fontSize: 28,
         fontWeight: FontWeight.w700,
-        letterSpacing: -0.4,
+        letterSpacing: -0.35,
         height: 1.25,
       ),
       headlineSmall: baseTextTheme.headlineSmall?.copyWith(
         fontSize: MelbelMetrics.pageTitleSize,
-        fontWeight: FontWeight.w700,
-        letterSpacing: -0.3,
-        height: 32 / 24,
+        fontWeight: FontWeight.w800,
+        letterSpacing: -0.35,
+        height: 1.25,
       ),
       titleLarge: baseTextTheme.titleLarge?.copyWith(
-        fontSize: 20,
-        fontWeight: FontWeight.w700,
+        fontSize: 20.5,
+        fontWeight: FontWeight.w800,
         letterSpacing: -0.25,
-        height: 1.3,
+        height: 1.28,
       ),
       titleMedium: baseTextTheme.titleMedium?.copyWith(
-        fontSize: 16,
+        fontSize: MelbelMetrics.sectionTitleSize,
         fontWeight: FontWeight.w700,
-        height: 24 / 16,
+        height: 1.32,
       ),
       titleSmall: baseTextTheme.titleSmall?.copyWith(
-        fontSize: 14,
+        fontSize: 16.5,
         fontWeight: FontWeight.w700,
-        height: 20 / 14,
+        height: 1.32,
       ),
       bodyLarge: baseTextTheme.bodyLarge?.copyWith(
-        fontSize: 16,
+        fontSize: 17,
         height: 1.5,
-        fontWeight: FontWeight.w400,
+        fontWeight: FontWeight.w500,
       ),
       bodyMedium: baseTextTheme.bodyMedium?.copyWith(
         fontSize: 16,
         height: 1.5,
-        fontWeight: FontWeight.w400,
+        fontWeight: FontWeight.w500,
       ),
       bodySmall: baseTextTheme.bodySmall?.copyWith(
         fontSize: MelbelMetrics.detailTextSize,
@@ -558,21 +559,21 @@ class MelbelTheme {
         color: palette.onSurfaceVariant,
       ),
       labelLarge: baseTextTheme.labelLarge?.copyWith(
-        fontSize: 14,
+        fontSize: 15.5,
         fontWeight: FontWeight.w700,
         letterSpacing: 0.1,
       ),
       labelMedium: baseTextTheme.labelMedium?.copyWith(
-        fontSize: 12,
-        height: 16 / 12,
+        fontSize: 14,
+        height: 1.3,
         fontWeight: FontWeight.w700,
-        letterSpacing: 0.5,
+        letterSpacing: 0.25,
         color: palette.onSurfaceVariant,
       ),
       labelSmall: baseTextTheme.labelSmall?.copyWith(
-        fontSize: 12,
-        height: 16 / 12,
-        fontWeight: FontWeight.w400,
+        fontSize: 13,
+        height: 1.32,
+        fontWeight: FontWeight.w600,
         color: palette.onSurfaceVariant,
       ),
     );
@@ -617,11 +618,35 @@ class MelbelTheme {
       brightness: brightness,
       scaffoldBackgroundColor: palette.background,
       canvasColor: palette.surface,
+      splashFactory: InkRipple.splashFactory,
+      splashColor: palette.sage.withValues(alpha: dark ? 0.14 : 0.10),
+      highlightColor: palette.sage.withValues(alpha: dark ? 0.08 : 0.05),
       focusColor: palette.sage.withValues(alpha: 0.18),
       disabledColor: palette.controlOutline.withValues(alpha: 0.6),
       colorScheme: colorScheme,
       extensions: [palette],
       textTheme: textTheme,
+      tooltipTheme: TooltipThemeData(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: dark ? palette.elevatedSurface : palette.onSurface,
+          borderRadius: BorderRadius.circular(12),
+          border: highContrast
+              ? Border.all(color: palette.controlOutline, width: 1)
+              : null,
+        ),
+        textStyle: textTheme.labelSmall?.copyWith(
+          color: dark ? palette.onSurface : palette.surface,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: palette.elevatedSurface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+        ),
+      ),
       dividerTheme: DividerThemeData(
         color: palette.hairline,
         thickness: 1,

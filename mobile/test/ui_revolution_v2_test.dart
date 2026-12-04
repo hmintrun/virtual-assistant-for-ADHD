@@ -434,6 +434,33 @@ void main() {
     await tester.pump();
 
     expect(find.text('15:00'), findsOneWidget);
+    expect(find.byType(MelbelAnimatedProgressBar), findsOneWidget);
+    expect(find.text('Tập trung chuyên sâu'), findsNothing);
+    expect(find.text('Cất suy nghĩ'), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    final breakFocus = _TestFocusProvider(
+      testStage: FocusStage.breakTime,
+      testSession: _sampleSession(),
+    );
+    addTearDown(breakFocus.dispose);
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<TaskProvider>.value(value: task),
+        ChangeNotifierProvider<FocusProvider>.value(value: breakFocus),
+        ChangeNotifierProvider<StreakProvider>.value(value: streak),
+      ],
+      child: MaterialApp(
+        theme: MelbelTheme.themeFor(isDark: false),
+        home: const FocusScreen(),
+      ),
+    ));
+    await tester.pump();
+
+    expect(find.byType(MelbelAnimatedProgressBar), findsOneWidget);
+    expect(find.text('Nghỉ giữa phiên'), findsNothing);
+    expect(find.text('Nghỉ một chút nhé'), findsNothing);
     expect(tester.takeException(), isNull);
 
     final endedFocus = _TestFocusProvider(
