@@ -1288,6 +1288,16 @@ def build_calendar_event_text(
     return summary, description
 
 
+def _fallback_continuation_micro(clean_title: str, part_index: int, total: int) -> str | None:
+    """Tạo tín hiệu nối mạch dự phòng cho phiên >= 2 trong step tách nhiều phiên (giữ hậu tố <= 300 chars)."""
+    if part_index < 2:
+        return None
+    prefix_txt = "Mở lại tài liệu đang làm dở của '"
+    suffix_txt = f"', xem nhanh 3 dòng cuối phần trước và làm tiếp phần {part_index}/{total}."
+    max_title = max(20, min(120, 300 - len(prefix_txt) - len(suffix_txt)))
+    return f"{prefix_txt}{clean_title[:max_title].rstrip()}{suffix_txt}"
+
+
 async def _enrich_candidate_sessions(candidate: PlanCandidate, task_title: str) -> PlanCandidate:
     """Làm giàu title/session_goal/expected_output/micro_task_text cho sessions (chạy không giữ lock DB)."""
     if not candidate.sessions:
@@ -1329,11 +1339,6 @@ async def _enrich_candidate_sessions(candidate: PlanCandidate, task_title: str) 
                 else sess.micro_task_text
             ),
         }
-
-    def _fallback_continuation_micro(clean_title: str, part_index: int, total: int) -> str | None:
-        if part_index < 2:
-            return None
-        return f"Mở lại tài liệu đang làm dở của '{clean_title[:180].rstrip()}' để làm tiếp phần {part_index}/{total}."
 
     for step_key, group in grouped.items():
         step = step_map.get(step_key)
