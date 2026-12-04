@@ -35,8 +35,23 @@ import 'services/focus_native_controller.dart';
 import 'services/voice_playback_service.dart';
 import 'services/voice_service.dart';
 
+const List<DeviceOrientation> kProPlanPreferredOrientations =
+    <DeviceOrientation>[
+  DeviceOrientation.portraitUp,
+];
+
+/// Locks mobile targets to upright portrait orientation so rotating a device
+/// sideways preserves the compact ADHD-I vertical layout without distortion.
+Future<void> lockPortraitOrientation() async {
+  if (kIsWeb) return;
+  await SystemChrome.setPreferredOrientations(
+    kProPlanPreferredOrientations,
+  );
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await lockPortraitOrientation();
   PaintingBinding.instance.imageCache.maximumSize = 60;
   PaintingBinding.instance.imageCache.maximumSizeBytes = 25 * 1024 * 1024;
   LicenseRegistry.addLicense(() async* {
