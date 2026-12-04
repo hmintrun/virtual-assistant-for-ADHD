@@ -94,6 +94,22 @@ class AlarmService {
   static const String _nudgeChannelId = 'focus_return_nudge';
   static const String _nudgeChannelName = 'Nhắc quay lại phiên tập trung';
 
+  /// Payload chuông hết phiên: `focus_end:<runId>`. Chạm thông báo hoặc
+  /// full-screen intent (máy đang khóa) → mở thẳng FocusScreen để Check-in UF5.
+  /// MainActivity.kt khớp đúng tiền tố này để bật hiện-trên-màn-khóa.
+  static const String focusEndPayloadPrefix = 'focus_end:';
+
+  static String focusEndPayload(String runId) => '$focusEndPayloadPrefix$runId';
+
+  /// runId trong payload chuông hết phiên; null nếu payload không phải loại đó.
+  static String? focusEndRunId(String? payload) {
+    if (payload == null || !payload.startsWith(focusEndPayloadPrefix)) {
+      return null;
+    }
+    final runId = payload.substring(focusEndPayloadPrefix.length).trim();
+    return runId.isEmpty ? null : runId;
+  }
+
   /// Nhắc chủ động trên Android khi người dùng thoát app giữa lúc phiên đang chạy.
   Future<void> showFocusReturnNudge({
     required String stepTitle,
@@ -165,6 +181,12 @@ class AlarmService {
     return await android.requestExactAlarmsPermission() ?? false;
   }
 
+  /// Android 14+: mở trang Cài đặt "Thông báo toàn màn hình" nếu chưa bật
+  /// (không giả lập cấp quyền). Android < 14 trả true ngay. Thiếu quyền này chuông
+  /// vẫn kêu, chỉ hiện dạng heads-up thay vì phủ toàn màn hình khóa.
+  Future<bool> requestFullScreenIntentPermission() async =>
+      await _android?.requestFullScreenIntentPermission() ?? false;
+
   /// Trả về true nếu đủ quyền để chuông kêu đúng giờ.
   Future<bool> requestPermissions() async {
     final notificationsOk = await requestNotificationPermission();
@@ -185,9 +207,13 @@ class AlarmService {
   }
 
   /// Đặt chuông kết thúc phiên. Trả về mốc thực sự đã đặt (đã làm tròn giây).
+  ///
+  /// [runId] có giá trị → gắn payload [focusEndPayload] để chuông mở thẳng màn
+  /// Check-in. Chuông KHÔNG tự đánh dấu hoàn thành gì cả (AGENTS.md §2.1).
   Future<DateTime> scheduleEnd(
     DateTime endsAt, {
     required String stepTitle,
+    String? runId,
   }) async {
     final aligned = alignToSecond(endsAt);
     final when = tz.TZDateTime.from(aligned.toUtc(), tz.UTC);
@@ -206,11 +232,17 @@ class AlarmService {
           category: AndroidNotificationCategory.alarm,
           audioAttributesUsage: AudioAttributesUsage.alarm,
           playSound: true,
+          // Máy đang khóa/tắt màn hình → phủ toàn màn hình như đồng hồ báo thức.
+          // Chỉ chuông hết phiên được bật; nhắc trước phiên 15/10/5p thì không
+          // (AGENTS.md cấm pop-up bất ngờ).
+          fullScreenIntent: true,
+          visibility: NotificationVisibility.public,
         ),
       ),
       androidScheduleMode: AndroidScheduleMode.alarmClock,
       uiLocalNotificationDateInterpretation:
           UILocalNotificationDateInterpretation.absoluteTime,
+      payload: runId == null ? null : focusEndPayload(runId),
     );
     return aligned;
   }

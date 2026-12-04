@@ -157,6 +157,18 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
     if (_step == 4) _handlePermission(checkDndOnly: true);
   }
 
+  /// Báo thức chính xác là bắt buộc để qua bước; quyền hiện toàn màn hình khi
+  /// máy khóa (Android 14+) là phụ — thiếu thì chuông vẫn kêu dạng heads-up.
+  Future<bool> _requestAlarmPermissions() async {
+    final exactOk = await AlarmService.instance.requestExactAlarmPermission();
+    if (exactOk) {
+      try {
+        await AlarmService.instance.requestFullScreenIntentPermission();
+      } catch (_) {}
+    }
+    return exactOk;
+  }
+
   Future<void> _handlePermission({bool checkDndOnly = false}) async {
     final step = _step;
     if (step == 3 && !_isAndroid) {
@@ -173,7 +185,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
     try {
       final granted = switch (step) {
         4 => await DndService.instance.hasPermission,
-        5 => await AlarmService.instance.requestExactAlarmPermission(),
+        5 => await _requestAlarmPermissions(),
         _ => await AlarmService.instance.requestNotificationPermission(),
       };
       if (!mounted || _step != step) return;
@@ -1000,7 +1012,8 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
               ? 'Quyền này dùng trên ứng dụng Android.'
               : switch (index) {
                   0 => 'Bật quyền cho ProPlan VA trong màn hình hệ thống.',
-                  1 => 'Android có thể yêu cầu cho phép đặt báo thức.',
+                  1 =>
+                    'Android có thể yêu cầu cho phép đặt báo thức và hiện chuông trên màn khóa.',
                   _ => 'Cho phép ProPlan VA gửi lời nhắc.',
                 },
         ),

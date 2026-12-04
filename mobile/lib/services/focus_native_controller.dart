@@ -11,6 +11,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'alarm_service.dart';
 import 'audio_recorder_service.dart';
 import 'dnd_service.dart';
+import 'lock_screen_service.dart';
 
 /// Kết quả khi bắt đầu phiên. UI dùng [endsAt] cho đồng hồ trên màn hình để
 /// khớp tuyệt đối với chuông.
@@ -109,6 +110,7 @@ class FocusNativeController {
   final AlarmService _alarm = AlarmService.instance;
   final DndService _dnd = DndService.instance;
   final AudioRecorderService _recorder = AudioRecorderService.instance;
+  final LockScreenService _lockScreen = LockScreenService.instance;
 
   /// Gọi 1 lần trong main(), sau AlarmService.instance.init().
   Future<void> init() => AndroidAlarmManager.initialize();
@@ -182,6 +184,8 @@ class FocusNativeController {
     final dndRestoreState = await _dnd.restore(runId: runId);
     if (isActiveRun) {
       await _setWakelock(false);
+      // Hết phiên → app không được dính màn khóa nữa.
+      await _lockScreen.setVisible(false);
       await _clearActiveRun();
     }
     return FocusStopResult(
@@ -221,6 +225,7 @@ class FocusNativeController {
       await AndroidAlarmManager.cancel(_checkInTimeoutAlarmId);
       final staleOwner = await _dnd.pendingOwnerRunId();
       if (staleOwner != null) await _dnd.restore(runId: staleOwner);
+      await _lockScreen.setVisible(false);
       return const FocusRecovery(FocusRecoveryState.none);
     }
 
@@ -228,6 +233,7 @@ class FocusNativeController {
       // Phiên còn giờ: Wakelock mất theo tiến trình → bật lại. Đặt lại chuông
       // và báo thức ngầm cùng mốc (ID cố định nên không bao giờ bị nhân đôi).
       await _setWakelock(true);
+      await _lockScreen.setVisible(true);
       await _scheduleAlarms(
         active.runId,
         active.endsAt,
@@ -242,7 +248,9 @@ class FocusNativeController {
     }
 
     if (now.isBefore(active.endsAt.add(checkInDndTimeout))) {
-      // Đang trong 5 phút hỏi Check-in: giữ nguyên DND.
+      // Đang trong 5 phút hỏi Check-in: giữ nguyên DND, vẫn hiện trên màn khóa
+      // để trả lời Check-in mà không cần mở khóa.
+      await _lockScreen.setVisible(true);
       return FocusRecovery(
         FocusRecoveryState.awaitingCheckIn,
         runId: active.runId,
@@ -279,6 +287,7 @@ class FocusNativeController {
         await _scheduleAlarms(runId, endsAt, stepTitle, validPhases);
     final dndApplied = dndAlreadyHeld || await _dnd.enable(runId: runId);
     final wakelockOn = await _setWakelock(true);
+    await _lockScreen.setVisible(true);
 
     return FocusStartResult(
       endsAt: endsAt,
@@ -298,7 +307,7 @@ class FocusNativeController {
   ) async {
     var endAlarmOk = true;
     try {
-      await _alarm.scheduleEnd(endsAt, stepTitle: stepTitle);
+      await _alarm.scheduleEnd(endsAt, stepTitle: stepTitle, runId: runId);
     } catch (_) {
       endAlarmOk = false;
     }

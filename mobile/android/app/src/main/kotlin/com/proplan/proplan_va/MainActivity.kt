@@ -3,40 +3,101 @@ package com.proplan.proplan_va
 import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        // flutter_local_notifications mở Activity bằng action này (chạm thông báo
+        // hoặc full-screen intent) và gắn payload vào extra "payload".
+        private const val SELECT_NOTIFICATION = "SELECT_NOTIFICATION"
+        private const val PAYLOAD_EXTRA = "payload"
+        // Khớp AlarmService.focusEndPayloadPrefix bên Dart.
+        private const val FOCUS_END_PREFIX = "focus_end:"
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // Bật cờ TRƯỚC super.onCreate để khung hình đầu tiên đã hiện trên màn khóa.
+        applyAlarmLaunchFlags(intent)
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        applyAlarmLaunchFlags(intent)
+        super.onNewIntent(intent)
+    }
+
+    /// Chuông hết phiên (UF3 → UF5) mở app: hiện trên màn khóa + bật sáng màn hình
+    /// để người dùng thấy ngay Check-in. Không gỡ màn khóa (không requestDismissKeyguard):
+    /// muốn sang app khác vẫn phải mở khóa như bình thường. Dart tắt cờ khi kết thúc phiên.
+    private fun applyAlarmLaunchFlags(intent: Intent?) {
+        if (intent?.action != SELECT_NOTIFICATION) return
+        val payload = intent.getStringExtra(PAYLOAD_EXTRA) ?: return
+        if (payload.startsWith(FOCUS_END_PREFIX)) setLockScreenFlags(visible = true, turnScreenOn = true)
+    }
+
+    private fun setLockScreenFlags(visible: Boolean, turnScreenOn: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(visible)
+            setTurnScreenOn(turnScreenOn)
+        } else {
+            @Suppress("DEPRECATION")
+            val flags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+            @Suppress("DEPRECATION")
+            val screenOn = WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            if (visible) window.addFlags(flags) else window.clearFlags(flags)
+            if (turnScreenOn) window.addFlags(screenOn) else window.clearFlags(screenOn)
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "proplan/device_state")
             .setMethodCallHandler { call, result ->
-                if (call.method != "readPermissions") {
-                    result.notImplemented()
-                    return@setMethodCallHandler
-                }
-                val notifications = getSystemService(NotificationManager::class.java)
-                val alarms = getSystemService(AlarmManager::class.java)
-                fun permission(allowed: Boolean?) = when (allowed) {
-                    true -> "granted"
-                    false -> "denied"
-                    null -> "unknown"
-                }
-                result.success(mapOf(
-                    "notification_permission" to permission(notifications?.areNotificationsEnabled()),
-                    "microphone_permission" to permission(
-                        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                    ),
-                    "dnd_permission" to permission(notifications?.isNotificationPolicyAccessGranted),
-                    "alarm_capability" to when {
-                        alarms == null -> "unknown"
-                        Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms() -> "exact_granted"
-                        else -> "inexact_only"
+                when (call.method) {
+                    "readPermissions" -> result.success(readPermissions())
+                    // Tách riêng khỏi readPermissions: backend /devices/{id}/state cấm field lạ.
+                    // Android < 14 tự cấp full-screen intent khi đã khai báo trong manifest.
+                    "canUseFullScreenIntent" -> result.success(
+                        Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                            getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
+                    )
+                    "setLockScreenVisible" -> {
+                        val visible = call.argument<Boolean>("visible") ?: false
+                        val turnScreenOn = call.argument<Boolean>("turnScreenOn") ?: false
+                        setLockScreenFlags(visible, turnScreenOn && visible)
+                        result.success(true)
                     }
-                ))
+                    else -> result.notImplemented()
+                }
             }
+    }
+
+    private fun readPermissions(): Map<String, String> {
+        val notifications = getSystemService(NotificationManager::class.java)
+        val alarms = getSystemService(AlarmManager::class.java)
+        fun permission(allowed: Boolean?) = when (allowed) {
+            true -> "granted"
+            false -> "denied"
+            null -> "unknown"
+        }
+        return mapOf(
+            "notification_permission" to permission(notifications?.areNotificationsEnabled()),
+            "microphone_permission" to permission(
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            ),
+            "dnd_permission" to permission(notifications?.isNotificationPolicyAccessGranted),
+            "alarm_capability" to when {
+                alarms == null -> "unknown"
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms() -> "exact_granted"
+                else -> "inexact_only"
+            }
+        )
     }
 }

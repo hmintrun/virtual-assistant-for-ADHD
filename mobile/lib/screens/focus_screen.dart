@@ -61,6 +61,11 @@ String? parseCheckInVoiceOutcome(String transcript) {
 class FocusScreen extends StatefulWidget {
   const FocusScreen({super.key});
 
+  static int _openCount = 0;
+
+  /// Đang có FocusScreen trong cây widget → chuông hết phiên không mở chồng thêm màn.
+  static bool get isOpen => _openCount > 0;
+
   @override
   State<FocusScreen> createState() => _FocusScreenState();
 }
@@ -83,6 +88,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    FocusScreen._openCount++;
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -136,6 +142,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    FocusScreen._openCount--;
     WidgetsBinding.instance.removeObserver(this);
     _checkInStt?.cancel();
     unawaited(
