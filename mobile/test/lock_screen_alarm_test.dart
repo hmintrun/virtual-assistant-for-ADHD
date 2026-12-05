@@ -113,19 +113,14 @@ void main() {
   });
 
   group('FocusNativeController giữ cờ màn khóa đúng vòng đời', () {
-    test('mở app trong 5 phút Check-in → vẫn hiện trên màn khóa', () async {
-      final endsAt = DateTime.now().subtract(const Duration(minutes: 2));
-      seedActiveRun(endsAt);
+    test(
+        'mở app trong 5 phút Check-in → controller không tự bật cờ (để FocusScreen lo)',
+        () async {
+      seedActiveRun(DateTime.now().subtract(const Duration(minutes: 2)));
       final recovery = await FocusNativeController.instance.recoverOnAppStart();
       expect(recovery.state, FocusRecoveryState.awaitingCheckIn);
-      expect(lockScreenToggles(), [true]);
-      // Hạn tự tắt = hết phiên + 5 phút Check-in.
-      final args = deviceCalls.last.arguments as Map;
-      final expectedMs = AlarmService.alignToSecond(endsAt)
-          .add(FocusNativeController.checkInDndTimeout)
-          .millisecondsSinceEpoch;
-      expect((args['expiresAtMs'] as int) - expectedMs,
-          inInclusiveRange(-1000, 1000));
+      // App mở lại vào Trang chủ: không được lộ Trang chủ trên màn khóa.
+      expect(lockScreenToggles(), isEmpty);
     });
 
     test('mở app không còn phiên → tắt cờ màn khóa', () async {

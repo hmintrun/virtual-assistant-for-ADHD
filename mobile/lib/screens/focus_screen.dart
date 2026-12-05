@@ -16,6 +16,8 @@ import '../providers/streak_provider.dart';
 import '../providers/task_provider.dart';
 import '../services/alarm_service.dart';
 import '../services/audio_recorder_service.dart';
+import '../services/focus_native_controller.dart';
+import '../services/lock_screen_service.dart';
 import '../services/voice_service.dart';
 import '../services/voice_two_tier_service.dart';
 import '../widgets/focus_stage_widgets.dart';
@@ -92,9 +94,30 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
+        _showOnLockScreenIfRunning(context.read<FocusProvider>());
         context.read<FocusProvider>().reportAppVisibility(foreground: true);
       }
     });
+  }
+
+  /// Chỉ màn Focus được hiện trên màn khóa (không lộ danh sách việc khi máy khóa).
+  /// Có phiên đang chạy / đang chờ Check-in → bật, hạn = hết giờ + 5 phút Check-in.
+  /// Không tắt ở đây: lúc mở từ chuông khi app vừa khởi động, FocusProvider có
+  /// thể chưa khôi phục xong phiên — native đã tự đặt hạn 6 phút cho trường hợp đó.
+  void _showOnLockScreenIfRunning(FocusProvider focus) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    final now = DateTime.now();
+    DateTime? expiresAt;
+    if (focus.isActiveRun) {
+      expiresAt = now
+          .add(Duration(seconds: focus.remainingSeconds))
+          .add(FocusNativeController.checkInDndTimeout);
+    } else if (focus.awaitingCheckIn || focus.hasOpenCheckIn) {
+      expiresAt = now.add(FocusNativeController.checkInDndTimeout);
+    }
+    if (expiresAt == null) return;
+    unawaited(
+        LockScreenService.instance.setVisible(true, expiresAt: expiresAt));
   }
 
   @override
@@ -143,6 +166,12 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     FocusScreen._openCount--;
+    // Rời màn Focus → các màn khác của app không được hiện trên màn khóa.
+    if (FocusScreen._openCount == 0 &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android) {
+      unawaited(LockScreenService.instance.setVisible(false));
+    }
     WidgetsBinding.instance.removeObserver(this);
     _checkInStt?.cancel();
     unawaited(
@@ -430,9 +459,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           showAccountAction: false,
           onBack: () => _leave(context, focus),
         ),
-        bottomNavigationBar: pinnedFocusStage
-            ? _buildPinnedFocusBar(context, focus)
-            : null,
+        bottomNavigationBar:
+            pinnedFocusStage ? _buildPinnedFocusBar(context, focus) : null,
         body: SafeArea(
           top: false,
           child: pinnedFocusStage
