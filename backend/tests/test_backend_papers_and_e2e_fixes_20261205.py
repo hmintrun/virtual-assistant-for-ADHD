@@ -901,6 +901,18 @@ async def _make_uf7_client_env(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(reschedule_service, "_current_utc_now", lambda now=None: now or FROZEN_NOW)
     monkeypatch.setattr(settings_service, "_utc_now", lambda now=None: now or FROZEN_NOW)
+    monkeypatch.setattr(
+        reschedule_service,
+        "ai_service",
+        AIService(
+            app_settings=Settings(
+                _env_file=None,
+                GEMINI_API_KEY="",
+                GROQ_API_KEY="",
+                GOOGLE_CREDENTIALS_PATH="",
+            )
+        ),
+    )
 
     application = FastAPI()
     register_exception_handlers(application)
@@ -1093,3 +1105,36 @@ async def test_bp07_bp08_existing_mock_signature_compatibility_for_generate_resc
             "settings_change", feasibility, has_schedule_diff=False
         )
     assert out == ("2-arg:settings_change:feasible", "tier_3_rule_based")
+
+
+def test_bp01_deadline_alias_and_summary_prefixed_avail_canonicalization() -> None:
+    """BP-01 P2: Bảo đảm `deadline` ưu tiên ánh xạ về `time_constraint` và `summary.free_time_slots` về `availability`."""
+    deadline_issue = ClarificationIssue(
+        code="AI_AMBIGUOUS_TIME",
+        field_path="deadline",
+        message="Mốc hạn chưa rõ",
+        question="Bạn xác nhận khung giờ rảnh hoặc hạn chót nhé?",
+        blocking=True,
+    )
+    assert (
+        draft_service_module._canonical_uf1_issue_field_path(
+            deadline_issue,
+            code=deadline_issue.code,
+        )
+        == "time_constraint"
+    )
+
+    prefixed_avail_issue = ClarificationIssue(
+        code="AI_CLARIFICATION",
+        field_path="summary.free_time_slots",
+        message="Thiếu giờ rảnh",
+        question="Bạn rảnh lúc nào?",
+        blocking=True,
+    )
+    assert (
+        draft_service_module._canonical_uf1_issue_field_path(
+            prefixed_avail_issue,
+            code=prefixed_avail_issue.code,
+        )
+        == "availability"
+    )

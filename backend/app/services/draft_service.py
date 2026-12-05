@@ -1229,6 +1229,8 @@ def _canonical_uf1_issue_field_path(
     fp_low = raw_fp.lower()
     if fp_low == "availability_ref.revision":
         return "availability_ref.revision"
+    if fp_low in {"deadline", "deadline_at", "finish_by_at"} or fp_low.startswith("time_constraint."):
+        return "time_constraint"
     stripped_issue = (
         issue.model_copy(update={"field_path": raw_fp}) if raw_fp != issue.field_path else issue
     )
@@ -1236,8 +1238,6 @@ def _canonical_uf1_issue_field_path(
         return "availability"
     if fp_low == "content":
         return "description"
-    if fp_low in {"deadline", "deadline_at", "finish_by_at"} or fp_low.startswith("time_constraint."):
-        return "time_constraint"
     return raw_fp
 
 
@@ -4090,7 +4090,7 @@ async def _analyze_draft_impl(
         if normalized_code in {"AI_FALLBACK_REVIEW_REQUIRED", "AI_SCOPE_CHOICE_REQUIRED"}:
             continue
         canonical_fp = _canonical_uf1_issue_field_path(item, code=normalized_code)
-        is_avail_issue = _is_availability_clarification_issue(item, code=normalized_code)
+        is_avail_issue = canonical_fp == "availability"
         if is_avail_issue and (
             avail_bypass_issues
             or any(
