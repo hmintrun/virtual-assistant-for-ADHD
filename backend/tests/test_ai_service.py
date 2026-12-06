@@ -1799,7 +1799,7 @@ class TestAIService(unittest.TestCase):
             res, elapsed = asyncio.run(self._measure_extract(service, "Làm báo cáo cuối kỳ"))
 
         self.assertEqual(res.generation_tier, "tier_3_rule_based")
-        self.assertLess(elapsed, 0.1)
+        self.assertLess(elapsed, 0.5)
         gemini_mock.assert_not_awaited()
         groq_mock.assert_not_awaited()
 

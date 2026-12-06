@@ -353,6 +353,8 @@ async def _execute_apply_settings_change_phase_b(
     pre_present: dict[str, bool] | None,
     pre_sched_rev: int | None,
     deferred: bool,
+    pre_has_schedule_diff: bool | None = None,
+    pre_feasibility: Any = None,
 ) -> SettingsChangeResult:
     preferences = await db.scalar(
         select(PreferenceRow)
@@ -500,6 +502,8 @@ async def _execute_apply_settings_change_phase_b(
             override_availability=avail_dump_for_proposal,
             now=now,
             precomputed_empathy=precomputed_empathy,
+            precomputed_has_schedule_diff=pre_has_schedule_diff,
+            precomputed_feasibility=pre_feasibility,
         )
         proposal_uuid = UUID(proposal.proposal_id)
 
@@ -1013,8 +1017,10 @@ async def apply_settings_change(
     pre_revs = None
     pre_present: dict[str, bool] | None = None
     pre_sched_rev: int | None = None
+    pre_has_schedule_diff: bool | None = None
+    pre_feasibility: Any = None
     if avail_impacts_schedule or pref_impacts_schedule:
-        pre_revs, pre_present, pre_sched_rev, pre_feasibility = (
+        pre_revs, pre_present, pre_sched_rev, pre_feasibility, pre_has_schedule_diff = (
             await reschedule_service.preview_settings_change_context(
                 db,
                 owner=owner,
@@ -1029,7 +1035,8 @@ async def apply_settings_change(
         if not deferred:
             await db.rollback()
         precomputed_empathy = await reschedule_service.generate_settings_change_empathy(
-            pre_feasibility
+            pre_feasibility,
+            has_schedule_diff=pre_has_schedule_diff,
         )
     elif not deferred:
         await db.rollback()
@@ -1053,6 +1060,8 @@ async def apply_settings_change(
             pre_present=pre_present,
             pre_sched_rev=pre_sched_rev,
             deferred=True,
+            pre_has_schedule_diff=pre_has_schedule_diff,
+            pre_feasibility=pre_feasibility,
         )
 
     # Phase B (Short locked atomic write)
@@ -1082,6 +1091,8 @@ async def apply_settings_change(
             pre_present=pre_present,
             pre_sched_rev=pre_sched_rev,
             deferred=False,
+            pre_has_schedule_diff=pre_has_schedule_diff,
+            pre_feasibility=pre_feasibility,
         )
         command_service.record(db, user_id, idempotency_key, digest, "settings_change", result)
         await db.commit()
@@ -1566,6 +1577,8 @@ async def _execute_respond_to_suggestion_phase_b(
     pre_present: dict[str, bool] | None,
     pre_sched_rev: int | None,
     deferred: bool,
+    pre_has_schedule_diff: bool | None = None,
+    pre_feasibility: Any = None,
 ) -> SuggestionResponseResult:
     suggestion = await db.scalar(
         select(SuggestionRow)
@@ -1812,6 +1825,8 @@ async def _execute_respond_to_suggestion_phase_b(
         suggestion_id=str(suggestion.id),
         now=now,
         precomputed_empathy=precomputed_empathy,
+        precomputed_has_schedule_diff=pre_has_schedule_diff,
+        precomputed_feasibility=pre_feasibility,
     )
     proposal_uuid = UUID(proposal.proposal_id)
     req_rev = pref_row.effective_revision + 1
@@ -1989,12 +2004,14 @@ async def respond_to_suggestion(
     pre_revs = None
     pre_present: dict[str, bool] | None = None
     pre_sched_rev: int | None = None
+    pre_has_schedule_diff: bool | None = None
+    pre_feasibility: Any = None
     if (
         payload.action in ("accept", "edit")
         and kind == "buffer_multiplier"
         and await _has_future_confirmed_sessions(db, owner)
     ):
-        pre_revs, pre_present, pre_sched_rev, pre_feasibility = (
+        pre_revs, pre_present, pre_sched_rev, pre_feasibility, pre_has_schedule_diff = (
             await reschedule_service.preview_settings_change_context(
                 db,
                 owner=owner,
@@ -2006,7 +2023,8 @@ async def respond_to_suggestion(
         if not deferred:
             await db.rollback()
         precomputed_empathy = await reschedule_service.generate_settings_change_empathy(
-            pre_feasibility
+            pre_feasibility,
+            has_schedule_diff=pre_has_schedule_diff,
         )
     elif not deferred:
         await db.rollback()
@@ -2023,6 +2041,8 @@ async def respond_to_suggestion(
             pre_present=pre_present,
             pre_sched_rev=pre_sched_rev,
             deferred=True,
+            pre_has_schedule_diff=pre_has_schedule_diff,
+            pre_feasibility=pre_feasibility,
         )
 
     # Phase B (Short locked atomic write)
@@ -2045,6 +2065,8 @@ async def respond_to_suggestion(
             pre_present=pre_present,
             pre_sched_rev=pre_sched_rev,
             deferred=False,
+            pre_has_schedule_diff=pre_has_schedule_diff,
+            pre_feasibility=pre_feasibility,
         )
         command_service.record(
             db, user_id, idempotency_key, digest, "respond_to_suggestion", result
