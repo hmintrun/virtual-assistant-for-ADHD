@@ -144,13 +144,13 @@ def _has_schedule_diff(changes: ProposedChanges) -> bool:
     )
 
 
-async def _generate_uf6_explanation_and_tier(
+def _resolve_uf6_empathy_inputs(
     trigger_reason: str,
     feasibility: FeasibilityData,
     *,
     has_schedule_diff: bool = True,
-) -> tuple[str, GenerationTier]:
-    """Sinh lời giải thích Guilt-free UF6 qua AI Service (fallback Python an toàn)."""
+) -> tuple[str, bool, int | None]:
+    """Chuẩn hóa tham số sinh thông điệp UF6 từ trigger_reason, feasibility và diff."""
     mapped_reason = _UF6_REASON_MAP.get(
         (trigger_reason or "").strip().lower(),
         "deadline_risk",
@@ -165,13 +165,14 @@ async def _generate_uf6_explanation_and_tier(
         and deficit_minutes is None
     ):
         mapped_reason = "setting_changed_no_schedule_diff"
+    return mapped_reason, proposal_available, deficit_minutes
 
-    empathy = await ai_service.generate_reschedule_empathy(
-        trigger_reason=mapped_reason,
-        task_title=None,
-        proposal_available=proposal_available,
-        deficit_minutes=deficit_minutes,
-    )
+
+def _format_uf6_explanation(
+    empathy: Any,
+    feasibility: FeasibilityData,
+) -> tuple[str, GenerationTier]:
+    """Ghép note/tip thành explanation hoàn chỉnh kèm generation_tier."""
     parts = [empathy.empathetic_note.strip()]
     if feasibility.status == "insufficient_data":
         parts.append("Mình giữ nguyên lịch cũ và cần bạn xác nhận lại giờ rảnh trước khi xếp lịch mới.")
@@ -179,6 +180,47 @@ async def _generate_uf6_explanation_and_tier(
         parts.append(empathy.encouragement_tip.strip())
     explanation = " ".join(part for part in parts if part)
     return explanation, empathy.generation_tier
+
+
+def _build_uf6_fallback_explanation_and_tier(
+    trigger_reason: str,
+    feasibility: FeasibilityData,
+    *,
+    has_schedule_diff: bool = True,
+) -> tuple[str, GenerationTier]:
+    """Sinh lời giải thích Python xác định (không gọi mạng/LLM) để dùng khi đang giữ khóa ghi DB."""
+    mapped_reason, proposal_available, deficit_minutes = _resolve_uf6_empathy_inputs(
+        trigger_reason,
+        feasibility,
+        has_schedule_diff=has_schedule_diff,
+    )
+    empathy = ai_service._fallback_reschedule_empathy(
+        mapped_reason,
+        proposal_available=proposal_available,
+        deficit_minutes=deficit_minutes,
+    )
+    return _format_uf6_explanation(empathy, feasibility)
+
+
+async def _generate_uf6_explanation_and_tier(
+    trigger_reason: str,
+    feasibility: FeasibilityData,
+    *,
+    has_schedule_diff: bool = True,
+) -> tuple[str, GenerationTier]:
+    """Sinh lời giải thích Guilt-free UF6 qua AI Service (fallback Python an toàn)."""
+    mapped_reason, proposal_available, deficit_minutes = _resolve_uf6_empathy_inputs(
+        trigger_reason,
+        feasibility,
+        has_schedule_diff=has_schedule_diff,
+    )
+    empathy = await ai_service.generate_reschedule_empathy(
+        trigger_reason=mapped_reason,
+        task_title=None,
+        proposal_available=proposal_available,
+        deficit_minutes=deficit_minutes,
+    )
+    return _format_uf6_explanation(empathy, feasibility)
 
 
 async def _call_uf6_explanation_and_tier(
@@ -4277,6 +4319,7 @@ async def create_settings_change_proposal(
     now: datetime | None = None,
     precomputed_empathy: tuple[str, GenerationTier] | None = None,
     precomputed_has_schedule_diff: bool | None = None,
+    precomputed_feasibility: FeasibilityData | None = None,
 ) -> ProposalData:
     """Helper nội bộ (không bọc @durable_command) tạo RescheduleProposal cho UF7 settings_change."""
     calc_now = _current_utc_now(now)
@@ -4327,11 +4370,36 @@ async def create_settings_change_proposal(
         suggestion_id=suggestion_id,
     )
     actual_has_schedule_diff = _has_schedule_diff(changes)
-    if precomputed_empathy is not None and (
-        precomputed_has_schedule_diff is None
-        or precomputed_has_schedule_diff == actual_has_schedule_diff
-    ):
-        explanation, gen_tier = precomputed_empathy
+    if precomputed_empathy is not None:
+        diff_matches = (
+            precomputed_has_schedule_diff is None
+            or precomputed_has_schedule_diff == actual_has_schedule_diff
+        )
+        feasibility_matches = precomputed_feasibility is None or (
+            _resolve_uf6_empathy_inputs(
+                "settings_change",
+                precomputed_feasibility,
+                has_schedule_diff=(
+                    precomputed_has_schedule_diff
+                    if precomputed_has_schedule_diff is not None
+                    else actual_has_schedule_diff
+                ),
+            )
+            == _resolve_uf6_empathy_inputs(
+                "settings_change",
+                feasibility,
+                has_schedule_diff=actual_has_schedule_diff,
+            )
+        )
+        if diff_matches and feasibility_matches:
+            explanation, gen_tier = precomputed_empathy
+        else:
+            # Đang giữ khóa ghi Phase B: không gọi lại LLM mà dùng fallback Python theo kết quả tính lại.
+            explanation, gen_tier = _build_uf6_fallback_explanation_and_tier(
+                "settings_change",
+                feasibility,
+                has_schedule_diff=actual_has_schedule_diff,
+            )
     else:
         explanation, gen_tier = await _call_uf6_explanation_and_tier(
             "settings_change",

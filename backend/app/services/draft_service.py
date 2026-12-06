@@ -4140,9 +4140,43 @@ async def _analyze_draft_impl(
             or normalized_code in {"AI_MISSING_CONTENT", "AI_DESCRIPTION_REQUIRED"}
         ):
             continue
-        if any(_canonical_uf1_issue_field_path(i) == canonical_fp for i in ai_issues):
-            continue
         forced_blocking = item.blocking or (normalized_code in _UF1_FORCE_BLOCKING_AI_CODES)
+        item_question = item.question.strip()
+        duplicate_idx = next(
+            (
+                idx
+                for idx, existing in enumerate(ai_issues)
+                if existing.code == normalized_code
+                and _canonical_uf1_issue_field_path(existing, code=existing.code) == canonical_fp
+                and existing.question.strip() == item_question
+            ),
+            None,
+        )
+        if duplicate_idx is not None:
+            if forced_blocking and not ai_issues[duplicate_idx].blocking:
+                ai_issues[duplicate_idx] = ai_issues[duplicate_idx].model_copy(
+                    update={"blocking": True}
+                )
+            continue
+        same_fp_indices = [
+            idx
+            for idx, existing in enumerate(ai_issues)
+            if canonical_fp
+            and _canonical_uf1_issue_field_path(existing, code=existing.code) == canonical_fp
+        ]
+        if same_fp_indices and not extracted.has_conflict:
+            if any(ai_issues[idx].blocking for idx in same_fp_indices) or not forced_blocking:
+                continue
+            # Mọi issue hiện có trên cùng canonical_fp đều không chặn (blocking=False),
+            # trong khi item mới là câu hỏi chặn (forced_blocking=True) -> thay bằng câu hỏi chặn.
+            ai_issues[same_fp_indices[0]] = item.model_copy(
+                update={
+                    "code": normalized_code,
+                    "field_path": canonical_fp,
+                    "blocking": forced_blocking,
+                }
+            )
+            continue
         ai_issues.append(
             item.model_copy(
                 update={
@@ -4309,7 +4343,11 @@ async def _analyze_draft_impl(
         if (
             not has_tc
             or any(
-                i.field_path == "time_constraint" or i.field_path.startswith("time_constraint.")
+                i.blocking
+                and (
+                    i.field_path == "time_constraint"
+                    or i.field_path.startswith("time_constraint.")
+                )
                 for i in ai_issues
             )
         ) and any(
@@ -4326,7 +4364,7 @@ async def _analyze_draft_impl(
                 blocking=True,
             )
         )
-    if extracted.has_conflict and not extracted.clarification_questions:
+    if extracted.has_conflict and not any(i.blocking for i in ai_issues):
         ai_issues.append(
             ClarificationIssue(
                 code="AI_CONFLICT",
@@ -4596,7 +4634,19 @@ async def _analyze_draft_impl(
         else i
         for i in ai_issues
     ]
-    ai_issues = list({(i.code, i.field_path, i.question): i for i in ai_issues}.values())
+    deduped_ai_issues: list[ClarificationIssue] = []
+    dedup_index: dict[tuple[str, str, str], int] = {}
+    for issue in ai_issues:
+        dedup_key = (issue.code, issue.field_path, issue.question.strip())
+        existing_idx = dedup_index.get(dedup_key)
+        if existing_idx is None:
+            dedup_index[dedup_key] = len(deduped_ai_issues)
+            deduped_ai_issues.append(issue)
+        elif issue.blocking and not deduped_ai_issues[existing_idx].blocking:
+            deduped_ai_issues[existing_idx] = deduped_ai_issues[existing_idx].model_copy(
+                update={"blocking": True}
+            )
+    ai_issues = deduped_ai_issues
     merged_summary = TaskSummary.model_validate(
         {
             **current_draft.summary.model_dump(),
