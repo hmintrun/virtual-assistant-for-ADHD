@@ -4158,10 +4158,11 @@ async def _analyze_draft_impl(
                     update={"blocking": True}
                 )
             continue
+        # Giờ bắt đầu và hạn chót có thể cùng field_path nhưng cần hai câu hỏi riêng.
         same_fp_indices = [
             idx
             for idx, existing in enumerate(ai_issues)
-            if canonical_fp
+            if canonical_fp and canonical_fp != "time_constraint"
             and _canonical_uf1_issue_field_path(existing, code=existing.code) == canonical_fp
         ]
         if same_fp_indices and not extracted.has_conflict:

@@ -1214,6 +1214,82 @@ async def test_pr_review_p1_uf1_deadline_warning_does_not_drop_blocking_deadline
 
 
 @pytest.mark.asyncio
+async def test_uf1_analyze_keeps_distinct_missing_start_and_deadline_questions(
+    iso_api_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client: httpx.AsyncClient = iso_api_env["client"]
+    raw_input = "Ôn tập 3 chương môn Mạng máy tính"
+    questions = [
+        "Bạn muốn bắt đầu ôn vào thời điểm nào?",
+        "Hạn chót ôn xong cả 3 chương là khi nào?",
+    ]
+
+    async def fake_extract(*_args, **_kwargs) -> TaskExtractionResult:
+        return TaskExtractionResult(
+            summary=raw_input,
+            title="Ôn tập Mạng máy tính",
+            content=raw_input,
+            scope="3 chương môn Mạng máy tính",
+            free_time_slots=["Sáng mai 09:00-11:00"],
+            clarification_questions=questions,
+            clarification_issues=[
+                ClarificationIssue(
+                    code=code,
+                    field_path=field_path,
+                    message=question,
+                    question=question,
+                    blocking=True,
+                )
+                for code, field_path, question in zip(
+                    ("TIME_START_AMBIGUOUS", "DEADLINE_MISSING"),
+                    ("time_constraint.start_at", "deadline_at"),
+                    questions,
+                    strict=True,
+                )
+            ],
+            is_complete=False,
+            has_conflict=False,
+        )
+
+    monkeypatch.setattr(draft_service_module.ai_service, "extract_task_intent", fake_extract)
+    created = await client.post(
+        "/api/v1/drafts",
+        headers=_headers(),
+        json={"client_draft_id": uuid4().hex, "input_source": "text", "raw_input": raw_input},
+    )
+    assert created.status_code == 201, created.text
+    draft_path = f"/api/v1/drafts/{created.json()['data']['draft_id']}"
+
+    analyzed = await client.post(
+        f"{draft_path}/analyze",
+        headers=_headers(),
+        json={
+            "expected_summary_revision": 1,
+            "expected_planning_input_revision": 1,
+            "raw_input": raw_input,
+        },
+    )
+    assert analyzed.status_code == 200, analyzed.text
+    data = analyzed.json()["data"]
+    assert data["summary"]["can_plan"] is False
+    assert [
+        (issue["code"], issue["question"])
+        for issue in data["summary"]["clarification_issues"]
+        if issue["field_path"] == "time_constraint" and issue["blocking"]
+    ] == [
+        ("AI_TIME_START_AMBIGUOUS", questions[0]),
+        ("AI_DEADLINE_MISSING", questions[1]),
+    ]
+
+    confirmed = await client.post(
+        f"{draft_path}/confirm-summary",
+        headers=_headers(),
+        json={"expected_summary_revision": data["summary_revision"]},
+    )
+    assert confirmed.status_code == 422, confirmed.text
+
+
+@pytest.mark.asyncio
 async def test_pr_review_p2_uf7_phase_b_diff_change_uses_python_fallback_without_ai_call(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
