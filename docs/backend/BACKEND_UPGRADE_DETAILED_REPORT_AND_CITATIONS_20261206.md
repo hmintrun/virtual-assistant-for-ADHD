@@ -1,34 +1,39 @@
 # Báo cáo Chi tiết Nâng cấp Backend Theo 20 Bài báo Khoa học ADHD-I, Vá Lỗi E2E & Kiểm chứng Toàn trình
 
-> **Ngày cập nhật:** 2026-12-06 | **Nhánh đích:** `origin/backend` (`f53b66d..6feab64`) & `feat/backend-papers-and-e2e-fixes-20261205` (`b630895`)
-> **Phạm vi thực tế:** `8` file thay đổi (`+1,426 / -122` dòng), `0` thay đổi `mobile/`, `0` migration Alembic mới (`20261124_01`), `0` lệch hợp đồng W4-02 (`W4-02: artifacts up to date.`)
+> **Ngày cập nhật:** 2026-12-06 | **Nhánh đích:** `origin/backend` (`f53b66d..HEAD`) & `feat/backend-papers-and-e2e-fixes-20261205`
+> **Phạm vi thực tế:** `8` file mã nguồn/CI/test (`+2,626 / -150` dòng) + `1` tài liệu báo cáo này (`9` file tổng cộng), `0` thay đổi `mobile/`, `0` migration Alembic mới (`20261124_01`), `0` lệch hợp đồng W4-02 (`W4-02: artifacts up to date.`)
 > **Mức độ dẫn chứng học thuật:** Mọi luận điểm nâng cấp dưới đây đều trích xuất trực tiếp **thiết kế nghiên cứu, cỡ mẫu, số liệu thống kê, mã người tham gia và trích dẫn nguyên văn** từ 20 bài báo đã kiểm chứng (`[P1]`–`[P12]`, `[S1]`–`[S8]`) cùng các nghiên cứu đối chứng bổ trợ liên quan.
 
 ---
 
-## 1. Tổng quan Điều hành & Phạm vi Đợt Nâng cấp (`f53b66d..6feab64`)
+## 1. Tổng quan Điều hành & Phạm vi Đợt Nâng cấp (`f53b66d..HEAD`)
 
 ### 1.1. Bối cảnh & Chiến lược Nhánh
-Đợt nâng cấp được phát triển trên nhánh sạch tách từ `origin/dev@db9c2a2` (nhánh có cây mã nguồn `backend/` giống nhau từng byte với `origin/backend@f53b66d`, SHA cây `f0eaaf6e91a5246a5d378443c248e283dabe6bf2`), **không** merge nhánh thử nghiệm cũ `origin/codex/uf1-contextual-planning@2a0795d` để tránh kéo lệch hợp đồng/schema. Từ nhánh cũ đó, nhóm chỉ chọn lọc 2 quy tắc prompt sạch cho UF1 (quy tắc `scope` 2 chiều và khóa 4 canonical `field_path`). Sau khi hoàn tất 4 vòng kiểm chứng và kiểm toán 3 subagent độc lập, toàn bộ các commit backend đã được cherry-pick sạch (`0` conflict) lên `origin/backend@f53b66d` để giữ nhánh `backend` hoàn toàn thuần backend (`0` file `mobile/` hay `docs/` thừa từ `dev`).
+Đợt nâng cấp được phát triển trên nhánh sạch tách từ `origin/dev@db9c2a2` (nhánh có cây mã nguồn `backend/` giống nhau từng byte với `origin/backend@f53b66d`, SHA cây `f0eaaf6e91a5246a5d378443c248e283dabe6bf2`), **không** merge nhánh thử nghiệm cũ `origin/codex/uf1-contextual-planning@2a0795d` để tránh kéo lệch hợp đồng/schema. Từ nhánh cũ đó, nhóm chỉ chọn lọc 2 quy tắc prompt sạch cho UF1 (quy tắc `scope` 2 chiều và khóa 4 canonical `field_path`). Sau khi hoàn tất các vòng kiểm chứng, phản biện PR và hợp nhất bản vá từ đồng đội, toàn bộ thay đổi đã được đưa sạch (`0` conflict) lên `origin/backend` để giữ nhánh `backend` hoàn toàn thuần backend (`0` file `mobile/` hay rác cấu hình từ `dev`).
 
-### 1.2. Chuỗi 4 Commit Đã Tích hợp Lên `origin/backend`
+### 1.2. Chuỗi Commit Đã Tích hợp Lên `origin/backend` (Từ Gốc `f53b66d`)
 
-| Thứ tự | Commit SHA (`backend`) | Commit nguồn (`feat`) | Nội dung chính | Tệp ảnh hưởng |
+| Thứ tự | Commit SHA (`backend`) | Nguồn / Tác giả | Nội dung chính | Tệp ảnh hưởng |
 | :---: | :--- | :--- | :--- | :--- |
 | 1 | `e5fcdc0` | `3d355a5` | `fix(ci): use a YAML block for the Alembic check` (sửa dấu `: ` trong YAML scalar gây lỗi parse CI) | [`.github/workflows/backend-ci.yml`](../../.github/workflows/backend-ci.yml#L48-L50) |
 | 2 | `459e08f` | `fc92f78` | `feat(backend): align UF2 prompts with ADHD-I evidence and fix UF1/UF6 E2E bugs` (`BP-01`..`BP-08` + 16 tests) | `5` file `backend/app/services/*.py` + `test_backend_papers_and_e2e_fixes_20261205.py` |
 | 3 | `6b0809a` | `3e043eb` | `fix(uf1): harden deadline alias canonicalization and UF7 test offline isolation` (vá 2 edge case P2 + cô lập offline UF7 + 1 test) | [`draft_service.py`](../../backend/app/services/draft_service.py), [`test_backend_papers_and_e2e_fixes_20261205.py`](../../backend/tests/test_backend_papers_and_e2e_fixes_20261205.py) |
 | 4 | `6feab64` | `b630895` | `test(ai): relax circuit-breaker timing threshold to prevent CI jitter flake` (`0.1s -> 0.5s`) | [`test_ai_service.py`](../../backend/tests/test_ai_service.py#L1802) |
+| 5 | `7b50639` | PR docs | `docs(backend): add detailed backend upgrade report and ADHD-I paper citations` | [`BACKEND_UPGRADE_DETAILED_REPORT_AND_CITATIONS_20261206.md`](./BACKEND_UPGRADE_DETAILED_REPORT_AND_CITATIONS_20261206.md) |
+| 6 | `0ff7a69` | PR docs | `docs(backend): enrich upgrade report with detailed evidence excerpts from all 20 ADHD-I papers` | [`BACKEND_UPGRADE_DETAILED_REPORT_AND_CITATIONS_20261206.md`](./BACKEND_UPGRADE_DETAILED_REPORT_AND_CITATIONS_20261206.md) |
+| 7 | `ed56cad` | PR Review P1/P2/P3 | `fix(uf1,uf7): preserve blocking deadline conflicts and avoid AI calls under UF7 lock` (thêm 2 regression tests + sửa mô tả trung vị A20) | `draft_service.py`, `reschedule_service.py`, `test_backend_papers_and_e2e_fixes_20261205.py`, báo cáo |
+| 8 | `eb50a3d` | Đồng đội (`mintrun`) | `fix(uf1): preserve distinct time clarification issues` (giữ riêng 2 câu hỏi thiếu giờ bắt đầu & hạn chót cùng `time_constraint` + 1 test) | `draft_service.py`, `test_backend_papers_and_e2e_fixes_20261205.py` |
+| 9 | `HEAD` (PR Audit Hardening) | Đợt gia cố cuối sau `eb50a3d` | Vá toàn bộ phát hiện kiểm toán PR (`P1-1`..`P1-3`, `P2-1`..`P2-5`, `P1-4`, `P1-5`, `P2-7`) + bổ sung 2 test hồi quy (tổng `22` ca) & đồng bộ báo cáo | `draft_service.py`, `ai_service.py`, `reschedule_service.py`, `test_backend_papers_and_e2e_fixes_20261205.py`, báo cáo |
 
-Tổng diff trên `f53b66d..6feab64` (`8 files changed, +1,426 / -122`):
+Tổng diff mã nguồn/CI/test trên `f53b66d..HEAD` (`8 files changed, +2,626 / -150`, không tính file báo cáo này):
 - `.github/workflows/backend-ci.yml` (`+2 / -1`)
-- `backend/app/services/ai_service.py` (`103` ±)
-- `backend/app/services/draft_service.py` (`184` ±)
+- `backend/app/services/ai_service.py` (`107` ±)
+- `backend/app/services/draft_service.py` (`292` ±)
 - `backend/app/services/plan_service.py` (`15` ±)
-- `backend/app/services/reschedule_service.py` (`81` ±)
-- `backend/app/services/settings_service.py` (`20` ±)
+- `backend/app/services/reschedule_service.py` (`198` ±)
+- `backend/app/services/settings_service.py` (`30` ±)
 - `backend/tests/test_ai_service.py` (`+1 / -1`)
-- `backend/tests/test_backend_papers_and_e2e_fixes_20261205.py` (`+1,140`, `17` tests)
+- `backend/tests/test_backend_papers_and_e2e_fixes_20261205.py` (`+2,129`, `22` tests)
 
 ### 1.3. Ranh giới Minh bạch: Đâu là Nâng cấp Từ Paper, Đâu là Vá Lỗi E2E?
 Để phục vụ trình bày khoa học và bảo vệ đồ án chính xác tuyệt đối, cần tách rõ:
@@ -73,11 +78,12 @@ flowchart LR
 1. **`BP-01` & `BP-02` — Canonicalization & Mở khóa `PATCH /api/v1/drafts/{id}`:**
    - **Nguyên nhân gốc của `BUG-02`:** Trong kiểm thử thực tế trên Vsmart Joy 4 (03/12/2026), khi LLM phát `clarification_issues` với `field_path = "free_time_slots"`, `"structured_free_windows"`, hoặc tiền tố `"summary."`, hàm `patch_draft` khi người dùng gửi `changes.summary.availability` (luồng *"Bỏ qua · Dùng mặc định"*) không khớp đúng khóa gốc `"availability"`, khiến `can_plan` vẫn kẹt `False`.
    - **Bản vá (`draft_service.py`):**
-     - Bổ sung `_canonical_uf1_issue_field_path` ([`L1220-L1241`](../../backend/app/services/draft_service.py#L1220-L1241)) và `_summary_change_canonical_root` (`L1244-L1245`, đưa `availability_ref` về root `"availability"`): dải tiền tố `"summary."`, bảo toàn `"availability_ref.revision"` cho xung đột phiên bản (`SOURCE_CHANGED`), phân tách riêng `"goal"` với `"content" -> "description"`, ánh xạ `deadline` / `deadline_at` / `finish_by_at` / `time_constraint.*` $\rightarrow$ `"time_constraint"`, và quy mọi alias giờ rảnh (`free_time_slots`, `structured_free_windows`, `availability.*`) qua `_is_availability_clarification_issue` về `"availability"`.
-     - Đồng bộ toàn diện trong `_analyze_draft_impl` (`active_keys` carry-over, `pending_fields`, `review_pending_fields`, `ai_field_roots`, `has_ai_avail`) và `patch_draft` ([`L2663-L2780`](../../backend/app/services/draft_service.py#L2663-L2780)): sử dụng `reviewed_canonical_roots` & `reviewed_summary_fields` để xóa sạch blocker cũ trên `free_time_slots`/`structured_free_windows` khi user patch `availability` (hoặc `availability_ref`), đồng thời **không bao giờ** cho `free_time_slots` làm bẩn `field_sources` và vẫn bắt buộc đi qua `_evaluate_summary_for_user(...)` nên không lọt dữ liệu rỗng/sai ngày.
-2. **Bản vá gia cố P2 từ Audit trước Push (`6b0809a`):**
-   - Tại [`L1230-L1241`](../../backend/app/services/draft_service.py#L1230-L1241): Đưa điều kiện `deadline` / `deadline_at` / `finish_by_at` / `time_constraint.*` lên **trước** `_is_availability_clarification_issue`, chặn nguy cơ `AI_AMBIGUOUS_TIME` có từ `"khung giờ"`/`"giờ rảnh"` trên `field_path="deadline"` bị map nhầm sang `"availability"`.
-   - Tại [`L4092-L4093`](../../backend/app/services/draft_service.py#L4092-L4093): Đổi `is_avail_issue = _is_availability_clarification_issue(item, ...)` thành `is_avail_issue = canonical_fp == "availability"` để xử lý nhất quán cả các issue có tiền tố `"summary."` khi `avail_bypass_issues = True`.
+     - Bổ sung `_canonical_uf1_issue_field_path` ([`L1220-L1247`](../../backend/app/services/draft_service.py#L1220-L1247)) và `_summary_change_canonical_root` (`L1250-L1251`, đưa `availability_ref` về root `"availability"`): dải tiền tố `"summary."` không phân biệt hoa thường (`fp_low`), bảo toàn `"availability_ref.revision"` cho xung đột phiên bản (`SOURCE_CHANGED`), phân tách riêng `"goal"` với `"content" -> "description"`, ánh xạ `deadline` / `deadline_at` / `finish_by_at` / `start_at` / `time_constraint.*` $\rightarrow$ `"time_constraint"`, và quy mọi alias giờ rảnh (`free_time_slots`, `structured_free_windows`, `availability.*`) qua `_is_availability_clarification_issue` về `"availability"`.
+     - Đồng bộ toàn diện trong `_analyze_draft_impl` ([`L4094-L4205`](../../backend/app/services/draft_service.py#L4094-L4205), `active_keys` [`L4398-L4575`](../../backend/app/services/draft_service.py#L4398-L4575), `blocking_ai_issues` [`L4679-L4695`](../../backend/app/services/draft_service.py#L4679-L4695)) và `patch_draft` ([`L2663-L2828`](../../backend/app/services/draft_service.py#L2663-L2828)): sử dụng `reviewed_canonical_roots` & `reviewed_summary_fields` để xóa sạch blocker cũ trên `free_time_slots`/`structured_free_windows` khi user patch `availability` (hoặc `availability_ref`), dọn `availability_windows`/`availability_proposal` trong `ai_context` khi patch bất kỳ trường giờ rảnh nào (`L2816-L2818`), đồng thời **không bao giờ** cho `free_time_slots` làm bẩn `field_sources` và vẫn bắt buộc đi qua `_evaluate_summary_for_user(...)`.
+2. **Bản vá gia cố P2 (`6b0809a`), PR Review (`ed56cad`), `eb50a3d` & Kiểm toán PR (`HEAD`):**
+   - **Thứ tự chuẩn hóa & chữ thường (`L1228-L1247`):** Đưa `deadline` / `deadline_at` / `finish_by_at` / `start_at` / `time_constraint.*` lên **trước** `_is_availability_clarification_issue`, chuẩn hóa tiền tố `summary.` không phân biệt hoa thường và đưa các trường chuẩn (`title`, `description`, `goal`, `scope`) về chữ thường.
+   - **Khử trùng thông minh & bảo toàn xung đột hạn chót (`L4094-L4190`, `ed56cad` + `eb50a3d`):** Đổi `is_avail_issue = canonical_fp == "availability"` (`L4100`) và chỉ bỏ qua sớm khi đã có blocker backend (`AI_AVAILABILITY_INCOMPLETE`/`AI_AVAILABILITY_REVIEW_REQUIRED`) hoặc `blocking` thực sự trên `availability`/`availability_ref` — ngăn cảnh báo không chặn trên `free_time_slots` làm rớt blocker `availability`. Khử trùng theo `(code, canonical_fp, question)` và tự nâng `blocking=True` khi trùng (`L4155-L4170`); giữ riêng nhiều câu hỏi thiếu giờ bắt đầu và hạn chót cùng thuộc `time_constraint` (`canonical_fp != "time_constraint"`, `eb50a3d` tại `L4171-L4177`), trong khi các trường khác vẫn chặn hạ cấp/giữ câu hỏi chặn khi `not has_conflict`.
+   - **Bảo toàn blocker ngữ nghĩa hạn chót khi `has_tc=True` & Carry-over lượt 2 (`L4130-L4146`, `L4533-L4555`, `L4679-L4695`):** Tính `forced_blocking` trước bước lọc `has_tc`; khi `has_tc=True` và `not extracted.has_conflict`, chỉ bỏ qua các mã thiếu/chưa hoàn chỉnh hoặc `canonical_fp == "time_constraint" and not forced_blocking` (không bao giờ làm rơi xung đột/mơ hồ hạn chót có `blocking=True`). Ở lượt 2 (`active_keys`), chỉ tự xóa semantic issue trên `time_constraint` khi không dùng fallback Tier-3, không xung đột và người dùng thực sự cung cấp `complete_time` mới khác draft cũ; chỉ tổng hợp `ai_field_paths` / `ai_field_roots` / `has_ai_avail` / `has_ai_tc` từ `blocking_ai_issues` để cảnh báo `blocking=False` không che mất blocker cấu trúc.
 3. **`BP-03` — Tinh gọn UF1 Prompt & Chọn lọc Quy tắc Từ `mt@2a0795d`:**
    - Rút gọn [`UF1_EXTRACTION_SYSTEM_PROMPT`](../../backend/app/services/ai_service.py#L1869-L1885) xuống **`2,833` ký tự**; đo thực tế runtime cùng compact JSON schema `LLMTaskExtractionPayload` (`4,195` ký tự) và `_build_relative_calendar_anchor` (`870` ký tự bất biến suốt 365 ngày) = **`7,898 < 8,000` ký tự** (nằm gọn dưới trần token Khung A). Đồng bộ luôn [`UF1_AUDIO_NATIVE_SYSTEM_PROMPT`](../../backend/app/services/ai_service.py#L1887-L1902) (`3,407` ký tự).
    - Bổ sung quy tắc `scope` 2 chiều (`"bài tập vi tích phân"` $\rightarrow$ giữ nguyên và cấm bịa số bài; `"ôn thi môn X"` / `"làm đồ án"` $\rightarrow$ `null`; 2 đầu ra chưa chọn $\rightarrow$ hỏi gộp `field_path="scope", blocking=true`) và khóa `clarification_issues.field_path` trong `description | scope | availability | time_constraint`.
@@ -149,21 +155,22 @@ Tinh gọn từ `1,462` xuống `1,446` ký tự ($\le 2,200$), chuẩn hóa 3 n
 
 ---
 
-### 3.3. Nhóm UF6/UF7 — Vá `BUG-06` Layer A ([`reschedule_service.py`](../../backend/app/services/reschedule_service.py), [`settings_service.py`](../../backend/app/services/settings_service.py), [`ai_service.py`](../../backend/app/services/ai_service.py#L5762-L5768))
+### 3.3. Nhóm UF6/UF7 — Vá `BUG-06` Layer A & Lock-Free Fallback ([`reschedule_service.py`](../../backend/app/services/reschedule_service.py), [`settings_service.py`](../../backend/app/services/settings_service.py), [`ai_service.py`](../../backend/app/services/ai_service.py#L5664-L5770))
 
 - **Vấn đề `BUG-06` Layer A:** Khi đổi cài đặt UF7 (như `40p -> 25p`) mà các phiên đã chốt không có phiên nào thay đổi (`sessions_to_move == []`, `sessions_to_add == []`, `sessions_to_cancel == []`, `steps_to_add == []`), UF6 trước đây vẫn phát câu giải thích mặc định *"Mình đã tính lại phương án... / sắp xếp lại các phiên..."*.
-- **Giải pháp (`BP-07`, `BP-08`):**
-  - Thêm `_has_schedule_diff(changes)` (`reschedule_service.py:L137-L144`) và nhánh copy mới `"setting_changed_no_schedule_diff"` (`ai_service.py:L5762-L5768`) với thông điệp trung thực, giữ giọng Guilt-free đồng hành (*"Các phiên đã xếp hiện tại đều phù hợp với cài đặt mới nên không cần thay đổi giờ; bạn có thể áp dụng để lưu nhịp làm việc mới cho các phiên tiếp theo."*).
-  - Thêm `_call_uf6_explanation_and_tier(...)` (`reschedule_service.py:L184-L200`) dùng `inspect.signature` để kiểm tham số `has_schedule_diff`, bảo toàn tương thích 100% với các unit-test monkeypatch 2 tham số cũ (không nuốt `TypeError`).
-  - Mở rộng `preview_settings_change_context` trả về 5-tuple kèm `_has_schedule_diff(changes)` (`L4221-L4250`), cập nhật đủ 2/2 điểm gọi trong `settings_service.py` (`apply_settings_change` `L1017-L1090` và `respond_to_suggestion` `L1999-L2060`) và đồng bộ cả `_build_normal_proposal_plan`, `create_proposal`, `generate_settings_change_empathy`, `create_settings_change_proposal` (kèm guard đối chiếu `precomputed_has_schedule_diff == actual_has_schedule_diff`), và `rebuild_proposal`.
+- **Giải pháp (`BP-07`, `BP-08`, `ed56cad` & PR Audit Hardening):**
+  - Thêm `_has_schedule_diff(changes)` (`reschedule_service.py:L138-L145`) và nhánh copy `"setting_changed_no_schedule_diff"` (`ai_service.py:L5687-L5690`, `L5766`) với thông điệp trung thực, tự động hạ về `"setting_changed"` nếu `not proposal_available` hoặc `deficit_minutes > 0`.
+  - Thêm `_call_uf6_explanation_and_tier(...)` (`reschedule_service.py:L240-L258`) dùng `inspect.signature` kiểm tra cả hàm thật lẫn `AsyncMock.side_effect` để bảo toàn tương thích ngược với các unit-test mock 2 tham số.
+  - Mở rộng `preview_settings_change_context` trả về 5-tuple kèm `_has_schedule_diff(changes)` (`L4270-L4309`), cập nhật đủ 2/2 điểm gọi trong `settings_service.py` (`apply_settings_change` `L1024` và `respond_to_suggestion` `L2015`).
+  - **Không gọi AI dưới khóa ghi Phase B (`create_settings_change_proposal`, `L4325-L4438`):** Nếu Phase B tính lại làm thay đổi `has_schedule_diff`, độ khả thi (`_resolve_uf6_empathy_inputs` hoặc `status == "insufficient_data"`), hoặc khi phát hiện transaction lồng nhau `bool(db.info.get("defer_command_commit"))` (dù `precomputed_empathy=None`), hàm tuyệt đối không gọi LLM mà sinh lời giải thích qua `_build_uf6_fallback_explanation_and_tier(...)` (`L186-L216`, hỗ trợ an toàn cả fallback `AIService._reschedule_copy`).
 
 ---
 
-### 3.4. Nhóm CI, 17 Test Hồi quy Mới & Vá Flake ([`.github/workflows/backend-ci.yml`](../../.github/workflows/backend-ci.yml#L48-L50), [`test_backend_papers_and_e2e_fixes_20261205.py`](../../backend/tests/test_backend_papers_and_e2e_fixes_20261205.py), [`test_ai_service.py`](../../backend/tests/test_ai_service.py#L1802))
+### 3.4. Nhóm CI, 22 Test Hồi quy Mới & Vá Flake ([`.github/workflows/backend-ci.yml`](../../.github/workflows/backend-ci.yml#L48-L50), [`test_backend_papers_and_e2e_fixes_20261205.py`](../../backend/tests/test_backend_papers_and_e2e_fixes_20261205.py), [`test_ai_service.py`](../../backend/tests/test_ai_service.py#L1778-L1805))
 
 - **CI YAML Fix (`e5fcdc0`):** Cherry-pick sửa lỗi block scalar `run: |` tại `.github/workflows/backend-ci.yml:48-50` để bước kiểm tra `alembic heads` trên GitHub Actions không lỗi cú pháp YAML.
-- **Test Timing Flake (`6feab64`):** Trong khi chạy toàn bộ suite 1,452 test (`0.135s < 0.1s`), `test_circuit_breaker_all_providers_open_returns_tier3_immediately` (`tests/test_ai_service.py:L1802`) dính biến động GC/CPU dù nhánh `OPEN` ở `ai_service.py:L2703-L2707` thoát thực tế trong `0.00ms–16.00ms` (nhanh gấp >280× so với `AI_UF1_TIMEOUT_SECONDS = 4.5s`). Đã nới ngưỡng thành `self.assertLess(elapsed, 0.5)` (giữ nguyên `assert_not_awaited()` cho cả Gemini & Groq).
-- **17 Test Hồi quy Mới (`test_backend_papers_and_e2e_fixes_20261205.py`):**
+- **Test Timing Flake (`6feab64`):** Trong khi chạy toàn bộ suite 1,452 test (`0.135s < 0.1s`), `test_circuit_breaker_all_providers_open_returns_tier3_immediately` (`tests/test_ai_service.py:L1778-L1805`, test cấu hình `AI_UF1_TIMEOUT_SECONDS=4.5` so với mặc định `6.0s` ở [`config.py#L159`](../../backend/app/core/config.py#L159)) dính biến động GC/CPU dù nhánh `OPEN` ở `ai_service.py:L2703-L2707` thoát thực tế dưới `16ms`. Đã nới ngưỡng thành `self.assertLess(elapsed, 0.5)` (giữ nguyên `assert_not_awaited()` cho cả Gemini & Groq).
+- **22 Test Hồi quy Mới (`test_backend_papers_and_e2e_fixes_20261205.py`):**
 
 | Nhóm | Tên hàm test | Mục tiêu kiểm chứng |
 | :--- | :--- | :--- |
@@ -171,6 +178,9 @@ Tinh gọn từ `1,462` xuống `1,446` ký tự ($\le 2,200$), chuẩn hóa 3 n
 | **BP-01** | `test_bp01_analyze_draft_legacy_carryover_canonicalizes_active_keys_and_resolves` | Mang chuyển `active_keys` phiên trước và tự giải quyết blocker khi user bổ sung giờ |
 | **BP-01** | `test_bp01_goal_review_issue_preserved_and_not_cleared_by_description_patch` | Bảo toàn `goal` review issue, không bị xóa nhầm khi patch `description` |
 | **BP-01 (P2)** | `test_bp01_deadline_alias_and_summary_prefixed_avail_canonicalization` | Ưu tiên `deadline` $\rightarrow$ `time_constraint` và `summary.free_time_slots` $\rightarrow$ `availability` |
+| **PR Review [P1]** | `test_pr_review_p1_uf1_deadline_warning_does_not_drop_blocking_deadline_at_conflict` | Không để cảnh báo `deadline` làm rơi xung đột `deadline_at` `blocking=True` (`422` khi confirm) |
+| **Đồng đội (`eb50a3d`)** | `test_uf1_analyze_keeps_distinct_missing_start_and_deadline_questions` | Giữ đủ cả 2 câu hỏi thiếu giờ bắt đầu và hạn chót trên cùng `time_constraint` (`422` khi confirm) |
+| **PR Audit [P1]** | `test_pr_audit_p1_uf1_non_conflict_deadline_and_avail_warnings_preserve_blockers_and_carryover` | Bảo toàn blocker `time_constraint` khi `has_conflict=False`, chặn `free_time_slots` warning nuốt `availability` blocker, và giữ carry-over qua lượt 2 |
 | **BP-02** | `test_bp02_patch_draft_legacy_free_time_slots_clears_blocker_without_polluting_field_sources` | `PATCH` `availability` mở khóa `can_plan=True`, không làm bẩn `field_sources` |
 | **BP-02** | `test_bp02_patch_draft_availability_ref_clears_availability_blocker` | `PATCH` `availability_ref` xóa blocker `availability` |
 | **BP-03** | `test_bp03_uf1_prompts_stay_under_7900_budget_with_all_guardrail_tokens` | Tổng ngân sách prompt UF1 + schema + anchor `< 7,900 < 8,000`, đủ luật `scope` & 4 `field_path` |
@@ -184,6 +194,8 @@ Tinh gọn từ `1,462` xuống `1,446` ký tự ($\le 2,200$), chuẩn hóa 3 n
 | **BP-07/08** | `test_bp07_bp08_rebuild_proposal_zero_diff_preserves_truthful_copy` | `rebuild_proposal` có 0 diff vẫn giữ copy trung thực |
 | **BP-07/08** | `test_bp07_bp08_settings_change_with_real_resegment_keeps_standard_setting_changed_copy` | Đổi lịch thật (`real_resegment`) vẫn phát copy điều chỉnh lịch chuẩn |
 | **BP-07/08** | `test_bp07_bp08_existing_mock_signature_compatibility_for_generate_reschedule_empathy` | Tương thích ngược hoàn toàn với mock 2 tham số trên `_generate_uf6_explanation_and_tier` |
+| **PR Review [P2]** | `test_pr_review_p2_uf7_phase_b_diff_change_uses_python_fallback_without_ai_call` | Khi Phase B đổi `has_schedule_diff`, dùng fallback Python và không gọi AI dưới khóa ghi |
+| **PR Audit [P2]** | `test_pr_audit_p2_uf7_feasibility_mismatch_and_mock_compat_stay_lock_free` | Kiểm tra lệch feasibility (`feasible -> infeasible`), `defer_command_commit`, tương thích `AsyncMock.side_effect` 2 tham số |
 
 *(Trong `_make_uf7_client_env` của tệp test này, `reschedule_service.ai_service` cũng được cô lập về bản offline không key để tránh chạm cấu hình `.env` cục bộ.)*
 
@@ -191,26 +203,24 @@ Tinh gọn từ `1,462` xuống `1,446` ký tự ($\le 2,200$), chuẩn hóa 3 n
 
 ## 4. Kết quả Kiểm chứng Toàn diện (`[VERIFIED]`)
 
-### 4.1. Static Analysis, Hợp đồng API & Kiểm toán Đa Tầng
+### 4.1. Static Analysis, Hợp đồng API & Kiểm toán PR Hiện hành
 
-| Cổng kiểm chứng | Phạm vi / Commit | Kết quả trực tiếp |
+| Cổng kiểm chứng | Phạm vi | Kết quả trực tiếp |
 | :--- | :--- | :--- |
-| **Static Hygiene (`diff --check`, `ruff`, `ty`)** | Trước & sau mỗi commit đến `6feab64` | Exit `0`, `All checks passed!` |
-| **Schema & Contracts (`alembic heads`, `export_w4_contracts --check`)** | Đến `6b0809a` / `6feab64` | `20261124_01 (head)` & `W4-02: artifacts up to date.` |
-| **Targeted 24 Suites (Subagent 3 `48eaab5f` trên `fc92f78`)** | 24 file test UF1/UF2/UF6/UF7/Contracts/Hardening | **`433 passed, 0 failed, 0 skipped, 48 subtests passed`** (`270.25s`) |
-| **Targeted 8 Suites sau vá P2 (`3e043eb`, `task-19897`)** | Contracts, `test_backend_papers_...`, restart, UF1, UF6, UF7 | **`141 passed in 38.20s`** (`0` failed) |
-| **Parity Cherry-Pick (`6b0809a`)** | Contract + `test_backend_papers_...` trên `origin/backend` | **`23 passed in 7.42s`** (`0` failed) |
-| **Sửa Flake Timing (`6feab64`, `task-19945`)** | Toàn bộ `tests/test_ai_service.py` | **`60 passed, 1 warning, 48 subtests passed in 8.90s`** (`0` failed) |
-| **Stage 4 Gatekeeper (`9f8127a2`) & Pre-Push (`a5ab0ec0`)** | Bảo mật & cây thư mục | **`PASS (GO)`** — `0 P0`, `0 P1`, `0` secret leak, `HEAD:backend` trùng từng byte |
+| **Static Hygiene (`git diff --check`, `ruff`, `ty`)** | Toàn bộ `backend/app` & `backend/tests` sau hợp nhất `eb50a3d` + PR Audit | Exit `0`, `All checks passed!` |
+| **Schema & Contracts (`alembic heads`, `export_w4_contracts.py --check`)** | Schema DB & hợp đồng OpenAPI/JSON W4-02 | `20261124_01 (head)` & `W4-02: artifacts up to date.` |
+| **Targeted 8 Suites UF1/UF6/UF7/Restart** | `test_backend_papers_and_e2e_fixes_20261205.py` (22 tests) + 7 suites UF1/UF6/UF7/restart | **`121 passed in 57.48s`** (`0` failed) |
+| **Full Backend Pytest (`tests -q` với `NO_PROXY=127.0.0.1,localhost`)** | Toàn bộ suite backend trên cây hợp nhất `eb50a3d` + PR Audit Hardening | **`1,457 passed, 4 skipped, 7 warnings, 48 subtests passed in 791.81s`** (`0` failed) |
+| **Kiểm toán PR & Merge Hygiene (`origin/dev...HEAD`)** | Soát UF1/UF2, UF6/UF7 lock, Tài liệu/Mobile W4-02, Git merge-tree & bí mật | **`0` conflict khi ghép thử vào `origin/dev`**, `0` thay đổi `mobile/`, `0` lọt secret/key |
 
-### 4.2. Full Backend Pytest Suite
-- Trên bản `6b0809a`: **`1,451 passed, 4 skipped, 48 subtests passed in 311.83s`**, với duy nhất 1 timing flake tại `tests/test_ai_service.py::TestAIService::test_circuit_breaker_all_providers_open_returns_tier3_immediately` (`0.135s < 0.1s`), đã được khắc phục ở commit cuối **`6feab64`** và xác minh **`60/60 PASS`**.
-- Trên bản `fc92f78` (`task-19542` / `task-19593`): **`1,450 passed, 4 skipped, 48 subtests passed`**; ca `test_live_planning_restart.py` khi tách riêng với `NO_PROXY=127.0.0.1,localhost` (tránh `HTTP_PROXY` chặn loopback `127.0.0.1`) đạt **`1 passed in 6.71s`**.
+### 4.2. Lịch sử Các Mốc Kiểm chứng Cốt lõi
+- Sau đợt vá đầu (`6feab64`): toàn bộ suite đạt `1,451 passed, 4 skipped, 48 subtests passed`; riêng `tests/test_ai_service.py` sau khi sửa timing flake đạt **`60 passed, 1 warning, 48 subtests passed in 8.90s`**.
+- Sau khi hợp nhất commit `eb50a3d` của đồng đội và toàn bộ bản vá kiểm toán PR: toàn bộ suite backend chạy sạch với **`1,457 passed, 4 skipped, 7 warnings, 48 subtests passed`** (`0` test lỗi; 7 warning đều từ Starlette/Pydantic hiện hữu trước đó).
 
 ### 4.3. Benchmark 30 Voice Thật trên Docker Desktop PostgreSQL 16 (`Gate 3A`)
 Chạy trên Docker PG16 `proactive_bench_papers_20261205` (`alembic` `20261124_01`), `CALENDAR_PROVIDER_MODE="fake"`, `reference_now = 2026-11-24T10:00:00+07:00`, gồm **`28` voice người thật (`HUMAN_VOICE_28`)** và **`2` voice TTS (`EDGE_TTS_AUDIO`: `S01`, `S02`)**:
 
-- **STT `200 OK`:** **`29 / 30`** qua `elevenlabs` (`1,841.8ms`–`4,190.7ms`). `T32` gặp `504 STT_TIMEOUT` ngoài mạng ở lượt sạch cuối (`task-19748`; ở lượt `task-19728` trước đó 6 phút, `T32` qua ElevenLabs $\rightarrow$ `BUG-02` unlock $\rightarrow$ UF2 `201`).
+- **STT `200 OK`:** **`29 / 30`** qua `elevenlabs` (`1,841.8ms`–`4,190.7ms`). `T32` gặp `504 STT_TIMEOUT` ngoài mạng ở lượt đo sạch cuối (ở lượt đo ngay trước đó 6 phút, `T32` qua ElevenLabs $\rightarrow$ `BUG-02` unlock $\rightarrow$ UF2 `201`).
 - **UF1 & `BUG-02`:** `29/29` ca analyze thành công (`14` `tier_1_gemini`, `14` `tier_2_groq`, `1` `tier_3_rule_based`); **`0 / 29`** rò legacy key `free_time_slots`/`structured_free_windows`. `T16` và `T24` mở khóa thành công `can_plan: False -> True` qua `PATCH /api/v1/drafts/{id}` và tạo Candidate UF2 `201`; `S01` trả đúng `AVAILABILITY_OUTSIDE_TIME_CONSTRAINT` trên canonical `field_path="availability"`.
 - **UF2 & Lưu trữ PostgreSQL 16:** **`11 / 11` (`100%`)** ca vào UF2 (`T01, T02, T06, T11, T13, T16, T22, T24, T25, T26, S02`) tạo Candidate `201 Created` và **`11 / 11` (`100%`)** khởi đầu Bước 1 với **`cognitive_load == "light"`**. Ca `S02` (>14 ngày) confirm `201` xuống PG16 (`1` task, `6` steps, `13` sessions; `pg_stat_user_tables` ghi nhận `27` inserts / `55` updates `planning_drafts`, `11` `plan_candidates`, `11` `planning_contexts`).
 - **Live `BUG-06` trên PG16:** Nhánh `0-diff` (`settings_change` `a806c224...` & `rebuild_proposal`, `total_diff_items=0`) phát đúng thông điệp không đổi giờ (`"Các phiên đã xếp hiện tại đều phù hợp với cài đặt mới nên không cần thay đổi giờ..."`); nhánh `real-diff` (`work_interval_seconds: 1500 -> 1200`, `total_diff_items=27`) phát thông điệp tính lại lịch bình thường.
@@ -247,7 +257,7 @@ Chạy trên Docker PG16 `proactive_bench_papers_20261205` (`alembic` `20261124_
 | `T25` | `HUMAN_VOICE_28` | `elevenlabs` (3598.5) | `tier_1_gemini` (5055.1) | `True` / `[]` | — | `201` / `tier_2_groq` / `search_inconclusive` / `7-7` / `light` | Hoàn thiện mười trang báo cáo nghiên cứu... |
 | `T26` | `HUMAN_VOICE_28` | `elevenlabs` (2868.4) | `tier_2_groq` (6316.9) | `True` / `[]` | — | `201` / `tier_1_gemini` / `infeasible` / `3-2` / `light` | Tối mai bảy giờ đến chín giờ làm xong năm trang... |
 | `T28` | `HUMAN_VOICE_28` | `elevenlabs` (3517.9) | `tier_1_gemini` (1951.3) | `False` / `['time_constraint']` | — | skip (`can_plan=False`) | Chuẩn bị câu hỏi phỏng vấn người dùng... |
-| `T32` | `HUMAN_VOICE_28` | `504` (`STT_TIMEOUT`) | — | — | — | skip (`STT_TIMEOUT`) | *(Timeout ElevenLabs ở lượt cuối; lượt `task-19728` đạt `201`)* |
+| `T32` | `HUMAN_VOICE_28` | `504` (`STT_TIMEOUT`) | — | — | — | skip (`STT_TIMEOUT`) | *(Timeout ElevenLabs ở lượt cuối; lượt ngay trước đó 6 phút đạt `201`)* |
 | `S01` | `EDGE_TTS_AUDIO` | `elevenlabs` (2589.2) | `tier_1_gemini` (2356.0) | `False` / `['availability']` | `False` | skip (`can_plan=False`) | Chiều nay mình cần làm slide báo cáo... |
 | `S02` | `EDGE_TTS_AUDIO` | `elevenlabs` (2747.3) | `tier_2_groq` (5094.9) | `True` / `[]` | — | **`201` / `tier_1_gemini` / `feasible` / `6-13` / `light`** | Mình cần hoàn thành đề án tốt nghiệp đến 20/12... |
 

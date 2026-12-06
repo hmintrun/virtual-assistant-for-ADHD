@@ -5684,6 +5684,10 @@ class AIService:
             "user_reschedule": "manual",
         }
         reason = reason_aliases.get(raw_reason, raw_reason)
+        if reason == "setting_changed_no_schedule_diff" and (
+            not proposal_available or (deficit_minutes is not None and deficit_minutes > 0)
+        ):
+            reason = "setting_changed"
 
         if deficit_minutes is not None and deficit_minutes > 0:
             reason_prefixes = {

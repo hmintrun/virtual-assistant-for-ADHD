@@ -1224,12 +1224,16 @@ def _canonical_uf1_issue_field_path(
 ) -> str:
     """Chuẩn hóa field_path của ClarificationIssue UF1 về tên trường schema chuẩn."""
     raw_fp = (issue.field_path or "").strip()
-    if raw_fp.startswith("summary."):
-        raw_fp = raw_fp[len("summary.") :].strip()
     fp_low = raw_fp.lower()
+    if fp_low.startswith("summary."):
+        raw_fp = raw_fp[len("summary.") :].strip()
+        fp_low = raw_fp.lower()
     if fp_low == "availability_ref.revision":
         return "availability_ref.revision"
-    if fp_low in {"deadline", "deadline_at", "finish_by_at"} or fp_low.startswith("time_constraint."):
+    if (
+        fp_low in {"time_constraint", "deadline", "deadline_at", "finish_by_at", "start_at"}
+        or fp_low.startswith("time_constraint.")
+    ):
         return "time_constraint"
     stripped_issue = (
         issue.model_copy(update={"field_path": raw_fp}) if raw_fp != issue.field_path else issue
@@ -1238,6 +1242,8 @@ def _canonical_uf1_issue_field_path(
         return "availability"
     if fp_low == "content":
         return "description"
+    if fp_low in {"title", "description", "goal", "scope"}:
+        return fp_low
     return raw_fp
 
 
@@ -2807,7 +2813,7 @@ async def patch_draft(
         if "time_constraint" in edited:
             next_context.pop("time_constraint", None)
             next_context.pop("time_constraint_proposal", None)
-        if "availability" in edited:
+        if "availability" in edited or "availability_ref" in edited:
             next_context.pop("availability_windows", None)
             next_context.pop("availability_proposal", None)
         if isinstance(next_context.get("field_proposals"), dict):
@@ -4090,12 +4096,17 @@ async def _analyze_draft_impl(
         if normalized_code in {"AI_FALLBACK_REVIEW_REQUIRED", "AI_SCOPE_CHOICE_REQUIRED"}:
             continue
         canonical_fp = _canonical_uf1_issue_field_path(item, code=normalized_code)
+        forced_blocking = item.blocking or (normalized_code in _UF1_FORCE_BLOCKING_AI_CODES)
         is_avail_issue = canonical_fp == "availability"
         if is_avail_issue and (
             avail_bypass_issues
             or any(
-                i.field_path in {"availability", "availability_ref"}
-                or i.code in {"AI_AVAILABILITY_INCOMPLETE", "AI_AVAILABILITY_REVIEW_REQUIRED"}
+                i.code in {"AI_AVAILABILITY_INCOMPLETE", "AI_AVAILABILITY_REVIEW_REQUIRED"}
+                or (
+                    not extracted.has_conflict
+                    and i.blocking
+                    and i.field_path in {"availability", "availability_ref"}
+                )
                 for i in ai_issues
             )
         ):
@@ -4121,8 +4132,7 @@ async def _analyze_draft_impl(
             and not extracted.has_conflict
             and not time_ai_issues
             and (
-                canonical_fp == "time_constraint"
-                or normalized_code
+                normalized_code
                 in {
                     "AI_MISSING_TIME_CONSTRAINT",
                     "AI_TIME_CONSTRAINT_REQUIRED",
@@ -4130,6 +4140,7 @@ async def _analyze_draft_impl(
                     "AI_TIME_INCOMPLETE",
                     "AI_DEADLINE_CONFIRMATION_NEEDED",
                 }
+                or (canonical_fp == "time_constraint" and not forced_blocking)
             )
         ):
             continue
@@ -4140,7 +4151,6 @@ async def _analyze_draft_impl(
             or normalized_code in {"AI_MISSING_CONTENT", "AI_DESCRIPTION_REQUIRED"}
         ):
             continue
-        forced_blocking = item.blocking or (normalized_code in _UF1_FORCE_BLOCKING_AI_CODES)
         item_question = item.question.strip()
         duplicate_idx = next(
             (
@@ -4227,7 +4237,7 @@ async def _analyze_draft_impl(
             continue
         if question in generated_availability_questions:
             if avail_bypass_issues or any(
-                i.field_path == "availability" for i in ai_issues
+                i.blocking and i.field_path == "availability" for i in ai_issues
             ):
                 continue
             ai_issues.append(
@@ -4293,7 +4303,7 @@ async def _analyze_draft_impl(
             )
         ):
             continue
-        if (not has_scope or any(i.field_path == "scope" for i in ai_issues)) and any(
+        if (not has_scope or any(i.blocking and i.field_path == "scope" for i in ai_issues)) and any(
             kw in q_low
             for kw in (
                 "phạm vi",
@@ -4534,15 +4544,25 @@ async def _analyze_draft_impl(
         if (
             not issue.code.endswith("_REVIEW_REQUIRED")
             and (
-                issue.code
-                in {
-                    "AI_TIME_INCOMPLETE",
-                    "AI_MISSING_TIME_CONSTRAINT",
-                    "AI_DEADLINE_CONFIRMATION_NEEDED",
-                }
-                or canonical_issue_fp == "time_constraint"
+                (
+                    issue.code
+                    in {
+                        "AI_TIME_INCOMPLETE",
+                        "AI_MISSING_TIME_CONSTRAINT",
+                        "AI_TIME_CONSTRAINT_REQUIRED",
+                        "AI_MISSING_DEADLINE",
+                        "AI_DEADLINE_CONFIRMATION_NEEDED",
+                    }
+                    and (complete_time is not None or current_draft.summary.time_constraint is not None)
+                )
+                or (
+                    canonical_issue_fp == "time_constraint"
+                    and not used_fallback
+                    and not extracted.has_conflict
+                    and complete_time is not None
+                    and complete_time != current_draft.summary.time_constraint
+                )
             )
-            and (complete_time is not None or current_draft.summary.time_constraint is not None)
         ):
             continue
         if (
@@ -4656,14 +4676,15 @@ async def _analyze_draft_impl(
         }
     )
     issues, can_plan = await _evaluate_summary_for_user(merged_summary, user_id, db)
-    ai_field_paths = {i.field_path for i in ai_issues}
-    ai_field_roots = {i.field_path.split(".")[0] for i in ai_issues}
+    blocking_ai_issues = [i for i in ai_issues if i.blocking]
+    ai_field_paths = {i.field_path for i in blocking_ai_issues}
+    ai_field_roots = {i.field_path.split(".")[0] for i in blocking_ai_issues}
     has_ai_avail = (
         bool(ai_field_paths & {"availability", "availability_ref"})
         or any(
             i.code in {"AI_AVAILABILITY_INCOMPLETE", "AI_AVAILABILITY_REVIEW_REQUIRED"}
             or _is_availability_clarification_issue(i)
-            for i in ai_issues
+            for i in blocking_ai_issues
         )
     )
     has_ai_tc = "time_constraint" in ai_field_roots

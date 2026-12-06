@@ -1,4 +1,4 @@
-"""Bộ kiểm thử 16 ca hồi quy cho đợt nâng cấp Backend theo 20 bài báo ADHD-I (UF2) & vá lỗi E2E Vsmart Joy 4 (BP-01..BP-08)."""
+"""Bộ kiểm thử 22 ca hồi quy cho đợt nâng cấp Backend theo 20 bài báo ADHD-I (UF2), vá lỗi E2E Vsmart Joy 4 (BP-01..BP-08), bản vá PR của đồng đội và kiểm toán PR."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import re
 from datetime import datetime, timedelta
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -29,6 +29,7 @@ from app.models.calendar import CalendarConnection, PlanningContext
 from app.models.planning import PlanningDraft
 from app.models.planning import ScheduleVersion as ScheduleVersionRow
 from app.models.session import Session as SessionRow
+from app.models.settings import AdaptationSuggestion
 from app.models.settings import Availability as AvailabilityRow
 from app.models.step import Step as StepRow
 from app.models.task import Task as TaskRow
@@ -1347,7 +1348,8 @@ async def test_pr_review_p2_uf7_phase_b_diff_change_uses_python_fallback_without
                 )
             await db.commit()
             assert prop_direct.generation_tier == "tier_3_rule_based"
-            assert "không" in prop_direct.explanation.lower()
+            assert "không cần" in prop_direct.explanation.lower()
+            assert "đã tính lại phương án" not in prop_direct.explanation.lower()
 
         # Case 2: Luồng HTTP đầy đủ Phase A -> Phase B: user có Task A (cần resegment 2400s -> 900s)
         # và Task B (phiên ngắn 720s <= 900s, 0 diff). Giữa lúc Phase A chờ AI empathy, Task A session được start
@@ -1528,3 +1530,600 @@ def test_bp01_deadline_alias_and_summary_prefixed_avail_canonicalization() -> No
         )
         == "availability"
     )
+
+
+@pytest.mark.asyncio
+async def test_pr_audit_p1_uf1_non_conflict_deadline_and_avail_warnings_preserve_blockers_and_carryover(
+    iso_api_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR Audit [P1-1..P1-3, P2-1..P2-3]: Bảo toàn blocker khi has_conflict=False, carry-over Turn 2 Tier-3, nhánh free_time_slots, TIME_WINDOW canonicalization và dọn ai_context khi patch availability_ref."""
+    client: httpx.AsyncClient = iso_api_env["client"]
+    sf = iso_api_env["sf"]
+    avail_id: UUID = iso_api_env["avail_id"]
+    monkeypatch.setattr(draft_service_module, "datetime", _FrozenDatetime)
+
+    # P2-2: field_path="time_constraint" trên AI_AMBIGUOUS_TIME_WINDOW không bị đẩy sang availability; Summary.* cắt không phân biệt hoa/thường.
+    tw_issue = ClarificationIssue(
+        code="AI_AMBIGUOUS_TIME_WINDOW",
+        field_path="time_constraint",
+        message="Khung giờ hoàn thành chưa rõ",
+        question="Bạn xác nhận mốc bắt đầu và kết thúc nhé?",
+        blocking=True,
+    )
+    assert draft_service_module._canonical_uf1_issue_field_path(tw_issue, code=tw_issue.code) == "time_constraint"
+    assert (
+        draft_service_module._canonical_uf1_issue_field_path(
+            ClarificationIssue(
+                code="AI_DEADLINE_WARNING",
+                field_path="Summary.deadline",
+                message="Cảnh báo",
+                question="Kiểm tra hạn chót?",
+                blocking=False,
+            ),
+            code="AI_DEADLINE_WARNING",
+        )
+        == "time_constraint"
+    )
+
+    # 1) P1-1 + P1-2: has_tc=True, has_conflict=False nhưng có DEADLINE_AMBIGUOUS(blocking=True) sau DEADLINE_WARNING(blocking=False);
+    # sau đó Turn 2 user gửi tin ngoài lề trong khi AI fallback tier_3_rule_based -> vẫn giữ blocker & chặn 422!
+    async def fake_non_conflict_deadline_blocker(*_args, **_kwargs) -> TaskExtractionResult:
+        return TaskExtractionResult(
+            summary="Viết báo cáo 4 trang môn Kỹ thuật phần mềm",
+            title="Viết báo cáo KTPM",
+            content="Viết báo cáo 4 trang phân tích yêu cầu",
+            scope="4 trang",
+            time_constraint=ExtractedTimeConstraint(
+                kind="deadline",
+                deadline_at=TASK_DEADLINE,
+                start_at=TASK_START,
+                input_timezone="Asia/Ho_Chi_Minh",
+            ),
+            structured_free_windows=[
+                ExtractedFreeWindowSchema(
+                    kind="specific_date",
+                    date="2026-12-01",
+                    start_local="09:00",
+                    end_local="11:00",
+                    raw_phrase="Sáng mai 09:00-11:00",
+                )
+            ],
+            free_time_slots=["Sáng mai 09:00-11:00"],
+            is_complete=False,
+            has_conflict=False,
+            clarification_questions=[],
+            clarification_issues=[
+                ClarificationIssue(
+                    code="DEADLINE_WARNING",
+                    field_path="deadline",
+                    message="Mốc hạn khá sát.",
+                    question="Mốc hạn hơi sát, bạn lưu ý nhé.",
+                    blocking=False,
+                ),
+                ClarificationIssue(
+                    code="DEADLINE_AMBIGUOUS",
+                    field_path="deadline_at",
+                    message="Hạn chót chưa rõ 18h hay cuối ngày.",
+                    question="Bạn muốn chốt hạn chót là mấy giờ cụ thể?",
+                    blocking=True,
+                ),
+            ],
+            generation_tier="tier_1_gemini",
+        )
+
+    monkeypatch.setattr(
+        draft_service_module.ai_service,
+        "extract_task_intent",
+        fake_non_conflict_deadline_blocker,
+    )
+    c1 = await client.post(
+        "/api/v1/drafts",
+        headers=_headers("audit-p1-create-1"),
+        json={
+            "client_draft_id": f"audit_p1_{uuid4().hex[:8]}",
+            "input_source": "text",
+            "raw_input": "Viết báo cáo 4 trang KTPM",
+        },
+    )
+    assert c1.status_code == 201
+    d1_id = c1.json()["data"]["draft_id"]
+
+    a1 = await client.post(
+        f"/api/v1/drafts/{d1_id}/analyze",
+        headers=_headers("audit-p1-analyze-1"),
+        json={
+            "expected_summary_revision": 1,
+            "expected_planning_input_revision": 1,
+            "raw_input": "Viết báo cáo 4 trang KTPM hạn ngày mai",
+        },
+    )
+    assert a1.status_code == 200, a1.text
+    a1_data = a1.json()["data"]
+    assert a1_data["summary"]["can_plan"] is False
+    assert any(
+        i["code"] == "AI_DEADLINE_AMBIGUOUS" and i["field_path"] == "time_constraint" and i["blocking"] is True
+        for i in a1_data["summary"]["clarification_issues"]
+    )
+    conf1 = await client.post(
+        f"/api/v1/drafts/{d1_id}/confirm-summary",
+        headers=_headers("audit-p1-confirm-1"),
+        json={"expected_summary_revision": a1_data["summary_revision"]},
+    )
+    assert conf1.status_code == 422
+
+    # Turn 2: AI rớt tier_3_rule_based với message ngoài lề -> carry-over KHÔNG được tự xóa AI_DEADLINE_AMBIGUOUS
+    async def fake_turn2_tier3_fallback(*_args, **_kwargs) -> TaskExtractionResult:
+        return TaskExtractionResult(
+            summary="Viết báo cáo 4 trang môn Kỹ thuật phần mềm dùng mẫu IEEE",
+            extra_requirements=["dùng mẫu IEEE"],
+            is_complete=False,
+            has_conflict=False,
+            clarification_questions=[],
+            clarification_issues=[],
+            generation_tier="tier_3_rule_based",
+        )
+
+    monkeypatch.setattr(draft_service_module.ai_service, "extract_task_intent", fake_turn2_tier3_fallback)
+    a2 = await client.post(
+        f"/api/v1/drafts/{d1_id}/analyze",
+        headers=_headers("audit-p1-analyze-2"),
+        json={
+            "expected_summary_revision": a1_data["summary_revision"],
+            "expected_planning_input_revision": a1_data["planning_input_revision"],
+            "message": "thêm yêu cầu dùng mẫu IEEE",
+        },
+    )
+    assert a2.status_code == 200, a2.text
+    a2_data = a2.json()["data"]
+    assert a2_data["summary"]["can_plan"] is False
+    assert any(
+        i["code"] == "AI_DEADLINE_AMBIGUOUS" and i["blocking"] is True
+        for i in a2_data["summary"]["clarification_issues"]
+    )
+    conf2 = await client.post(
+        f"/api/v1/drafts/{d1_id}/confirm-summary",
+        headers=_headers("audit-p1-confirm-2"),
+        json={"expected_summary_revision": a2_data["summary_revision"]},
+    )
+    assert conf2.status_code == 422
+
+    # 2) P1-3 + P2-3: Warning trên free_time_slots không nuốt blocker trên availability;
+    # đồng thời khi PATCH availability_ref thì ai_context["availability_windows"] được dọn sạch.
+    async def fake_avail_warning_then_blocker(*_args, **_kwargs) -> TaskExtractionResult:
+        return TaskExtractionResult(
+            summary="Ôn tập 2 chương giải tích",
+            title="Ôn tập giải tích",
+            content="Ôn tập 2 chương giải tích",
+            scope="2 chương",
+            time_constraint=ExtractedTimeConstraint(
+                kind="deadline",
+                deadline_at=TASK_DEADLINE,
+                start_at=TASK_START,
+                input_timezone="Asia/Ho_Chi_Minh",
+            ),
+            structured_free_windows=[],
+            free_time_slots=[],
+            is_complete=False,
+            has_conflict=False,
+            clarification_questions=[],
+            clarification_issues=[
+                ClarificationIssue(
+                    code="AVAILABILITY_WARNING",
+                    field_path="free_time_slots",
+                    message="Khung giờ hơi ít.",
+                    question="Giờ rảnh hơi ít, bạn lưu ý nhé.",
+                    blocking=False,
+                ),
+                ClarificationIssue(
+                    code="AVAILABILITY_CONFLICT",
+                    field_path="availability",
+                    message="Khung giờ rảnh mâu thuẫn lịch bận.",
+                    question="Bạn chốt lại khung giờ rảnh giúp mình nhé?",
+                    blocking=True,
+                ),
+            ],
+            generation_tier="tier_1_gemini",
+        )
+
+    c_av = await client.post(
+        "/api/v1/drafts",
+        headers=_headers("audit-p1-avail-create"),
+        json={
+            "client_draft_id": f"audit_av_{uuid4().hex[:8]}",
+            "input_source": "text",
+            "summary": {
+                "title": "Ôn tập giải tích",
+                "description": "Ôn tập 2 chương giải tích",
+                "scope": "2 chương",
+                "time_constraint": {
+                    "kind": "deadline",
+                    "start_at": TASK_START.isoformat(),
+                    "deadline_at": TASK_DEADLINE.isoformat(),
+                    "input_timezone": "Asia/Ho_Chi_Minh",
+                },
+                "availability": _inline_avail("2026-12-01"),
+            },
+        },
+    )
+    assert c_av.status_code == 201
+    av_draft_id = c_av.json()["data"]["draft_id"]
+    async with sf() as db:
+        row = await db.get(PlanningDraft, draft_service_module.resolve_draft_uuid(av_draft_id))
+        assert row is not None
+        summary_blob = dict(row.summary or {})
+        api_meta = dict(summary_blob.get("_api_meta") or {})
+        api_meta["ai_context"] = {
+            "availability_windows": [{"raw_phrase": "tối mai", "is_ambiguous": True}]
+        }
+        summary_blob["_api_meta"] = api_meta
+        row.summary = summary_blob
+        await db.commit()
+
+    monkeypatch.setattr(
+        draft_service_module.ai_service,
+        "extract_task_intent",
+        fake_avail_warning_then_blocker,
+    )
+    a_av = await client.post(
+        f"/api/v1/drafts/{av_draft_id}/analyze",
+        headers=_headers("audit-p1-avail-analyze"),
+        json={
+            "expected_summary_revision": 1,
+            "expected_planning_input_revision": 1,
+            "message": "kiểm tra giúp mình",
+        },
+    )
+    assert a_av.status_code == 200, a_av.text
+    av_summary = a_av.json()["data"]["summary"]
+    assert av_summary["can_plan"] is False
+    assert any(
+        i["code"] == "AI_AVAILABILITY_CONFLICT" and i["field_path"] == "availability" and i["blocking"] is True
+        for i in av_summary["clarification_issues"]
+    )
+
+    p_ref = await client.patch(
+        f"/api/v1/drafts/{av_draft_id}",
+        headers=_headers("audit-p2-patch-ref"),
+        json={
+            "expected_summary_revision": a_av.json()["data"]["summary_revision"],
+            "expected_planning_input_revision": a_av.json()["data"]["planning_input_revision"],
+            "changes": {
+                "summary": {
+                    "availability_ref": {"availability_id": str(avail_id), "revision": 1},
+                }
+            },
+        },
+    )
+    assert p_ref.status_code == 200, p_ref.text
+    assert p_ref.json()["data"]["summary"]["can_plan"] is True
+    async with sf() as db:
+        row_after = await db.get(PlanningDraft, draft_service_module.resolve_draft_uuid(av_draft_id))
+        assert row_after is not None
+        saved_ctx = ((row_after.summary or {}).get("_api_meta") or {}).get("ai_context") or {}
+        assert "availability_windows" not in saved_ctx
+
+    # 3) P2-1: Thiếu time_constraint + AI trả warning không chặn ở deadline -> KHÔNG xóa TIME_CONSTRAINT_REQUIRED(blocking=True)
+    async def fake_missing_tc_with_non_blocking_hint(*_args, **_kwargs) -> TaskExtractionResult:
+        return TaskExtractionResult(
+            summary="Làm slide 6 trang",
+            title="Làm slide 6 trang",
+            content="Làm slide 6 trang",
+            scope="6 trang",
+            time_constraint=None,
+            structured_free_windows=[
+                ExtractedFreeWindowSchema(
+                    kind="specific_date",
+                    date="2026-12-01",
+                    start_local="09:00",
+                    end_local="11:00",
+                    raw_phrase="Sáng mai 09:00-11:00",
+                )
+            ],
+            free_time_slots=["Sáng mai 09:00-11:00"],
+            is_complete=False,
+            has_conflict=False,
+            clarification_questions=[],
+            clarification_issues=[
+                ClarificationIssue(
+                    code="DEADLINE_HINT",
+                    field_path="deadline",
+                    message="Gợi ý chọn hạn sớm.",
+                    question="Bạn có muốn đặt hạn sớm không?",
+                    blocking=False,
+                )
+            ],
+            generation_tier="tier_1_gemini",
+        )
+
+    c_hint = await client.post(
+        "/api/v1/drafts",
+        headers=_headers("audit-p2-hint-create"),
+        json={
+            "client_draft_id": f"audit_hint_{uuid4().hex[:8]}",
+            "input_source": "text",
+            "raw_input": "Làm slide 6 trang rảnh sáng mai 9h-11h",
+        },
+    )
+    assert c_hint.status_code == 201
+    hint_draft_id = c_hint.json()["data"]["draft_id"]
+    monkeypatch.setattr(
+        draft_service_module.ai_service,
+        "extract_task_intent",
+        fake_missing_tc_with_non_blocking_hint,
+    )
+    a_hint = await client.post(
+        f"/api/v1/drafts/{hint_draft_id}/analyze",
+        headers=_headers("audit-p2-hint-analyze"),
+        json={
+            "expected_summary_revision": 1,
+            "expected_planning_input_revision": 1,
+            "raw_input": "Làm slide 6 trang rảnh sáng mai 9h-11h",
+        },
+    )
+    assert a_hint.status_code == 200, a_hint.text
+    hint_issues = a_hint.json()["data"]["summary"]["clarification_issues"]
+    assert a_hint.json()["data"]["summary"]["can_plan"] is False
+    assert any(
+        i["code"] in {"MISSING_TIME_CONSTRAINT", "TIME_CONSTRAINT_REQUIRED"} and i["blocking"] is True
+        for i in hint_issues
+    )
+
+
+@pytest.mark.asyncio
+async def test_pr_audit_p2_uf7_feasibility_mismatch_and_mock_compat_stay_lock_free(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR Audit [P2-4, P2-5, P2-6]: Khi feasibility đổi giữa Phase A & Phase B (kể cả diff_matches=True), luồng respond_to_suggestion, và AsyncMock side_effect 2 tham số đều an toàn và không gọi LLM dưới khóa DB."""
+    # P2-4: _reschedule_copy phòng thủ cho setting_changed_no_schedule_diff khi có deficit hoặc không có proposal
+    deficit_notes, _ = AIService._reschedule_copy(
+        "setting_changed_no_schedule_diff",
+        True,
+        deficit_minutes=30,
+    )
+    assert deficit_notes[0].startswith("Nhịp độ mới bạn vừa chỉnh cần thêm chút quỹ thời gian.")
+    no_prop_notes, _ = AIService._reschedule_copy(
+        "setting_changed_no_schedule_diff",
+        False,
+        deficit_minutes=None,
+    )
+    assert "cài đặt nhịp làm việc mới" in no_prop_notes[0].lower()
+
+    # P2-5 AsyncMock(side_effect=two_arg_fn) không gây TypeError bất ngờ
+    feas_ok = FeasibilityData(status="feasible", confirmable=True, deficit_seconds=0, blocking_reasons=[])
+
+    async def two_arg_fn(reason: str, feas: FeasibilityData) -> tuple[str, str]:
+        return (f"asyncmock-2arg:{reason}:{feas.status}", "tier_3_rule_based")
+
+    mock_gen = AsyncMock(side_effect=two_arg_fn)
+    with patch.object(reschedule_service, "_generate_uf6_explanation_and_tier", mock_gen):
+        out_mock = await reschedule_service._call_uf6_explanation_and_tier(
+            "settings_change", feas_ok, has_schedule_diff=False
+        )
+    assert out_mock == ("asyncmock-2arg:settings_change:feasible", "tier_3_rule_based")
+
+    engine = make_engine(
+        f"sqlite+aiosqlite:///{(tmp_path / 'uf7_p2_audit.sqlite3').as_posix()}"
+    )
+    sf = session_factory(engine)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    monkeypatch.setattr(reschedule_service, "_current_utc_now", lambda now=None: now or FROZEN_NOW)
+    monkeypatch.setattr(settings_service, "_utc_now", lambda now=None: now or FROZEN_NOW)
+
+    application = FastAPI()
+    register_exception_handlers(application)
+    application.include_router(api_router)
+    holder: dict[str, UUID | None] = {"uid": None}
+
+    async def db_override():
+        async with sf() as db:
+            yield db
+
+    async def user_override(_request: Request):
+        assert holder["uid"] is not None
+        return CurrentUser(user_id=str(holder["uid"]))
+
+    application.dependency_overrides[get_db] = db_override
+    application.dependency_overrides[get_current_user] = user_override
+
+    try:
+        # diff_matches=True (cùng False hoặc cùng True) nhưng feasibility_matches=False (deficit đổi 0 -> >0) -> dùng fallback Python, 0 gọi LLM.
+        async with sf() as db:
+            ids = await _seed_uf7_nodiff_world(
+                db,
+                session_duration_seconds=2400,
+                segments=[{"order_index": 0, "kind": "work", "duration_seconds": 2400}],
+            )
+            step = await db.get(StepRow, ids["step_id"])
+            assert step is not None
+            step.estimated_base_seconds = 2000
+            step.remaining_base_seconds = 2000
+            # Ép Task có availability rỗng để Phase B tính ra infeasible(deficit > 0) trong khi precomputed là feasible(deficit=0).
+            task_row = await db.get(TaskRow, ids["task_id"])
+            assert task_row is not None
+            task_row.availability = {"timezone": "Asia/Ho_Chi_Minh", "weekly_rules": [], "date_overrides": []}
+            await db.commit()
+
+            async def _forbid_llm(*_args, **_kwargs) -> RescheduleEmpatheticResult:
+                raise AssertionError("Không được gọi LLM khi feasibility đã lệch so với precomputed")
+
+            with patch.object(
+                reschedule_service.ai_service,
+                "generate_reschedule_empathy",
+                side_effect=_forbid_llm,
+            ):
+                prop_feas = await reschedule_service.create_settings_change_proposal(
+                    db,
+                    owner=ids["user_id"],
+                    target_task_id=str(ids["task_id"]),
+                    override_preferences={"work_interval_seconds": 900},
+                    override_availability={
+                        "timezone": "Asia/Ho_Chi_Minh",
+                        "weekly_rules": [],
+                        "date_overrides": [],
+                    },
+                    now=FROZEN_NOW,
+                    precomputed_empathy=("Phase A AI feasible", "tier_1_gemini"),
+                    precomputed_has_schedule_diff=True,
+                    precomputed_feasibility=feas_ok,
+                )
+            await db.commit()
+            assert prop_feas.feasibility.status == "infeasible"
+            assert prop_feas.generation_tier == "tier_3_rule_based"
+            assert "không thể thực thi" not in prop_feas.explanation.lower()
+
+        # Luồng HTTP respond_to_suggestion Phase A -> đổi session sang in_progress -> Phase B không gọi LLM
+        async with sf() as db:
+            ids_sug = await _seed_uf7_nodiff_world(
+                db,
+                session_duration_seconds=2400,
+                segments=[{"order_index": 0, "kind": "work", "duration_seconds": 2400}],
+            )
+            step_sug = await db.get(StepRow, ids_sug["step_id"])
+            assert step_sug is not None
+            step_sug.estimated_base_seconds = 2000
+            step_sug.remaining_base_seconds = 2000
+
+            task_b_id = uuid4()
+            step_b_id = uuid4()
+            sess_b_id = uuid4()
+            b_start = datetime(2026, 12, 1, 14, 0, tzinfo=VN_TZ)
+            b_end = b_start + timedelta(seconds=720)
+            db.add(
+                TaskRow(
+                    id=task_b_id,
+                    user_id=ids_sug["user_id"],
+                    revision=1,
+                    title="Ghi chú nhỏ B",
+                    description="Ghi chú B",
+                    scope="2 trang",
+                    extra_requirements=[],
+                    time_constraint={
+                        "mode": "deadline",
+                        "at": (FROZEN_NOW + timedelta(days=3)).isoformat(),
+                        "timezone": "Asia/Ho_Chi_Minh",
+                    },
+                    importance=1,
+                    status="scheduled",
+                    decomposition_state="complete",
+                    availability={
+                        "timezone": "Asia/Ho_Chi_Minh",
+                        "weekly_rules": [
+                            {"weekday": wd, "start_local": "08:00", "end_local": "22:00"}
+                            for wd in range(1, 8)
+                        ],
+                        "date_overrides": [],
+                    },
+                )
+            )
+            await db.flush()
+            db.add(
+                StepRow(
+                    id=step_b_id,
+                    user_id=ids_sug["user_id"],
+                    task_id=task_b_id,
+                    revision=1,
+                    order_index=0,
+                    title="Đọc B",
+                    expected_output="2 trang B",
+                    estimated_base_seconds=480,
+                    remaining_base_seconds=480,
+                    buffer_multiplier=1.2,
+                    estimate_source="ai",
+                    status="scheduled",
+                )
+            )
+            await db.flush()
+            db.add(
+                SessionRow(
+                    id=sess_b_id,
+                    user_id=ids_sug["user_id"],
+                    step_id=step_b_id,
+                    revision=1,
+                    scheduled_start=b_start,
+                    scheduled_end=b_end,
+                    micro_task_text="Mở B",
+                    micro_task_seconds=120,
+                    work_seconds=720,
+                    rest_seconds=0,
+                    segments=[{"order_index": 0, "kind": "work", "duration_seconds": 720}],
+                    duration_seconds=720,
+                    schedule_revision=1,
+                    status="scheduled",
+                    start_state="waiting",
+                    start_decision_due_at=b_start + timedelta(minutes=5),
+                )
+            )
+            sugg_id = uuid4()
+            db.add(
+                AdaptationSuggestion(
+                    id=sugg_id,
+                    user_id=ids_sug["user_id"],
+                    revision=1,
+                    kind="buffer_multiplier",
+                    sample_count=7,
+                    current_value=1.2,
+                    suggested_value=1.5,
+                    reason="Trung vị 7 Step gần nhất là 1.50.",
+                    policy_revision="v2_step_median_checked_inputs",
+                    sample_refs=[f"step_{idx}" for idx in range(7)],
+                    status="pending",
+                )
+            )
+            await db.commit()
+            holder["uid"] = ids_sug["user_id"]
+
+        sug_session_id = ids_sug["session_id"]
+
+        async def _phase_a_sug_empathy(
+            feasibility: FeasibilityData,
+            *,
+            has_schedule_diff: bool = True,
+        ) -> tuple[str, str]:
+            del feasibility, has_schedule_diff
+            async with sf() as bg_db:
+                sess = await bg_db.get(SessionRow, sug_session_id)
+                assert sess is not None
+                sess.status = "in_progress"
+                sess.start_state = "started"
+                await bg_db.commit()
+            return ("Phase A AI suggestion empathy", "tier_1_gemini")
+
+        async def _forbid_phase_b_ai(*_args, **_kwargs) -> tuple[str, str]:
+            raise AssertionError("respond_to_suggestion Phase B không được gọi lại LLM dưới khóa ghi")
+
+        with (
+            patch.object(
+                reschedule_service,
+                "generate_settings_change_empathy",
+                side_effect=_phase_a_sug_empathy,
+            ),
+            patch.object(
+                reschedule_service,
+                "_call_uf6_explanation_and_tier",
+                side_effect=_forbid_phase_b_ai,
+            ),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=application), base_url="http://p2-sugg.local"
+            ) as client:
+                resp = await client.post(
+                    f"/api/v1/suggestions/{sugg_id}/response",
+                    headers=_headers("p2-sugg-accept"),
+                    json={
+                        "expected_suggestion_revision": 1,
+                        "expected_preference_revision": 1,
+                        "action": "accept",
+                    },
+                )
+                assert resp.status_code == 200, resp.text
+                prop_id = resp.json()["data"]["pending_proposal_id"]
+                assert prop_id is not None
+
+                prop_res = await client.get(f"/api/v1/proposals/{prop_id}", headers=_headers())
+                assert prop_res.status_code == 200, prop_res.text
+                assert prop_res.json()["data"]["generation_tier"] == "tier_3_rule_based"
+    finally:
+        await engine.dispose()
+

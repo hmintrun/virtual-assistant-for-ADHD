@@ -85,9 +85,10 @@ from app.schemas.reschedule import (
     TimelineSessionItem,
     UpcomingScheduleContextData,
 )
+from app.schemas.schedule import RescheduleEmpatheticResult
 from app.schemas.task import SplitSessionInputItem
 from app.services import command_service, draft_service, run_service
-from app.services.ai_service import ai_service
+from app.services.ai_service import AIService, ai_service
 from app.services.plan_service import build_calendar_event_text
 from app.services.planning.availability import compute_effective_free_intervals
 from app.services.planning.durations import (
@@ -194,11 +195,24 @@ def _build_uf6_fallback_explanation_and_tier(
         feasibility,
         has_schedule_diff=has_schedule_diff,
     )
-    empathy = ai_service._fallback_reschedule_empathy(
-        mapped_reason,
-        proposal_available=proposal_available,
-        deficit_minutes=deficit_minutes,
-    )
+    fallback_fn = getattr(ai_service, "_fallback_reschedule_empathy", None)
+    if callable(fallback_fn):
+        empathy = fallback_fn(
+            mapped_reason,
+            proposal_available=proposal_available,
+            deficit_minutes=deficit_minutes,
+        )
+    else:
+        notes, tip = AIService._reschedule_copy(
+            mapped_reason,
+            proposal_available,
+            deficit_minutes=deficit_minutes,
+        )
+        empathy = RescheduleEmpatheticResult(
+            empathetic_note=notes[0],
+            encouragement_tip=tip,
+            generation_tier="tier_3_rule_based",
+        )
     return _format_uf6_explanation(empathy, feasibility)
 
 
@@ -230,7 +244,9 @@ async def _call_uf6_explanation_and_tier(
     has_schedule_diff: bool = True,
 ) -> tuple[str, GenerationTier]:
     """Gọi _generate_uf6_explanation_and_tier tương thích ngược với các monkeypatch 2 tham số."""
-    params = inspect.signature(_generate_uf6_explanation_and_tier).parameters
+    target = getattr(_generate_uf6_explanation_and_tier, "side_effect", None)
+    sig_target = target if callable(target) else _generate_uf6_explanation_and_tier
+    params = inspect.signature(sig_target).parameters
     if "has_schedule_diff" in params or any(
         p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
     ):
@@ -4376,19 +4392,25 @@ async def create_settings_change_proposal(
             or precomputed_has_schedule_diff == actual_has_schedule_diff
         )
         feasibility_matches = precomputed_feasibility is None or (
-            _resolve_uf6_empathy_inputs(
-                "settings_change",
-                precomputed_feasibility,
-                has_schedule_diff=(
-                    precomputed_has_schedule_diff
-                    if precomputed_has_schedule_diff is not None
-                    else actual_has_schedule_diff
+            (
+                *_resolve_uf6_empathy_inputs(
+                    "settings_change",
+                    precomputed_feasibility,
+                    has_schedule_diff=(
+                        precomputed_has_schedule_diff
+                        if precomputed_has_schedule_diff is not None
+                        else actual_has_schedule_diff
+                    ),
                 ),
+                precomputed_feasibility.status == "insufficient_data",
             )
-            == _resolve_uf6_empathy_inputs(
-                "settings_change",
-                feasibility,
-                has_schedule_diff=actual_has_schedule_diff,
+            == (
+                *_resolve_uf6_empathy_inputs(
+                    "settings_change",
+                    feasibility,
+                    has_schedule_diff=actual_has_schedule_diff,
+                ),
+                feasibility.status == "insufficient_data",
             )
         )
         if diff_matches and feasibility_matches:
@@ -4400,6 +4422,13 @@ async def create_settings_change_proposal(
                 feasibility,
                 has_schedule_diff=actual_has_schedule_diff,
             )
+    elif bool(db.info.get("defer_command_commit")):
+        # Phòng thủ lồng transaction (@durable_command): không gọi mạng/AI khi khóa ghi đang mở.
+        explanation, gen_tier = _build_uf6_fallback_explanation_and_tier(
+            "settings_change",
+            feasibility,
+            has_schedule_diff=actual_has_schedule_diff,
+        )
     else:
         explanation, gen_tier = await _call_uf6_explanation_and_tier(
             "settings_change",
