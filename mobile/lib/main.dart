@@ -350,6 +350,10 @@ class _ProPlanAppState extends State<ProPlanApp> {
 
   Future<void> _handleNotificationPayload(String? payload) async {
     if (!mounted || payload == null || _handlingNotificationNav) return;
+    if (AlarmService.focusEndRunId(payload) != null) {
+      _openFocusFromEndAlarm();
+      return;
+    }
     if (!payload.startsWith(AlarmService.preSessionPayloadPrefix)) return;
     final sessionId =
         payload.substring(AlarmService.preSessionPayloadPrefix.length).trim();
@@ -387,6 +391,19 @@ class _ProPlanAppState extends State<ProPlanApp> {
     } finally {
       _handlingNotificationNav = false;
     }
+  }
+
+  /// Chuông hết phiên (chạm hoặc full-screen intent lúc máy khóa) → mở màn
+  /// Focus để Check-in UF5. FocusProvider tự khôi phục trạng thái phiên
+  /// (restore/recoverOnAppStart); ở đây KHÔNG đánh dấu hoàn thành gì cả.
+  void _openFocusFromEndAlarm() {
+    if (FocusScreen.isOpen) return; // Đang ở sẵn màn Focus: tự chuyển sang Check-in.
+    final nav = _navigatorKey.currentState;
+    if (nav == null) return;
+    // Không await: giữ cờ suốt thời gian màn mở sẽ chặn các thông báo khác.
+    unawaited(
+      nav.push(MaterialPageRoute<void>(builder: (_) => const FocusScreen())),
+    );
   }
 
   Future<void> _openAccount() async {
