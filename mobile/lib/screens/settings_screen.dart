@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:record/record.dart';
 
 import '../core/api_client.dart';
 import '../core/theme.dart';
@@ -9,7 +11,11 @@ import '../core/responsive_layout.dart';
 import '../providers/streak_provider.dart';
 import '../providers/theme_provider.dart';
 import '../services/adaptation_api.dart';
+import '../services/alarm_service.dart';
+import '../services/dnd_service.dart';
+import '../services/lock_screen_service.dart';
 import '../services/pre_session_reminder_sync.dart';
+import '../services/voice_service.dart';
 import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/shimmer_loading.dart';
@@ -25,7 +31,8 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver {
   late final _api = widget.api ?? ApiClient();
   late final _adaptation = widget.adaptation ?? AdaptationApi(_api);
   Map<String, dynamic>? _suggestion;
@@ -43,10 +50,77 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _busy = false;
   String? _error;
 
+  bool? _micGranted;
+  bool? _notifGranted;
+  bool? _dndGranted;
+  bool? _exactAlarmGranted;
+  bool? _fullScreenGranted;
+
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+    if (_isAndroid) {
+      unawaited(_loadDevicePermissions());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _isAndroid) {
+      unawaited(_loadDevicePermissions());
+    }
+  }
+
+  Future<void> _loadDevicePermissions() async {
+    bool? mic;
+    bool? notif;
+    bool? dnd;
+    bool? exact;
+    bool? fullScreen;
+    try {
+      mic = await OnDeviceSpeechService().hasMicPermission();
+    } catch (_) {}
+    try {
+      notif = await AlarmService.instance.canSendNotifications();
+    } catch (_) {}
+    try {
+      dnd = await DndService.instance.hasPermission;
+    } catch (_) {}
+    try {
+      exact = await AlarmService.instance.canScheduleExactAlarms();
+    } catch (_) {}
+    try {
+      fullScreen = await LockScreenService.instance.canUseFullScreenIntent();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _micGranted = mic;
+      _notifGranted = notif;
+      _dndGranted = dnd;
+      _exactAlarmGranted = exact;
+      _fullScreenGranted = fullScreen;
+    });
+  }
+
+  Future<void> _requestDevicePermission(
+      Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (_) {}
+    if (_isAndroid) {
+      await _loadDevicePermissions();
+    }
   }
 
   Future<void> _load() async {
@@ -882,7 +956,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               MelbelSectionHeader(
-                'Tập trung & nghỉ',
+                'Nhịp phiên',
                 leading: MelbelPackIcon(
                   'bolt',
                   size: 18,
@@ -966,7 +1040,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       padding: EdgeInsets.symmetric(vertical: 12),
                       child: Divider(),
                     ),
-                    Text('Mốc nhắc trước phiên', style: textTheme.titleSmall),
+                    Text('Nhắc trước', style: textTheme.titleSmall),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
@@ -1010,7 +1084,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const SizedBox(width: 12),
                           Expanded(
                             child: Text(
-                              'Thời gian dự phòng',
+                              'Thời gian đệm',
                               style: textTheme.titleSmall?.copyWith(
                                 fontWeight: FontWeight.w700,
                                 color: palette.onSurface,
@@ -1055,6 +1129,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   show ? streak.restoreIntro() : streak.dismissIntro(),
             ),
           ),
+        _buildPermissionsSection(palette, textTheme),
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1095,6 +1170,170 @@ class _SettingsScreenState extends State<SettingsScreen> {
             icon: Icons.check_rounded,
             onPressed: _busy ? null : _save,
           ),
+      ],
+    );
+  }
+
+  Future<void> _requestMicPermission() async {
+    final recorder = AudioRecorder();
+    try {
+      final granted = await recorder.hasPermission();
+      if (!granted) {
+        await OnDeviceSpeechService().requestAndroidPermission();
+      }
+    } finally {
+      try {
+        await recorder.dispose();
+      } catch (_) {}
+    }
+  }
+
+  Widget _buildPermissionsSection(
+    MelbelPalette palette,
+    TextTheme textTheme,
+  ) {
+    final rows = [
+      (
+        icon: Icons.mic_none_rounded,
+        title: 'Micro',
+        subtitle: 'Ghi âm nhập việc',
+        granted: _micGranted,
+        onTap: () => _requestDevicePermission(_requestMicPermission),
+      ),
+      (
+        icon: Icons.notifications_active_outlined,
+        title: 'Thông báo',
+        subtitle: 'Nhắc trước phiên',
+        granted: _notifGranted,
+        onTap: () => _requestDevicePermission(
+          AlarmService.instance.requestNotificationPermission,
+        ),
+      ),
+      (
+        icon: Icons.do_not_disturb_on_outlined,
+        title: 'Không làm phiền',
+        subtitle: 'Ẩn thông báo khi học',
+        granted: _dndGranted,
+        onTap: () => _requestDevicePermission(() async {
+          DndService.instance.openPermissionSettings();
+        }),
+      ),
+      (
+        icon: Icons.alarm_on_outlined,
+        title: 'Báo thức chính xác',
+        subtitle: 'Báo đúng giờ hết phiên',
+        granted: _exactAlarmGranted,
+        onTap: () => _requestDevicePermission(
+          AlarmService.instance.requestExactAlarmPermission,
+        ),
+      ),
+      (
+        icon: Icons.phonelink_lock_outlined,
+        title: 'Màn hình khóa',
+        subtitle: 'Hiện đếm giờ màn khóa',
+        granted: _fullScreenGranted,
+        onTap: () => _requestDevicePermission(
+          AlarmService.instance.requestFullScreenIntentPermission,
+        ),
+      ),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const MelbelSectionHeader(
+          'Quyền thiết bị',
+          icon: Icons.verified_user_outlined,
+          padding: EdgeInsets.fromLTRB(2, 0, 2, 8),
+        ),
+        MelbelCard(
+          color: palette.surface,
+          flatSpecShadow: true,
+          borderRadius: MelbelMetrics.cardRadius,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: kIsWeb || !_isAndroid
+              ? Row(
+                  children: [
+                    Icon(
+                      Icons.phone_android_rounded,
+                      size: 18,
+                      color: palette.accentInk,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Chỉ dùng trên ứng dụng Android.',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: palette.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              : Column(
+                  children: [
+                    for (var i = 0; i < rows.length; i++) ...[
+                      if (i > 0) const MelbelFlatDivider(indent: 32),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Row(
+                          children: [
+                            Icon(
+                              rows[i].icon,
+                              size: 20,
+                              color: palette.accentInk,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    rows[i].title,
+                                    style: textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                      color: palette.onSurface,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    rows[i].subtitle,
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: palette.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            MelbelStatusPill(
+                              label: rows[i].granted == true
+                                  ? 'Đã bật'
+                                  : 'Chưa bật',
+                              tone: rows[i].granted == true
+                                  ? MelbelCardTone.sage
+                                  : MelbelCardTone.amber,
+                            ),
+                            if (rows[i].granted != true) ...[
+                              const SizedBox(width: 6),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  minimumSize: const Size(48, 38),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                ),
+                                onPressed: rows[i].onTap,
+                                child: const Text('Bật'),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+        ),
       ],
     );
   }

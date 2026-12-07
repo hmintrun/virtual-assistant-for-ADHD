@@ -415,6 +415,14 @@ class OnDeviceSpeechService {
     _handleSpeechResult(words, isFinal);
   }
 
+  Future<bool> hasMicPermission() async {
+    try {
+      return await _speech.hasPermission;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> requestAndroidPermission() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {

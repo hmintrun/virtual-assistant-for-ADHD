@@ -469,7 +469,7 @@ class _AccountScreenState extends State<AccountScreen> {
                     clipBehavior: Clip.none,
                     children: [
                       Padding(
-                        padding: const EdgeInsets.only(top: 30),
+                        padding: const EdgeInsets.only(top: 24),
                         child: MelbelGroupedListCard(
                           children: [
                             MelbelListRow(
@@ -517,10 +517,10 @@ class _AccountScreenState extends State<AccountScreen> {
                   const MelbelSectionHeader(
                     'Giao diện',
                     icon: Icons.contrast_rounded,
-                    padding: EdgeInsets.fromLTRB(2, 12, 2, 6),
+                    padding: EdgeInsets.fromLTRB(2, 8, 2, 4),
                   ),
                   const _AppearanceSettingsPanel(),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   if (auth?.needsSignIn ?? false) ...[
                     const Text(
                       'Hãy đăng nhập lại bằng tài khoản hiện tại để đồng bộ.',
@@ -569,7 +569,7 @@ class _AccountScreenState extends State<AccountScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   MelbelCard(
                     flatSpecShadow: true,
                     color: palette.surface,
@@ -726,6 +726,7 @@ class _CalendarVoiceQuestionScreenState
   Uf1VoiceRecorderService? _recorder;
   VoicePlaybackService? _voice;
   Future<List<Map<String, dynamic>>>? _result;
+  DateTime? _queriedDay;
   bool _listening = false;
   bool _starting = false;
   bool _transcribing = false;
@@ -963,6 +964,7 @@ class _CalendarVoiceQuestionScreenState
       _hint = day == null
           ? 'Hãy hỏi hôm nay, ngày mai hoặc nhập ngày dạng DD/MM.'
           : null;
+      _queriedDay = day;
       _result = day == null
           ? null
           : _schedule.loadSessions(
@@ -970,6 +972,9 @@ class _CalendarVoiceQuestionScreenState
               includeTitles: true);
     });
   }
+
+  String _dayBadgeText(DateTime day) =>
+      'Ngày ${day.day.toString().padLeft(2, '0')}/${day.month.toString().padLeft(2, '0')}/${day.year}';
 
   @override
   Widget build(BuildContext context) {
@@ -1094,6 +1099,7 @@ class _CalendarVoiceQuestionScreenState
                         },
                         onChanged: (_) => setState(() {
                           _result = null;
+                          _queriedDay = null;
                           _hint = null;
                         }),
                       ),
@@ -1157,17 +1163,41 @@ class _CalendarVoiceQuestionScreenState
                     );
                   }
                   final sessions = snapshot.data ?? const [];
+                  final queriedDay = _queriedDay;
                   if (sessions.isEmpty) {
-                    return const MelbelCard(
+                    return MelbelCard(
                       borderRadius: MelbelMetrics.cardRadius,
-                      child: Text('Ngày này chưa có phiên trong lịch.'),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (queriedDay != null) ...[
+                            MelbelStatusPill(
+                              label: _dayBadgeText(queriedDay),
+                              icon: Icons.calendar_today_rounded,
+                              tone: MelbelCardTone.sage,
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          const Text('Ngày này chưa có phiên trong lịch.'),
+                        ],
+                      ),
                     );
                   }
                   return MelbelCard(
                     borderRadius: MelbelMetrics.cardRadius,
                     padding: const EdgeInsets.symmetric(vertical: 4),
                     child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        if (queriedDay != null)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                            child: MelbelStatusPill(
+                              label: _dayBadgeText(queriedDay),
+                              icon: Icons.calendar_today_rounded,
+                              tone: MelbelCardTone.sage,
+                            ),
+                          ),
                         for (final session in sessions)
                           ListTile(
                             leading: Container(

@@ -71,6 +71,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     final picked = await showMelbelAvailabilityRangeSheet(
       context: context,
       deadline: task.deadline,
+      hasExistingSlots: task.editableAvailabilitySlots.isNotEmpty,
     );
     if (picked == null || !mounted) return;
     task.addAvailabilitySlot(
@@ -502,14 +503,49 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
         ? firstSentence
         : title;
     final issues = task.draft?.clarificationIssues ?? const <JsonMap>[];
+    final draft = task.draft;
+    final scopeText = _scopeController.text.trim();
+    final hasBlockingConflict = task.hasConflict ||
+        issues.any((issue) =>
+            issue['blocking'] == true &&
+            const {
+              'AI_CONFLICT',
+              'INVALID_TIME_ORDER',
+              'END_TIME_PASSED',
+              'AVAILABILITY_OUTSIDE_TIME_CONSTRAINT',
+              'CONFLICTS_WITH_BUSY_EVENT',
+            }.contains(issue['code']));
+    final hasLocalFormChanges = draft != null &&
+        (task.title.trim() != draft.title.trim() ||
+            scopeText != draft.scope ||
+            task.availability != null ||
+            task.availabilityCleared ||
+            task.deadline != _initialDeadline);
+    final hasScopeEdited = draft != null && scopeText != draft.scope;
+    final hasAvailEdited =
+        draft != null && (task.availability != null || task.availabilityCleared);
+    final hasDeadlineEdited =
+        draft != null && task.deadline != _initialDeadline;
+
     final missingRequiredQuestions = _requiredQuestions(
       issues.where((issue) => !isReviewRequiredIssue(issue)).toList(),
+      hasScope: scopeText.isNotEmpty && hasScopeEdited,
+      hasAvailability: task.hasAvailability && hasAvailEdited,
+      hasDeadline: task.deadline != null && hasDeadlineEdited,
     );
     final reviewQuestions = _requiredQuestions(
       issues.where(isReviewRequiredIssue).toList(),
     );
     final hasQuestions =
         missingRequiredQuestions.isNotEmpty || reviewQuestions.isNotEmpty;
+    final locallyReadyToPlan = !task.canPlan &&
+        hasLocalFormChanges &&
+        title.trim().isNotEmpty &&
+        scopeText.isNotEmpty &&
+        task.hasAvailability &&
+        task.deadline != null &&
+        !hasQuestions &&
+        !hasBlockingConflict;
 
     final usedFallback = task.draft?.clarificationIssues.any((issue) =>
             issue['code'] == 'AI_FALLBACK_NOTICE' &&
@@ -606,13 +642,13 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
           top: false,
           child: ListView(
             padding: MelbelLayout.pageInsets(context,
-                top: MelbelMetrics.pageTop, bottom: 24),
+                top: MelbelMetrics.pageTop, bottom: 18),
             children: [
               // Step 2/3 Hero card with folded sticky-note corner + Melbel checklist art
               _SummaryFoldedCard(
                 foldColor: palette.amberSoft,
                 foldEdgeColor: palette.amber.withValues(alpha: 0.45),
-                padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+                padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -627,7 +663,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                                 label: 'Bước 2/3',
                                 tone: MelbelCardTone.sage,
                               ),
-                              const SizedBox(height: 6),
+                              const SizedBox(height: 5),
                               FittedBox(
                                 fit: BoxFit.scaleDown,
                                 alignment: Alignment.centerLeft,
@@ -636,13 +672,13 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                                   maxLines: 1,
                                   softWrap: false,
                                   style: textTheme.titleLarge?.copyWith(
-                                    fontSize: 19,
+                                    fontSize: 18.5,
                                     fontWeight: FontWeight.w800,
                                     color: palette.onSurface,
                                   ),
                                 ),
                               ),
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 6),
                               const MelbelStepProgressBar(
                                 totalSteps: 3,
                                 currentStep: 2,
@@ -654,21 +690,21 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                         if (equippedMonth == null)
                           const MelbelArtwork(
                             asset: MelbelAssets.summaryCatChecklist,
-                            width: 112,
-                            height: 76,
+                            width: 92,
+                            height: 62,
                             semanticLabel: 'Melbel kiểm tra danh sách',
                           )
                         else
                           MelbelMascot(
-                            width: 74,
-                            height: 64,
+                            width: 68,
+                            height: 58,
                             showBackdrop: false,
                             outfitMonth: equippedMonth,
                           ),
                       ],
                     ),
                     if (task.canPlan) ...[
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 8),
                       Row(
                         children: [
                           Icon(
@@ -711,7 +747,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'AI tạm gián đoạn · Chỉnh tay',
+                          'Chỉnh tay',
                           style: textTheme.bodySmall?.copyWith(
                             color: palette.onAmberSoft,
                             fontWeight: FontWeight.w600,
@@ -727,13 +763,93 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                   ),
                 ),
               ],
-              const SizedBox(height: 9),
+              if (!task.canPlan &&
+                  (scopeText.isEmpty ||
+                      !task.hasAvailability ||
+                      task.deadline == null)) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'Còn thiếu:',
+                      style: textTheme.labelLarge?.copyWith(
+                        color: palette.amberInk,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    if (scopeText.isEmpty)
+                      ActionChip(
+                        avatar: Icon(
+                          Icons.checklist_outlined,
+                          size: 16,
+                          color: palette.amberInk,
+                        ),
+                        label: const Text('Phạm vi'),
+                        backgroundColor: palette.amberSoft,
+                        side: BorderSide(
+                          color: palette.amber.withValues(alpha: 0.45),
+                        ),
+                        labelStyle: textTheme.labelMedium?.copyWith(
+                          color: palette.onAmberSoft,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        onPressed: _isSubmitting || task.isApiBusy
+                            ? null
+                            : () => _scopeFocusNode.requestFocus(),
+                      ),
+                    if (!task.hasAvailability)
+                      ActionChip(
+                        avatar: Icon(
+                          Icons.schedule_rounded,
+                          size: 16,
+                          color: palette.amberInk,
+                        ),
+                        label: const Text('Giờ rảnh'),
+                        backgroundColor: palette.amberSoft,
+                        side: BorderSide(
+                          color: palette.amber.withValues(alpha: 0.45),
+                        ),
+                        labelStyle: textTheme.labelMedium?.copyWith(
+                          color: palette.onAmberSoft,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        onPressed: _isSubmitting || task.isApiBusy
+                            ? null
+                            : () => _pickAvailability(task),
+                      ),
+                    if (task.deadline == null)
+                      ActionChip(
+                        avatar: Icon(
+                          Icons.event_outlined,
+                          size: 16,
+                          color: palette.amberInk,
+                        ),
+                        label: const Text('Hạn chót'),
+                        backgroundColor: palette.amberSoft,
+                        side: BorderSide(
+                          color: palette.amber.withValues(alpha: 0.45),
+                        ),
+                        labelStyle: textTheme.labelMedium?.copyWith(
+                          color: palette.onAmberSoft,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        onPressed: _isSubmitting || task.isApiBusy
+                            ? null
+                            : () => _pickSummaryDeadline(task),
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 7),
 
               // 1. Task Title Card with color swatches artwork & inline edit toggle
               _SummaryFoldedCard(
                 foldColor: palette.sageSoft,
                 foldEdgeColor: palette.sage.withValues(alpha: 0.35),
-                padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+                padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -791,8 +907,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                             const SizedBox(width: 8),
                             const MelbelArtwork(
                               asset: MelbelAssets.summaryColorSwatches,
-                              width: 66,
-                              height: 72,
+                              width: 50,
+                              height: 54,
                               semanticLabel: 'Bảng màu công việc',
                             ),
                             const SizedBox(width: 4),
@@ -855,14 +971,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                   ],
                 ),
               ),
-              const SizedBox(height: 9),
+              const SizedBox(height: 7),
 
               // 2. Scope / Desired Outcome Card with target checklist + dashed input box
               MelbelCard(
                 color: palette.surface,
                 flatSpecShadow: true,
                 borderRadius: MelbelMetrics.cardRadius,
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(10),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -871,8 +987,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                       children: [
                         const MelbelArtwork(
                           asset: MelbelAssets.summaryTargetChecklist,
-                          width: 68,
-                          height: 60,
+                          width: 52,
+                          height: 46,
                           semanticLabel: 'Phạm vi công việc',
                         ),
                         const SizedBox(width: 10),
@@ -899,7 +1015,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
                     _SummaryDashedBox(
                       borderColor: palette.sage.withValues(
                         alpha: highContrast
@@ -942,14 +1058,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                   ],
                 ),
               ),
-              const SizedBox(height: 9),
+              const SizedBox(height: 7),
 
               // 3. Availability Card with calendar artwork & pill CTA
               MelbelCard(
                 color: palette.surface,
                 flatSpecShadow: true,
                 borderRadius: MelbelMetrics.cardRadius,
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(10),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -963,8 +1079,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                         children: [
                           const MelbelArtwork(
                             asset: MelbelAssets.sharedCalendar,
-                            width: 68,
-                            height: 56,
+                            width: 52,
+                            height: 44,
                             semanticLabel: 'Lịch giờ rảnh',
                           ),
                           const SizedBox(width: 10),
@@ -972,31 +1088,45 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  'Giờ rảnh',
-                                  style: textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w800,
-                                    color: palette.onSurface,
-                                  ),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      'Giờ rảnh',
+                                      style: textTheme.titleMedium?.copyWith(
+                                        fontWeight: FontWeight.w800,
+                                        color: palette.onSurface,
+                                      ),
+                                    ),
+                                    if (editableSlots.isNotEmpty)
+                                      MelbelStatusPill(
+                                        label:
+                                            '${editableSlots.length} khung giờ',
+                                        tone: MelbelCardTone.sage,
+                                      ),
+                                  ],
                                 ),
-                                const SizedBox(height: 2),
-                                if (editableSlots.isEmpty)
+                                if (editableSlots.isEmpty) ...[
+                                  const SizedBox(height: 2),
                                   Text(
                                     task.availabilitySummary,
                                     style: textTheme.bodySmall?.copyWith(
                                       color: palette.onSurfaceVariant,
                                     ),
                                   ),
-                                Text(
-                                  task.hasAvailability
-                                      ? 'Đổi khung giờ'
-                                      : 'Chọn khung giờ',
-                                  style: textTheme.labelLarge?.copyWith(
-                                    color: task.hasAvailability
-                                        ? palette.accentInk
-                                        : palette.amberInk,
+                                  Text(
+                                    task.hasAvailability
+                                        ? 'Đổi khung giờ'
+                                        : 'Chọn khung giờ',
+                                    style: textTheme.labelLarge?.copyWith(
+                                      color: task.hasAvailability
+                                          ? palette.accentInk
+                                          : palette.amberInk,
+                                    ),
                                   ),
-                                ),
+                                ],
                               ],
                             ),
                           ),
@@ -1004,7 +1134,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                       ),
                     ),
                     if (editableSlots.isNotEmpty) ...[
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
                       Wrap(
                         spacing: 8,
                         runSpacing: 6,
@@ -1014,19 +1144,35 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                               label: Text(editableSlots[i].label),
                               onDeleted: _isSubmitting || task.isApiBusy
                                   ? null
-                                  : () => task.removeAvailabilitySlotAt(i),
+                                  : () {
+                                      final removed = editableSlots[i];
+                                      task.removeAvailabilitySlotAt(i);
+                                      ScaffoldMessenger.of(context)
+                                        ..hideCurrentSnackBar()
+                                        ..showSnackBar(SnackBar(
+                                          content: Text(
+                                            'Đã xóa khung ${removed.label}',
+                                          ),
+                                          duration: const Duration(seconds: 5),
+                                          action: SnackBarAction(
+                                            label: 'Hoàn tác',
+                                            onPressed: () => task
+                                                .addAvailabilitySlot(removed),
+                                          ),
+                                        ));
+                                    },
                             ),
                         ],
                       ),
                     ],
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         backgroundColor: palette.sageSoft.withValues(
                           alpha: isDark ? 0.55 : 0.72,
                         ),
                         foregroundColor: palette.accentInk,
-                        minimumSize: const Size(double.infinity, 48),
+                        minimumSize: const Size(double.infinity, 44),
                         shape: const StadiumBorder(),
                         side: BorderSide(
                           color: palette.sage.withValues(
@@ -1045,68 +1191,70 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                       ),
                       label: const Text('Thêm khung giờ'),
                     ),
-                    if (task.hasAvailability)
-                      Align(
-                        alignment: Alignment.center,
-                        child: TextButton.icon(
-                          onPressed: _isSubmitting || task.isApiBusy
-                              ? null
-                              : () {
-                                  final previous = task.clearAvailability();
-                                  if (previous == null &&
-                                      !task.availabilityCleared) return;
-                                  ScaffoldMessenger.of(context)
-                                    ..hideCurrentSnackBar()
-                                    ..showSnackBar(SnackBar(
-                                      content: const Text(
-                                        'Đã xóa giờ rảnh khỏi bản nháp.',
-                                      ),
-                                      duration: const Duration(seconds: 5),
-                                      action: SnackBarAction(
-                                        label: 'Hoàn tác',
-                                        onPressed: () => task
-                                            .undoClearAvailability(previous),
-                                      ),
-                                    ));
-                                },
-                          icon: const Icon(Icons.delete_outline),
-                          label: const Text('Xóa giờ rảnh'),
-                        ),
-                      ),
-                    if (canUseQuickDefaults)
-                      Align(
-                        alignment: Alignment.center,
-                        child: TextButton.icon(
-                          style: TextButton.styleFrom(
-                            minimumSize: const Size(48, 44),
-                          ),
-                          icon: MelbelPackIcon(
-                            'bolt',
-                            size: 18,
-                            color: palette.amberInk,
-                          ),
-                          label: Text(
-                            'Dùng giờ mặc định',
-                            style: textTheme.labelLarge?.copyWith(
-                              color: palette.amberInk,
+                    if (task.hasAvailability || canUseQuickDefaults)
+                      Wrap(
+                        spacing: 4,
+                        runSpacing: 0,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          if (task.hasAvailability)
+                            TextButton.icon(
+                              onPressed: _isSubmitting || task.isApiBusy
+                                  ? null
+                                  : () {
+                                      final previous = task.clearAvailability();
+                                      if (previous == null &&
+                                          !task.availabilityCleared) return;
+                                      ScaffoldMessenger.of(context)
+                                        ..hideCurrentSnackBar()
+                                        ..showSnackBar(SnackBar(
+                                          content: const Text(
+                                            'Đã xóa giờ rảnh khỏi bản nháp.',
+                                          ),
+                                          duration: const Duration(seconds: 5),
+                                          action: SnackBarAction(
+                                            label: 'Hoàn tác',
+                                            onPressed: () => task
+                                                .undoClearAvailability(previous),
+                                          ),
+                                        ));
+                                    },
+                              icon: const Icon(Icons.delete_outline, size: 18),
+                              label: const Text('Xóa tất cả giờ rảnh'),
                             ),
-                          ),
-                          onPressed: _isSubmitting || task.isApiBusy
-                              ? null
-                              : () => _skipWithDefaults(task),
-                        ),
+                          if (canUseQuickDefaults)
+                            TextButton.icon(
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(48, 40),
+                              ),
+                              icon: MelbelPackIcon(
+                                'bolt',
+                                size: 17,
+                                color: palette.amberInk,
+                              ),
+                              label: Text(
+                                'Mặc định',
+                                style: textTheme.labelLarge?.copyWith(
+                                  color: palette.amberInk,
+                                ),
+                              ),
+                              onPressed: _isSubmitting || task.isApiBusy
+                                  ? null
+                                  : () => _skipWithDefaults(task),
+                            ),
+                        ],
                       ),
                   ],
                 ),
               ),
-              const SizedBox(height: 9),
+              const SizedBox(height: 7),
 
               // 4. Deadline Card with alarm clock artwork & picker button
               MelbelCard(
                 color: palette.surface,
                 flatSpecShadow: true,
                 borderRadius: MelbelMetrics.cardRadius,
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(10),
                 onTap: _isSubmitting || task.isApiBusy
                     ? null
                     : () => _pickSummaryDeadline(task),
@@ -1115,8 +1263,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                   children: [
                     const MelbelArtwork(
                       asset: MelbelAssets.sharedAlarmClock,
-                      width: 52,
-                      height: 62,
+                      width: 44,
+                      height: 52,
                       semanticLabel: 'Đồng hồ hạn chót',
                     ),
                     const SizedBox(width: 10),
@@ -1229,7 +1377,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                         ),
                         Expanded(
                           child: Padding(
-                            padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
@@ -1439,7 +1587,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                                     hasAnyReview) ...[
                                   const SizedBox(height: 2),
                                   Wrap(
-                                    spacing: 8,
+                                    spacing: 6,
                                     runSpacing: 6,
                                     children: [
                                       for (final option in quickOptions)
@@ -1574,7 +1722,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                   ),
                 ),
               ],
-              if (task.draft != null && !task.canPlan && !hasQuestions) ...[
+              if (task.draft != null &&
+                  !task.canPlan &&
+                  !locallyReadyToPlan &&
+                  !hasQuestions) ...[
                 const SizedBox(height: 8),
                 Text(
                   'Chưa đủ điều kiện lập kế hoạch.',
@@ -1583,7 +1734,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                   ),
                 ),
               ],
-              const SizedBox(height: MelbelMetrics.sectionGap),
+              const SizedBox(height: 12),
               if (task.canPlan) ...[
                 ExpansionTile(
                   tilePadding: EdgeInsets.zero,
@@ -1598,42 +1749,63 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 10),
               ],
 
               // Actions
-              if (!task.canPlan) ...[
-                PrimaryCta(
-                  label: missingRequiredQuestions.isNotEmpty
-                      ? 'Bổ sung thông tin'
-                      : reviewQuestions.isNotEmpty
-                          ? 'Gửi xác nhận'
-                          : 'Thử lại',
-                  onPressed: _isSubmitting || task.isApiBusy
-                      ? null
-                      : () => _continue(createCandidate: false),
-                ),
-                const SizedBox(height: 8),
-              ],
               if (_isSubmitting || task.isApiBusy)
                 const Padding(
                   padding: EdgeInsets.only(bottom: 8),
                   child: LinearProgressIndicator(semanticsLabel: 'Đang xử lý'),
                 ),
-              if (task.canPlan)
-                PrimaryCta(
-                  label: _isSubmitting ? 'Đang xử lý…' : 'Tạo phương án',
-                  icon: Icons.arrow_forward,
-                  onPressed: _isSubmitting || task.isApiBusy || !task.canPlan
-                      ? null
-                      : _continue,
-                ),
-              const SizedBox(height: 10),
-              SecondaryCta(
-                label: 'Lưu nháp',
-                icon: Icons.drafts_outlined,
-                height: 48,
-                onPressed: _isSubmitting || task.isApiBusy ? null : _saveDraft,
+              Row(
+                children: [
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: palette.surface,
+                      foregroundColor: palette.onSurface,
+                      minimumSize: const Size(48, 50),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(
+                          MelbelMetrics.buttonRadius,
+                        ),
+                      ),
+                      side: BorderSide(
+                        color: palette.controlOutline.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    onPressed:
+                        _isSubmitting || task.isApiBusy ? null : _saveDraft,
+                    icon: const Icon(Icons.drafts_outlined, size: 18),
+                    label: const Text('Lưu nháp'),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: PrimaryCta(
+                      height: 50,
+                      label: task.canPlan || locallyReadyToPlan
+                          ? (_isSubmitting ? 'Đang xử lý…' : 'Tạo phương án')
+                          : missingRequiredQuestions.isNotEmpty
+                              ? 'Bổ sung thông tin'
+                              : reviewQuestions.isNotEmpty
+                                  ? 'Gửi xác nhận'
+                                  : 'Thử lại',
+                      icon: task.canPlan || locallyReadyToPlan
+                          ? Icons.arrow_forward
+                          : null,
+                      onPressed: _isSubmitting || task.isApiBusy
+                          ? null
+                          : () => _continue(
+                                createCandidate:
+                                    task.canPlan || locallyReadyToPlan,
+                              ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -1646,26 +1818,97 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
 // -------------------------------------------------------------
 // D-18 Unclear or Conflicting Info Screen (TimeConflictScreen)
 // -------------------------------------------------------------
-List<String> _requiredQuestions(List<JsonMap> issues) {
-  const genericCodes = {'MISSING_TIME_CONSTRAINT', 'MISSING_AVAILABILITY'};
+List<String> _requiredQuestions(
+  List<JsonMap> issues, {
+  bool hasScope = false,
+  bool hasAvailability = false,
+  bool hasDeadline = false,
+}) {
+  const genericCodes = {
+    'MISSING_TIME_CONSTRAINT',
+    'MISSING_AVAILABILITY',
+    'MISSING_SCOPE',
+    'MISSING_EXPECTED_OUTPUT',
+  };
   const specificCodes = {
     'AI_TIME_REVIEW_REQUIRED',
     'AI_TIME_INCOMPLETE',
     'AI_AVAILABILITY_INCOMPLETE',
     'AI_AVAILABILITY_REVIEW_REQUIRED',
+    'AI_SCOPE_INCOMPLETE',
   };
   String fieldGroup(JsonMap issue) {
-    final path = (issue['field_path'] as String?) ?? '';
+    final path = ((issue['field_path'] as String?) ?? '').trim().toLowerCase();
     final field = path.startsWith('summary.') ? path.substring(8) : path;
     final root = field.split('.').first;
-    return root == 'availability_ref' ? 'availability' : root;
+    if (const {
+      'availability',
+      'availability_ref',
+      'availability_slots',
+      'free_time',
+    }.contains(root)) {
+      return 'availability';
+    }
+    if (const {
+      'time_constraint',
+      'deadline',
+      'start_at',
+      'due_at',
+    }.contains(root)) {
+      return 'time_constraint';
+    }
+    if (const {'scope', 'expected_output'}.contains(root)) {
+      return 'scope';
+    }
+    final text = ((issue['question'] ?? issue['message'])?.toString() ?? '')
+        .toLowerCase();
+    if (text.contains('khung giờ') ||
+        text.contains('khi nào bạn rảnh') ||
+        text.contains('giờ rảnh')) {
+      return 'availability';
+    }
+    if (text.contains('hạn chót') ||
+        text.contains('khi nào bạn muốn bắt đầu')) {
+      return 'time_constraint';
+    }
+    if (text.contains('phạm vi') ||
+        text.contains('bao nhiêu chương') ||
+        text.contains('đầu ra') ||
+        text.contains('kết quả hoặc sản phẩm')) {
+      return 'scope';
+    }
+    return root;
   }
 
-  final blockers = issues.where((issue) => issue['blocking'] == true).toList();
+  bool isResolvedLocally(JsonMap issue, String group) {
+    final code = ((issue['code'] as String?) ?? '').toUpperCase();
+    if (code.contains('REVIEW') ||
+        code.contains('CONFLICT') ||
+        code == 'INVALID_TIME_ORDER' ||
+        code == 'END_TIME_PASSED' ||
+        code == 'AVAILABILITY_OUTSIDE_TIME_CONSTRAINT') {
+      return false;
+    }
+    final isMissingStyle = code.isEmpty ||
+        code.contains('MISSING') ||
+        code.contains('INCOMPLETE') ||
+        code.contains('AMBIGUOUS') ||
+        code.contains('EMPTY');
+    if (!isMissingStyle) return false;
+    if (group == 'availability') return hasAvailability;
+    if (group == 'time_constraint') return hasDeadline;
+    if (group == 'scope') return hasScope;
+    return false;
+  }
+
+  final blockers = issues
+      .where((issue) =>
+          issue['blocking'] == true &&
+          !isResolvedLocally(issue, fieldGroup(issue)))
+      .toList();
   final specificFields = {
     for (final issue in blockers)
       if (specificCodes.contains(issue['code']) &&
-          issue['field_path'] is String &&
           ((issue['question'] ?? issue['message'])
                   ?.toString()
                   .trim()

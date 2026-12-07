@@ -138,7 +138,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
   int _focusMinutes = 25;
   int _breakMinutes = 5;
   String _reminderFrequency = 'Vừa';
-  String _reminderStyle = 'Hỏi tiến độ';
+  String _reminderStyle = 'Nhẹ nhàng';
   bool _microTask = true;
   bool _voiceReadout = true;
   bool _breakReminder = true;
@@ -272,11 +272,11 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
         final microTask = preferences['micro_task_seconds'];
         if (microTask is num) _microTask = microTask > 0;
         if (preferences['reminder_style'] == 'encouraging') {
-          _reminderStyle = 'Nhắc khích lệ';
+          _reminderStyle = 'Khích lệ';
         } else if (preferences['reminder_style'] == 'upbeat') {
           _reminderStyle = 'Tươi vui';
         } else if (preferences['reminder_style'] == 'gentle') {
-          _reminderStyle = 'Hỏi tiến độ';
+          _reminderStyle = 'Nhẹ nhàng';
         }
       }
       _preferencesLoaded = true;
@@ -302,7 +302,12 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
         _reminderFrequency = savedProgress['reminder_frequency'] as String;
       }
       if (savedProgress['reminder_style'] is String) {
-        _reminderStyle = savedProgress['reminder_style'] as String;
+        final rawStyle = savedProgress['reminder_style'] as String;
+        _reminderStyle = switch (rawStyle) {
+          'Khích lệ' || 'Nhắc khích lệ' || 'encouraging' => 'Khích lệ',
+          'Tươi vui' || 'upbeat' => 'Tươi vui',
+          _ => 'Nhẹ nhàng',
+        };
       }
       _microTask = savedProgress['micro_task'] as bool? ?? _microTask;
       _voiceReadout = savedProgress['voice_readout'] as bool? ?? _voiceReadout;
@@ -402,7 +407,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
         preferenceChanges['reminder_offsets'] = offsets;
       }
       final desiredStyle = switch (_reminderStyle) {
-        'Nhắc khích lệ' => 'encouraging',
+        'Khích lệ' || 'Nhắc khích lệ' => 'encouraging',
         'Tươi vui' => 'upbeat',
         _ => 'gentle',
       };
@@ -577,9 +582,9 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
               child: AnimatedSwitcher(
                 duration: reducedMotion
                     ? Duration.zero
-                    : const Duration(milliseconds: 240),
+                    : const Duration(milliseconds: 140),
                 switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
+                switchOutCurve: Curves.easeInExpo,
                 layoutBuilder: (currentChild, previousChildren) => Stack(
                   alignment: Alignment.topCenter,
                   children: [
@@ -922,7 +927,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
                       style: Theme.of(context).textTheme.titleMedium)),
               Wrap(
                 spacing: 8,
-                children: ['Hỏi tiến độ', 'Tươi vui', 'Nhắc khích lệ']
+                children: ['Nhẹ nhàng', 'Tươi vui', 'Khích lệ']
                     .map((style) => ChoiceChip(
                           label: Text(style),
                           selected: _reminderStyle == style,

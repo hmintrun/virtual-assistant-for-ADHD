@@ -601,7 +601,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Nới hạn chót'), findsOneWidget);
-      await tester.tap(find.text('Mở mục cần sửa'));
+      await tester.tap(find.text('Chọn hạn chót mới'));
       await tester.pumpAndSettle();
 
       // Unified bottom sheet options appear cleanly.

@@ -342,6 +342,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Ngày kia'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Xem giờ gợi ý'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Tối 19:30–21:30'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(PrimaryCta, 'Thêm khung giờ'));
@@ -622,7 +624,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Giảm phạm vi'), findsOneWidget);
-    expect(find.text('Mở mục cần sửa'), findsOneWidget);
+    expect(find.text('Chọn hạn chót mới'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

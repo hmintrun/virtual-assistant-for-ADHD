@@ -705,6 +705,31 @@ class TaskProvider extends ChangeNotifier {
     await submitClarification(fallbackMessage);
   }
 
+  Future<PlanningDraftModel> _confirmDraftSummaryInApi(
+    PlanningDraftModel draft,
+    int revision,
+  ) async {
+    await _accept(_planningApi.confirmSummary(draft), revision);
+    final confirmed = PlanningDraftModel(
+      draftId: draft.draftId,
+      clientDraftId: draft.clientDraftId,
+      stage: 'summary_confirmed',
+      summary: draft.summary,
+      summaryRevision: draft.summaryRevision,
+      planningInputRevision: draft.planningInputRevision,
+      inputSource: draft.inputSource,
+      rawInput: draft.rawInput,
+      summaryConfirmedRevision: draft.summaryRevision,
+      userStepProposal: draft.userStepProposal,
+      candidateRef: draft.candidateRef,
+      sourceThoughtId: draft.sourceThoughtId,
+      confirmedTaskId: draft.confirmedTaskId,
+    );
+    _draft = confirmed;
+    await _persist();
+    return confirmed;
+  }
+
   Future<void> confirmDraftSummaryOnBackend() async {
     final draft = _draft;
     if (draft == null)
@@ -723,20 +748,7 @@ class TaskProvider extends ChangeNotifier {
       );
     }
     await _runApi((revision) async {
-      await _accept(_planningApi.confirmSummary(draft), revision);
-      _draft = PlanningDraftModel(
-        draftId: draft.draftId,
-        clientDraftId: draft.clientDraftId,
-        stage: 'summary_confirmed',
-        summary: draft.summary,
-        summaryRevision: draft.summaryRevision,
-        planningInputRevision: draft.planningInputRevision,
-        inputSource: draft.inputSource,
-        rawInput: draft.rawInput,
-        summaryConfirmedRevision: draft.summaryRevision,
-        userStepProposal: draft.userStepProposal,
-      );
-      await _persist();
+      await _confirmDraftSummaryInApi(draft, revision);
     });
   }
 
@@ -748,11 +760,16 @@ class TaskProvider extends ChangeNotifier {
   }) async {
     final source = _draft;
     if (source == null ||
-        source.summaryConfirmedRevision != source.summaryRevision) {
+        (!source.canPlan &&
+            source.summaryConfirmedRevision != source.summaryRevision)) {
       throw const ApiException('Hãy xác nhận thông tin công việc trước.');
     }
     await _runApi((revision) async {
       var current = source;
+      if (current.canPlan &&
+          current.summaryConfirmedRevision != current.summaryRevision) {
+        current = await _confirmDraftSummaryInApi(current, revision);
+      }
       final proposal = stepProposal?.trim();
       if (proposal != null && proposal.isNotEmpty) {
         current = await _accept(
@@ -760,6 +777,11 @@ class TaskProvider extends ChangeNotifier {
           revision,
         );
         _draft = current;
+        await _persist();
+        if (current.canPlan &&
+            current.summaryConfirmedRevision != current.summaryRevision) {
+          current = await _confirmDraftSummaryInApi(current, revision);
+        }
       }
       // Chụp lịch bận Google (nếu user đã chọn lịch đọc) để thuật toán xếp
       // phiên né giờ bận. Không có lịch nào → null, xếp theo giờ rảnh như cũ.

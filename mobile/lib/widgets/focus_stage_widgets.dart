@@ -27,104 +27,203 @@ class FocusSessionSummaryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.melbel;
     final text = Theme.of(context).textTheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final (stickerBg, stickerFg) =
+        MelbelFinchColors.stickerPair(0, isDark: isDark);
+    final rawGoal = session.sessionGoal?.trim() ?? '';
+    final normalizedGoal = rawGoal.toLowerCase();
+    final normalizedStep = session.stepTitle.trim().toLowerCase();
+    final showGoal = normalizedGoal.isNotEmpty &&
+        normalizedGoal != normalizedStep &&
+        normalizedGoal != 'hoàn thành trọn vẹn bước: $normalizedStep';
 
     return MelbelCard(
       borderRadius: MelbelMetrics.cardRadius,
-      padding: EdgeInsets.all(
-          compact ? MelbelMetrics.compactPadding : MelbelMetrics.cardPadding),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Semantics(
-            header: true,
-            child: Text(
-              session.stepTitle,
-              style: (compact ? text.titleMedium : text.titleLarge)?.copyWith(
-                color: palette.onSurface,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          if (session.taskTitle != session.stepTitle &&
-              session.taskTitle != 'Phiên tập trung') ...[
-            const SizedBox(height: 3),
-            Text(
-              session.taskTitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: text.bodyMedium?.copyWith(
-                color: palette.onSurfaceVariant,
-              ),
-            ),
-          ],
-          if ((session.sessionGoal?.trim().isNotEmpty ?? false) &&
-              session.sessionGoal!.trim() != session.stepTitle.trim()) ...[
-            const SizedBox(height: 4),
-            Text(
-              session.sessionGoal!.trim(),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: text.bodySmall?.copyWith(
-                color: palette.onSurfaceVariant,
-              ),
-            ),
-          ],
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              _CompactMetaChip(
-                icon: Icons.schedule_rounded,
-                label:
-                    '${formatFocusClock(session.scheduledStart)} · ${focusMinutes(session.workSeconds)}p',
-              ),
-              if (session.deadline case final deadline?)
-                _CompactMetaChip(
-                  icon: Icons.flag_outlined,
-                  label: 'Hạn ${formatFocusDateTime(deadline)}',
-                ),
-            ],
-          ),
-          if (compact &&
-              (session.expectedOutput?.trim().isNotEmpty ?? false) &&
-              session.expectedOutput!.trim() != session.sessionGoal?.trim() &&
-              session.expectedOutput!.trim() != session.stepTitle.trim()) ...[
-            const SizedBox(height: 8),
-            Text(
-              'Đầu ra: ${session.expectedOutput}',
-              style: text.bodySmall?.copyWith(color: palette.onSurfaceVariant),
-            ),
-          ],
-          if (!compact &&
-              showMicroTask &&
-              session.microTaskText.trim().isNotEmpty) ...[
-            const SizedBox(height: 12),
+      padding: EdgeInsets.zero,
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
             Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              decoration: BoxDecoration(
-                color: palette.sageSoft,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.spa_outlined, size: 17, color: palette.accentInk),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Khởi động 2 phút · ${session.microTaskText.trim()}',
-                      style: text.bodySmall?.copyWith(
-                        color: palette.onSageSoft,
-                      ),
+              width: 4.5,
+              color: palette.sage,
+            ),
+            Expanded(
+              child: Padding(
+                padding: EdgeInsets.all(
+                  compact
+                      ? MelbelMetrics.compactPadding
+                      : MelbelMetrics.cardPadding,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        MelbelStickerBadge(
+                          icon: Icons.auto_awesome_rounded,
+                          backgroundColor: stickerBg,
+                          iconColor: stickerFg,
+                          size: compact ? 36 : 40,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Semantics(
+                            header: true,
+                            child: Text(
+                              session.stepTitle,
+                              style:
+                                  (compact ? text.titleMedium : text.titleLarge)
+                                      ?.copyWith(
+                                color: palette.onSurface,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                ],
+                    if (session.taskTitle != session.stepTitle &&
+                        session.taskTitle != 'Phiên tập trung') ...[
+                      const SizedBox(height: 5),
+                      Text(
+                        session.taskTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.bodyMedium?.copyWith(
+                          color: palette.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    if (showGoal) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        rawGoal,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.bodySmall?.copyWith(
+                          color: palette.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        _CompactMetaChip(
+                          icon: Icons.schedule_rounded,
+                          label:
+                              '${formatFocusClock(session.scheduledStart)} · ${focusMinutes(session.workSeconds)}p',
+                        ),
+                        if (session.deadline case final deadline?)
+                          _CompactMetaChip(
+                            icon: Icons.flag_outlined,
+                            label: 'Hạn ${formatFocusDateTime(deadline)}',
+                          ),
+                      ],
+                    ),
+                    if (compact &&
+                        (session.expectedOutput?.trim().isNotEmpty ?? false) &&
+                        session.expectedOutput!.trim() !=
+                            session.sessionGoal?.trim() &&
+                        session.expectedOutput!.trim() !=
+                            session.stepTitle.trim()) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.mutedSurface,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 1),
+                              child: Icon(
+                                Icons.flag_outlined,
+                                size: 15,
+                                color: palette.accentInk,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                '${session.expectedOutput}',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: text.bodySmall?.copyWith(
+                                  color: palette.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (!compact &&
+                        showMicroTask &&
+                        session.microTaskText.trim().isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.sageSoft,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: palette.sage.withValues(alpha: 0.28),
+                          ),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              width: 26,
+                              height: 26,
+                              decoration: BoxDecoration(
+                                color: palette.surface,
+                                shape: BoxShape.circle,
+                              ),
+                              alignment: Alignment.center,
+                              child: Icon(
+                                Icons.spa_outlined,
+                                size: 15,
+                                color: palette.accentInk,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Khởi động 2 phút · ${session.microTaskText.trim()}',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: text.bodySmall?.copyWith(
+                                  color: palette.onSageSoft,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
           ],
-        ],
+        ),
       ),
     );
   }

@@ -296,13 +296,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _refreshSchedule();
   }
 
+  String _draftStatusHint(TaskProvider task) {
+    if (task.candidate != null) {
+      return 'Sẵn sàng chốt';
+    }
+    final missing = <String>[
+      if (task.scope.trim().isEmpty) 'Phạm vi',
+      if (!task.hasAvailability) 'Giờ rảnh',
+      if (task.deadline == null) 'Hạn chót',
+    ];
+    if (missing.isEmpty) {
+      return 'Đủ thông tin';
+    }
+    return 'Thiếu: ${missing.join(' · ')}';
+  }
+
   Future<void> _openFocus(FocusSessionInfo focusSession) async {
     final focus = context.read<FocusProvider>();
     if (focus.isActiveRun || focus.hasUnfinishedServerRun) {
       await _reopenFocus(focus);
       return;
     }
-    await focus.startSession(focusSession);
+    final imminent =
+        focusSession.scheduledStart.difference(DateTime.now()).inMinutes <= 15;
+    await focus.startSession(focusSession, skipReminder: imminent);
     if (!mounted) return;
     await Navigator.push(
       context,
@@ -462,6 +479,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 MelbelHabitatBanner(
                   fullBleed: true,
                   includeSafeTop: !resumeRun,
+                  compact: hasDraft || resumeRun,
                   greeting: _greetingText,
                   compactDate: compactDate,
                   whisper: _melbelWhisper,
@@ -484,7 +502,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             height: 1.25,
                             fontWeight: FontWeight.w800,
                             letterSpacing: -0.35,
-                            color: palette.onSurface,
+                            color: MelbelColors.kOnBrandLavender,
                           ),
                         ),
                       ),
@@ -548,7 +566,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 Padding(
                   padding: EdgeInsets.fromLTRB(
                     horizontalPad,
-                    12,
+                    8,
                     horizontalPad,
                     MelbelMetrics.pageBottom,
                   ),
@@ -574,7 +592,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       else
                         upcoming,
                       if (hasDraft) ...[
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 8),
                         MelbelCard(
                           flatSpecShadow: true,
                           color: palette.surface,
@@ -684,20 +702,46 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                               CrossAxisAlignment.center,
                                           children: [
                                             Expanded(
-                                              child: Text(
-                                                context
-                                                    .read<TaskProvider>()
-                                                    .title,
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: theme
-                                                    .textTheme.titleMedium
-                                                    ?.copyWith(
-                                                  fontSize: 18,
-                                                  height: 1.3,
-                                                  fontWeight: FontWeight.w800,
-                                                  color: palette.onSurface,
-                                                ),
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    context
+                                                        .read<TaskProvider>()
+                                                        .title,
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: theme
+                                                        .textTheme.titleMedium
+                                                        ?.copyWith(
+                                                      fontSize: 18,
+                                                      height: 1.3,
+                                                      fontWeight:
+                                                          FontWeight.w800,
+                                                      color: palette.onSurface,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  Text(
+                                                    _draftStatusHint(
+                                                      context
+                                                          .read<TaskProvider>(),
+                                                    ),
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: theme
+                                                        .textTheme.bodySmall
+                                                        ?.copyWith(
+                                                      color: palette
+                                                          .onSurfaceVariant,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
                                             ),
                                             const SizedBox(width: 10),
@@ -738,7 +782,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                       ],
                       if (_showPendingProposal) ...[
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 8),
                         _AdaptationBanner(
                           eyebrow: 'Lịch chờ duyệt',
                           message: '',
@@ -748,7 +792,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                       ],
                       if (_showSuggestion) ...[
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 8),
                         _AdaptationBanner(
                           eyebrow: 'Gợi ý nhịp học',
                           message: '',
@@ -757,25 +801,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           onTap: () => _openAdaptation('/settings'),
                         ),
                       ],
-                      const SizedBox(height: 10),
-                      _HomeQuickDockCard(
-                        palette: palette,
-                        isDark: isDark,
-                        onOpenCalendar: () {
-                          if (widget.onSwitchTab != null) {
-                            widget.onSwitchTab!(1);
-                          } else {
-                            unawaited(_onTabSelected(1));
-                          }
-                        },
-                        onOpenThoughts: () =>
-                            Navigator.of(context).pushNamed('/thoughts'),
-                        onOpenJournal: () {
-                          if (widget.onSwitchTab != null) {
-                            widget.onSwitchTab!(3);
-                          } else {
-                            unawaited(_onTabSelected(3));
-                          }
+                      const SizedBox(height: 8),
+                      FutureBuilder<List<Map<String, dynamic>>>(
+                        future: _sessions,
+                        builder: (context, snapshot) {
+                          final hasScheduledSessions = snapshot.data?.any(
+                                (row) => row['status'] == 'scheduled',
+                              ) ??
+                              false;
+                          return _HomeQuickDockCard(
+                            palette: palette,
+                            isDark: isDark,
+                            compact:
+                                hasDraft || resumeRun || hasScheduledSessions,
+                            onOpenCalendar: () {
+                              if (widget.onSwitchTab != null) {
+                                widget.onSwitchTab!(1);
+                              } else {
+                                unawaited(_onTabSelected(1));
+                              }
+                            },
+                            onOpenThoughts: () =>
+                                Navigator.of(context).pushNamed('/thoughts'),
+                            onOpenJournal: () {
+                              if (widget.onSwitchTab != null) {
+                                widget.onSwitchTab!(3);
+                              } else {
+                                unawaited(_onTabSelected(3));
+                              }
+                            },
+                          );
                         },
                       ),
                     ],
@@ -942,9 +997,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 onThoughts: () => Navigator.of(context).pushNamed('/thoughts'),
                 onAdd: widget.embeddedInShell ? null : _openNewTask,
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
             ] else
-              const SizedBox(height: 4),
+              const SizedBox(height: 2),
             if (sessions.isEmpty)
               MelbelCard(
                 flatSpecShadow: true,
@@ -968,19 +1023,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        Container(
-                          width: 44,
-                          height: 44,
-                          decoration: BoxDecoration(
-                            color: palette.sageSoft,
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          alignment: Alignment.center,
-                          child: Icon(
-                            Icons.spa_outlined,
-                            size: 22,
-                            color: palette.accentInk,
-                          ),
+                        const MelbelArtwork(
+                          asset: MelbelAssets.summaryCatChecklist,
+                          width: 68,
+                          height: 48,
+                          semanticLabel: 'Melbel sẵn sàng lên lịch',
                         ),
                       ],
                     ),
@@ -1052,7 +1099,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             else
               _sessionTile(sessions.first, isNextHero: true, badgeIndex: 0),
             if (today.isNotEmpty) ...[
-              const SizedBox(height: 16),
+              const SizedBox(height: 10),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4),
                 child: InkWell(
@@ -1062,11 +1109,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     setState(() => _showLaterToday = !_showLaterToday);
                   },
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 48),
+                    constraints: const BoxConstraints(minHeight: 44),
                     child: LayoutBuilder(
                       builder: (context, rowConstraints) {
                         final maxLabelWidth =
-                            (rowConstraints.maxWidth - 56).clamp(80.0, 600.0);
+                            (rowConstraints.maxWidth - 96).clamp(80.0, 600.0);
                         return Row(
                           children: [
                             ConstrainedBox(
@@ -1086,14 +1133,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 10),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: palette.sageSoft,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '${today.length}',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: palette.accentInk,
+                                  fontWeight: FontWeight.w800,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
                             Expanded(
                               child: Container(
                                 height: 1,
                                 color: palette.hairline,
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 6),
                             Icon(
                               _showLaterToday
                                   ? Icons.keyboard_arrow_up_rounded
@@ -1205,7 +1273,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
               Expanded(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
+                  padding: const EdgeInsets.fromLTRB(12, 11, 12, 10),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -1312,7 +1380,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             ),
                         ],
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 9),
                       PrimaryCta(
                         label: durationMinutes > 0
                             ? 'Bắt đầu · ${durationMinutes}p'
@@ -1672,10 +1740,12 @@ class _HomeQuickDockCard extends StatelessWidget {
     required this.onOpenCalendar,
     required this.onOpenThoughts,
     required this.onOpenJournal,
+    this.compact = false,
   });
 
   final MelbelPalette palette;
   final bool isDark;
+  final bool compact;
   final VoidCallback onOpenCalendar;
   final VoidCallback onOpenThoughts;
   final VoidCallback onOpenJournal;
@@ -1685,8 +1755,10 @@ class _HomeQuickDockCard extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     Widget tile({
       required MelbelAssetSpec asset,
+      required IconData compactIcon,
       required String label,
       required Color bg,
+      required Color iconColor,
       required VoidCallback onTap,
     }) =>
         Expanded(
@@ -1697,37 +1769,64 @@ class _HomeQuickDockCard extends StatelessWidget {
               onTap();
             },
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+              constraints: compact ? const BoxConstraints(minHeight: 42) : null,
+              padding: EdgeInsets.symmetric(
+                horizontal: 6,
+                vertical: compact ? 8 : 10,
+              ),
               decoration: BoxDecoration(
                 color: bg,
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: palette.hairline),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  MelbelArtwork(
-                    asset: asset,
-                    width: 44,
-                    height: 36,
-                    semanticLabel: label,
-                  ),
-                  const SizedBox(height: 5),
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      softWrap: false,
-                      style: textTheme.labelMedium?.copyWith(
-                        fontSize: 13.5,
-                        color: palette.onSurface,
-                        fontWeight: FontWeight.w700,
-                      ),
+              child: compact
+                  ? Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(compactIcon, size: 17, color: iconColor),
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: textTheme.labelMedium?.copyWith(
+                                fontSize: 13.5,
+                                color: palette.onSurface,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        MelbelArtwork(
+                          asset: asset,
+                          width: 44,
+                          height: 36,
+                          semanticLabel: label,
+                        ),
+                        const SizedBox(height: 5),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: textTheme.labelMedium?.copyWith(
+                              fontSize: 13.5,
+                              color: palette.onSurface,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                ],
-              ),
             ),
           ),
         );
@@ -1736,27 +1835,33 @@ class _HomeQuickDockCard extends StatelessWidget {
       flatSpecShadow: true,
       color: palette.surface,
       borderRadius: MelbelMetrics.cardRadius,
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+      padding: EdgeInsets.fromLTRB(10, compact ? 8 : 12, 10, compact ? 8 : 12),
       child: Row(
         children: [
           tile(
             asset: MelbelAssets.sharedCalendar,
+            compactIcon: Icons.calendar_today_outlined,
             label: 'Lịch tuần',
             bg: palette.sageSoft.withValues(alpha: isDark ? 0.52 : 0.68),
+            iconColor: palette.accentInk,
             onTap: onOpenCalendar,
           ),
           const SizedBox(width: 8),
           tile(
             asset: MelbelAssets.summaryTargetChecklist,
+            compactIcon: Icons.lightbulb_outline_rounded,
             label: 'Suy nghĩ',
             bg: palette.amberSoft.withValues(alpha: isDark ? 0.72 : 0.85),
+            iconColor: palette.amberInk,
             onTap: onOpenThoughts,
           ),
           const SizedBox(width: 8),
           tile(
             asset: MelbelAssets.diaryCatPodium,
+            compactIcon: Icons.auto_stories_outlined,
             label: 'Sổ nhịp',
             bg: palette.heroSurface.withValues(alpha: isDark ? 0.55 : 0.65),
+            iconColor: palette.accentInk,
             onTap: onOpenJournal,
           ),
         ],

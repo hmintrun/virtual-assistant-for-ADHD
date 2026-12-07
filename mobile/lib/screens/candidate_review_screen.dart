@@ -141,9 +141,9 @@ class CandidateReviewScreen extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               MelbelCard(
-                padding: const EdgeInsets.all(14),
+                padding: const EdgeInsets.all(12),
                 tone:
                     candidate.isFeasible && !candidate.stale && !hasPastSession
                         ? MelbelCardTone.sage
@@ -152,6 +152,7 @@ class CandidateReviewScreen extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
                         Icon(
                           candidate.isFeasible
@@ -163,29 +164,59 @@ class CandidateReviewScreen extends StatelessWidget {
                         ),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: Text(
-                            candidate.isFeasible && hasRemainder
-                                ? 'Phần có lịch đã xếp được'
-                                : _feasibilityLabel(
-                                    candidate.feasibilityStatus),
-                            style: textTheme.titleSmall?.copyWith(
-                              color: candidate.isFeasible
-                                  ? palette.onSageSoft
-                                  : palette.onAmberSoft,
-                            ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                candidate.isFeasible && hasRemainder
+                                    ? 'Phần có lịch đã xếp được'
+                                    : _feasibilityLabel(
+                                        candidate.feasibilityStatus),
+                                style: textTheme.titleSmall?.copyWith(
+                                  color: candidate.isFeasible
+                                      ? palette.onSageSoft
+                                      : palette.onAmberSoft,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 2,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    'Phiên bản ${candidate.reviewRevision}',
+                                    style: textTheme.bodySmall,
+                                  ),
+                                  if (candidate.reviewRevision > 1)
+                                    Text(
+                                      'Đã tính lại theo thay đổi mới nhất',
+                                      style: textTheme.bodySmall?.copyWith(
+                                        color: palette.onSurfaceVariant,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
                           ),
+                        ),
+                        const SizedBox(width: 8),
+                        MelbelMascot(
+                          width: 52,
+                          height: 46,
+                          showBackdrop: false,
+                          expression: candidate.isFeasible
+                              ? CatExpression.happy
+                              : CatExpression.neutral,
                         ),
                       ],
                     ),
-                    const SizedBox(height: 6),
-                    Text('Phiên bản ${candidate.reviewRevision}',
-                        style: textTheme.bodySmall),
                     if (!candidate.isFeasible &&
                         deficitSeconds != null &&
                         deficitSeconds > 0) ...[
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
                       Text(
-                        'Thiếu tối thiểu ${_minutes(deficitSeconds)} phút trước hạn chót.',
+                        'Thiếu ${_minutes(deficitSeconds)} phút trước hạn.',
                         style: textTheme.bodyMedium?.copyWith(
                           color: palette.onAmberSoft,
                           fontWeight: FontWeight.w600,
@@ -193,20 +224,20 @@ class CandidateReviewScreen extends StatelessWidget {
                       ),
                     ],
                     if (!candidate.isFeasible &&
-                        (deficitSeconds ?? 0) <= 0 &&
-                        unscheduledSeconds > 0) ...[
-                      const SizedBox(height: 8),
+                        unscheduledSeconds > 0 &&
+                        unscheduledSeconds != (deficitSeconds ?? 0)) ...[
+                      const SizedBox(height: 6),
                       Text(
-                        'Còn ${_minutes(unscheduledSeconds)} phút chưa xếp vào giờ rảnh.',
+                        'Còn ${_minutes(unscheduledSeconds)} phút chưa xếp giờ.',
                         style: textTheme.bodyMedium?.copyWith(
                           color: palette.onAmberSoft,
                         ),
                       ),
                     ],
                     if (candidate.stale) ...[
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
                       Text(
-                        'Nguồn dữ liệu đã thay đổi. Hãy tạo lại phương án trước khi xác nhận.',
+                        'Dữ liệu đã đổi · Hãy tạo lại.',
                         style: textTheme.bodySmall?.copyWith(
                           color: palette.onAmberSoft,
                           fontWeight: FontWeight.w600,
@@ -214,9 +245,9 @@ class CandidateReviewScreen extends StatelessWidget {
                       ),
                     ],
                     if (hasPastSession) ...[
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
                       Text(
-                        'Có phiên đã qua hoặc chưa có giờ bắt đầu. Hãy chỉnh lại lịch.',
+                        'Có phiên đã qua giờ · Hãy chỉnh lại.',
                         style: textTheme.bodySmall?.copyWith(
                           color: palette.onAmberSoft,
                           fontWeight: FontWeight.w600,
@@ -224,7 +255,7 @@ class CandidateReviewScreen extends StatelessWidget {
                       ),
                     ],
                     if (!candidate.isFeasible) ...[
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 8),
                       ActionChip(
                         avatar: Icon(
                           Icons.tune_rounded,
@@ -323,39 +354,30 @@ class CandidateReviewScreen extends StatelessWidget {
                 const SizedBox(height: 10),
               ],
               Wrap(
-                spacing: 10,
-                runSpacing: 8,
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
                 children: [
+                  if (candidate.steps.isNotEmpty)
+                    const Eyebrow('Bước đầu tiên')
+                  else
+                    const SizedBox.shrink(),
                   ActionChip(
                     avatar: Icon(Icons.tune_rounded,
                         size: 18, color: palette.accentInk),
-                    label: const Text('Tùy chỉnh theo ý tôi'),
+                    label: const Text('Tùy chỉnh kế hoạch'),
                     backgroundColor: palette.surface,
                     onPressed: task.isApiBusy
                         ? null
-                        : () => Navigator.push(
+                        : () => _openCustomizeSheet(
                               context,
-                              MaterialPageRoute<void>(
-                                builder: (_) => const DecompositionChoiceScreen(
-                                  returnToReview: true,
-                                ),
-                              ),
+                              hasSteps: candidate.steps.isNotEmpty,
                             ),
                   ),
-                  if (candidate.steps.isNotEmpty)
-                    ActionChip(
-                      avatar: Icon(Icons.mic_none_rounded,
-                          size: 18, color: palette.accentInk),
-                      label: const Text('Tùy chỉnh bằng giọng nói'),
-                      backgroundColor: palette.surface,
-                      onPressed:
-                          task.isApiBusy ? null : () => _adjustByVoice(context),
-                    ),
                 ],
               ),
               if (candidate.steps.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                const Eyebrow('Bước đầu tiên'),
                 const SizedBox(height: 6),
                 _stepCard(
                     context,
@@ -393,7 +415,15 @@ class CandidateReviewScreen extends StatelessWidget {
                     for (final session in candidate.sessions)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8),
-                        child: _sessionCard(context, session),
+                        child: _sessionCard(
+                          context,
+                          session,
+                          hasBuffer: _stepHasBuffer(
+                            candidate.steps,
+                            session['client_step_key'],
+                            session['work_seconds'] as int? ?? 0,
+                          ),
+                        ),
                       ),
                   ],
                 ),
@@ -402,14 +432,14 @@ class CandidateReviewScreen extends StatelessWidget {
                 MelbelCard(
                   tone: MelbelCardTone.muted,
                   child: Text(
-                    'Phần còn lại sẽ chia tiếp khi cập nhật.',
+                    'Phần dư sẽ chia tiếp sau.',
                     style: textTheme.bodySmall?.copyWith(
                       color: palette.onSurfaceVariant,
                     ),
                   ),
                 ),
               ],
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               if (!candidate.isFeasible) ...[
                 SecondaryCta(
                   label:
@@ -419,7 +449,7 @@ class CandidateReviewScreen extends StatelessWidget {
                       ? null
                       : () => _openFeasibility(context, deficitSeconds),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
               ],
               PrimaryCta(
                 label: task.isApiBusy
@@ -432,9 +462,10 @@ class CandidateReviewScreen extends StatelessWidget {
                     : Icons.check_circle_rounded,
                 onPressed: canConfirm ? () => _confirm(context) : null,
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               SecondaryCta(
-                label: 'Lưu phương án chưa chốt',
+                label: 'Lưu chưa chốt',
+                height: 44,
                 onPressed: task.isApiBusy
                     ? null
                     : () {
@@ -468,13 +499,26 @@ class CandidateReviewScreen extends StatelessWidget {
   }
 
   static String _feasibilityLabel(String status) => switch (status) {
-        'feasible' => 'Đủ thời gian trước hạn chót',
-        'infeasible' => 'Chưa đủ thời gian trước hạn chót',
-        'search_inconclusive' => 'Chưa thể kết luận khả năng xếp lịch',
+        'feasible' => 'Đủ giờ trước hạn',
+        'infeasible' => 'Thiếu giờ trước hạn',
+        'search_inconclusive' => 'Chưa rõ khả năng xếp',
         _ => 'Cần kiểm tra lại khả năng xếp lịch.',
       };
 
   static int _minutes(int seconds) => (seconds / 60).ceil();
+
+  static bool _stepHasBuffer(
+    List<Map<String, dynamic>> steps,
+    Object? stepKey,
+    int workSeconds,
+  ) {
+    final match =
+        steps.where((s) => s['client_step_key'] == stepKey).firstOrNull;
+    if (match == null) return false;
+    final multiplier = (match['buffer_multiplier'] as num?)?.toDouble() ?? 1.0;
+    final baseSeconds = match['estimated_base_seconds'] as int? ?? 0;
+    return multiplier > 1.0 || (baseSeconds > 0 && workSeconds > baseSeconds);
+  }
 
   Widget _stepCard(
     BuildContext context,
@@ -485,11 +529,20 @@ class CandidateReviewScreen extends StatelessWidget {
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
     final seconds = step['estimated_base_seconds'] as int? ?? 0;
+    final bufferMultiplier =
+        (step['buffer_multiplier'] as num?)?.toDouble() ?? 1.0;
+    final scheduledWorkSeconds = sessions.fold<int>(
+      0,
+      (sum, s) => sum + ((s['work_seconds'] as int?) ?? 0),
+    );
+    final hasBuffer = bufferMultiplier > 1.0 ||
+        (seconds > 0 && scheduledWorkSeconds > seconds);
     final output = step['expected_output'] as String?;
     final firstSession = sessions.firstOrNull;
     final microTask = firstSession?['micro_task_text'] as String?;
 
     return MelbelCard(
+      padding: const EdgeInsets.all(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -526,19 +579,33 @@ class CandidateReviewScreen extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 6),
-          const Eyebrow('Đầu ra'),
-          const SizedBox(height: 4),
-          Text(
-            output == null || output.trim().isEmpty
-                ? 'Chưa có kết quả đầu ra'
-                : output,
-            style: textTheme.bodyMedium,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(
+                  Icons.flag_outlined,
+                  size: 15,
+                  color: palette.accentInk,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  output == null || output.trim().isEmpty
+                      ? 'Chưa có kết quả đầu ra'
+                      : output,
+                  style: textTheme.bodyMedium,
+                ),
+              ),
+            ],
           ),
           if (microTask != null && microTask.trim().isNotEmpty) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
                 color: palette.sageSoft,
                 borderRadius: BorderRadius.circular(12),
@@ -560,7 +627,7 @@ class CandidateReviewScreen extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 6,
@@ -574,6 +641,13 @@ class CandidateReviewScreen extends StatelessWidget {
                 label: '${_minutes(seconds)} phút',
                 tone: MelbelCardTone.muted,
               ),
+              if (hasBuffer)
+                MelbelStatusPill(
+                  label: scheduledWorkSeconds > 0
+                      ? 'Xếp ${_minutes(scheduledWorkSeconds)} phút · đã gồm đệm'
+                      : 'đã gồm đệm',
+                  tone: MelbelCardTone.muted,
+                ),
             ],
           ),
         ],
@@ -581,7 +655,11 @@ class CandidateReviewScreen extends StatelessWidget {
     );
   }
 
-  Widget _sessionCard(BuildContext context, Map<String, dynamic> session) {
+  Widget _sessionCard(
+    BuildContext context,
+    Map<String, dynamic> session, {
+    bool hasBuffer = false,
+  }) {
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
     final start =
@@ -596,15 +674,14 @@ class CandidateReviewScreen extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Bắt đầu · ${time(start)}', style: textTheme.titleSmall),
-          const SizedBox(height: 4),
-          Text('Kết thúc · ${time(end)}', style: textTheme.bodyMedium),
+          Text('${time(start)} – ${time(end)}', style: textTheme.titleSmall),
           const SizedBox(height: 4),
           Text(
-              'Làm ${_minutes(session['work_seconds'] as int? ?? 0)} phút · '
-              'Nghỉ ${_minutes(session['rest_seconds'] as int? ?? 0)} phút',
+              '${_minutes(session['work_seconds'] as int? ?? 0)}p'
+              '${hasBuffer ? ' (gồm đệm)' : ''} · '
+              'nghỉ ${_minutes(session['rest_seconds'] as int? ?? 0)}p',
               style: textTheme.bodySmall),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Text(
             'Khởi động 2 phút: ${session['micro_task_text'] ?? 'Chưa có gợi ý'}',
             style: textTheme.bodySmall?.copyWith(
@@ -758,6 +835,86 @@ class CandidateReviewScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _openCustomizeSheet(
+    BuildContext context, {
+    required bool hasSteps,
+  }) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final palette = sheetContext.melbel;
+        final textTheme = Theme.of(sheetContext).textTheme;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Text(
+                    'Tùy chỉnh kế hoạch',
+                    style: textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: palette.onSurface,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                ListTile(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  leading: Icon(Icons.tune_rounded, color: palette.accentInk),
+                  title: const Text('Tùy chỉnh theo ý tôi'),
+                  subtitle: Text(
+                    'Chọn cách chia bước hoặc thời lượng phiên',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: palette.onSurfaceVariant,
+                    ),
+                  ),
+                  onTap: () => Navigator.pop(sheetContext, 'manual'),
+                ),
+                if (hasSteps)
+                  ListTile(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    leading: Icon(Icons.mic_none_rounded,
+                        color: palette.accentInk),
+                    title: const Text('Tùy chỉnh bằng giọng nói'),
+                    subtitle: Text(
+                      'Nói yêu cầu để AI xếp lại nhanh',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: palette.onSurfaceVariant,
+                      ),
+                    ),
+                    onTap: () => Navigator.pop(sheetContext, 'voice'),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (choice == null || !context.mounted) return;
+    if (choice == 'manual') {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => const DecompositionChoiceScreen(
+            returnToReview: true,
+          ),
+        ),
+      );
+    } else if (choice == 'voice') {
+      await _adjustByVoice(context);
+    }
+  }
+
   Future<void> _adjustByVoice(BuildContext context) async {
     final task = context.read<TaskProvider>();
     final request = await showModalBottomSheet<String>(
@@ -806,6 +963,14 @@ class CandidateReviewScreen extends StatelessWidget {
       ),
     );
     if (choice == null || !context.mounted) return;
+    if (choice == FeasibilityAdjustment.keepCurrent) {
+      context.read<TaskProvider>().savePlanForLater();
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(builder: (_) => const UnconfirmedPlanScreen()),
+      );
+      return;
+    }
     if (choice == FeasibilityAdjustment.deadline) {
       await _reviseDeadline(context);
       return;

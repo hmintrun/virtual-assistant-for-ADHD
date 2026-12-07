@@ -66,13 +66,32 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
   int _voiceFailures = 0;
   bool _showEditor = false;
   String? _voiceHint;
-  String _melbelHint = 'Bạn cần làm gì?';
+  String _melbelHint = 'Làm gì nào?';
 
-  static const List<String> _samplePrompts = [
-    'Viết báo cáo trước 18:00 ngày mai',
-    'Ôn bài 1 tiếng tối nay 20:00–21:00',
-    'Dọn bàn làm việc 25 phút',
+  static const List<(String prompt, String title, String badge, IconData icon)>
+      _quickPresets = [
+    (
+      'Viết báo cáo trước 18:00 ngày mai',
+      'Viết báo cáo',
+      '18:00 mai',
+      Icons.description_outlined,
+    ),
+    (
+      'Ôn bài 1 tiếng tối nay 20:00–21:00',
+      'Ôn bài 1 tiếng',
+      '20:00 nay',
+      Icons.menu_book_rounded,
+    ),
+    (
+      'Dọn bàn làm việc 25 phút',
+      'Dọn bàn làm việc',
+      '25p',
+      Icons.cleaning_services_outlined,
+    ),
   ];
+
+  static final List<String> _samplePrompts =
+      _quickPresets.map((preset) => preset.$1).toList(growable: false);
 
   void _applySample(TaskProvider task, String sample) {
     _titleController.text = sample;
@@ -460,15 +479,47 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Center(
-                              child: _VoiceRecordButton(
-                                listening: _isListening && !_startingSpeech,
-                                starting: _startingSpeech,
-                                onPressed: busy || _startingSpeech
-                                    ? null
-                                    : _toggleListening,
+                            if (!_showEditor)
+                              Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _VoiceRecordButton(
+                                    compact: false,
+                                    listening: _isListening && !_startingSpeech,
+                                    starting: _startingSpeech,
+                                    onPressed: busy || _startingSpeech
+                                        ? null
+                                        : _toggleListening,
+                                  ),
+                                  const SizedBox(height: 14),
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      minWidth: 104,
+                                    ),
+                                    child: MelbelIconObjectButton(
+                                      icon: Icons.keyboard_alt_outlined,
+                                      label: 'Gõ phím',
+                                      tooltip: 'Nhập bằng bàn phím',
+                                      tone: MelbelCardTone.neutral,
+                                      onPressed: busy
+                                          ? null
+                                          : () => setState(
+                                              () => _showEditor = true),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            else
+                              Center(
+                                child: _VoiceRecordButton(
+                                  compact: true,
+                                  listening: _isListening && !_startingSpeech,
+                                  starting: _startingSpeech,
+                                  onPressed: busy || _startingSpeech
+                                      ? null
+                                      : _toggleListening,
+                                ),
                               ),
-                            ),
                             if (_voiceHint != null &&
                                 !_isListening &&
                                 !_startingSpeech)
@@ -496,8 +547,8 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                                 textCapitalization:
                                     TextCapitalization.sentences,
                                 decoration: InputDecoration(
-                                  labelText: 'Nội dung công việc',
-                                  hintText: 'VD: Viết báo cáo trước 17:00 T6',
+                                  labelText: 'Nội dung',
+                                  hintText: 'VD: Báo cáo trước 17:00 T6',
                                   alignLabelWithHint: true,
                                   suffixIcon: _titleController.text.isEmpty
                                       ? null
@@ -559,7 +610,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                                             const SizedBox(width: 10),
                                             Expanded(
                                               child: Text(
-                                                'Nghe chưa rõ — chạm ô trên để sửa trước khi phân tích.',
+                                                'Nghe chưa rõ — chạm để sửa.',
                                                 style: textTheme.bodyMedium
                                                     ?.copyWith(
                                                   color: palette.onAmberSoft,
@@ -613,118 +664,111 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                 ),
               ),
               if (!_showEditor) ...[
-                const SizedBox(height: 12),
-                Center(
-                  child: SizedBox(
-                    width: 112,
-                    child: MelbelIconObjectButton(
-                      icon: Icons.keyboard_alt_outlined,
-                      label: 'Gõ phím',
-                      tooltip: 'Nhập bằng bàn phím',
-                      tone: MelbelCardTone.neutral,
-                      onPressed: busy
-                          ? null
-                          : () => setState(() => _showEditor = true),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 MelbelCard(
                   flatSpecShadow: true,
                   color: palette.surface,
                   borderRadius: MelbelMetrics.cardRadius,
-                  padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
-                          Expanded(
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                MelbelPackIcon(
-                                  'bolt',
-                                  size: 16,
-                                  color: palette.amberInk,
-                                ),
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    'Gợi ý nhanh',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: textTheme.titleSmall?.copyWith(
-                                      color: palette.onSurface,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
+                          const MelbelArtwork(
+                            asset: MelbelAssets.summaryColorSwatches,
+                            width: 32,
+                            height: 32,
+                            semanticLabel: 'Gợi ý nhanh',
                           ),
                           const SizedBox(width: 8),
-                          const MelbelArtwork(
-                            asset: MelbelAssets.summaryCatChecklist,
-                            width: 72,
-                            height: 48,
-                            semanticLabel: 'Melbel gợi ý việc mới',
+                          Expanded(
+                            child: Text(
+                              'Chọn nhanh',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.titleSmall?.copyWith(
+                                color: palette.onSurface,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 8),
-                      for (var i = 0; i < 2; i++) ...[
-                        if (i > 0) const SizedBox(height: 6),
-                        InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: busy
-                              ? null
-                              : () => _applySample(task, _samplePrompts[i]),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: i == 0
-                                  ? palette.sageSoft
-                                      .withValues(alpha: isDark ? 0.55 : 0.7)
-                                  : palette.amberSoft
-                                      .withValues(alpha: isDark ? 0.65 : 0.85),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: palette.hairline),
-                            ),
-                            child: Row(
-                              children: [
-                                MelbelPackIcon(
-                                  i == 0 ? 'document' : 'calendar',
-                                  size: 16,
-                                  color: i == 0
-                                      ? palette.accentInk
-                                      : palette.amberInk,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    _samplePrompts[i],
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: textTheme.labelMedium?.copyWith(
-                                      color: palette.onSurface,
-                                      fontWeight: FontWeight.w700,
+                      const SizedBox(height: 6),
+                      for (var i = 0; i < _quickPresets.length; i++) ...[
+                        if (i > 0) const MelbelFlatDivider(indent: 44),
+                        () {
+                          final preset = _quickPresets[i];
+                          final (stickerBg, stickerFg) =
+                              MelbelFinchColors.stickerPair(i, isDark: isDark);
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: busy
+                                ? null
+                                : () => _applySample(task, preset.$1),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 6),
+                              child: Row(
+                                children: [
+                                  MelbelStickerBadge(
+                                    icon: preset.$4,
+                                    backgroundColor: stickerBg,
+                                    iconColor: stickerFg,
+                                    size: 34,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      alignment: WrapAlignment.spaceBetween,
+                                      children: [
+                                        Text(
+                                          preset.$2,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: textTheme.bodyMedium?.copyWith(
+                                            color: palette.onSurface,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: palette.sageSoft,
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            preset.$3,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: textTheme.labelSmall?.copyWith(
+                                              color: palette.accentInk,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                ),
-                                MelbelPackIcon(
-                                  'chevron',
-                                  size: 14,
-                                  color: palette.onSurfaceVariant,
-                                ),
-                              ],
+                                  const SizedBox(width: 6),
+                                  Icon(
+                                    Icons.north_west_rounded,
+                                    size: 16,
+                                    color: palette.onSurfaceVariant,
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                        ),
+                          );
+                        }(),
                       ],
                     ],
                   ),
@@ -789,7 +833,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                           child: TextButton.icon(
                             onPressed: busy ? null : _pickDeadline,
                             icon: const Icon(Icons.edit_calendar_outlined),
-                            label: const Text('Chọn ngày và giờ khác'),
+                            label: const Text('Chọn ngày giờ'),
                           ),
                         ),
                       ],
@@ -831,11 +875,13 @@ class _VoiceRecordButton extends StatefulWidget {
     required this.listening,
     required this.starting,
     required this.onPressed,
+    this.compact = false,
   });
 
   final bool listening;
   final bool starting;
   final VoidCallback? onPressed;
+  final bool compact;
 
   @override
   State<_VoiceRecordButton> createState() => _VoiceRecordButtonState();
@@ -894,18 +940,35 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
       children: [
         RepaintBoundary(
           child: SizedBox.square(
-            dimension: 164,
+            dimension: widget.compact ? 124 : 164,
             child: Stack(
               alignment: Alignment.center,
               clipBehavior: Clip.none,
               children: [
+                if (!widget.compact)
+                  Positioned(
+                    top: 10,
+                    left: 8,
+                    child: IgnorePointer(
+                      child: Transform.rotate(
+                        angle: -0.45,
+                        child: MelbelDoodleRays(
+                          size: 16,
+                          color: rayColor.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ),
+                  ),
                 Positioned(
-                  top: 8,
-                  right: 6,
+                  top: widget.compact ? 4 : 8,
+                  right: widget.compact ? 4 : 6,
                   child: IgnorePointer(
                     child: Transform.rotate(
                       angle: 0.34,
-                      child: MelbelDoodleRays(size: 20, color: rayColor),
+                      child: MelbelDoodleRays(
+                        size: widget.compact ? 16 : 20,
+                        color: rayColor,
+                      ),
                     ),
                   ),
                 ),
@@ -915,7 +978,9 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
                       shape: BoxShape.circle,
                       color: haloColor,
                     ),
-                    child: const SizedBox.square(dimension: 142),
+                    child: SizedBox.square(
+                      dimension: widget.compact ? 106 : 142,
+                    ),
                   ),
                 ),
                 if (widget.listening && !_reduceMotion)
@@ -930,8 +995,8 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
                         ),
                       ),
                       child: Container(
-                        width: 102,
-                        height: 102,
+                        width: widget.compact ? 90 : 102,
+                        height: widget.compact ? 90 : 102,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           border: Border.all(
@@ -980,9 +1045,9 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
                       ),
                       child: IconButton.filled(
                         tooltip: widget.listening ? 'Dừng nghe' : 'Bắt đầu nói',
-                        iconSize: 44,
+                        iconSize: widget.compact ? 38 : 44,
                         style: IconButton.styleFrom(
-                          minimumSize: const Size.square(102),
+                          minimumSize: Size.square(widget.compact ? 90 : 102),
                           backgroundColor: Colors.transparent,
                           foregroundColor: palette.onSage,
                         ),
@@ -998,7 +1063,7 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
             ),
           ),
         ),
-        const SizedBox(height: 14),
+        SizedBox(height: widget.compact ? 8 : 12),
         if (recording)
           Semantics(
             liveRegion: true,

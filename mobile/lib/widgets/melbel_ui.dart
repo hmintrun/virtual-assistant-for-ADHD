@@ -49,6 +49,9 @@ class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
     final isDark = theme.brightness == Brightness.dark;
     final highContrast = MediaQuery.highContrastOf(context);
     final ink = MelbelFinchColors.text(isDark);
+    final barBg =
+        isDark ? const Color(0xFF3E236E) : MelbelColors.kBrandLavender;
+    const titleInk = MelbelColors.kOnBrandLavender;
 
     Widget buildActionBadge({
       required Widget child,
@@ -69,155 +72,163 @@ class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
           child: child,
         );
 
-    return SafeArea(
-      bottom: false,
-      child: Container(
-        height: MelbelMetrics.headerHeight,
-        padding: EdgeInsets.only(
-            left: showBack || showThemeToggle ? 8 : 16, right: 12),
-        color: Colors.transparent,
-        child: Row(
-          children: [
-            if (showBack)
-              IconButton(
-                tooltip: 'Quay lại',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                padding: EdgeInsets.zero,
-                onPressed: onBack ?? () => Navigator.maybePop(context),
-                icon: buildActionBadge(
-                  bg: MelbelFinchColors.surface(isDark),
-                  child: Icon(
-                    Icons.arrow_back_rounded,
-                    color: ink,
-                    size: 20,
-                  ),
-                ),
-              )
-            else if (showThemeToggle)
-              IconButton(
-                tooltip: isDark ? 'Bật chế độ sáng' : 'Bật chế độ tối',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                padding: EdgeInsets.zero,
-                onPressed: () {
-                  HapticFeedback.selectionClick();
-                  context.read<ThemeProvider>().setAppearance(
-                        isDark ? 'light' : 'dark',
-                      );
-                },
-                icon: buildActionBadge(
-                  bg: MelbelFinchColors.surface(isDark),
-                  child: Icon(
-                    isDark
-                        ? Icons.nightlight_outlined
-                        : Icons.wb_sunny_outlined,
-                    color: isDark ? palette.amberInk : palette.accentInk,
-                    size: 20,
-                  ),
-                ),
-              )
-            else if (leadingIcon != null) ...[
-              Icon(
-                leadingIcon,
-                color: palette.accentInk,
-                size: 20,
-              ),
-              const SizedBox(width: 8),
-            ],
-            if (showBack || showThemeToggle) const SizedBox(width: 4),
-            Expanded(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(
-                    child: title.length > 20
-                        ? Text(
-                            title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.headlineSmall?.copyWith(
-                              fontSize: 20.0,
-                              height: 1.2,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.3,
-                              color: ink,
-                            ),
-                          )
-                        : FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              title,
-                              maxLines: 1,
-                              softWrap: false,
-                              style: theme.textTheme.headlineSmall?.copyWith(
-                                fontSize: MelbelMetrics.pageTitleSize,
-                                height: 1.2,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: -0.3,
-                                color: ink,
-                              ),
-                            ),
-                          ),
-                  ),
-                  if (showTitleRays) ...[
-                    const SizedBox(width: 4),
-                    Transform.translate(
-                      offset: const Offset(0, -6),
-                      child: Transform.rotate(
-                        angle: 0.22,
-                        child: MelbelDoodleRays(
-                          size: 15,
-                          color: isDark
-                              ? const Color(0xFFB49EE8)
-                              : const Color(0xFF9E85DA),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            if (trailingAction != null) ...[
-              trailingAction!,
-              const SizedBox(width: 2),
-            ],
-            if (showGlobalActions) ...[
-              IconButton(
-                tooltip: 'Trợ giúp & Hướng dẫn',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                padding: EdgeInsets.zero,
-                onPressed: () => Navigator.of(context).pushNamed('/help'),
-                icon: buildActionBadge(
-                  bg: MelbelFinchColors.surface(isDark),
-                  child: Icon(
-                    Icons.help_outline_rounded,
-                    color: ink,
-                    size: 20,
-                  ),
-                ),
-              ),
-              if (showAccountAction)
-                _MelbelPressScale(
-                  enabled: true,
-                  pressTranslateY: 1.5,
-                  child: IconButton(
-                    tooltip: 'Tài khoản',
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: ColoredBox(
+        color: barBg,
+        child: SafeArea(
+          bottom: false,
+          child: Container(
+            height: MelbelMetrics.headerHeight,
+            padding: EdgeInsets.only(
+                left: showBack || showThemeToggle ? 8 : 16, right: 12),
+            color: Colors.transparent,
+            child: Row(
+              children: [
+                if (showBack)
+                  IconButton(
+                    tooltip: 'Quay lại',
                     constraints:
                         const BoxConstraints(minWidth: 48, minHeight: 48),
                     padding: EdgeInsets.zero,
-                    onPressed: () =>
-                        Navigator.of(context).pushNamed('/account'),
+                    onPressed: onBack ?? () => Navigator.maybePop(context),
                     icon: buildActionBadge(
-                      bg: MelbelFinchColors.primary(isDark),
-                      child: CatAccountIcon(
-                        size: 19,
-                        color: MelbelFinchColors.onPrimary(isDark),
+                      bg: MelbelFinchColors.surface(isDark),
+                      child: Icon(
+                        Icons.arrow_back_rounded,
+                        color: ink,
+                        size: 20,
+                      ),
+                    ),
+                  )
+                else if (showThemeToggle)
+                  IconButton(
+                    tooltip: isDark ? 'Bật chế độ sáng' : 'Bật chế độ tối',
+                    constraints:
+                        const BoxConstraints(minWidth: 48, minHeight: 48),
+                    padding: EdgeInsets.zero,
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      context.read<ThemeProvider>().setAppearance(
+                            isDark ? 'light' : 'dark',
+                          );
+                    },
+                    icon: buildActionBadge(
+                      bg: MelbelFinchColors.surface(isDark),
+                      child: Icon(
+                        isDark
+                            ? Icons.nightlight_outlined
+                            : Icons.wb_sunny_outlined,
+                        color: isDark ? palette.amberInk : palette.accentInk,
+                        size: 20,
+                      ),
+                    ),
+                  )
+                else if (leadingIcon != null) ...[
+                  Icon(
+                    leadingIcon,
+                    color: titleInk,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                if (showBack || showThemeToggle) const SizedBox(width: 4),
+                Expanded(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: title.length > 20
+                            ? Text(
+                                title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.headlineSmall?.copyWith(
+                                  fontSize: 20.0,
+                                  height: 1.2,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.3,
+                                  color: titleInk,
+                                ),
+                              )
+                            : FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  title,
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style:
+                                      theme.textTheme.headlineSmall?.copyWith(
+                                    fontSize: MelbelMetrics.pageTitleSize,
+                                    height: 1.2,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: -0.3,
+                                    color: titleInk,
+                                  ),
+                                ),
+                              ),
+                      ),
+                      if (showTitleRays) ...[
+                        const SizedBox(width: 4),
+                        Transform.translate(
+                          offset: const Offset(0, -6),
+                          child: Transform.rotate(
+                            angle: 0.22,
+                            child: MelbelDoodleRays(
+                              size: 15,
+                              color: palette.amber,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (trailingAction != null) ...[
+                  trailingAction!,
+                  const SizedBox(width: 2),
+                ],
+                if (showGlobalActions) ...[
+                  IconButton(
+                    tooltip: 'Trợ giúp & Hướng dẫn',
+                    constraints:
+                        const BoxConstraints(minWidth: 48, minHeight: 48),
+                    padding: EdgeInsets.zero,
+                    onPressed: () => Navigator.of(context).pushNamed('/help'),
+                    icon: buildActionBadge(
+                      bg: MelbelFinchColors.surface(isDark),
+                      child: Icon(
+                        Icons.help_outline_rounded,
+                        color: ink,
+                        size: 20,
                       ),
                     ),
                   ),
-                ),
-            ],
-          ],
+                  if (showAccountAction)
+                    _MelbelPressScale(
+                      enabled: true,
+                      pressTranslateY: 1.5,
+                      child: IconButton(
+                        tooltip: 'Tài khoản',
+                        constraints:
+                            const BoxConstraints(minWidth: 48, minHeight: 48),
+                        padding: EdgeInsets.zero,
+                        onPressed: () =>
+                            Navigator.of(context).pushNamed('/account'),
+                        icon: buildActionBadge(
+                          bg: palette.amberSoft,
+                          child: CatAccountIcon(
+                            size: 19,
+                            color: palette.onAmberSoft,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -5984,9 +5995,11 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
   DateTime? deadline,
   DateTime? initialStart,
   DateTime? initialEnd,
+  bool hasExistingSlots = false,
   String title = 'Thêm khung giờ rảnh',
   String confirmLabel = 'Thêm khung giờ',
 }) {
+  var showPresets = !hasExistingSlots;
   final now = DateTime.now();
   final today = DateUtils.dateOnly(now);
   final tomorrow = today.add(const Duration(days: 1));
@@ -6328,26 +6341,40 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      for (final preset in const [
-                        ('Sáng 09:00–11:00', 9, 0, 11, 0),
-                        ('Chiều 14:00–16:00', 14, 0, 16, 0),
-                        ('Tối 19:30–21:30', 19, 30, 21, 30),
-                      ])
-                        ActionChip(
-                          label: Text(preset.$1),
-                          onPressed: () => setSheetState(() {
-                            startTime =
-                                TimeOfDay(hour: preset.$2, minute: preset.$3);
-                            endTime =
-                                TimeOfDay(hour: preset.$4, minute: preset.$5);
-                          }),
+                  if (!showPresets)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(48, 40),
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
                         ),
-                    ],
-                  ),
+                        onPressed: () => setSheetState(() => showPresets = true),
+                        icon: const Icon(Icons.auto_awesome_outlined, size: 17),
+                        label: const Text('Xem giờ gợi ý'),
+                      ),
+                    )
+                  else
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final preset in const [
+                          ('Sáng 09:00–11:00', 9, 0, 11, 0),
+                          ('Chiều 14:00–16:00', 14, 0, 16, 0),
+                          ('Tối 19:30–21:30', 19, 30, 21, 30),
+                        ])
+                          ActionChip(
+                            label: Text(preset.$1),
+                            onPressed: () => setSheetState(() {
+                              startTime =
+                                  TimeOfDay(hour: preset.$2, minute: preset.$3);
+                              endTime =
+                                  TimeOfDay(hour: preset.$4, minute: preset.$5);
+                            }),
+                          ),
+                      ],
+                    ),
                   const SizedBox(height: 6),
                   Wrap(
                     spacing: 8,

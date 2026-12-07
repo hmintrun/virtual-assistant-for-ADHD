@@ -22,6 +22,7 @@ class MelbelHabitatBanner extends StatelessWidget {
     this.fullBleed = false,
     this.includeSafeTop = true,
     this.topOverlay,
+    this.compact = false,
     super.key,
   });
 
@@ -36,6 +37,7 @@ class MelbelHabitatBanner extends StatelessWidget {
   final bool fullBleed;
   final bool includeSafeTop;
   final Widget? topOverlay;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -51,16 +53,21 @@ class MelbelHabitatBanner extends StatelessWidget {
     final currentStreak = streak;
 
     final wallHeader = topOverlay != null
-        ? AnimatedContainer(
-            duration: animDuration,
-            curve: Curves.easeInOut,
-            color: MelbelFinchColors.wall(isDark),
-            padding: EdgeInsets.fromLTRB(16, topInset, 16, 0),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 48),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: topOverlay!,
+        ? AnnotatedRegion<SystemUiOverlayStyle>(
+            value: SystemUiOverlayStyle.light,
+            child: AnimatedContainer(
+              duration: animDuration,
+              curve: Curves.easeInOut,
+              color: isDark
+                  ? const Color(0xFF3E236E)
+                  : MelbelColors.kBrandLavender,
+              padding: EdgeInsets.fromLTRB(16, topInset, 16, 0),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: topOverlay!,
+                ),
               ),
             ),
           )
@@ -80,6 +87,7 @@ class MelbelHabitatBanner extends StatelessWidget {
       expression: expression,
       outfitMonth: outfitMonth,
       whisper: whisper,
+      compact: compact,
       onPetted: onPetted,
     );
 
@@ -135,6 +143,7 @@ class _RoomSceneView extends StatefulWidget {
     required this.onPetted,
     this.outfitMonth,
     this.whisper,
+    this.compact = false,
     super.key,
   });
 
@@ -143,6 +152,7 @@ class _RoomSceneView extends StatefulWidget {
   final CatExpression expression;
   final int? outfitMonth;
   final String? whisper;
+  final bool compact;
   final ValueChanged<String> onPetted;
 
   @override
@@ -175,13 +185,13 @@ class _RoomSceneViewState extends State<_RoomSceneView> {
 
     return RepaintBoundary(
       child: AspectRatio(
-        aspectRatio: 630 / 333,
+        aspectRatio: widget.compact ? 630 / 235 : 630 / 333,
         child: LayoutBuilder(
           builder: (context, constraints) {
             final w = constraints.maxWidth;
             final h = constraints.maxHeight;
-            final mascotW = w * 0.312;
-            final mascotH = h * 0.558;
+            final mascotW = w * (widget.compact ? 0.255 : 0.312);
+            final mascotH = h * (widget.compact ? 0.68 : 0.558);
 
             return Stack(
               fit: StackFit.expand,
@@ -213,7 +223,7 @@ class _RoomSceneViewState extends State<_RoomSceneView> {
                 ),
                 Positioned(
                   left: w * 0.475,
-                  top: h * 0.195,
+                  top: h * (widget.compact ? 0.10 : 0.195),
                   child: IgnorePointer(
                     child: ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: w * 0.43),
@@ -227,7 +237,7 @@ class _RoomSceneViewState extends State<_RoomSceneView> {
                 ),
                 Positioned(
                   left: w * 0.382,
-                  top: h * 0.389,
+                  top: h * (widget.compact ? 0.26 : 0.389),
                   width: mascotW,
                   height: mascotH,
                   child: Center(

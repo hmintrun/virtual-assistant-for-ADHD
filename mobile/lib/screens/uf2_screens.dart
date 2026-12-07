@@ -66,12 +66,17 @@ class _DecompositionChoiceScreenState extends State<DecompositionChoiceScreen> {
     if (mounted && words != null) _applyChip(words);
   }
 
-  Future<void> _generateCandidate({bool useManualAvailability = false}) async {
+  Future<void> _generateCandidate({
+    bool custom = false,
+    bool useManualAvailability = false,
+  }) async {
+    FocusScope.of(context).unfocus();
     final task = context.read<TaskProvider>();
     if (_isGenerating || task.isApiBusy) return;
+    task.setDecompositionChoice(custom ? 'manual' : 'ai');
     setState(() => _isGenerating = true);
     try {
-      final proposal = _intentController.text.trim();
+      final proposal = custom ? _intentController.text.trim() : '';
       await task.generateCandidateOnBackend(
         stepProposal: proposal.isEmpty ? null : proposal,
         useManualAvailability: useManualAvailability,
@@ -90,8 +95,10 @@ class _DecompositionChoiceScreenState extends State<DecompositionChoiceScreen> {
       if (isCalendarUnavailable(error)) {
         showCalendarFallbackSnackBar(
           context,
-          onUseManualAvailability: () =>
-              _generateCandidate(useManualAvailability: true),
+          onUseManualAvailability: () => _generateCandidate(
+            custom: custom,
+            useManualAvailability: true,
+          ),
         );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -101,6 +108,46 @@ class _DecompositionChoiceScreenState extends State<DecompositionChoiceScreen> {
     } finally {
       if (mounted) setState(() => _isGenerating = false);
     }
+  }
+
+  List<Widget> _buildCustomFormFields(bool busy) {
+    return [
+      TextField(
+        controller: _intentController,
+        enabled: !busy,
+        minLines: 1,
+        maxLines: 4,
+        decoration: const InputDecoration(
+          labelText: 'Bạn muốn chia việc thế nào?',
+          hintText: 'Ví dụ: Chia thành hai phiên 15 phút',
+        ),
+      ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        children: [
+          for (final option in const [
+            ('2 phiên 15 phút', '2 phiên nhẹ nhàng (15p)'),
+            ('3 phiên có nghỉ', '3 chặng có nghỉ giãn cách'),
+            ('Thử 5 phút', 'Làm thử 5 phút trước'),
+          ])
+            ActionChip(
+              label: Text(option.$1),
+              onPressed: busy ? null : () => _applyChip(option.$2),
+            ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          icon: const Icon(Icons.mic_none),
+          label: const Text('Nói yêu cầu'),
+          onPressed: busy ? null : _dictateRequest,
+        ),
+      ),
+    ];
   }
 
   @override
@@ -156,70 +203,51 @@ class _DecompositionChoiceScreenState extends State<DecompositionChoiceScreen> {
               const SizedBox(height: 14),
               const MelbelFlatDivider(),
               const SizedBox(height: 16),
-              PrimaryCta(
-                label: _isGenerating ? 'Đang tạo phương án…' : 'Để AI đề xuất',
-                icon: Icons.auto_awesome_rounded,
-                onPressed: busy
-                    ? null
-                    : () {
-                        task.setDecompositionChoice('ai');
-                        _generateCandidate();
-                      },
-              ),
-              const SizedBox(height: 12),
-              MelbelDisclosure(
-                boxed: false,
-                initiallyExpanded: widget.returnToReview,
-                icon: Icons.tune_rounded,
-                title: 'Tùy chỉnh cách chia việc',
-                children: [
-                  TextField(
-                    controller: _intentController,
-                    enabled: !busy,
-                    minLines: 1,
-                    maxLines: 4,
-                    decoration: const InputDecoration(
-                      labelText: 'Bạn muốn chia việc thế nào?',
-                      hintText: 'Ví dụ: Chia thành hai phiên 15 phút',
+              if (widget.returnToReview) ...[
+                Text(
+                  'Tùy chỉnh cách chia việc',
+                  style: text.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ..._buildCustomFormFields(busy),
+                const SizedBox(height: 8),
+                PrimaryCta(
+                  label: busy ? 'Đang tạo phương án…' : 'Tạo theo ý tôi',
+                  icon: Icons.tune_rounded,
+                  onPressed:
+                      busy ? null : () => _generateCandidate(custom: true),
+                ),
+                const SizedBox(height: 10),
+                SecondaryCta(
+                  label: busy ? 'Đang tạo phương án…' : 'Để AI đề xuất lại',
+                  icon: Icons.auto_awesome_rounded,
+                  onPressed: busy ? null : () => _generateCandidate(),
+                ),
+              ] else ...[
+                PrimaryCta(
+                  label: busy ? 'Đang tạo phương án…' : 'Để AI đề xuất',
+                  icon: Icons.auto_awesome_rounded,
+                  onPressed: busy ? null : () => _generateCandidate(),
+                ),
+                const SizedBox(height: 12),
+                MelbelDisclosure(
+                  boxed: false,
+                  initiallyExpanded: false,
+                  icon: Icons.tune_rounded,
+                  title: 'Tùy chỉnh cách chia việc',
+                  children: [
+                    ..._buildCustomFormFields(busy),
+                    const SizedBox(height: 6),
+                    SecondaryCta(
+                      label: busy ? 'Đang tạo phương án…' : 'Tạo theo ý tôi',
+                      onPressed:
+                          busy ? null : () => _generateCandidate(custom: true),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      for (final option in const [
-                        ('2 phiên 15 phút', '2 phiên nhẹ nhàng (15p)'),
-                        ('3 phiên có nghỉ', '3 chặng có nghỉ giãn cách'),
-                        ('Thử 5 phút', 'Làm thử 5 phút trước'),
-                      ])
-                        ActionChip(
-                          label: Text(option.$1),
-                          onPressed: busy ? null : () => _applyChip(option.$2),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      icon: const Icon(Icons.mic_none),
-                      label: const Text('Nói yêu cầu'),
-                      onPressed: busy ? null : _dictateRequest,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  SecondaryCta(
-                    label: 'Tạo theo ý tôi',
-                    onPressed: busy
-                        ? null
-                        : () {
-                            task.setDecompositionChoice('manual');
-                            _generateCandidate();
-                          },
-                  ),
-                ],
-              ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -433,7 +461,7 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal> {
       );
 }
 
-enum FeasibilityAdjustment { deadline, availability, scope }
+enum FeasibilityAdjustment { deadline, availability, scope, keepCurrent }
 
 /// Bảng chọn nới hạn chót thống nhất cho UF1 (Đổi hạn chót) và UF2 (Nới hạn chót):
 /// 3 mức nhanh (+2 giờ, +1 ngày, +3 ngày) + chọn ngày & giờ cụ thể.
@@ -562,6 +590,13 @@ class FeasibilityScreen extends StatefulWidget {
 class _FeasibilityScreenState extends State<FeasibilityScreen> {
   FeasibilityAdjustment _choice = FeasibilityAdjustment.deadline;
 
+  String get _ctaLabel => switch (_choice) {
+        FeasibilityAdjustment.deadline => 'Chọn hạn chót mới',
+        FeasibilityAdjustment.availability => 'Thêm giờ rảnh trước hạn',
+        FeasibilityAdjustment.scope => 'Sửa phạm vi cần làm',
+        FeasibilityAdjustment.keepCurrent => 'Giữ giờ rảnh hiện tại',
+      };
+
   @override
   Widget build(BuildContext context) {
     final deficit = widget.deficitMinutes;
@@ -587,6 +622,12 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
         'Rút gọn khối lượng công việc',
         Icons.tune_rounded,
       ),
+      (
+        FeasibilityAdjustment.keepCurrent,
+        'Giữ giờ rảnh hiện tại',
+        'Lưu bản chưa chốt, không đổi lịch',
+        Icons.bookmark_outline_rounded,
+      ),
     ];
 
     return MelbelPageBackdrop(
@@ -605,7 +646,7 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
             child: PrimaryCta(
-              label: 'Mở mục cần sửa',
+              label: _ctaLabel,
               icon: Icons.arrow_forward_rounded,
               onPressed: () => Navigator.pop(context, _choice),
             ),
@@ -847,9 +888,9 @@ class UnconfirmedPlanScreen extends StatelessWidget {
         : candidate.isFeasible
             ? 'Có thể xếp lịch'
             : deficit > 0
-                ? 'Cần thêm ít nhất ${(deficit / 60).ceil()} phút'
+                ? 'Còn thiếu ${(deficit / 60).ceil()} phút trước hạn — bạn có thể nới hạn hoặc giảm phạm vi sau.'
                 : unscheduled > 0
-                    ? 'Còn ${(unscheduled / 60).ceil()} phút chưa xếp lịch'
+                    ? 'Còn ${(unscheduled / 60).ceil()} phút chưa xếp vào giờ rảnh — lịch chính thức chưa thay đổi.'
                     : 'Chưa thể xếp lịch với giờ rảnh hiện tại';
 
     final palette = context.melbel;
