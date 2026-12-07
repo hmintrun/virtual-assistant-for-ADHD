@@ -64,16 +64,23 @@ _DURATION_CUE_WORDS = (
     r"trong(?:\s+vòng)?|mất|tốn|kéo\s+dài|dự\s+kiến|ước\s+tính|"
     r"làm\s+được|cần|dành|hết|tổng(?:\s+cộng)?"
 )
-_AMBIGUOUS_SCHEDULE_CUES = frozenset({"cần", "dự kiến", "ước tính", "tổng", "tổng cộng"})
+_AMBIGUOUS_SCHEDULE_CUES = frozenset({"cần", "dự kiến", "ước tính"})
 _DURATION_CUE_PREFIX = rf"(?P<cue>{_DURATION_CUE_WORDS})(?:\s+(?:khoảng|tầm|cỡ))?"
 _TIENG_NON_DURATION_FOLLOWERS = (
     r"rưỡi|anh|việt|nhật|pháp|trung|hàn|đức|nga|tây|hoa|bồ|ý|thái|lào|khmer|ả|"
-    r"động|nổ|kêu|chuông|còi|thở|cười|khóc|nói|gọi|vang|hét|la|gầm|sấm|sét|đàn|hát"
+    r"động|nổ|chuông|còi|vang|sấm|sét"
 )
 _CLOCK_SUFFIX_NEG = (
     rf"(?!\s*(?:[-–~:/]|(?:đến|tới)\s*(?:\d|(?:{_VN_NUM_TOKEN_PATTERN})\s*(?:(?:giờ|h)(?:\s+rưỡi)?|rưỡi)\b)|"
-    r"(?:rưỡi|sáng|trưa|chiều|tối|đêm|khuya|kém|hơn|"
-    r"nộp|họp|gửi|bắt\s*đầu|kết\s*thúc|có\s*mặt|xong|về|đi|ra|vào)\b))"
+    r"(?:rưỡi|sáng|trưa|chiều|tối|đêm|khuya|kém|hơn)\b))"
+)
+_SCHEDULE_VERB_SUFFIX_RE = re.compile(
+    r"^\s*(?:nộp|họp|gửi|bắt\s*đầu|kết\s*thúc|có\s*mặt|xong|về|đi|ra|vào)\b",
+    re.IGNORECASE,
+)
+_STRONG_DURATION_PREFIX_TAIL_RE = re.compile(
+    r"\b(?:mất|tốn|kéo\s+dài|dành|hết|trong(?:\s+vòng)?|làm\s+được|tổng(?:\s+cộng)?|khoảng|tầm|cỡ)\s*$",
+    re.IGNORECASE,
 )
 _CLOCK_PREFIX_TAIL_RE = re.compile(
     rf"(?:{_VN_NUM_TOKEN_PATTERN})\s*(?:giờ|h|g|:)\s*(?:(?:kém|hơn)\s*)?$",
@@ -81,9 +88,9 @@ _CLOCK_PREFIX_TAIL_RE = re.compile(
 )
 _COMPACT_H_MIN_CLOCK_PREFIX_RE = re.compile(
     r"(?:\b(?:trước|lúc|sau|vào|từ|đến|tới|chậm\s+nhất\s*:?)"
-    r"|\b(?:hạn|deadline)(?:\s+(?:chót|nộp|cuối|bài|hồ\s+sơ|email|báo\s+cáo|hôm\s+nay|ngày\s+mai|mai|tối\s+nay|chiều\s+nay|sáng\s+nay|tuần\s+này|là)){0,4}\s*:?"
+    r"|\b(?:hạn|mốc|deadline)(?:\s+(?:chót|nộp|cuối|chậm\s+nhất|dự\s+kiến|ước\s+tính|bài|hồ\s+sơ|email|báo\s+cáo|hôm\s+nay|ngày\s+mai|mai|tối\s+nay|chiều\s+nay|sáng\s+nay|tuần\s+này|là)){0,4}\s*:?"
     r"|(?:\b\d{1,2}\s*(?:giờ|h|g|:)\s*\d{1,2}(?:\s*p(?:hút)?)?|\b\d+(?:[.,]\d+)?\s*(?:giờ|h|g|p|phút))\s*[-–~]\s*"
-    r")\s*(?:khoảng\s*)?$",
+    r")(?:\s*(?:dự\s+kiến|ước\s+tính|khoảng))?\s*$",
     re.IGNORECASE,
 )
 _HALF_DURATION_RE = re.compile(r"(?<!\d)\bnửa\s+(?:tiếng|giờ)\b", re.IGNORECASE)
@@ -231,7 +238,15 @@ def _explicit_duration_minutes(text: str) -> list[int]:
         prefix_slice = text_low[max(0, m.start() - 96) : m.start()]
         if _overlaps_spans(*m.span(), consumed_spans):
             continue
-        if _AVAIL_PREFIX_TAIL_RE.search(prefix_slice):
+        if _AVAIL_PREFIX_TAIL_RE.search(prefix_slice) or _COMPACT_H_MIN_CLOCK_PREFIX_RE.search(
+            prefix_slice
+        ):
+            consumed_spans.append(m.span())
+            continue
+        cue_norm = " ".join((m.group("cue") or "").strip().lower().split())
+        if cue_norm in _AMBIGUOUS_SCHEDULE_CUES and _SCHEDULE_VERB_SUFFIX_RE.search(
+            text_low[m.end() : m.end() + 32]
+        ):
             consumed_spans.append(m.span())
             continue
         raw_num = m.group("num") or m.group("num_dh")
@@ -273,7 +288,19 @@ def _explicit_duration_minutes(text: str) -> list[int]:
                 consumed_spans.append(m.span())
 
     for m in _DECIMAL_GIO_CUE_RE.finditer(text_low):
+        prefix_slice = text_low[max(0, m.start() - 96) : m.start()]
         if _overlaps_spans(*m.span(), consumed_spans):
+            continue
+        if _AVAIL_PREFIX_TAIL_RE.search(prefix_slice) or _COMPACT_H_MIN_CLOCK_PREFIX_RE.search(
+            prefix_slice
+        ):
+            consumed_spans.append(m.span())
+            continue
+        cue_norm = " ".join((m.group("cue") or "").strip().lower().split())
+        if cue_norm in _AMBIGUOUS_SCHEDULE_CUES and _SCHEDULE_VERB_SUFFIX_RE.search(
+            text_low[m.end() : m.end() + 32]
+        ):
+            consumed_spans.append(m.span())
             continue
         mins = round(float(f"{m.group('int')}.{m.group('frac')}") * 60)
         if 1 <= mins <= 960:
@@ -281,7 +308,13 @@ def _explicit_duration_minutes(text: str) -> list[int]:
             consumed_spans.append(m.span())
 
     for m in _GIO_CUE_RE.finditer(text_low):
+        prefix_slice = text_low[max(0, m.start() - 96) : m.start()]
         if _overlaps_spans(*m.span(), consumed_spans):
+            continue
+        if _AVAIL_PREFIX_TAIL_RE.search(prefix_slice) or _COMPACT_H_MIN_CLOCK_PREFIX_RE.search(
+            prefix_slice
+        ):
+            consumed_spans.append(m.span())
             continue
         n_val = _parse_vn_duration_number(m.group("num"))
         if n_val is None:
@@ -289,11 +322,16 @@ def _explicit_duration_minutes(text: str) -> list[int]:
         cue_norm = " ".join((m.group("cue") or "").strip().lower().split())
         unit_norm = (m.group("unit") or "").strip().lower()
         has_extra = bool(m.group("half") or m.group("mins"))
-        if unit_norm == "h" and not has_extra:
-            if cue_norm in _AMBIGUOUS_SCHEDULE_CUES and n_val >= 6:
+        if cue_norm in _AMBIGUOUS_SCHEDULE_CUES:
+            if _SCHEDULE_VERB_SUFFIX_RE.search(text_low[m.end() : m.end() + 32]):
+                consumed_spans.append(m.span())
                 continue
-            if n_val >= 12:
+            if not has_extra and n_val >= 6:
+                consumed_spans.append(m.span())
                 continue
+        if unit_norm == "h" and not has_extra and n_val >= 12:
+            consumed_spans.append(m.span())
+            continue
         extra_m = 30 if m.group("half") else (int(m.group("mins")) if m.group("mins") else 0)
         mins = n_val * 60 + extra_m
         if 1 <= mins <= 960:
@@ -325,6 +363,13 @@ def _explicit_duration_minutes(text: str) -> list[int]:
             continue
         hrs = int(m.group("hours"))
         extra_m = int(m.group("mins"))
+        if (
+            hrs >= 6
+            and _SCHEDULE_VERB_SUFFIX_RE.search(text_low[m.end() : m.end() + 32])
+            and not _STRONG_DURATION_PREFIX_TAIL_RE.search(prefix_slice)
+        ):
+            consumed_spans.append(m.span())
+            continue
         if hrs <= 12 and 0 <= extra_m < 60:
             mins = hrs * 60 + extra_m
             if 1 <= mins <= 960:
@@ -473,7 +518,7 @@ def _merge_middle_deliverables(
     last: StepPromptItem,
     task_title: str,
     goal: str | None,
-) -> tuple[str, str, str | None]:
+) -> tuple[str, str, str | None, bool]:
     """Bảo toàn đầu ra bắt buộc của các bước ở giữa khi rút gọn kế hoạch `easy` về 2 bước."""
     first_title_low = first.title.strip().lower()
     last_title = last.title.strip()
@@ -574,12 +619,14 @@ def _merge_middle_deliverables(
         task_title=task_title,
         goal=goal,
     )
-    unexpanded = (
-        f"Các hạng mục bắt buộc bổ sung cần hoàn tất: {'; '.join(overflow_mids)}"[:1000].strip()
+    full_unexpanded = (
+        f"Các hạng mục bắt buộc bổ sung cần hoàn tất: {'; '.join(overflow_mids)}".strip()
         if overflow_mids
         else None
     )
-    return merged_title, step2_out, unexpanded
+    is_lossy = bool(full_unexpanded is not None and len(full_unexpanded) > 1000)
+    unexpanded = None if is_lossy else full_unexpanded
+    return merged_title, step2_out, unexpanded, is_lossy
 
 
 def calibrate_decomposition_for_complexity(
@@ -638,7 +685,7 @@ def calibrate_decomposition_for_complexity(
                 cognitive_load="light",
             )
         ]
-        calibrated_unexpanded: str | None = None
+        calibrated_unexpanded: str | None = result.unexpanded_scope
     else:
         first = orig_steps[0]
         middle = orig_steps[1:-1]
@@ -663,13 +710,15 @@ def calibrate_decomposition_for_complexity(
             min_len=3,
             max_len=500,
         )
-        step2_title, step2_out, calibrated_unexpanded = _merge_middle_deliverables(
+        step2_title, step2_out, calibrated_unexpanded, is_lossy = _merge_middle_deliverables(
             first=first,
             middle=middle,
             last=last,
             task_title=result.task_title,
             goal=goal,
         )
+        if is_lossy:
+            return result
         step2_load = (
             "medium"
             if last.cognitive_load == "heavy"

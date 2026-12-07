@@ -474,11 +474,32 @@ def test_issue35_prompt_budget_and_tokens() -> None:
         ("Gửi email xác nhận", "Cần hai giờ đến bốn rưỡi để họp", "easy"),
         ("Gửi email xác nhận", "Cần hai giờ đến bẩy giờ để họp", "easy"),
         ("Gửi email xác nhận", "Làm trong 2 giờ khuya", "easy"),
+        ("Gửi email xác nhận", "hạn dự kiến 9 giờ", "easy"),
+        ("Gửi email xác nhận", "deadline dự kiến 10h", "easy"),
+        ("Gửi email xác nhận", "hạn ước tính 9 giờ rưỡi", "easy"),
+        ("Gửi email xác nhận", "trước dự kiến 9 giờ", "easy"),
+        ("Gửi email xác nhận", "mốc 9h30p", "easy"),
+        ("Gửi email xác nhận", "mốc dự kiến 9h30p", "easy"),
+        ("Gửi email xác nhận", "mốc dự kiến 9 giờ rưỡi", "easy"),
+        ("Gửi email xác nhận", "mốc dự kiến 9 giờ 30 phút", "easy"),
+        ("Gửi email xác nhận", "hạn chậm nhất dự kiến 9h30p", "easy"),
+        ("Gửi email xác nhận", "dự kiến 9 giờ", "easy"),
+        ("Gửi email xác nhận", "ước tính 10 giờ", "easy"),
+        ("Gửi email xác nhận", "cần 9 giờ", "easy"),
+        ("Gửi email xác nhận", "9h30p có mặt", "easy"),
+        ("Gửi email xác nhận", "Rảnh 2 tiếng gọi điện", "easy"),
         ("Gửi email xác nhận", "Trước 9 giờ hơn 20 phút", "easy"),
         ("Điền form khảo sát", "Điền xong trước 9 giờ kém 20 phút", "easy"),
         ("Viết báo cáo tiến độ tuần", "Nộp trước 9 giờ kém 20 phút", "medium"),
-        # Valid durations (including 1.5h / trong khoảng 2h / 1h45p)
+        # Valid durations (including 1.5h / trong khoảng 2h / 1h45p / mất 3 giờ 30 phút họp với nhóm)
         ("Gửi email tổng hợp", "Mất trong 2 giờ để thu thập dữ liệu rồi gửi", "medium"),
+        ("Gửi email tổng hợp", "mất 3 giờ 30 phút họp với nhóm", "hard"),
+        ("Gửi email tổng hợp", "tốn 2 giờ gửi báo cáo", "medium"),
+        ("Gửi email tổng hợp", "dành 2 giờ 30 phút nộp bài", "medium"),
+        ("Gửi email tổng hợp", "kéo dài 3 giờ họp tổng kết", "hard"),
+        ("Gửi email tổng hợp", "tổng cộng 6 giờ hoàn thiện bài", "hard"),
+        ("Gửi email tổng hợp", "khoảng 1h45p họp với nhóm", "medium"),
+        ("Gửi email tổng hợp", "Cần 2 tiếng gọi điện tư vấn", "medium"),
         ("Gửi email tổng hợp", "Làm trong 1h45p", "medium"),
         ("Gửi email tổng hợp", "Cần 2 giờ rưỡi để soạn", "medium"),
         ("Gửi email tổng hợp", "Bước 1 - 1h30p chuẩn bị dữ liệu", "medium"),
@@ -522,6 +543,25 @@ def test_wave2_uf1_and_draft_sanitization_duration_guards() -> None:
 
     assert ai_extract_duration("Dành 2 tiếng rưỡi chỉnh sửa") == 150
     assert draft_extract_duration("Dành 2 tiếng rưỡi chỉnh sửa") == 150
+    assert ai_extract_duration("Trong 2 giờ 30 phút làm bài") == 150
+    assert draft_extract_duration("Trong 2 giờ 30 phút làm bài") == 150
+    assert ai_extract_duration("Trong vòng 2 giờ:00") is None
+    assert draft_extract_duration("Trong vòng 2 giờ:00") is None
+
+    from app.utils.vietnamese_itn import normalize_vietnamese_transcript
+
+    for valid_tieng in (
+        "Rảnh 2 tiếng gọi điện",
+        "Rảnh hai tiếng gọi điện",
+        "Rảnh 2 tiếng nói chuyện",
+        "Rảnh 2 tiếng hát karaoke",
+    ):
+        assert ai_extract_duration(valid_tieng) == 120
+        assert draft_extract_duration(valid_tieng) == 120
+        assert "120 phút" in normalize_vietnamese_transcript(valid_tieng).lower()
+
+    assert "tiếng anh" in normalize_vietnamese_transcript("Luyện đọc 3 tiếng Anh").lower()
+    assert "tiếng động" in normalize_vietnamese_transcript("Nghe 2 tiếng động lớn").lower()
 
 
 @pytest.mark.asyncio
@@ -816,6 +856,174 @@ async def test_issue35_overflow_unexpanded_scope_persists_via_candidates_api(
             assert len(cand["steps"]) == 2
             assert cand["unexpanded_scope"] is not None
             assert "Đính kèm bảng kê C bắt buộc" in cand["unexpanded_scope"]
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_issue35_lossless_calibration_keeps_original_steps_when_unexpanded_would_truncate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR #41 follow-up P2: 4 đầu ra dài > 1000 ký tự vượt unexpanded_scope -> giữ nguyên kế hoạch gốc, không cắt mất."""
+    from app.main import app
+    from app.schemas.task import StepPromptItem, TaskDecompositionResult
+    from app.services.planning.complexity import calibrate_decomposition_for_complexity
+
+    long_middle_steps = [
+        LLMStrictStepPromptItem(
+            order_index=1,
+            title="Mở hồ sơ gốc",
+            expected_output="Xác nhận thông tin mở đầu",
+            estimated_minutes=10,
+            micro_task_prompt="Mở thư mục hồ sơ.",
+            cognitive_load="light",
+        ),
+        LLMStrictStepPromptItem(
+            order_index=2,
+            title="Hạng mục A",
+            expected_output=("a" * 440) + " REQ_OUT_A",
+            estimated_minutes=10,
+            micro_task_prompt="Xử lý mục A.",
+            cognitive_load="medium",
+        ),
+        LLMStrictStepPromptItem(
+            order_index=3,
+            title="Hạng mục B",
+            expected_output=("b" * 440) + " REQ_OUT_B",
+            estimated_minutes=10,
+            micro_task_prompt="Xử lý mục B.",
+            cognitive_load="medium",
+        ),
+        LLMStrictStepPromptItem(
+            order_index=4,
+            title="Hạng mục C",
+            expected_output=("c" * 440) + " REQ_OUT_C",
+            estimated_minutes=10,
+            micro_task_prompt="Xử lý mục C.",
+            cognitive_load="medium",
+        ),
+        LLMStrictStepPromptItem(
+            order_index=5,
+            title="Hạng mục D",
+            expected_output=("d" * 440) + " REQ_OUT_D",
+            estimated_minutes=10,
+            micro_task_prompt="Xử lý mục D.",
+            cognitive_load="medium",
+        ),
+        LLMStrictStepPromptItem(
+            order_index=6,
+            title="Gửi email hoàn tất",
+            expected_output="Email xác nhận đã gửi đúng người nhận",
+            estimated_minutes=10,
+            micro_task_prompt="Bấm gửi email.",
+            cognitive_load="light",
+        ),
+    ]
+
+    direct_input = TaskDecompositionResult(
+        task_title="Gửi email xác nhận 4 phụ lục",
+        unexpanded_scope="Phần lưu trữ biên nhận sau khi nộp",
+        requires_clarification=False,
+        clarification_question=None,
+        steps=[StepPromptItem.model_validate(s.model_dump()) for s in long_middle_steps],
+        reasoning="Kế hoạch đủ 6 bước chi tiết.",
+    )
+    direct_out = calibrate_decomposition_for_complexity(
+        direct_input,
+        profile=classify_task_complexity(
+            task_title="Gửi email xác nhận 4 phụ lục",
+            scope="Gửi email",
+            total_project_days=7,
+        ),
+        goal="Nộp đủ 4 phụ lục hợp lệ",
+    )
+    assert len(direct_out.steps) == 6
+    joined_direct = " ".join((s.expected_output or "") for s in direct_out.steps)
+    for tok in ("REQ_OUT_A", "REQ_OUT_B", "REQ_OUT_C", "REQ_OUT_D"):
+        assert tok in joined_direct
+
+    engine = make_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    sf = session_factory(engine)
+
+    async def override_db():
+        async with sf() as session:
+            yield session
+
+    llm_payload = LLMStrictTaskDecompositionPayload(
+        task_title="Gửi email xác nhận 4 phụ lục",
+        unexpanded_scope=None,
+        requires_clarification=False,
+        clarification_question=None,
+        steps=long_middle_steps,
+        reasoning="Kế hoạch gốc bảo toàn đủ 4 phụ lục dài.",
+    )
+
+    async def fake_execute(**kwargs: Any):
+        _ = kwargs
+        return llm_payload, "tier_1_gemini"
+
+    monkeypatch.setattr(ai_service, "_execute_hedged_structured", fake_execute)
+    app.dependency_overrides[get_db] = override_db
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            start_day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=2)
+            deadline_day = start_day + timedelta(days=5)
+            r_d = await client.post(
+                "/api/v1/drafts",
+                headers={"Idempotency-Key": "i35-loss-d"},
+                json={
+                    "client_draft_id": "i35-loss-c",
+                    "input_source": "text",
+                    "summary": {
+                        "title": "Gửi email xác nhận 4 phụ lục",
+                        "description": "Gửi email kèm 4 phụ lục trước 17h",
+                        "scope": "1 email trước 17h",
+                        "goal": "Nộp đủ 4 phụ lục hợp lệ",
+                        "extra_requirements": [],
+                        "time_constraint": {
+                            "kind": "deadline",
+                            "start_at": start_day.isoformat(),
+                            "deadline_at": deadline_day.isoformat(),
+                            "input_timezone": "UTC",
+                        },
+                        "availability": {
+                            "timezone": "UTC",
+                            "weekly_rules": [
+                                {"weekday": wd, "start_local": "09:00", "end_local": "12:00"}
+                                for wd in range(1, 8)
+                            ],
+                            "date_overrides": [],
+                        },
+                    },
+                },
+            )
+            assert r_d.status_code == 201, r_d.text
+            draft_id = r_d.json()["data"]["draft_id"]
+            rev = r_d.json()["data"]["summary_revision"]
+            await client.post(
+                f"/api/v1/drafts/{draft_id}/confirm-summary",
+                headers={"Idempotency-Key": "i35-loss-cf"},
+                json={"expected_summary_revision": rev},
+            )
+            loaded = (await client.get(f"/api/v1/drafts/{draft_id}")).json()["data"]
+            r_cand = await client.post(
+                f"/api/v1/drafts/{draft_id}/candidates",
+                headers={"Idempotency-Key": "i35-loss-cand"},
+                json={
+                    "source_summary_revision": loaded["summary_revision"],
+                    "source_planning_input_revision": loaded["planning_input_revision"],
+                },
+            )
+            assert r_cand.status_code == 201, r_cand.text
+            cand = r_cand.json()["data"]
+            assert len(cand["steps"]) == 6
+            joined_api = " ".join((s.get("expected_output") or "") for s in cand["steps"])
+            for tok in ("REQ_OUT_A", "REQ_OUT_B", "REQ_OUT_C", "REQ_OUT_D"):
+                assert tok in joined_api
     finally:
         app.dependency_overrides.clear()
         await engine.dispose()

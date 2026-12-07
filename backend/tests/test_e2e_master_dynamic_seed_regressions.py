@@ -447,7 +447,7 @@ async def test_refresh_connection_tokens_with_expire_on_commit_true(tmp_path: Pa
                     user_id=uid,
                     provider="google",
                     account_ref="unknown@gmail.com",
-                    read_calendar_ids=[],
+                    read_calendar_ids=["unknown@google.com", "cal-extra"],
                     write_calendar_id="provision_new",
                     granted_scopes=list(settings.GOOGLE_CALENDAR_DEFAULT_SCOPES),
                     connection_state="needs_reauth",
@@ -491,6 +491,11 @@ async def test_refresh_connection_tokens_with_expire_on_commit_true(tmp_path: Pa
         assert res["revision"] == 2
         assert res["account_ref"] == "real_user@gmail.com"
         assert res["last_successful_sync_at"] == "2026-12-07T10:00:00+00:00"
+        async with sf_exp() as check_db:
+            upgraded = (
+                await check_db.execute(select(CalendarConnection).where(CalendarConnection.id == cid))
+            ).scalar_one()
+            assert upgraded.read_calendar_ids == ["real_user@gmail.com", "cal-extra"]
 
         # Case-insensitive placeholder & secondary calendar + StaleDataError optimistic lock race
         pl_mixed = build_token_payload(
@@ -534,6 +539,90 @@ async def test_refresh_connection_tokens_with_expire_on_commit_true(tmp_path: Pa
             )
     finally:
         await eng.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verify_read_only", [False, True])
+@pytest.mark.parametrize(
+    "unknown_ref",
+    ["unknown", "unknown@google.com", "unknown@gmail.com", "Unknown@Gmail.com", "", None],
+)
+async def test_refresh_connection_tokens_rejects_unconfirmed_account_identity(
+    db_session_maker: Any,
+    verify_read_only: bool,
+    unknown_ref: str | None,
+) -> None:
+    """PR #41 follow-up P2: Google trả account_ref unknown/rỗng -> từ chối ghi DB kể cả khi verify_read_only=False (--skip-verify)."""
+    user_id = uuid4()
+    conn_id = uuid4()
+    async with db_session_maker() as db:
+        db.add(User(id=user_id, email="oauth_unk@test.local", display_name="OAuthUnk", is_active=True))
+        await db.flush()
+        db.add(
+            CalendarConnection(
+                id=conn_id,
+                user_id=user_id,
+                provider="google",
+                account_ref="real_owner@gmail.com",
+                read_calendar_ids=["real_owner@gmail.com"],
+                write_calendar_id="real_owner@gmail.com",
+                granted_scopes=list(settings.GOOGLE_CALENDAR_DEFAULT_SCOPES),
+                connection_state="needs_reauth",
+                credential_ref="old-encrypted-blob",
+                last_successful_sync_at=None,
+                revision=1,
+            )
+        )
+        await db.commit()
+
+    list_calls = 0
+
+    class _UnknownAccountClient(FakeCalendarClient):
+        async def exchange_auth_code(
+            self, code: str, redirect_uri: str | None = None
+        ) -> dict[str, Any]:
+            _ = (code, redirect_uri)
+            out: dict[str, Any] = {
+                "access_token": "ya29.unk_tok",
+                "refresh_token": "1//0unk_ref",
+                "expires_in": 3600,
+                "token_type": "Bearer",
+            }
+            if unknown_ref is not None:
+                out["account_ref"] = unknown_ref
+            return out
+
+        async def list_events(
+            self,
+            access_token: str,
+            calendar_id: str,
+            time_min: datetime,
+            time_max: datetime,
+        ) -> list[dict[str, Any]]:
+            nonlocal list_calls
+            _ = (access_token, calendar_id, time_min, time_max)
+            list_calls += 1
+            return []
+
+    with pytest.raises(ValueError, match="Cannot confirm Google account identity"):
+        await refresh_connection_tokens(
+            db_session_maker,
+            client=_UnknownAccountClient(),
+            code="code-unk",
+            connection_id=conn_id,
+            verify_read_only=verify_read_only,
+        )
+
+    assert list_calls == 0
+    async with db_session_maker() as db:
+        row = (
+            await db.execute(select(CalendarConnection).where(CalendarConnection.id == conn_id))
+        ).scalar_one()
+        assert row.credential_ref == "old-encrypted-blob"
+        assert row.connection_state == "needs_reauth"
+        assert row.account_ref == "real_owner@gmail.com"
+        assert row.last_successful_sync_at is None
+        assert row.revision == 1
 
 
 def test_pinned_metaclass_clock_preserves_isinstance_and_zoneinfo(

@@ -92,8 +92,12 @@ def build_consent_url(
     return client.build_authorization_url(state=state, redirect_uri=redirect_uri)
 
 
-_PLACEHOLDER_ACCOUNTS = frozenset({"", "unknown@google.com", "unknown@gmail.com"})
+_PLACEHOLDER_ACCOUNTS = frozenset({"", "unknown", "unknown@google.com", "unknown@gmail.com"})
 _SENTINEL_CALENDAR_IDS = frozenset({"", "provision_new", "create_new"})
+
+
+def _is_placeholder_account(value: str | None) -> bool:
+    return (value or "").strip().lower() in _PLACEHOLDER_ACCOUNTS
 
 
 def _ensure_utc_dt(dt: datetime | None) -> datetime:
@@ -135,9 +139,7 @@ def build_token_payload(
     token_type = str(token_data.get("token_type") or "Bearer").strip() or "Bearer"
     raw_account = str(token_data.get("account_ref") or "").strip()
     account_ref = (
-        raw_account
-        if raw_account.lower() not in _PLACEHOLDER_ACCOUNTS
-        else fallback_account_ref
+        raw_account if not _is_placeholder_account(raw_account) else fallback_account_ref
     )
     ts = _ensure_utc_dt(stored_at)
 
@@ -196,26 +198,25 @@ async def refresh_connection_tokens(
         expected_revision = int(conn.revision)
 
     token_data = await client.exchange_auth_code(code, redirect_uri=redirect_uri)
-    payload = build_token_payload(
-        token_data=token_data,
-        user_id=target_user_id,
-        connection_id=target_id,
-        fallback_account_ref=stored_account_ref,
-        stored_at=ts,
-    )
-    resolved_account_ref = str(payload["account_ref"] or "").strip()
+    raw_token_account = str(token_data.get("account_ref") or "").strip()
+    if _is_placeholder_account(raw_token_account):
+        raise ValueError(
+            "Cannot confirm Google account identity: OAuth token response returned missing or unknown account_ref."
+        )
     if (
-        stored_account_ref.lower() not in _PLACEHOLDER_ACCOUNTS
-        and resolved_account_ref.lower() not in _PLACEHOLDER_ACCOUNTS
-        and stored_account_ref.lower() != resolved_account_ref.lower()
+        not _is_placeholder_account(stored_account_ref)
+        and stored_account_ref.lower() != raw_token_account.lower()
     ):
         raise ValueError(
             "OAuth token account does not match stored CalendarConnection.account_ref."
         )
-    effective_account_ref = (
-        resolved_account_ref
-        if resolved_account_ref.lower() not in _PLACEHOLDER_ACCOUNTS
-        else stored_account_ref
+    effective_account_ref = raw_token_account
+    payload = build_token_payload(
+        token_data=token_data,
+        user_id=target_user_id,
+        connection_id=target_id,
+        fallback_account_ref=effective_account_ref,
+        stored_at=ts,
     )
     encrypted_ref = encrypt_credentials(payload)
 
@@ -228,8 +229,6 @@ async def refresh_connection_tokens(
         window_from = ts - timedelta(days=1)
         window_to = ts + timedelta(days=10)
         access_tok = payload["access_token"]
-        if effective_account_ref.lower() in _PLACEHOLDER_ACCOUNTS:
-            raise ValueError("Cannot verify Google Calendar read access without a real account_ref.")
         primary_events = await client.list_events(
             access_tok,
             effective_account_ref,
@@ -273,8 +272,26 @@ async def refresh_connection_tokens(
 
         conn.credential_ref = encrypted_ref
         conn.connection_state = "connected"
-        if effective_account_ref and stored_account_ref.lower() in _PLACEHOLDER_ACCOUNTS:
+        if _is_placeholder_account(stored_account_ref):
             conn.account_ref = effective_account_ref
+            existing_reads = list(conn.read_calendar_ids or [])
+            updated_reads: list[str] = []
+            seen_reads: set[str] = set()
+            replaced_any = False
+            for cal_id in existing_reads:
+                candidate = (
+                    effective_account_ref
+                    if _is_placeholder_account(str(cal_id))
+                    else str(cal_id).strip()
+                )
+                if _is_placeholder_account(str(cal_id)):
+                    replaced_any = True
+                if candidate and candidate.lower() not in seen_reads:
+                    seen_reads.add(candidate.lower())
+                    updated_reads.append(candidate)
+            if not replaced_any and effective_account_ref.lower() not in seen_reads:
+                updated_reads.insert(0, effective_account_ref)
+            conn.read_calendar_ids = updated_reads
         if granted_scopes is not None:
             conn.granted_scopes = granted_scopes
         if verified_at is not None:
