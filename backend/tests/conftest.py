@@ -257,9 +257,11 @@ def offline_test_environment(monkeypatch):
     monkeypatch.setattr(settings, "ENVIRONMENT", "testing")
     monkeypatch.setattr(settings, "TESTING", True)
     monkeypatch.setattr(settings, "ENABLE_CALENDAR_SYNC_WORKER", False)
+    monkeypatch.setattr(settings, "ENABLE_MAINTENANCE_WORKER", False)
     monkeypatch.setattr(settings, "CALENDAR_PROVIDER_MODE", "fake")
     monkeypatch.setattr(settings, "VOICE_TTS_PROVIDER", "fake")
     monkeypatch.setattr(settings, "VOICE_STT_PROVIDER", "fake")
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", False)
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
     for name in (
         "GEMINI_API_KEY",
@@ -270,8 +272,12 @@ def offline_test_environment(monkeypatch):
     ):
         monkeypatch.setenv(name, "")
 
+    from app.core.rate_limit import reset_rate_limiter
+    from app.services.maintenance_worker import reset_maintenance_worker_snapshot
     from app.services.voice_service import get_tts_service, get_voice_service
 
+    reset_rate_limiter()
+    reset_maintenance_worker_snapshot()
     get_tts_service.cache_clear()
     get_voice_service.cache_clear()
 
@@ -297,6 +303,8 @@ def offline_test_environment(monkeypatch):
     try:
         yield
     finally:
+        reset_rate_limiter()
+        reset_maintenance_worker_snapshot()
         get_tts_service.cache_clear()
         get_voice_service.cache_clear()
 
