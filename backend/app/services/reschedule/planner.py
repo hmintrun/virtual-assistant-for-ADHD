@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
-from app.models.execution import SessionRun
+from app.models.execution import CheckIn, SessionRun
 from app.models.session import Session as SessionRow
 from app.models.settings import Availability as AvailabilityRow
 from app.models.step import Step as StepRow
@@ -62,6 +62,7 @@ from app.services.reschedule.constants import (
     SourceRevisions,
 )
 from app.services.reschedule.empathy import _has_schedule_diff
+from app.services.reschedule.staleness import _approved_postpone_source_run_ids
 
 logger = logging.getLogger(__name__)
 
@@ -333,6 +334,77 @@ async def _build_normal_proposal_plan(
             tasks_map.get(step_to_task[sess.step_id]) if sess.step_id in step_to_task else None,
         )
     ]
+
+    # Issue #38: Khi CheckIn chọn `postpone_session` (SessionRow.status='skipped'),
+    # nạp các phiên hoãn chưa có phiên bù đã duyệt để UF6 xếp lại khe trống giữ thứ tự Step.
+    postponed_candidates: list[tuple[SessionRow, SessionRun, StepRow, TaskRow]] = []
+    tasks_with_postponed_replacements: set[UUID] = set()
+    if trigger_reason == "checkin_skipped":
+        postpone_task_uuids: list[UUID] | None = None
+        should_query_postponed = False
+        if target_uuid is not None:
+            postpone_task_uuids = [target_uuid]
+            should_query_postponed = True
+        elif effective_allowed:
+            parsed_allowed: list[UUID] = []
+            for tid in effective_allowed:
+                try:
+                    parsed_allowed.append(UUID(str(tid)))
+                except ValueError:
+                    continue
+            if parsed_allowed:
+                postpone_task_uuids = parsed_allowed
+                should_query_postponed = True
+        elif allow_all_tasks:
+            postpone_task_uuids = None
+            should_query_postponed = True
+
+        if should_query_postponed:
+            approved_postpone_runs = await _approved_postpone_source_run_ids(db, owner)
+            postpone_stmt = (
+                select(SessionRow, SessionRun, CheckIn, StepRow, TaskRow)
+                .join(SessionRun, SessionRun.session_id == SessionRow.id)
+                .join(CheckIn, CheckIn.run_id == SessionRun.id)
+                .join(StepRow, SessionRow.step_id == StepRow.id)
+                .join(TaskRow, StepRow.task_id == TaskRow.id)
+                .where(
+                    CheckIn.user_id == owner,
+                    CheckIn.kind == "final",
+                    SessionRun.user_id == owner,
+                    SessionRow.user_id == owner,
+                    SessionRow.status == "skipped",
+                    StepRow.user_id == owner,
+                    StepRow.status.notin_(("completed", "skipped", "cancelled")),
+                    TaskRow.user_id == owner,
+                    TaskRow.status.notin_(("completed", "skipped", "cancelled")),
+                )
+                .order_by(CheckIn.updated_at.desc(), CheckIn.created_at.desc())
+            )
+            if postpone_task_uuids is not None:
+                postpone_stmt = postpone_stmt.where(TaskRow.id.in_(postpone_task_uuids))
+
+            seen_postpone_sessions: set[UUID] = set()
+            for orig_sess, run_row, ci_row, step_row, task_row in (
+                await db.execute(postpone_stmt)
+            ).all():
+                if orig_sess.id in seen_postpone_sessions:
+                    continue
+                seen_postpone_sessions.add(orig_sess.id)
+                if (
+                    ci_row.response_state != "answered"
+                    or ci_row.session_outcome != "skipped"
+                    or ci_row.skip_scope != "postpone_session"
+                    or str(run_row.id) in approved_postpone_runs
+                ):
+                    continue
+                postponed_candidates.append((orig_sess, run_row, step_row, task_row))
+                steps_map[step_row.id] = step_row
+                step_to_task[step_row.id] = task_row.id
+                tasks_map[task_row.id] = task_row
+                tasks_with_postponed_replacements.add(task_row.id)
+
+            if target_row is None and target_uuid is not None and target_uuid in tasks_map:
+                target_row = tasks_map[target_uuid]
 
     horizon_days = 21 if trigger_reason != "expand_next_horizon" else 14
     horizon_end = calc_now + timedelta(days=horizon_days)
@@ -727,7 +799,104 @@ async def _build_normal_proposal_plan(
                 if s_task_id and s_task_id not in affected_tasks:
                     affected_tasks.append(s_task_id)
     else:
+        work_items: list[tuple[int, datetime, int, str, bool, Any]] = []
+        for orig_sess, run_row, step_row, task_row in postponed_candidates:
+            work_items.append(
+                (
+                    step_row.order_index,
+                    _ensure_aware(orig_sess.scheduled_start),
+                    0,
+                    str(orig_sess.id),
+                    True,
+                    (orig_sess, run_row, step_row, task_row),
+                )
+            )
         for sess in movable_sessions:
+            step_obj = steps_map.get(sess.step_id)
+            work_items.append(
+                (
+                    step_obj.order_index if step_obj is not None else 0,
+                    _ensure_aware(sess.scheduled_start),
+                    1,
+                    str(sess.id),
+                    False,
+                    sess,
+                )
+            )
+        work_items.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+
+        postpone_counter = 0
+        for _, _, _, _, is_postponed, item_payload in work_items:
+            if is_postponed:
+                orig_sess, run_row, step_row, task_row = item_payload
+                t_uuid = task_row.id
+                s_task_id = str(t_uuid)
+                dur = orig_sess.duration_seconds
+                task_cursor = task_cursors.get(t_uuid, initial_cursor)
+                constraints = _get_constraints(t_uuid, task_row)
+                t_daily_used = daily_work_by_task.setdefault(t_uuid, {})
+                task_free, t_deadline = _task_free_windows(task_row)
+
+                candidate_earliest = task_cursor
+                slot = _find_free_slot_with_constraints(
+                    task_free,
+                    fixed_intervals,
+                    candidate_earliest,
+                    dur,
+                    work_seconds=orig_sess.work_seconds,
+                    constraints=constraints,
+                    daily_work_used=t_daily_used,
+                    local_tz=local_tz,
+                )
+                if slot is None:
+                    _record_blocking(t_deadline, candidate_earliest, dur, task_free)
+                    if s_task_id and s_task_id not in affected_tasks:
+                        affected_tasks.append(s_task_id)
+                    continue
+
+                candidate_start, candidate_end = slot
+                postpone_counter += 1
+                adds.append(
+                    ProposedSessionAddItem(
+                        temp_session_id=f"temp_postpone_{postpone_counter}",
+                        action="create_session",
+                        task_id=s_task_id,
+                        step_id=str(orig_sess.step_id),
+                        source_run_id=str(run_row.id),
+                        before=None,
+                        after=ProposedSessionAddAfter(
+                            step_id=str(orig_sess.step_id),
+                            start=candidate_start,
+                            end=candidate_end,
+                            title=orig_sess.title,
+                            session_goal=orig_sess.session_goal,
+                            expected_output=orig_sess.expected_output,
+                            work_seconds=orig_sess.work_seconds,
+                            rest_seconds=orig_sess.rest_seconds,
+                            duration_seconds=orig_sess.duration_seconds,
+                            micro_task_text=orig_sess.micro_task_text,
+                            micro_task_seconds=int(orig_sess.micro_task_seconds or 0),
+                            segments=[
+                                SessionSegment.model_validate(seg)
+                                for seg in (orig_sess.segments or [])
+                            ],
+                        ),
+                        reason="postpone_session_replacement",
+                    )
+                )
+                if s_task_id and s_task_id not in affected_tasks:
+                    affected_tasks.append(s_task_id)
+                fixed_intervals.append(
+                    (candidate_start, candidate_end, f"postpone:{orig_sess.id}")
+                )
+                _record_daily_work(t_uuid, candidate_start, orig_sess.work_seconds)
+                task_cursors[t_uuid] = max(
+                    task_cursor,
+                    candidate_end + timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS),
+                )
+                continue
+
+            sess = item_payload
             s_start = _ensure_aware(sess.scheduled_start)
             s_end = _ensure_aware(sess.scheduled_end)
             t_uuid = step_to_task.get(sess.step_id, target_uuid)
@@ -749,6 +918,12 @@ async def _build_normal_proposal_plan(
                 "missed_start",
                 "user_reschedule",
             ) and (target_uuid is None or t_uuid == target_uuid)
+            if (
+                trigger_reason == "checkin_skipped"
+                and t_uuid is not None
+                and t_uuid in tasks_with_postponed_replacements
+            ):
+                is_targeted_reschedule = False
             is_pull_forward = trigger_reason == "early_completion_pull_forward" and (
                 target_uuid is None or t_uuid == target_uuid
             )

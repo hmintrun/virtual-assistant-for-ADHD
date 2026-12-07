@@ -61,6 +61,7 @@ from app.services.reschedule.continuation import (
 )
 from app.services.reschedule.planner import _get_unscheduled_pending_steps
 from app.services.reschedule.settings_bridge import sync_active_steps_buffer_multiplier
+from app.services.reschedule.staleness import _validate_postpone_replacements_live
 
 logger = logging.getLogger(__name__)
 
@@ -811,6 +812,8 @@ async def approve_proposal(
                 t.status in terminal_step_task_statuses for t in add_tasks_by_id.values()
             ):
                 _raise_stale_target()
+        if not await _validate_postpone_replacements_live(db, owner, changes):
+            _raise_stale_target()
 
     next_version = row.base_schedule_revision + 1
     pref_row = await db.scalar(
