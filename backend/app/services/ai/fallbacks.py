@@ -46,6 +46,10 @@ from app.services.ai.sanitization import (
 )
 from app.services.ai.temporal_anchoring import _is_busy_or_excluded_anchor, _same_clause_prefix
 from app.services.ai.uf1_guardrails import normalize_dt_for_compare, resolve_current_dt
+from app.services.planning.complexity import (
+    _anchor_expected_output_to_goal,
+    classify_task_complexity,
+)
 from app.utils.temporal_parser import extract_temporal_anchors
 from app.utils.vietnamese_itn import normalize_vietnamese_transcript
 
@@ -468,6 +472,7 @@ class AIFallbackBase(AIHedgingBase):
         user_focus_duration: int = 25,
         scope: str | None = None,
         *,
+        goal: str | None = None,
         user_step_proposal: str | None = None,
         extra_requirements: list[str] | None = None,
         planning_horizon_days: int = 14,
@@ -476,11 +481,12 @@ class AIFallbackBase(AIHedgingBase):
         """
         Tầng 3 (Rule-based Fallback cho UF2):
         Ưu tiên tách theo `user_step_proposal` nếu có danh sách bước phân tách được (tối đa 20 bước),
-        ngược lại tự động chia thành 3 bước chuẩn theo thời lượng mặc định kèm Micro-task 2 phút.
+        chia gọn 2 bước (15–45 phút) cho việc `easy`, hoặc 3 bước chuẩn theo thời lượng mặc định.
         """
         _ = extra_requirements
         eff_days = total_project_days if total_project_days is not None else planning_horizon_days
         cleaned_title = (task_title.strip() or "Công việc hiện tại")[:100]
+        cleaned_goal = goal.strip() if goal and goal.strip() else None
         safe_duration = max(5, min(480, user_focus_duration))
 
         if user_step_proposal and user_step_proposal.strip():
@@ -528,10 +534,57 @@ class AIFallbackBase(AIHedgingBase):
                 )
 
         scope_hint = f" ({scope.strip()[:80]})" if scope and scope.strip() else ""
+        profile = classify_task_complexity(
+            task_title=cleaned_title,
+            scope=scope,
+            total_project_days=eff_days,
+        )
+        if profile.tier == "easy":
+            d1 = min(15, max(10, safe_duration // 2))
+            d2 = min(30, max(10, min(safe_duration, 45 - d1)))
+            step2_out = _anchor_expected_output_to_goal(
+                f"Hoàn tất '{cleaned_title}' và lưu xác nhận kết quả.",
+                task_title=cleaned_title,
+                goal=cleaned_goal,
+            )
+            easy_steps = [
+                StepPromptItem(
+                    order_index=1,
+                    title=f"Mở công cụ và chuẩn bị thông tin cho: {cleaned_title}",
+                    expected_output="Đủ thông tin và đúng biểu mẫu/công cụ để xử lý ngay.",
+                    estimated_minutes=d1,
+                    micro_task_prompt=f"Mở màn hình hoặc tài liệu cần dùng cho '{cleaned_title}'.",
+                    cognitive_load="light",
+                ),
+                StepPromptItem(
+                    order_index=2,
+                    title=f"Thực hiện và hoàn tất: {cleaned_title}{scope_hint}",
+                    expected_output=step2_out,
+                    estimated_minutes=d2,
+                    micro_task_prompt=f"Gõ hoặc điền dòng đầu tiên cho '{cleaned_title}'.",
+                    cognitive_load="medium",
+                ),
+            ]
+            return TaskDecompositionResult(
+                task_title=cleaned_title,
+                unexpanded_scope=None,
+                steps=easy_steps,
+                reasoning=(
+                    f"Công việc gọn nhẹ nên chế độ ngoại tuyến chia thành 2 bước ({d1 + d2} phút tổng) "
+                    "để bạn hoàn thành nhanh."
+                ),
+                generation_tier="tier_3_rule_based",
+            )
+
         unexpanded_scope = (
             f"Phần tiếp theo của '{cleaned_title}'{scope_hint} sau chặng {planning_horizon_days} ngày đầu."
             if eff_days > 14
             else None
+        )
+        final_expected_output = _anchor_expected_output_to_goal(
+            "Kết quả đã được kiểm tra lại và sẵn sàng bàn giao/lưu trữ.",
+            task_title=cleaned_title,
+            goal=cleaned_goal,
         )
         steps = [
             StepPromptItem(
@@ -555,7 +608,7 @@ class AIFallbackBase(AIHedgingBase):
             StepPromptItem(
                 order_index=3,
                 title=f"Rà soát và hoàn thiện kết quả: {cleaned_title}",
-                expected_output="Kết quả đã được kiểm tra lại và sẵn sàng bàn giao/lưu trữ.",
+                expected_output=final_expected_output,
                 estimated_minutes=safe_duration,
                 micro_task_prompt=(
                     f"Ghi một chi tiết cần kiểm tra trong kết quả của '{cleaned_title}'."

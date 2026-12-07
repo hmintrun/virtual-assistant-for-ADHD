@@ -62,6 +62,10 @@ from app.services.ai.sanitization import (
     _sanitize_audio_contextual_hints,
 )
 from app.services.ai.uf1_guardrails import enforce_uf1_temporal_guardrails
+from app.services.planning.complexity import (
+    calibrate_decomposition_for_complexity,
+    classify_task_complexity,
+)
 from app.utils.temporal_parser import TemporalAnchor, extract_temporal_anchors
 from app.utils.vietnamese_itn import normalize_vietnamese_transcript
 
@@ -507,6 +511,7 @@ class AIWorkflowBase(AIFallbackBase):
         *,
         task_title: str,
         scope: str | None = None,
+        goal: str | None = None,
         extra_requirements: list[str] | None = None,
         user_step_proposal: str | None = None,
         user_focus_duration: int = 25,
@@ -515,10 +520,11 @@ class AIWorkflowBase(AIFallbackBase):
         total_free_hours: float | None = None,
     ) -> TaskDecompositionResult:
         """
-        Sinh Default Decomposition Proposal (2–7 bước <= 14d hoặc toàn kỳ tối đa 20 bước) ở UF2
-        theo khung thời gian B 3 bậc. Hỗ trợ `user_step_proposal` (O05).
+        Sinh Default Decomposition Proposal ở UF2 kèm phân loại độ phức tạp & gắn mục tiêu (`goal`).
+        Hỗ trợ `user_step_proposal` (O05) và hiệu chỉnh chống thổi phồng cho việc đơn giản.
         """
         cleaned_title = task_title.strip() or "Công việc cần thực hiện"
+        cleaned_goal = goal.strip() if goal and goal.strip() else None
         cleaned_proposal = (
             user_step_proposal.strip()
             if user_step_proposal and user_step_proposal.strip()
@@ -526,9 +532,24 @@ class AIWorkflowBase(AIFallbackBase):
         )
         eff_days = total_project_days if total_project_days is not None else planning_horizon_days
         eff_free_hours = float(total_free_hours) if total_free_hours is not None else 0.0
+        complexity_profile = classify_task_complexity(
+            task_title=cleaned_title,
+            scope=scope,
+            total_project_days=eff_days,
+        )
         context_payload: dict[str, Any] = {
             "task_title": cleaned_title,
             "scope": scope,
+            "goal": cleaned_goal,
+            "complexity_tier": complexity_profile.tier,
+            "recommended_step_range": [
+                complexity_profile.min_steps,
+                complexity_profile.max_steps,
+            ],
+            "recommended_total_minutes_range": [
+                complexity_profile.target_total_minutes_min,
+                complexity_profile.target_total_minutes_max,
+            ],
             "extra_requirements": extra_requirements or [],
             "user_step_proposal": cleaned_proposal,
             "preferred_focus_duration_minutes": user_focus_duration,
@@ -555,9 +576,15 @@ class AIWorkflowBase(AIFallbackBase):
                 for step in llm_payload.steps
             ):
                 raise ValueError("AI decomposition is missing expected outputs")
-            return TaskDecompositionResult(
+            raw_result = TaskDecompositionResult(
                 **llm_payload.model_dump(),
                 generation_tier=winner_tier,
+            )
+            return calibrate_decomposition_for_complexity(
+                raw_result,
+                profile=complexity_profile,
+                goal=cleaned_goal,
+                user_step_proposal=cleaned_proposal,
             )
         except Exception as exc:
             logger.warning(
@@ -568,6 +595,7 @@ class AIWorkflowBase(AIFallbackBase):
                 cleaned_title,
                 user_focus_duration=user_focus_duration,
                 scope=scope,
+                goal=cleaned_goal,
                 user_step_proposal=cleaned_proposal,
                 extra_requirements=extra_requirements,
                 planning_horizon_days=planning_horizon_days,

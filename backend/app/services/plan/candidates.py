@@ -528,7 +528,6 @@ async def create_candidate(
             for v in (
                 draft.summary.description,
                 draft.summary.scope,
-                draft.summary.goal,
             )
             if v
         )
@@ -539,6 +538,7 @@ async def create_candidate(
                     task_title_text,
                     user_focus_duration=focus_minutes,
                     scope=task_scope_text,
+                    goal=draft.summary.goal,
                     user_step_proposal=draft.user_step_proposal,
                     extra_requirements=draft.summary.extra_requirements,
                     planning_horizon_days=planning_horizon_days,
@@ -548,6 +548,7 @@ async def create_candidate(
                 raw_decomposition = await get_ai_service().decompose_task(
                     task_title=task_title_text,
                     scope=task_scope_text,
+                    goal=draft.summary.goal,
                     extra_requirements=draft.summary.extra_requirements,
                     user_step_proposal=draft.user_step_proposal,
                     user_focus_duration=focus_minutes,

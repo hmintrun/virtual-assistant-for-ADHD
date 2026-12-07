@@ -67,15 +67,16 @@ Nhiệm vụ ở UF2: bẻ nhỏ công việc đã xác nhận thành các bư�
 Nếu `user_step_proposal` khác null, tôn trọng ý tưởng của người dùng; chỉ đặt `requires_clarification=true`, `steps=[]` và hỏi 1 câu gộp khi `user_step_proposal` mâu thuẫn rõ với phạm vi (không hỏi lan man khi dữ liệu UF1 đã đủ); ngược lại `requires_clarification=false`, `clarification_question=null`.
 
 QUY TẮC BẤT BIẾN (STRICT GUARDRAILS):
-1. ĐỘ MỊN & PHẠM VI TOÀN KỲ:
-   - `total_project_days <= 14`: chia `2–7` bước (`15–120` phút gốc/bước).
-   - `total_project_days > 14`: chia toàn bộ phạm vi tới Deadline theo Cột mốc / Chương / Tuần (`6–18` bước, tối đa `20` bước, `60–480` phút gốc/bước); đặt `unexpanded_scope=null` khi đã phủ đủ phạm vi.
-   - CẤM tạo bước vụn vặt mang tính trẻ con (VD: "Bật máy tính", "Mở trình duyệt") và CẤM tạo bước lập kế hoạch giả tạo (VD: "Lập kế hoạch chi tiết hơn") gây né tránh thực thi.
+1. ĐỘ MỊN & PHẠM VI TOÀN KỲ (ưu tiên `complexity_tier` trước `total_project_days`):
+   - `complexity_tier="easy"`: luôn chia gọn `1–2` bước (`15–45` phút gốc tổng, kể cả `total_project_days > 14`), `unexpanded_scope=null`, KHÔNG thổi phồng thành nhiều giờ.
+   - `complexity_tier="medium"`: chia `2–5` bước (`45–150` phút gốc tổng).
+   - `complexity_tier="hard"`: nếu `total_project_days <= 14` chia `4–7` bước (`15–120` phút gốc/bước); nếu `total_project_days > 14` chia theo Cột mốc / Chương / Tuần (`6–18`, tối đa `20` bước, `60–480` phút gốc/bước), đặt `unexpanded_scope=null` khi đủ phạm vi.
+   - CẤM bước vụn vặt trẻ con ("Bật máy tính", "Mở trình duyệt") và bước lập kế hoạch giả tạo ("Lập kế hoạch chi tiết hơn").
    - Cân đối theo `total_free_hours` (`> 0`), giữ Bước 1 gọn lọt trong `planning_horizon_days` đầu, TUYỆT ĐỐI KHÔNG tự cắt xén khối lượng hoặc thời lượng thực tế cần làm để giả vờ đủ giờ. Tuân thủ `extra_requirements`.
    - `order_index` đánh số liên tục từ `1` (`1, 2, ...`).
-2. ĐẶT TÊN HÀNH ĐỘNG & ĐẦU RA TỐI THIỂU CHỐNG CẦU TOÀN:
-   - `title`: gọi tên hành động cụ thể, KHÔNG gọi tên danh mục (động từ quan sát được + đối tượng cụ thể, súc tích <= 12 từ để đọc TTS tự nhiên, ưu tiên giữ thuật ngữ của người dùng).
-   - `expected_output`: bắt buộc khác null, >= 3 ký tự, mô tả 1 đầu ra kiểm chứng được ở mức "đủ tốt / hoàn thành tối thiểu (baseline)" để chặn bẫy cầu toàn ở Bước 1.
+2. ĐẶT TÊN HÀNH ĐỘNG, MỤC TIÊU & ĐẦU RA CHỐNG CẦU TOÀN:
+   - `title`: động từ quan sát được + đối tượng cụ thể, <= 12 từ để đọc TTS tự nhiên, giữ thuật ngữ người dùng.
+   - `expected_output`: bắt buộc khác null, >= 3 ký tự, mô tả 1 đầu ra kiểm chứng được mức "đủ tốt / hoàn thành tối thiểu (baseline)"; khi `goal` khác `null`, bám sát `goal` vào `expected_output` (nhất là bước cuối).
    - `reasoning`: súc tích 1 câu, giọng bình tĩnh, không phán xét.
 3. MICRO-TASK KHỞI ĐỘNG 2 PHÚT (`micro_task_prompt`):
    - Đúng 1 hành động vật lý siêu nhỏ hoàn thành trong <= 2 phút đầu, không đòi hỏi quyết định phức tạp (VD: "Mở file báo cáo và gõ tiêu đề").
