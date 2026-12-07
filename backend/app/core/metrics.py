@@ -20,6 +20,7 @@ from app.core.database import get_engine
 from app.core.middleware import LATENCY_BUCKETS, get_http_observations_snapshot
 from app.models.calendar import CalendarSyncJob
 from app.services.ai_service import ai_service
+from app.services.maintenance_worker import get_maintenance_worker_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -415,7 +416,36 @@ async def collect_prometheus_metrics(db: AsyncSession | None = None) -> str:
         failures = int(entry.get("consecutive_failures") or 0)
         lines.append(f"proactive_ai_consecutive_failures{labels} {failures}")
 
-    # 6. Scrape Duration Overhead
+    # 6. Maintenance Worker In-Memory Metrics (A20 & Stale Proposal Sweep)
+    maint = get_maintenance_worker_snapshot()
+    _append_family_header(
+        lines,
+        "proplan_maintenance_stale_proposals",
+        "gauge",
+        "Pending UF6 reschedule proposals detected as stale in the latest sweep.",
+    )
+    lines.append(f"proplan_maintenance_stale_proposals {int(maint['stale_pending_proposals'])}")
+
+    _append_family_header(
+        lines,
+        "proplan_maintenance_a20_suggestions_created_total",
+        "counter",
+        "Total A20 buffer adaptation suggestions created by the maintenance worker.",
+    )
+    lines.append(
+        "proplan_maintenance_a20_suggestions_created_total "
+        f"{int(maint['a20_suggestions_created_total'])}"
+    )
+
+    _append_family_header(
+        lines,
+        "proplan_maintenance_cycles_total",
+        "counter",
+        "Total completed maintenance worker cycles.",
+    )
+    lines.append(f"proplan_maintenance_cycles_total {int(maint['cycles_completed_total'])}")
+
+    # 7. Scrape Duration Overhead
     scrape_duration = max(0.0, time.perf_counter() - t_scrape)
     _append_family_header(
         lines,
