@@ -16,6 +16,7 @@ from app.core.errors import register_exception_handlers
 from app.core.middleware import (
     BodySizeLimitMiddleware,
     ObservabilityMiddleware,
+    RateLimitMiddleware,
     RequestIdMiddleware,
     SecurityHeadersMiddleware,
     install_access_log_redaction_filter,
@@ -72,6 +73,7 @@ install_access_log_redaction_filter()
 app = FastAPI(title=settings.PROJECT_NAME, lifespan=lifespan)
 
 app.add_middleware(BodySizeLimitMiddleware)
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(ObservabilityMiddleware)
 app.add_middleware(
     CORSMiddleware,
@@ -79,7 +81,13 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Request-ID"],
+    expose_headers=[
+        "X-Request-ID",
+        "Retry-After",
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
+    ],
 )
 app.add_middleware(RequestIdMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)

@@ -241,6 +241,7 @@ async def _send_json_error(
     message: str,
     next_action: str,
     retryable: bool = False,
+    headers: Mapping[str, str] | None = None,
 ) -> None:
     # Import trong hàm để tránh circular import giữa app.schemas.common và app.core.middleware.
     from app.schemas.common import ErrorDetail, ErrorEnvelope, build_response_meta
@@ -262,6 +263,7 @@ async def _send_json_error(
     response = JSONResponse(
         status_code=status_code,
         content=envelope.model_dump(mode="json"),
+        headers=dict(headers) if headers else None,
     )
     await response(scope, receive, send)
 
@@ -508,3 +510,10 @@ class ObservabilityMiddleware:
                 status_code,
                 duration_ms,
             )
+
+
+from app.core.rate_limit import RateLimitMiddleware as RateLimitMiddleware  # noqa: E402
+from app.core.rate_limit import (  # noqa: E402
+    SlidingWindowRateLimiter as SlidingWindowRateLimiter,
+)
+from app.core.rate_limit import reset_rate_limiter as reset_rate_limiter  # noqa: E402

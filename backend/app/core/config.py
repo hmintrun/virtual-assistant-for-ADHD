@@ -111,6 +111,16 @@ class Settings(BaseSettings):
     ENABLE_CALENDAR_SYNC_WORKER: bool = True
     TESTING: bool = False
 
+    # Pure ASGI Sliding-Window Rate Limiting cho các endpoint tốn tài nguyên AI/Voice/Auth
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, ge=1, le=3600)
+    RATE_LIMIT_ANALYZE_MAX_REQUESTS: int = Field(default=20, ge=1, le=10000)
+    RATE_LIMIT_VOICE_MAX_REQUESTS: int = Field(default=30, ge=1, le=10000)
+    RATE_LIMIT_AUTH_MAX_REQUESTS: int = Field(default=20, ge=1, le=10000)
+    RATE_LIMIT_AUTH_ME_MAX_REQUESTS: int = Field(default=120, ge=1, le=10000)
+    RATE_LIMIT_MAX_KEYS: int = Field(default=10_000, ge=100, le=500_000)
+    RATE_LIMIT_TRUST_PROXY_HEADERS: bool = False
+
     # Voice STT (V01 & A21) — Kiến trúc 3 tầng không dùng Groq STT:
     # Gemini 3.5 Transcribe (Tier 1) -> ElevenLabs Scribe v2 (Tier 2) -> Deepgram Nova-3 (Tier 3).
     # Số đo chọn model: docs/backend/VOICE_STT_BENCHMARK.md.
