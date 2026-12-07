@@ -431,7 +431,7 @@ _UF1_DURATION_WORD_MAP: dict[str, int] = {
 _UF1_DURATION_NUM_PAT = r"\d+|mười\s+một|mười\s+hai|một|hai|ba|bốn|tư|năm|sáu|bảy|bẩy|tám|chín|mười"
 _UF1_TIENG_NON_DURATION_FOLLOWERS = (
     r"rưỡi|anh|việt|nhật|pháp|trung|hàn|đức|nga|tây|hoa|bồ|ý|thái|lào|khmer|ả|"
-    r"động|nổ|kêu|chuông|còi|thở|cười|khóc|nói|gọi|vang|hét|la|gầm|sấm|sét|đàn|hát"
+    r"động|nổ|chuông|còi|vang|sấm|sét"
 )
 _UF1_DURATION_CLOCK_PREFIX_RE = re.compile(
     rf"(?:{_UF1_DURATION_NUM_PAT})\s*(?:giờ|h|g|:)\s*(?:(?:kém|hơn)\s*)?$",
@@ -471,7 +471,7 @@ def _extract_explicit_duration_minutes(text: str | None) -> int | None:
             if n_val is not None:
                 minutes = n_val * 60 + 30
         elif m_tieng := re.search(
-            rf"\b(?P<num>{_UF1_DURATION_NUM_PAT})\s*tiếng(?:\s+đồng\s+hồ)?"
+            rf"(?<![\d.,])\b(?P<num>{_UF1_DURATION_NUM_PAT})\s*tiếng(?:\s+đồng\s+hồ)?"
             rf"(?:\s*(?P<mins>\d+)\s*(?:phút|p)\b)?(?!\s*(?:{_UF1_TIENG_NON_DURATION_FOLLOWERS})\b)",
             candidate_text,
         ):
@@ -490,9 +490,9 @@ def _extract_explicit_duration_minutes(text: str | None) -> int | None:
                 minutes = n_val * 60 + extra_m
         elif m_gio_ctx := re.search(
             r"\b(?:làm(?:\s+được)?|rảnh(?:\s+được)?|kéo\s+dài|trong(?:\s+vòng)?|khoảng|tầm|cỡ)\s+"
-            rf"(?P<num>{_UF1_DURATION_NUM_PAT})\s*giờ(?:\s+(?P<ruoi>rưỡi))?\b"
-            r"(?:\s*(?P<mins>\d+)\s*(?:phút|p)\b)?"
-            r"(?!\s*(?:\d|h|p|phút|sáng|trưa|chiều|tối|đêm|khuya|kém|hơn|đến|tới|-|–)\b)",
+            rf"(?P<num>{_UF1_DURATION_NUM_PAT})\s*giờ"
+            r"(?:\s*(?P<mins>\d+)\s*(?:phút|p)\b|\s+(?P<ruoi>rưỡi)\b|\b(?!\s*(?:\d|rưỡi\b)))"
+            r"(?!\s*(?:[-–~:]|(?:\d|h|p|phút|sáng|trưa|chiều|tối|đêm|khuya|kém|hơn|đến|tới)\b))",
             candidate_text,
         ):
             n_val = _parse_uf1_duration_num(m_gio_ctx.group("num"))

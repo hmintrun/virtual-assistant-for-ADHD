@@ -634,7 +634,7 @@ def _extract_explicit_duration_minutes(text: str | None) -> int | None:
 
     tieng_non_dur = (
         r"rưỡi|anh|việt|nhật|pháp|trung|hàn|đức|nga|tây|hoa|bồ|ý|thái|lào|khmer|ả|"
-        r"động|nổ|kêu|chuông|còi|thở|cười|khóc|nói|gọi|vang|hét|la|gầm|sấm|sét|đàn|hát"
+        r"động|nổ|chuông|còi|vang|sấm|sét"
     )
     if re.search(r"\bnửa\s+(?:tiếng|giờ)\b", text_low):
         minutes = 30
@@ -664,7 +664,7 @@ def _extract_explicit_duration_minutes(text: str | None) -> int | None:
         if n_val is not None:
             minutes = n_val * 60 + 30
     elif m_tieng := re.search(
-        rf"\b(?P<num>{_VN_NUM_TOKEN_PATTERN})\s*tiếng(?:\s+đồng\s+hồ)?"
+        rf"(?<![\d.,])\b(?P<num>{_VN_NUM_TOKEN_PATTERN})\s*tiếng(?:\s+đồng\s+hồ)?"
         rf"(?:\s*(?P<mins>\d+)\s*(?:phút|p)\b)?(?!\s*(?:{tieng_non_dur})\b)",
         text_low,
     ):
@@ -682,10 +682,10 @@ def _extract_explicit_duration_minutes(text: str | None) -> int | None:
             extra_m = int(m_gio_dh.group("mins")) if m_gio_dh.group("mins") else 0
             minutes = n_val * 60 + extra_m
     elif m_gio_ctx := re.search(
-        r"\b(?:làm\s+được|rảnh\s+được|kéo\s+dài|trong\s+vòng)\s+"
-        rf"(?P<num>{_VN_NUM_TOKEN_PATTERN})\s*giờ\b"
-        r"(?:\s*(?P<mins>\d+)\s*(?:phút|p)\b)?"
-        r"(?!\s*(?:\d|h|p|phút|rưỡi|sáng|trưa|chiều|tối|đêm|kém|hơn)\b)",
+        r"\b(?:làm\s+được|rảnh\s+được|kéo\s+dài|trong(?:\s+vòng)?)\s+"
+        rf"(?P<num>{_VN_NUM_TOKEN_PATTERN})\s*giờ"
+        r"(?:\s*(?P<mins>\d+)\s*(?:phút|p)\b|\b(?!\s*\d))"
+        r"(?!\s*(?:[-–~:]|(?:\d|h|p|phút|rưỡi|sáng|trưa|chiều|tối|đêm|khuya|kém|hơn|đến|tới)\b))",
         text_low,
     ):
         n_val = _parse_vn_duration_number(m_gio_ctx.group("num"))

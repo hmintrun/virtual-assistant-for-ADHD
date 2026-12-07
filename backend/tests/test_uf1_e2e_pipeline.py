@@ -1242,3 +1242,108 @@ async def test_case7_thought_to_draft_vs_uf1_input_purpose_isolation_e2e(
     assert uf1_data["low_confidence"] is False
     assert primary_create.await_count == 2
     gemini_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_case8_uf1_two_turn_after_1930_plus_two_hours_calling_infers_1930_2130(
+    uf1_e2e_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Case 8 (PR #41 follow-up P2): 2 lượt UF1 'Tối nay rảnh sau 19h30' -> 'Rảnh 2 tiếng gọi điện' suy ra 19:30-21:30."""
+    client: httpx.AsyncClient = uf1_e2e_env["client"]
+
+    turn1_text = "Gọi điện xác nhận lịch với khách hàng, hạn 23:59 tối nay. Tối nay rảnh sau 19h30"
+    create_resp = await client.post(
+        "/api/v1/drafts",
+        headers={"Idempotency-Key": "e2e-c8-create-draft"},
+        json={
+            "client_draft_id": "client-draft-e2e-c8",
+            "input_source": "text",
+            "raw_input": turn1_text,
+        },
+    )
+    assert create_resp.status_code == 201, create_resp.text
+    draft = create_resp.json()["data"]
+    draft_id = draft["draft_id"]
+
+    turn1_payload = LLMTaskExtractionPayload(
+        title="Gọi điện xác nhận lịch với khách hàng",
+        content="Gọi điện thoại xác nhận khung giờ hẹn với khách hàng",
+        scope="1 cuộc gọi ngắn",
+        time_constraint=ExtractedTimeConstraint(
+            kind="deadline",
+            start_at=FROZEN_NOW,
+            deadline_at=TONIGHT_LATE_DEADLINE,
+            input_timezone="Asia/Ho_Chi_Minh",
+        ),
+        deadline=TONIGHT_LATE_DEADLINE,
+        free_time_slots=["tối nay sau 19:30"],
+        structured_free_windows=[
+            ExtractedFreeWindowSchema(
+                kind="specific_date",
+                date="2026-11-18",
+                start_local="19:30",
+                end_local=None,
+                raw_phrase="tối nay sau 19:30",
+            )
+        ],
+        is_complete=False,
+        summary="Gọi điện xác nhận lịch hẹn, tối nay rảnh sau 19:30.",
+    )
+    turn2_payload = LLMTaskExtractionPayload(
+        title="Gọi điện xác nhận lịch với khách hàng",
+        content="Gọi điện thoại xác nhận khung giờ hẹn với khách hàng",
+        scope="1 cuộc gọi ngắn",
+        time_constraint=ExtractedTimeConstraint(
+            kind="deadline",
+            start_at=FROZEN_NOW,
+            deadline_at=TONIGHT_LATE_DEADLINE,
+            input_timezone="Asia/Ho_Chi_Minh",
+        ),
+        deadline=TONIGHT_LATE_DEADLINE,
+        availability_update_mode="merge",
+        structured_free_windows=[],
+        is_complete=False,
+        summary="Gọi điện xác nhận lịch hẹn tối nay.",
+    )
+    queue = [turn1_payload, turn2_payload]
+
+    async def _fake_hedged(**kwargs: Any) -> tuple[LLMTaskExtractionPayload, str]:
+        _ = kwargs
+        return queue.pop(0), "tier_1_gemini"
+
+    monkeypatch.setattr(ai_service, "_execute_hedged_structured", _fake_hedged)
+
+    r1 = await client.post(
+        f"/api/v1/drafts/{draft_id}/analyze",
+        headers={"Idempotency-Key": "e2e-c8-turn1"},
+        json={
+            "expected_summary_revision": draft["summary_revision"],
+            "expected_planning_input_revision": draft["planning_input_revision"],
+            "raw_input": turn1_text,
+        },
+    )
+    assert r1.status_code == 200, r1.text
+    d1 = r1.json()["data"]
+    assert d1["summary"]["can_plan"] is False
+
+    r2 = await client.post(
+        f"/api/v1/drafts/{draft_id}/analyze",
+        headers={"Idempotency-Key": "e2e-c8-turn2"},
+        json={
+            "expected_summary_revision": d1["summary_revision"],
+            "expected_planning_input_revision": d1["planning_input_revision"],
+            "message": "Rảnh 2 tiếng gọi điện",
+        },
+    )
+    assert r2.status_code == 200, r2.text
+    d2 = r2.json()["data"]
+    assert d2["summary"]["can_plan"] is True
+    assert not [i for i in d2["summary"]["clarification_issues"] if i["blocking"]]
+    overrides = {
+        item["date"]: [
+            (iv["start_local"][:5], iv["end_local"][:5]) for iv in item["intervals"]
+        ]
+        for item in d2["summary"]["availability"]["date_overrides"]
+    }
+    assert overrides.get("2026-11-18") == [("19:30", "21:30")]

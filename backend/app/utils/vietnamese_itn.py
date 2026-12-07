@@ -475,10 +475,11 @@ _N_TIENG_RUOI_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Chống dương tính giả với ngôn ngữ ("tiếng Anh", "tiếng Việt", "tiếng Nhật") và âm thanh ("tiếng chuông", "tiếng nói")
+# Chống dương tính giả với ngôn ngữ ("tiếng Anh", "tiếng Việt", "tiếng Nhật") và âm thanh thuần túy ("tiếng chuông", "tiếng động")
+# Không liệt kê động từ hành động ("gọi", "nói", "hát"...) để không chặn cụm thời lượng như "2 tiếng gọi điện"
 _TIENG_NON_DURATION_FOLLOWERS = (
     r"rưỡi|anh|việt|nhật|pháp|trung|hàn|đức|nga|tây|hoa|bồ|ý|thái|lào|khmer|ả|"
-    r"động|nổ|kêu|chuông|còi|thở|cười|khóc|nói|gọi|vang|hét|la|gầm|sấm|sét|đàn|hát"
+    r"động|nổ|chuông|còi|vang|sấm|sét"
 )
 
 _DECIMAL_TIENG_RE = re.compile(
