@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 _state_lock = threading.Lock()
 _a20_last_user_id: UUID | None = None
+_stale_last_cursor: tuple[datetime, UUID] | None = None
+_stale_known_ids: set[UUID] = set()
 _snapshot: dict[str, int] = {
     "stale_pending_proposals": 0,
     "a20_suggestions_created_total": 0,
@@ -71,9 +73,11 @@ def get_maintenance_worker_snapshot() -> dict[str, int]:
 
 def reset_maintenance_worker_snapshot() -> None:
     """Đặt lại trạng thái nội bộ và cursor của maintenance worker (dùng trong test)."""
-    global _a20_last_user_id
+    global _a20_last_user_id, _stale_last_cursor
     with _state_lock:
         _a20_last_user_id = None
+        _stale_last_cursor = None
+        _stale_known_ids.clear()
         for key in _snapshot:
             _snapshot[key] = 0
 
@@ -170,10 +174,6 @@ async def run_a20_buffer_adaptation_sweep(
         if list_db.in_transaction():
             await list_db.rollback()
 
-    if candidate_ids:
-        with _state_lock:
-            _a20_last_user_id = candidate_ids[-1]
-
     created_count = 0
     error_count = 0
     for uid in candidate_ids:
@@ -208,6 +208,10 @@ async def run_a20_buffer_adaptation_sweep(
             error_count += 1
             logger.warning("[MaintenanceWorker] A20 evaluation failed for user %s: %s", uid, exc)
 
+    if candidate_ids:
+        with _state_lock:
+            _a20_last_user_id = candidate_ids[-1]
+
     if created_count > 0:
         with _state_lock:
             _snapshot["a20_suggestions_created_total"] += created_count
@@ -219,6 +223,67 @@ async def run_a20_buffer_adaptation_sweep(
     )
 
 
+async def _fetch_pending_proposals_batch(
+    db: AsyncSession,
+    *,
+    limit: int,
+    cursor: tuple[datetime, UUID] | None,
+) -> list[RescheduleProposal]:
+    """Lấy lô đề xuất `pending` xoay vòng theo keyset `(updated_at, id)` chống đói lô cuối."""
+    safe_limit = max(1, int(limit))
+
+    def _build_stmt(
+        *,
+        after_cursor: tuple[datetime, UUID] | None,
+        up_to_cursor: tuple[datetime, UUID] | None,
+        row_limit: int,
+    ):
+        stmt = select(RescheduleProposal).where(RescheduleProposal.status == "pending")
+        if after_cursor is not None:
+            c_ts, c_id = after_cursor
+            stmt = stmt.where(
+                or_(
+                    RescheduleProposal.updated_at > c_ts,
+                    and_(
+                        RescheduleProposal.updated_at == c_ts,
+                        RescheduleProposal.id > c_id,
+                    ),
+                )
+            )
+        if up_to_cursor is not None:
+            c_ts, c_id = up_to_cursor
+            stmt = stmt.where(
+                or_(
+                    RescheduleProposal.updated_at < c_ts,
+                    and_(
+                        RescheduleProposal.updated_at == c_ts,
+                        RescheduleProposal.id <= c_id,
+                    ),
+                )
+            )
+        return stmt.order_by(
+            RescheduleProposal.updated_at.asc(),
+            RescheduleProposal.id.asc(),
+        ).limit(row_limit)
+
+    if cursor is None:
+        return list(
+            (await db.scalars(_build_stmt(after_cursor=None, up_to_cursor=None, row_limit=safe_limit))).all()
+        )
+
+    first_batch = list(
+        (await db.scalars(_build_stmt(after_cursor=cursor, up_to_cursor=None, row_limit=safe_limit))).all()
+    )
+    if len(first_batch) >= safe_limit:
+        return first_batch
+
+    remaining = safe_limit - len(first_batch)
+    wrap_batch = list(
+        (await db.scalars(_build_stmt(after_cursor=None, up_to_cursor=cursor, row_limit=remaining))).all()
+    )
+    return [*first_batch, *wrap_batch]
+
+
 async def run_stale_proposal_sweep(
     db: AsyncSession,
     *,
@@ -226,22 +291,23 @@ async def run_stale_proposal_sweep(
     limit: int = 100,
 ) -> StaleProposalSweepStats:
     """Quét read-only các đề xuất UF6 pending để ghi AuditEvent lỗi thời; giữ nguyên lịch chính thức."""
+    global _stale_last_cursor
     calc_now = _ensure_utc_now(now)
     safe_limit = max(1, int(limit))
-    pending_rows = list(
-        (
-            await db.scalars(
-                select(RescheduleProposal)
-                .where(RescheduleProposal.status == "pending")
-                .order_by(RescheduleProposal.updated_at.asc(), RescheduleProposal.id.asc())
-                .limit(safe_limit)
-            )
-        ).all()
+    with _state_lock:
+        cursor = _stale_last_cursor
+
+    pending_rows = await _fetch_pending_proposals_batch(
+        db,
+        limit=safe_limit,
+        cursor=cursor,
     )
 
     stale_rows: list[RescheduleProposal] = []
+    errored_ids: set[UUID] = set()
     eval_errors = 0
     for proposal in pending_rows:
+        prop_id = proposal.id
         try:
             async with db.begin_nested():
                 stale, _, _ = await reschedule_service._evaluate_proposal_staleness(
@@ -254,9 +320,10 @@ async def run_stale_proposal_sweep(
                 stale_rows.append(proposal)
         except Exception as exc:
             eval_errors += 1
+            errored_ids.add(prop_id)
             logger.warning(
                 "[MaintenanceWorker] Stale check failed for proposal %s: %s",
-                proposal.id,
+                prop_id,
                 exc,
             )
 
@@ -274,6 +341,14 @@ async def run_stale_proposal_sweep(
                 )
             ).all()
         )
+        next_cursor = (
+            (_ensure_utc_now(pending_rows[-1].updated_at), pending_rows[-1].id)
+            if pending_rows
+            else None
+        )
+        stale_batch_ids = {p.id for p in stale_rows}
+        scanned_ids = {p.id for p in pending_rows}
+
         missing = [(prop, ev_id) for prop, ev_id in candidate_events if ev_id not in existing_ids]
         for prop, ev_id in missing:
             try:
@@ -300,12 +375,32 @@ async def run_stale_proposal_sweep(
 
         if recorded_count > 0:
             await db.commit()
+    else:
+        next_cursor = (
+            (_ensure_utc_now(pending_rows[-1].updated_at), pending_rows[-1].id)
+            if pending_rows
+            else None
+        )
+        stale_batch_ids: set[UUID] = set()
+        scanned_ids = {p.id for p in pending_rows}
+
+    active_pending_ids = set(
+        (
+            await db.scalars(
+                select(RescheduleProposal.id).where(RescheduleProposal.status == "pending")
+            )
+        ).all()
+    )
 
     if db.in_transaction():
         await db.rollback()
 
     with _state_lock:
-        _snapshot["stale_pending_proposals"] = len(stale_rows)
+        _stale_last_cursor = next_cursor
+        _stale_known_ids.difference_update(scanned_ids - stale_batch_ids - errored_ids)
+        _stale_known_ids.update(stale_batch_ids)
+        _stale_known_ids.intersection_update(active_pending_ids)
+        _snapshot["stale_pending_proposals"] = len(_stale_known_ids)
         _snapshot["stale_events_recorded_total"] += recorded_count
 
     return StaleProposalSweepStats(

@@ -429,8 +429,12 @@ _UF1_DURATION_WORD_MAP: dict[str, int] = {
     "mười hai": 12,
 }
 _UF1_DURATION_NUM_PAT = r"\d+|mười\s+một|mười\s+hai|một|hai|ba|bốn|tư|năm|sáu|bảy|bẩy|tám|chín|mười"
+_UF1_TIENG_NON_DURATION_FOLLOWERS = (
+    r"rưỡi|anh|việt|nhật|pháp|trung|hàn|đức|nga|tây|hoa|bồ|ý|thái|lào|khmer|ả|"
+    r"động|nổ|kêu|chuông|còi|thở|cười|khóc|nói|gọi|vang|hét|la|gầm|sấm|sét|đàn|hát"
+)
 _UF1_DURATION_CLOCK_PREFIX_RE = re.compile(
-    rf"(?:{_UF1_DURATION_NUM_PAT})\s*(?:giờ|h|g|:)\s*$",
+    rf"(?:{_UF1_DURATION_NUM_PAT})\s*(?:giờ|h|g|:)\s*(?:(?:kém|hơn)\s*)?$",
     re.IGNORECASE,
 )
 
@@ -452,12 +456,14 @@ def _extract_explicit_duration_minutes(text: str | None) -> int | None:
         if re.search(r"\bnửa\s+(?:tiếng|giờ)\b", candidate_text):
             minutes = 30
         elif m_dec := re.search(
-            r"(?<!\d)(\d+)[.,](\d+)\s*(?:tiếng(?:\s+đồng\s+hồ)?|giờ\s+đồng\s+hồ)\b",
+            r"(?<!\d)(\d+)[.,](\d+)\s*(?:tiếng(?:\s+đồng\s+hồ)?|giờ\s+đồng\s+hồ)"
+            rf"(?!\s+(?:{_UF1_TIENG_NON_DURATION_FOLLOWERS})\b)\b",
             candidate_text,
         ):
             minutes = int(round(float(f"{m_dec.group(1)}.{m_dec.group(2)}") * 60))
         elif m_half_hr := re.search(
-            rf"\b(?:(?P<num>{_UF1_DURATION_NUM_PAT})\s+)?tiếng\s+rưỡi\b",
+            rf"\b(?:(?P<num>{_UF1_DURATION_NUM_PAT})\s+)?tiếng\s+rưỡi"
+            rf"(?!\s+(?:anh|việt|nhật|pháp|trung|hàn|đức|nga)\b)\b",
             candidate_text,
         ):
             raw_num = m_half_hr.group("num")
@@ -466,7 +472,7 @@ def _extract_explicit_duration_minutes(text: str | None) -> int | None:
                 minutes = n_val * 60 + 30
         elif m_tieng := re.search(
             rf"\b(?P<num>{_UF1_DURATION_NUM_PAT})\s*tiếng(?:\s+đồng\s+hồ)?"
-            r"(?:\s*(?P<mins>\d+)\s*(?:phút|p)\b)?(?!\s*rưỡi\b)",
+            rf"(?:\s*(?P<mins>\d+)\s*(?:phút|p)\b)?(?!\s*(?:{_UF1_TIENG_NON_DURATION_FOLLOWERS})\b)",
             candidate_text,
         ):
             n_val = _parse_uf1_duration_num(m_tieng.group("num"))

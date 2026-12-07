@@ -218,10 +218,12 @@ async def test_refresh_connection_tokens_encrypts_and_redacts_secrets(
         ).scalar_one()
         assert row.connection_state == "connected"
         assert row.revision == 2
+        assert row.last_successful_sync_at is not None
+        assert summary["last_successful_sync_at"] is not None
         decrypted = decrypt_credentials(
             row.credential_ref,
-            expected_user_id=user_id,
-            expected_connection_id=conn_id,
+            expected_user_id=str(user_id),
+            expected_connection_id=str(conn_id),
         )
         assert decrypted["access_token"] == "ya29.super_secret_access_tok"
         assert decrypted["refresh_token"] == "1//0super_secret_refresh_tok"
@@ -237,6 +239,303 @@ async def test_refresh_connection_tokens_encrypts_and_redacts_secrets(
         }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_target", ["primary", "secondary"])
+async def test_refresh_connection_tokens_keeps_old_state_when_verify_read_only_fails(
+    db_session_maker: Any,
+    fail_target: str,
+) -> None:
+    """PR #41 P2 (#4): list_events lỗi -> KHÔNG commit token mới, giữ nguyên revision/credential/trạng thái cũ."""
+    user_id = uuid4()
+    conn_id = uuid4()
+    async with db_session_maker() as db:
+        db.add(User(id=user_id, email=f"oauth_fail_{fail_target}@test.local", display_name="OAuth", is_active=True))
+        await db.flush()
+        db.add(
+            CalendarConnection(
+                id=conn_id,
+                user_id=user_id,
+                provider="google",
+                account_ref="oauth_fail@gmail.com",
+                read_calendar_ids=["oauth_fail@gmail.com", "cal-sec-fail"],
+                write_calendar_id="cal-sec-fail",
+                granted_scopes=list(settings.GOOGLE_CALENDAR_DEFAULT_SCOPES),
+                connection_state="needs_reauth",
+                credential_ref="stale-encrypted-blob",
+                last_successful_sync_at=None,
+                revision=1,
+            )
+        )
+        await db.commit()
+
+    class _FailingVerifyClient(FakeCalendarClient):
+        async def exchange_auth_code(
+            self, code: str, redirect_uri: str | None = None
+        ) -> dict[str, Any]:
+            _ = (code, redirect_uri)
+            return {
+                "access_token": "ya29.new_unverified_access",
+                "refresh_token": "1//0new_unverified_refresh",
+                "expires_in": 3600,
+                "token_type": "Bearer",
+                "account_ref": "oauth_fail@gmail.com",
+            }
+
+        async def list_events(
+            self,
+            access_token: str,
+            calendar_id: str,
+            time_min: datetime,
+            time_max: datetime,
+        ) -> list[dict[str, Any]]:
+            _ = (access_token, time_min, time_max)
+            if fail_target == "primary" and calendar_id == "oauth_fail@gmail.com":
+                raise RuntimeError("403 insufficientPermissions on primary")
+            if fail_target == "secondary" and calendar_id == "cal-sec-fail":
+                raise RuntimeError("404 secondary write calendar missing")
+            return []
+
+    with pytest.raises(RuntimeError):
+        await refresh_connection_tokens(
+            db_session_maker,
+            client=_FailingVerifyClient(),
+            code="fresh-auth-code",
+            connection_id=conn_id,
+            verify_read_only=True,
+        )
+
+    async with db_session_maker() as db:
+        row = (
+            await db.execute(select(CalendarConnection).where(CalendarConnection.id == conn_id))
+        ).scalar_one()
+        assert row.credential_ref == "stale-encrypted-blob"
+        assert row.connection_state == "needs_reauth"
+        assert row.last_successful_sync_at is None
+        assert row.revision == 1
+
+
+@pytest.mark.asyncio
+async def test_refresh_connection_tokens_handles_skip_verify_sentinel_mismatch_and_disconnected(
+    db_session_maker: Any,
+) -> None:
+    user_id = uuid4()
+    disc_id = uuid4()
+    active_id = uuid4()
+    async with db_session_maker() as db:
+        db.add(User(id=user_id, email="oauth_adv@test.local", display_name="OAuthAdv", is_active=True))
+        await db.flush()
+        db.add_all(
+            [
+                CalendarConnection(
+                    id=disc_id,
+                    user_id=user_id,
+                    provider="google",
+                    account_ref="old_disc@gmail.com",
+                    read_calendar_ids=["old_disc@gmail.com"],
+                    write_calendar_id="provision_new",
+                    granted_scopes=list(settings.GOOGLE_CALENDAR_DEFAULT_SCOPES),
+                    connection_state="disconnected",
+                    credential_ref="disc-blob",
+                    revision=1,
+                ),
+                CalendarConnection(
+                    id=active_id,
+                    user_id=user_id,
+                    provider="google",
+                    account_ref="alice@gmail.com",
+                    read_calendar_ids=["alice@gmail.com"],
+                    write_calendar_id="provision_new",
+                    granted_scopes=["scope-old"],
+                    connection_state="needs_reauth",
+                    credential_ref="old-active-blob",
+                    last_successful_sync_at=None,
+                    revision=1,
+                ),
+            ]
+        )
+        await db.commit()
+
+    listed_calendars: list[str] = []
+
+    class _VerifyClient(FakeCalendarClient):
+        def __init__(self, *, returned_account: str = "alice@gmail.com") -> None:
+            self._returned_account = returned_account
+
+        async def exchange_auth_code(
+            self, code: str, redirect_uri: str | None = None
+        ) -> dict[str, Any]:
+            _ = (code, redirect_uri)
+            return {
+                "access_token": "ya29.valid_tok",
+                "refresh_token": "1//0valid_ref",
+                "expires_in": 3600,
+                "token_type": "Bearer",
+                "account_ref": self._returned_account,
+                "scope": "https://www.googleapis.com/auth/calendar.readonly",
+            }
+
+        async def list_events(
+            self,
+            access_token: str,
+            calendar_id: str,
+            time_min: datetime,
+            time_max: datetime,
+        ) -> list[dict[str, Any]]:
+            _ = (access_token, time_min, time_max)
+            listed_calendars.append(calendar_id)
+            return []
+
+    # 1. Account mismatch bị chặn trước khi ghi DB
+    with pytest.raises(ValueError, match="account does not match"):
+        await refresh_connection_tokens(
+            db_session_maker,
+            client=_VerifyClient(returned_account="bob@gmail.com"),
+            code="code-bob",
+            connection_id=active_id,
+            verify_read_only=True,
+        )
+
+    # 2. verify_read_only=False giữ last_successful_sync_at = None và bỏ qua disconnected khi connection_id=None
+    res_skip = await refresh_connection_tokens(
+        db_session_maker,
+        client=_VerifyClient(returned_account="alice@gmail.com"),
+        code="code-skip",
+        connection_id=None,
+        verify_read_only=False,
+    )
+    assert res_skip["connection_id"] == str(active_id)
+    assert res_skip["last_successful_sync_at"] is None
+    assert listed_calendars == []
+
+    # 3. verify_read_only=True bỏ qua sentinel write_calendar_id='provision_new' và cập nhật granted_scopes + last_successful_sync_at
+    res_ok = await refresh_connection_tokens(
+        db_session_maker,
+        client=_VerifyClient(returned_account="alice@gmail.com"),
+        code="code-ok",
+        connection_id=active_id,
+        verify_read_only=True,
+    )
+    assert listed_calendars == ["alice@gmail.com"]
+    assert res_ok["secondary_events_count"] is None
+    assert res_ok["last_successful_sync_at"] is not None
+    async with db_session_maker() as db:
+        row = (await db.execute(select(CalendarConnection).where(CalendarConnection.id == active_id))).scalar_one()
+        assert row.revision == 3
+        assert row.granted_scopes == ["https://www.googleapis.com/auth/calendar.readonly"]
+        assert row.last_successful_sync_at is not None
+
+
+@pytest.mark.asyncio
+async def test_refresh_connection_tokens_with_expire_on_commit_true(tmp_path: Path) -> None:
+    """Bảo đảm refresh_connection_tokens đọc thuộc tính trước commit nên không lỗi MissingGreenlet với expire_on_commit=True."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    eng = make_engine(f"sqlite+aiosqlite:///{(tmp_path / 'oauth_exp.sqlite3').as_posix()}")
+    sf_exp = async_sessionmaker(eng, expire_on_commit=True)
+    async with eng.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    uid = uuid4()
+    cid = uuid4()
+    try:
+        async with sf_exp() as db:
+            db.add(User(id=uid, email="exp@test.local", display_name="Exp", is_active=True))
+            await db.flush()
+            db.add(
+                CalendarConnection(
+                    id=cid,
+                    user_id=uid,
+                    provider="google",
+                    account_ref="unknown@gmail.com",
+                    read_calendar_ids=[],
+                    write_calendar_id="provision_new",
+                    granted_scopes=list(settings.GOOGLE_CALENDAR_DEFAULT_SCOPES),
+                    connection_state="needs_reauth",
+                    credential_ref="old-blob",
+                    revision=1,
+                )
+            )
+            await db.commit()
+
+        class _ExpClient(FakeCalendarClient):
+            async def exchange_auth_code(
+                self, code: str, redirect_uri: str | None = None
+            ) -> dict[str, Any]:
+                _ = (code, redirect_uri)
+                return {
+                    "access_token": "ya29.exp_tok",
+                    "refresh_token": "1//0exp_ref",
+                    "expires_in": 3600,
+                    "token_type": "Bearer",
+                    "account_ref": "real_user@gmail.com",
+                }
+
+            async def list_events(
+                self,
+                access_token: str,
+                calendar_id: str,
+                time_min: datetime,
+                time_max: datetime,
+            ) -> list[dict[str, Any]]:
+                _ = (access_token, calendar_id, time_min, time_max)
+                return []
+
+        res = await refresh_connection_tokens(
+            sf_exp,
+            client=_ExpClient(),
+            code="code-exp",
+            connection_id=cid,
+            verify_read_only=True,
+            now=datetime(2026, 12, 7, 10, 0, 0),
+        )
+        assert res["revision"] == 2
+        assert res["account_ref"] == "real_user@gmail.com"
+        assert res["last_successful_sync_at"] == "2026-12-07T10:00:00+00:00"
+
+        # Case-insensitive placeholder & secondary calendar + StaleDataError optimistic lock race
+        pl_mixed = build_token_payload(
+            token_data={
+                "access_token": "tok2",
+                "refresh_token": "ref2",
+                "account_ref": "Unknown@Gmail.com",
+            },
+            user_id=uid,
+            connection_id=cid,
+            fallback_account_ref="real_user@gmail.com",
+            stored_at=datetime(2026, 12, 7, 10, 0, 0),
+        )
+        assert pl_mixed["account_ref"] == "real_user@gmail.com"
+
+        class _RacingClient(_ExpClient):
+            async def list_events(
+                self,
+                access_token: str,
+                calendar_id: str,
+                time_min: datetime,
+                time_max: datetime,
+            ) -> list[dict[str, Any]]:
+                async with sf_exp() as race_db:
+                    c_row = (
+                        await race_db.execute(
+                            select(CalendarConnection).where(CalendarConnection.id == cid)
+                        )
+                    ).scalar_one()
+                    c_row.revision = int(c_row.revision) + 1
+                    await race_db.commit()
+                return await super().list_events(access_token, calendar_id, time_min, time_max)
+
+        with pytest.raises(RuntimeError, match="concurrently"):
+            await refresh_connection_tokens(
+                sf_exp,
+                client=_RacingClient(),
+                code="code-race",
+                connection_id=cid,
+                verify_read_only=True,
+            )
+    finally:
+        await eng.dispose()
+
+
 def test_pinned_metaclass_clock_preserves_isinstance_and_zoneinfo(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -248,7 +547,7 @@ def test_pinned_metaclass_clock_preserves_isinstance_and_zoneinfo(
 
     class _PinnedDatetime(datetime, metaclass=_PinnedMeta):
         @classmethod
-        def now(cls, tz: Any = None) -> datetime:
+        def now(cls, tz: Any = None) -> Any:  # type: ignore[override]
             return fixed.astimezone(tz) if tz is not None else fixed.replace(tzinfo=None)
 
     monkeypatch.setattr(draft_service, "datetime", _PinnedDatetime)

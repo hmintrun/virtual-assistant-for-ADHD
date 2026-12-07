@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -245,9 +246,17 @@ async def _build_normal_proposal_plan(
         explanation = "Mình giữ nguyên lịch cũ và cần bạn xác nhận lại giờ rảnh trước khi xếp lịch mới."
         return target_uuid, [], changes, feasibility, explanation
 
-    effective_allowed = (
-        list(dict.fromkeys(allowed_task_ids)) if allowed_task_ids is not None else []
-    )
+    effective_allowed: list[str] = []
+    if allowed_task_ids is not None:
+        seen_allowed: set[str] = set()
+        for raw_tid in allowed_task_ids:
+            try:
+                canon = str(UUID(str(raw_tid)))
+            except ValueError:
+                canon = str(raw_tid).strip()
+            if canon and canon not in seen_allowed:
+                seen_allowed.add(canon)
+                effective_allowed.append(canon)
     if target_uuid is not None and str(target_uuid) not in effective_allowed:
         effective_allowed.append(str(target_uuid))
     allow_all_tasks = (
@@ -329,9 +338,10 @@ async def _build_normal_proposal_plan(
     all_scheduled = [
         sess
         for sess in all_scheduled
-        if _is_scheduled_session_parent_active(
+        if sess.step_id in step_to_task
+        and _is_scheduled_session_parent_active(
             steps_map.get(sess.step_id),
-            tasks_map.get(step_to_task[sess.step_id]) if sess.step_id in step_to_task else None,
+            tasks_map.get(step_to_task[sess.step_id]),
         )
     ]
 
@@ -537,7 +547,7 @@ async def _build_normal_proposal_plan(
         t_used[d_local] = t_used.get(d_local, 0) + work_secs_val
 
     initial_cursor = (calc_now + timedelta(minutes=15)).replace(second=0, microsecond=0)
-    if request_text and "mai" in request_text.lower():
+    if request_text and re.search(r"(?<!\w)(?:ngày\s+)?mai(?!\w)", request_text.lower()):
         local_tomorrow_9am = (calc_now.astimezone(local_tz) + timedelta(days=1)).replace(
             hour=9, minute=0, second=0, microsecond=0
         )
@@ -730,6 +740,8 @@ async def _build_normal_proposal_plan(
                     )
                     if slot is None:
                         _record_blocking(t_deadline, cur_cursor, old_s.duration_seconds, task_free)
+                        if s_task_id and s_task_id not in affected_tasks:
+                            affected_tasks.append(s_task_id)
                         continue
                     cand_s, cand_e = slot
                     moves.append(
@@ -799,9 +811,9 @@ async def _build_normal_proposal_plan(
                 if s_task_id and s_task_id not in affected_tasks:
                     affected_tasks.append(s_task_id)
     else:
-        work_items: list[tuple[int, datetime, int, str, bool, Any]] = []
+        grouped_work: dict[UUID | None, list[tuple[int, datetime, int, str, bool, Any]]] = {}
         for orig_sess, run_row, step_row, task_row in postponed_candidates:
-            work_items.append(
+            grouped_work.setdefault(task_row.id, []).append(
                 (
                     step_row.order_index,
                     _ensure_aware(orig_sess.scheduled_start),
@@ -813,7 +825,8 @@ async def _build_normal_proposal_plan(
             )
         for sess in movable_sessions:
             step_obj = steps_map.get(sess.step_id)
-            work_items.append(
+            t_uuid = step_to_task.get(sess.step_id, target_uuid)
+            grouped_work.setdefault(t_uuid, []).append(
                 (
                     step_obj.order_index if step_obj is not None else 0,
                     _ensure_aware(sess.scheduled_start),
@@ -823,10 +836,47 @@ async def _build_normal_proposal_plan(
                     sess,
                 )
             )
-        work_items.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+
+        def _task_priority_tiebreak(t_uuid_val: UUID | None) -> tuple[datetime, int, datetime, tuple[datetime, str]]:
+            task_obj = tasks_map.get(t_uuid_val) if t_uuid_val is not None else target_row
+            if task_obj is None:
+                return (
+                    datetime.max.replace(tzinfo=UTC),
+                    0,
+                    datetime.max.replace(tzinfo=UTC),
+                    (datetime.max.replace(tzinfo=UTC), str(t_uuid_val or "")),
+                )
+            t_start_bound, t_deadline = _extract_task_time_bounds(task_obj)
+            end_utc = t_deadline.astimezone(UTC) if t_deadline is not None else datetime.max.replace(tzinfo=UTC)
+            start_utc = t_start_bound.astimezone(UTC) if t_start_bound is not None else datetime.min.replace(tzinfo=UTC)
+            imp_score = -(int(task_obj.importance) if task_obj.importance is not None else 0)
+            created_raw = getattr(task_obj, "created_at", None)
+            created_utc = (
+                _ensure_aware(created_raw) if created_raw is not None else datetime.min.replace(tzinfo=UTC)
+            )
+            return (end_utc, imp_score, start_utc, (created_utc, str(t_uuid_val or task_obj.id)))
+
+        # Giữ thứ tự theo giờ giữa các Task (hòa giờ thì ưu tiên theo deadline/importance);
+        # trong từng Task luôn bảo đảm STEP_ORDER để không kẹt chạy phiên sau.
+        work_items: list[tuple[datetime, tuple, int, int, str, bool, Any]] = []
+        for t_uuid, task_entries in grouped_work.items():
+            task_entries.sort(key=lambda entry: (entry[0], entry[1], entry[2], entry[3]))
+            suffix_mins: list[datetime] = [task_entries[-1][1]] * len(task_entries)
+            for idx_e in range(len(task_entries) - 2, -1, -1):
+                suffix_mins[idx_e] = min(suffix_mins[idx_e + 1], task_entries[idx_e][1])
+
+            t_prio = _task_priority_tiebreak(t_uuid)
+            for intra_pos, ((_, _, kind_rank, item_id, is_postponed, payload), eff_start) in enumerate(
+                zip(task_entries, suffix_mins, strict=True)
+            ):
+                work_items.append(
+                    (eff_start, t_prio, intra_pos, kind_rank, item_id, is_postponed, payload)
+                )
+
+        work_items.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4]))
 
         postpone_counter = 0
-        for _, _, _, _, is_postponed, item_payload in work_items:
+        for _, _, _, _, _, is_postponed, item_payload in work_items:
             if is_postponed:
                 orig_sess, run_row, step_row, task_row = item_payload
                 t_uuid = task_row.id
