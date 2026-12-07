@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import sys
 from collections.abc import Mapping
@@ -91,6 +92,16 @@ def build_consent_url(
     return client.build_authorization_url(state=state, redirect_uri=redirect_uri)
 
 
+_PLACEHOLDER_ACCOUNTS = frozenset({"", "unknown@google.com", "unknown@gmail.com"})
+_SENTINEL_CALENDAR_IDS = frozenset({"", "provision_new", "create_new"})
+
+
+def _ensure_utc_dt(dt: datetime | None) -> datetime:
+    if dt is None:
+        return datetime.now(UTC)
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
 def build_token_payload(
     *,
     token_data: Mapping[str, Any],
@@ -114,9 +125,9 @@ def build_token_payload(
     raw_expires = token_data.get("expires_in", 3600)
     if isinstance(raw_expires, bool):
         expires_in = 3600
-    elif isinstance(raw_expires, (int, float)):
+    elif isinstance(raw_expires, (int, float)) and math.isfinite(raw_expires) and int(raw_expires) > 0:
         expires_in = int(raw_expires)
-    elif isinstance(raw_expires, str) and raw_expires.strip().isdigit():
+    elif isinstance(raw_expires, str) and raw_expires.strip().isdigit() and int(raw_expires.strip()) > 0:
         expires_in = int(raw_expires.strip())
     else:
         expires_in = 3600
@@ -125,10 +136,10 @@ def build_token_payload(
     raw_account = str(token_data.get("account_ref") or "").strip()
     account_ref = (
         raw_account
-        if raw_account and raw_account not in {"unknown@google.com", "unknown@gmail.com"}
+        if raw_account.lower() not in _PLACEHOLDER_ACCOUNTS
         else fallback_account_ref
     )
-    ts = (stored_at or datetime.now(UTC)).astimezone(UTC)
+    ts = _ensure_utc_dt(stored_at)
 
     return {
         "access_token": access_token,
@@ -154,64 +165,83 @@ async def refresh_connection_tokens(
 ) -> dict[str, Any]:
     """Đổi auth code lấy token mới, mã hóa 8 khóa và kiểm tra đọc lịch [now-1d, now+10d]."""
     from sqlalchemy import select
+    from sqlalchemy.orm.exc import StaleDataError
 
     from app.models.calendar import CalendarConnection
     from app.services.credential_crypto import encrypt_credentials
 
-    ts = (now or datetime.now(UTC)).astimezone(UTC)
+    ts = _ensure_utc_dt(now)
 
     async with session_maker() as db:
         stmt = select(CalendarConnection).where(CalendarConnection.provider == "google")
         if connection_id is not None:
             stmt = stmt.where(CalendarConnection.id == connection_id)
         else:
-            stmt = stmt.order_by(
-                CalendarConnection.updated_at.desc(),
-                CalendarConnection.created_at.desc(),
-            ).limit(1)
+            stmt = (
+                stmt.where(CalendarConnection.connection_state != "disconnected")
+                .order_by(
+                    CalendarConnection.updated_at.desc(),
+                    CalendarConnection.created_at.desc(),
+                )
+                .limit(1)
+            )
         conn = (await db.execute(stmt)).scalar_one_or_none()
         if conn is None:
             raise LookupError("No Google CalendarConnection record found in database.")
 
-        token_data = await client.exchange_auth_code(code, redirect_uri=redirect_uri)
-        payload = build_token_payload(
-            token_data=token_data,
-            user_id=conn.user_id,
-            connection_id=conn.id,
-            fallback_account_ref=conn.account_ref,
-            stored_at=ts,
-        )
-        encrypted_ref = encrypt_credentials(payload)
-
-        conn.credential_ref = encrypted_ref
-        conn.connection_state = "connected"
-        conn.last_successful_sync_at = ts
-        conn.updated_at = ts
-        conn.revision = int(conn.revision) + 1
-        await db.commit()
-
         target_id = conn.id
         target_user_id = conn.user_id
-        primary_cal = conn.account_ref
-        secondary_cal = conn.write_calendar_id
-        new_revision = int(conn.revision)
+        stored_account_ref = str(conn.account_ref or "").strip()
+        secondary_cal = str(conn.write_calendar_id or "").strip()
+        expected_revision = int(conn.revision)
+
+    token_data = await client.exchange_auth_code(code, redirect_uri=redirect_uri)
+    payload = build_token_payload(
+        token_data=token_data,
+        user_id=target_user_id,
+        connection_id=target_id,
+        fallback_account_ref=stored_account_ref,
+        stored_at=ts,
+    )
+    resolved_account_ref = str(payload["account_ref"] or "").strip()
+    if (
+        stored_account_ref.lower() not in _PLACEHOLDER_ACCOUNTS
+        and resolved_account_ref.lower() not in _PLACEHOLDER_ACCOUNTS
+        and stored_account_ref.lower() != resolved_account_ref.lower()
+    ):
+        raise ValueError(
+            "OAuth token account does not match stored CalendarConnection.account_ref."
+        )
+    effective_account_ref = (
+        resolved_account_ref
+        if resolved_account_ref.lower() not in _PLACEHOLDER_ACCOUNTS
+        else stored_account_ref
+    )
+    encrypted_ref = encrypt_credentials(payload)
 
     primary_count: int | None = None
     secondary_count: int | None = None
     window_from: datetime | None = None
     window_to: datetime | None = None
+    verified_at: datetime | None = None
     if verify_read_only:
         window_from = ts - timedelta(days=1)
         window_to = ts + timedelta(days=10)
         access_tok = payload["access_token"]
+        if effective_account_ref.lower() in _PLACEHOLDER_ACCOUNTS:
+            raise ValueError("Cannot verify Google Calendar read access without a real account_ref.")
         primary_events = await client.list_events(
             access_tok,
-            primary_cal,
+            effective_account_ref,
             time_min=window_from,
             time_max=window_to,
         )
         primary_count = len(primary_events)
-        if secondary_cal and secondary_cal != primary_cal:
+        if (
+            secondary_cal
+            and secondary_cal.lower() not in _SENTINEL_CALENDAR_IDS
+            and secondary_cal.lower() != effective_account_ref.lower()
+        ):
             secondary_events = await client.list_events(
                 access_tok,
                 secondary_cal,
@@ -219,14 +249,58 @@ async def refresh_connection_tokens(
                 time_max=window_to,
             )
             secondary_count = len(secondary_events)
+        verified_at = ts
+
+    raw_scope = token_data.get("scope")
+    granted_scopes = (
+        [s for s in str(raw_scope).split() if s]
+        if isinstance(raw_scope, str) and raw_scope.strip()
+        else None
+    )
+
+    async with session_maker() as db:
+        conn = (
+            await db.execute(
+                select(CalendarConnection).where(CalendarConnection.id == target_id)
+            )
+        ).scalar_one_or_none()
+        if conn is None:
+            raise LookupError("Google CalendarConnection record disappeared before commit.")
+        if int(conn.revision) != expected_revision:
+            raise RuntimeError(
+                "CalendarConnection revision changed concurrently during OAuth refresh."
+            )
+
+        conn.credential_ref = encrypted_ref
+        conn.connection_state = "connected"
+        if effective_account_ref and stored_account_ref.lower() in _PLACEHOLDER_ACCOUNTS:
+            conn.account_ref = effective_account_ref
+        if granted_scopes is not None:
+            conn.granted_scopes = granted_scopes
+        if verified_at is not None:
+            conn.last_successful_sync_at = verified_at
+        conn.updated_at = ts
+        conn.revision = expected_revision + 1
+        new_revision = int(conn.revision)
+        final_sync_at = conn.last_successful_sync_at
+        final_account_ref = conn.account_ref
+        try:
+            await db.commit()
+        except StaleDataError as exc:
+            await db.rollback()
+            raise RuntimeError(
+                "CalendarConnection revision changed concurrently during OAuth refresh commit."
+            ) from exc
 
     return {
         "connection_id": str(target_id),
         "user_id": str(target_user_id),
-        "account_ref": primary_cal,
+        "account_ref": final_account_ref,
         "connection_state": "connected",
         "revision": new_revision,
-        "last_successful_sync_at": ts.isoformat(),
+        "last_successful_sync_at": (
+            final_sync_at.isoformat() if final_sync_at is not None else None
+        ),
         "verified_read_only": verify_read_only,
         "primary_events_count": primary_count,
         "secondary_events_count": secondary_count,

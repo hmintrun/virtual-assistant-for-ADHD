@@ -410,3 +410,412 @@ def test_issue35_prompt_budget_and_tokens() -> None:
     assert not re.search(r"\[(?:P|S)\d+\]", UF2_DECOMPOSITION_SYSTEM_PROMPT)
     for token in ("complexity_tier", "goal", "total_free_hours", "expected_output"):
         assert token in UF2_DECOMPOSITION_SYSTEM_PROMPT
+
+
+@pytest.mark.parametrize(
+    ("title", "scope", "expected_tier"),
+    [
+        ("Gửi email xin thực tập", "Soạn email, đính kèm PDF đã ký rồi gửi trước 17h", "easy"),
+        ("Gửi email xác nhận", "Hoàn tất gửi thư trước 17 giờ hôm nay", "easy"),
+        ("Đặt lịch hẹn", "Gọi điện xác nhận lúc 9 giờ sáng", "easy"),
+        ("Thanh toán học phí", "Chuyển khoản xong hạn 18h30", "easy"),
+        ("Điền form đăng ký", "Nộp trong khung từ 8h đến 10h, 9 giờ 30 phút kiểm tra", "easy"),
+        ("Mua vật dụng", "Mua xong khoảng 17h chiều nay", "easy"),
+        # Wave 1 adversarial clock/availability/non-duration traps
+        ("Gửi email cho khách", "Tối nay rảnh được 3 giờ trước 22h", "easy"),
+        ("Gửi email xác nhận", "Tối nay rảnh 3 tiếng", "easy"),
+        ("Đọc 1 bài báo ngắn", "Luyện đọc tiếng Anh và chuẩn bị sau tiếng chuông, cần sau giờ họp", "easy"),
+        ("Gửi email hợp đồng", "Dự kiến 14h nộp và cần 15h có mặt", "easy"),
+        ("Gửi email thông báo", "Gửi trong 9h-10h sáng trước giờ nghỉ", "easy"),
+        ("Gửi email xác nhận", "Cần 2h - 4h để họp và gửi email", "easy"),
+        ("Gửi email xác nhận", "Cần 2h đến 4h để họp và gửi email", "easy"),
+        ("Gửi email xác nhận", "Dự kiến 3h đến 5h chiều gửi email", "easy"),
+        ("Gửi email xác nhận", "Cần 3h tới 5h chiều gửi email", "easy"),
+        ("Gửi email xác nhận", "Cần 3h30 nộp email", "easy"),
+        ("Gửi email xác nhận", "Dự kiến 3h30 chiều gửi email", "easy"),
+        ("Gửi email xác nhận", "Làm trong 9h30 sáng", "easy"),
+        ("Gửi email xác nhận", "Trong 8h30 - 10h30 họp xong gửi", "easy"),
+        ("Gửi email xác nhận", "Dự kiến 9 giờ 30 phút sáng gửi", "easy"),
+        ("Gửi email xác nhận", "Cần 2 giờ 30 phút họp", "easy"),
+        ("Gửi email xác nhận", "Từ 8h30p - 9h30p", "easy"),
+        ("Gửi email xác nhận", "8.5h - 10.5h", "easy"),
+        ("Gửi email xác nhận", "Hạn chót 9h30p", "easy"),
+        ("Gửi email xác nhận", "Deadline là 9h30p", "easy"),
+        ("Gửi email xác nhận", "Rảnh được 180 phút tối nay để gửi email xác nhận", "easy"),
+        ("Gửi email xác nhận", "Rảnh thêm 180 phút tối nay để gửi email", "easy"),
+        ("Gửi email xác nhận", "Rảnh 1 đến 3 tiếng tối nay để gửi email", "easy"),
+        ("Gửi email xác nhận", "Hạn chót là 9h30p", "easy"),
+        ("Gửi email xác nhận", "Hạn là 9h30p", "easy"),
+        ("Gửi email xác nhận", "Deadline: 9h30p", "easy"),
+        ("Gửi email xác nhận", "Hạn chót: 9h30p", "easy"),
+        ("Gửi email xác nhận", "Rảnh khoảng 1 đến 3 tiếng", "easy"),
+        ("Gửi email xác nhận", "Rảnh thêm 1 đến 3 tiếng", "easy"),
+        ("Gửi email xác nhận", "Rảnh được 1 đến 3 tiếng", "easy"),
+        ("Gửi email xác nhận", "Rảnh từ 1 đến 3 tiếng", "easy"),
+        ("Gửi email xác nhận", "Rảnh từ 180 phút", "easy"),
+        ("Gửi email xác nhận", "Rảnh hai đến bốn tiếng", "easy"),
+        ("Gửi email xác nhận", "Rảnh 1.5 tiếng", "easy"),
+        ("Gửi email xác nhận", "Rảnh khoảng 1.5 tiếng", "easy"),
+        ("Gửi email xác nhận", "Rảnh thêm 1.5 tiếng đến 3 tiếng", "easy"),
+        ("Gửi email xác nhận", "Rảnh 1,5 tiếng", "easy"),
+        ("Gửi email xác nhận", "Trống 1.5 tiếng chiều nay", "easy"),
+        ("Gửi email xác nhận", "Rảnh được từ 1 đến 3 tiếng", "easy"),
+        ("Gửi email xác nhận", "Rảnh thêm từ 1 đến 3 tiếng", "easy"),
+        ("Gửi email xác nhận", "Rảnh khoảng từ 1 đến 3 tiếng", "easy"),
+        ("Gửi email xác nhận", "Rảnh từ 1 tiếng rưỡi đến 3 tiếng", "easy"),
+        ("Gửi email xác nhận", "Rảnh 1 giờ 30 phút đến 3 giờ đồng hồ", "easy"),
+        ("Gửi email xác nhận", "Rảnh tối nay 3 tiếng", "easy"),
+        ("Gửi email xác nhận", "Hạn nộp bài là 9h30p", "easy"),
+        ("Gửi email xác nhận", "Deadline nộp bài: 9h30p", "easy"),
+        ("Gửi email xác nhận", "Chậm nhất 9h30p", "easy"),
+        ("Gửi email xác nhận", "Hạn chót ngày mai 9h30p", "easy"),
+        ("Gửi email xác nhận", "Từ 8 giờ 30 - 9h30p", "easy"),
+        ("Gửi email xác nhận", "Cần hai giờ đến bốn giờ để họp", "easy"),
+        ("Gửi email xác nhận", "Cần hai giờ đến bốn rưỡi để họp", "easy"),
+        ("Gửi email xác nhận", "Cần hai giờ đến bẩy giờ để họp", "easy"),
+        ("Gửi email xác nhận", "Làm trong 2 giờ khuya", "easy"),
+        ("Gửi email xác nhận", "Trước 9 giờ hơn 20 phút", "easy"),
+        ("Điền form khảo sát", "Điền xong trước 9 giờ kém 20 phút", "easy"),
+        ("Viết báo cáo tiến độ tuần", "Nộp trước 9 giờ kém 20 phút", "medium"),
+        # Valid durations (including 1.5h / trong khoảng 2h / 1h45p)
+        ("Gửi email tổng hợp", "Mất trong 2 giờ để thu thập dữ liệu rồi gửi", "medium"),
+        ("Gửi email tổng hợp", "Làm trong 1h45p", "medium"),
+        ("Gửi email tổng hợp", "Cần 2 giờ rưỡi để soạn", "medium"),
+        ("Gửi email tổng hợp", "Bước 1 - 1h30p chuẩn bị dữ liệu", "medium"),
+        ("Gửi email tổng hợp", "Tổng hợp - 1h30p chỉnh sửa chi tiết", "medium"),
+        ("Gửi email tổng hợp", "Tiếng Anh - 1.5h rà soát lại", "medium"),
+        ("Gửi email tổng hợp", "Lập trình - 1h30p hoàn thiện script", "medium"),
+        ("Gửi email tổng hợp", "Sửa bug - 1h30p kiểm tra lại", "medium"),
+        ("Gửi email tổng hợp", "Hạn 15/12, làm 1h30p", "medium"),
+        ("Gửi email tổng hợp", "Rảnh tối nay, làm trong 2 tiếng", "medium"),
+        ("Gửi email tổng hợp", "Làm trong 2h đến tối", "medium"),
+        ("Gửi email rà soát", "Dự kiến trong khoảng 1.5h rà soát lại dữ liệu", "medium"),
+        ("Cập nhật slide trình bày", "Khoảng 1.5h chỉnh sửa slide", "medium"),
+        ("Cập nhật CV ứng tuyển", "Khoảng 1h45p chỉnh sửa chi tiết", "medium"),
+        ("Viết báo cáo nhanh", "Kéo dài trong 3 giờ 30 phút liên tục", "hard"),
+        ("Cập nhật CV ứng tuyển", "Dành 2 tiếng rưỡi chỉnh sửa kỹ", "medium"),
+    ],
+)
+def test_issue35_clock_deadlines_never_trigger_hard_inflation(
+    title: str, scope: str, expected_tier: str
+) -> None:
+    profile = classify_task_complexity(task_title=title, scope=scope, total_project_days=7)
+    assert profile.tier == expected_tier
+
+
+def test_wave2_uf1_and_draft_sanitization_duration_guards() -> None:
+    from app.services.ai.sanitization import (
+        _extract_explicit_duration_minutes as ai_extract_duration,
+    )
+    from app.services.draft.sanitization import (
+        _extract_explicit_duration_minutes as draft_extract_duration,
+    )
+
+    for clock_or_non_dur in (
+        "Nộp trước 9 giờ kém 20 phút",
+        "Hẹn lúc 9 giờ hơn 20 phút",
+        "Luyện đọc 3 tiếng Anh mỗi ngày",
+        "Nghe 2.5 tiếng Nhật cơ bản",
+    ):
+        assert ai_extract_duration(clock_or_non_dur) is None
+        assert draft_extract_duration(clock_or_non_dur) is None
+
+    assert ai_extract_duration("Dành 2 tiếng rưỡi chỉnh sửa") == 150
+    assert draft_extract_duration("Dành 2 tiếng rưỡi chỉnh sửa") == 150
+
+
+@pytest.mark.asyncio
+async def test_issue35_preserves_middle_step_when_calibrating_via_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.main import app
+
+    engine = make_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = session_factory(engine)
+
+    async def override_db():
+        async with factory() as db:
+            yield db
+
+    async def fake_execute(**kwargs: Any):
+        _ = kwargs
+        payload = LLMStrictTaskDecompositionPayload(
+            task_title="Gửi email kèm PDF đã ký",
+            requires_clarification=False,
+            steps=[
+                LLMStrictStepPromptItem(
+                    order_index=1,
+                    title="Soạn nội dung email",
+                    expected_output="Bản nháp nội dung email rõ ràng",
+                    estimated_minutes=15,
+                    micro_task_prompt="Mở Gmail và tạo thư nháp mới",
+                    cognitive_load="light",
+                ),
+                LLMStrictStepPromptItem(
+                    order_index=2,
+                    title="Đính kèm PDF đã ký",
+                    expected_output="File PDF đã ký được đính kèm đúng vào thư",
+                    estimated_minutes=20,
+                    micro_task_prompt="Chọn tệp PDF đã ký từ thư mục Tài liệu",
+                    cognitive_load="medium",
+                ),
+                LLMStrictStepPromptItem(
+                    order_index=3,
+                    title="Kiểm tra người nhận và bấm gửi",
+                    expected_output="Email kèm tệp đã được gửi đi thành công",
+                    estimated_minutes=15,
+                    micro_task_prompt="Rà lại địa chỉ email người nhận",
+                    cognitive_load="light",
+                ),
+            ],
+            reasoning="Chia 3 bước tuần tự.",
+        )
+        return payload, "tier_1_gemini"
+
+    monkeypatch.setattr(ai_service, "_execute_hedged_structured", fake_execute)
+    app.dependency_overrides[get_db] = override_db
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            start_day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=2)
+            deadline_day = start_day + timedelta(days=5)
+            r_d = await client.post(
+                "/api/v1/drafts",
+                headers={"Idempotency-Key": "i35-mid-draft"},
+                json={
+                    "client_draft_id": "i35-mid-c1",
+                    "input_source": "text",
+                    "summary": {
+                        "title": "Gửi email kèm PDF đã ký",
+                        "description": "Soạn email, đính kèm PDF đã ký rồi gửi",
+                        "scope": "Soạn email, đính kèm PDF đã ký rồi gửi trước 17h",
+                        "goal": "Hoàn tất gửi bộ hồ sơ ký số đúng hạn",
+                        "extra_requirements": [],
+                        "time_constraint": {
+                            "kind": "deadline",
+                            "start_at": start_day.isoformat(),
+                            "deadline_at": deadline_day.isoformat(),
+                            "input_timezone": "UTC",
+                        },
+                        "availability": {
+                            "timezone": "UTC",
+                            "weekly_rules": [
+                                {"weekday": wd, "start_local": "09:00", "end_local": "12:00"}
+                                for wd in range(1, 8)
+                            ],
+                            "date_overrides": [],
+                        },
+                    },
+                },
+            )
+            assert r_d.status_code == 201, r_d.text
+            draft_id = r_d.json()["data"]["draft_id"]
+            rev = r_d.json()["data"]["summary_revision"]
+            r_cf = await client.post(
+                f"/api/v1/drafts/{draft_id}/confirm-summary",
+                headers={"Idempotency-Key": "i35-mid-cf"},
+                json={"expected_summary_revision": rev},
+            )
+            assert r_cf.status_code == 200, r_cf.text
+            loaded = (await client.get(f"/api/v1/drafts/{draft_id}")).json()["data"]
+            r_cand = await client.post(
+                f"/api/v1/drafts/{draft_id}/candidates",
+                headers={"Idempotency-Key": "i35-mid-cand"},
+                json={
+                    "source_summary_revision": loaded["summary_revision"],
+                    "source_planning_input_revision": loaded["planning_input_revision"],
+                },
+            )
+            assert r_cand.status_code == 201, r_cand.text
+            cand = r_cand.json()["data"]
+            assert len(cand["steps"]) == 2
+            combined_text = " ".join(
+                f"{s['title']} {s['expected_output']}" for s in cand["steps"]
+            ).lower()
+            assert "đính kèm pdf đã ký" in combined_text
+            assert "đã được gửi đi" in combined_text
+            assert "hoàn tất gửi bộ hồ sơ ký số đúng hạn" in cand["steps"][-1]["expected_output"].lower()
+            assert cand["unexpanded_scope"] is None
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+def test_issue35_calibration_spills_overflow_middle_deliverables_to_unexpanded_scope() -> None:
+    profile = classify_task_complexity(task_title="Gửi email xác nhận kèm phụ lục")
+    assert profile.tier == "easy"
+    steps = [
+        LLMStrictStepPromptItem(
+            order_index=1,
+            title="Soạn thư nháp",
+            expected_output="Thư nháp hoàn chỉnh",
+            estimated_minutes=15,
+            micro_task_prompt="Mở Gmail",
+            cognitive_load="light",
+        ),
+        LLMStrictStepPromptItem(
+            order_index=2,
+            title="Kiểm tra chữ ký số A",
+            expected_output=("Xác minh đầy đủ chứng thư số " + ("chi tiết A " * 40))[:470],
+            estimated_minutes=15,
+            micro_task_prompt="Mở PDF A",
+            cognitive_load="medium",
+        ),
+        LLMStrictStepPromptItem(
+            order_index=3,
+            title="Đối chiếu phụ lục B bắt buộc",
+            expected_output="Bản đối chiếu phụ lục B không sai số",
+            estimated_minutes=15,
+            micro_task_prompt="Mở phụ lục B",
+            cognitive_load="medium",
+        ),
+        LLMStrictStepPromptItem(
+            order_index=4,
+            title="Gửi email chính thức",
+            expected_output="Email cuối cùng đã gửi",
+            estimated_minutes=15,
+            micro_task_prompt="Bấm Send",
+            cognitive_load="light",
+        ),
+    ]
+    payload = LLMStrictTaskDecompositionPayload(
+        task_title="Gửi email xác nhận kèm phụ lục",
+        requires_clarification=False,
+        steps=steps,
+        reasoning="4 bước chi tiết.",
+    )
+    from app.schemas.task import TaskDecompositionResult
+
+    res = calibrate_decomposition_for_complexity(
+        TaskDecompositionResult(**payload.model_dump(), generation_tier="tier_1_gemini"),
+        profile=profile,
+        goal="Đảm bảo bộ hồ sơ hợp lệ",
+    )
+    assert len(res.steps) == 2
+    assert "Email cuối cùng đã gửi" in (res.steps[-1].expected_output or "")
+    assert "Đảm bảo bộ hồ sơ hợp lệ" in (res.steps[-1].expected_output or "")
+    assert res.unexpanded_scope is not None
+    assert "Đối chiếu phụ lục B bắt buộc" in res.unexpanded_scope
+
+
+@pytest.mark.asyncio
+async def test_issue35_overflow_unexpanded_scope_persists_via_candidates_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.main import app
+
+    engine = make_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = session_factory(engine)
+
+    async def override_db():
+        async with factory() as db:
+            yield db
+
+    async def fake_execute(**kwargs: Any):
+        _ = kwargs
+        payload = LLMStrictTaskDecompositionPayload(
+            task_title="Gửi email xác nhận hồ sơ dài",
+            requires_clarification=False,
+            steps=[
+                LLMStrictStepPromptItem(
+                    order_index=1,
+                    title="Soạn thư nháp",
+                    expected_output="Thư nháp hoàn chỉnh",
+                    estimated_minutes=15,
+                    micro_task_prompt="Mở Gmail",
+                    cognitive_load="light",
+                ),
+                LLMStrictStepPromptItem(
+                    order_index=2,
+                    title="Kiểm tra chứng thư A",
+                    expected_output=("Xác minh chứng thư A " + ("đạt chuẩn " * 40))[:470],
+                    estimated_minutes=15,
+                    micro_task_prompt="Mở PDF A",
+                    cognitive_load="medium",
+                ),
+                LLMStrictStepPromptItem(
+                    order_index=3,
+                    title="Đính kèm bảng kê C bắt buộc",
+                    expected_output="Bảng kê C đã đính kèm đủ",
+                    estimated_minutes=15,
+                    micro_task_prompt="Mở bảng kê C",
+                    cognitive_load="medium",
+                ),
+                LLMStrictStepPromptItem(
+                    order_index=4,
+                    title="Bấm gửi email",
+                    expected_output="Email cuối cùng đã gửi xong",
+                    estimated_minutes=15,
+                    micro_task_prompt="Bấm Send",
+                    cognitive_load="light",
+                ),
+            ],
+            reasoning="4 bước chi tiết.",
+        )
+        return payload, "tier_1_gemini"
+
+    monkeypatch.setattr(ai_service, "_execute_hedged_structured", fake_execute)
+    app.dependency_overrides[get_db] = override_db
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            start_day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=2)
+            deadline_day = start_day + timedelta(days=5)
+            r_d = await client.post(
+                "/api/v1/drafts",
+                headers={"Idempotency-Key": "i35-ovf-d"},
+                json={
+                    "client_draft_id": "i35-ovf-c",
+                    "input_source": "text",
+                    "summary": {
+                        "title": "Gửi email xác nhận hồ sơ dài",
+                        "description": "Gửi email kèm chứng thư và bảng kê trước 17h",
+                        "scope": "1 email trước 17h",
+                        "goal": "Nộp đủ chứng thư hợp lệ",
+                        "extra_requirements": [],
+                        "time_constraint": {
+                            "kind": "deadline",
+                            "start_at": start_day.isoformat(),
+                            "deadline_at": deadline_day.isoformat(),
+                            "input_timezone": "UTC",
+                        },
+                        "availability": {
+                            "timezone": "UTC",
+                            "weekly_rules": [
+                                {"weekday": wd, "start_local": "09:00", "end_local": "12:00"}
+                                for wd in range(1, 8)
+                            ],
+                            "date_overrides": [],
+                        },
+                    },
+                },
+            )
+            assert r_d.status_code == 201, r_d.text
+            draft_id = r_d.json()["data"]["draft_id"]
+            rev = r_d.json()["data"]["summary_revision"]
+            await client.post(
+                f"/api/v1/drafts/{draft_id}/confirm-summary",
+                headers={"Idempotency-Key": "i35-ovf-cf"},
+                json={"expected_summary_revision": rev},
+            )
+            loaded = (await client.get(f"/api/v1/drafts/{draft_id}")).json()["data"]
+            r_cand = await client.post(
+                f"/api/v1/drafts/{draft_id}/candidates",
+                headers={"Idempotency-Key": "i35-ovf-cand"},
+                json={
+                    "source_summary_revision": loaded["summary_revision"],
+                    "source_planning_input_revision": loaded["planning_input_revision"],
+                },
+            )
+            assert r_cand.status_code == 201, r_cand.text
+            cand = r_cand.json()["data"]
+            assert len(cand["steps"]) == 2
+            assert cand["unexpanded_scope"] is not None
+            assert "Đính kèm bảng kê C bắt buộc" in cand["unexpanded_scope"]
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()

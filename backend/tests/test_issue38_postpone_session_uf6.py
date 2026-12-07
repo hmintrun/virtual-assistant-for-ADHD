@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -1084,6 +1084,605 @@ async def test_issue38_tight_deadline_postpone_returns_infeasible_deficit(
             codes = {b["code"] for b in prop["feasibility"]["blocking_reasons"]}
             assert "DEADLINE_EXCEEDED" in codes
             assert prop["proposed_changes"]["sessions_to_add"] == []
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_uf6_pull_forward_multitask_sorts_by_time_not_cross_task_step_order(
+    sqlite_migration: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #41 P2 (#3): Giữ thứ tự theo giờ giữa nhiều Task khi pull-forward, tránh Step 1 Task sau cướp slot trước hạn của Step 2 Task trước."""
+    url, alembic = sqlite_migration
+    alembic("upgrade", "head")
+    engine = make_engine(url)
+    sf = session_factory(engine)
+
+    async def _override_db():
+        async with sf() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    # Now = 10:00 -> initial_cursor = 10:15
+    now_local = datetime(2026, 11, 2, 10, 0, 0, tzinfo=TZ_VN)
+    monkeypatch.setattr(
+        reschedule_service,
+        "_current_utc_now",
+        lambda now=None: now or now_local.astimezone(UTC),
+    )
+
+    user_id = uuid4()
+    avail_id = uuid4()
+    task_a_id = uuid4()
+    task_a_s1_id = uuid4()
+    task_a_s2_id = uuid4()
+    task_b_id = uuid4()
+    task_b_s1_id = uuid4()
+    sess_a_s2_id = uuid4()
+    sess_b_s1_id = uuid4()
+
+    # Khung rảnh duy nhất trước hạn Task A (11:00) là 10:15..10:55 (chỉ đủ 1 phiên 25p vì có gap 900s),
+    # cộng thêm khung chiều 14:00..16:00 (hạn Task B là 16:00).
+    slot_morning_start = datetime(2026, 11, 2, 10, 15, 0, tzinfo=TZ_VN)
+    slot_morning_end = datetime(2026, 11, 2, 10, 55, 0, tzinfo=TZ_VN)
+    slot_afternoon_start = datetime(2026, 11, 2, 14, 0, 0, tzinfo=TZ_VN)
+    slot_afternoon_end = datetime(2026, 11, 2, 16, 0, 0, tzinfo=TZ_VN)
+
+    # Hiện trạng trước pull-forward: Task A step 2 đang ở 10:30 (sớm hơn), Task B step 1 ở 14:30 (muộn hơn).
+    orig_a_s2_start = datetime(2026, 11, 2, 10, 30, 0, tzinfo=TZ_VN)
+    orig_a_s2_end = datetime(2026, 11, 2, 10, 55, 0, tzinfo=TZ_VN)
+    orig_b_s1_start = datetime(2026, 11, 2, 14, 30, 0, tzinfo=TZ_VN)
+    orig_b_s1_end = datetime(2026, 11, 2, 14, 55, 0, tzinfo=TZ_VN)
+
+    try:
+        async with sf() as db:
+            db.add(User(id=user_id, email="uf6_multitask@proplan.test", display_name="MultiTask"))
+            await db.flush()
+            db.add(
+                UserPreferenceRow(
+                    user_id=user_id,
+                    revision=1,
+                    effective_revision=1,
+                    work_interval_seconds=1500,
+                    rest_interval_seconds=0,
+                    micro_task_seconds=0,
+                    reminder_offsets=[900, 600, 300],
+                    buffer_multiplier=1.0,
+                    reminder_style="gentle",
+                )
+            )
+            db.add(
+                AvailabilityRow(
+                    id=avail_id,
+                    user_id=user_id,
+                    revision=1,
+                    timezone="Asia/Ho_Chi_Minh",
+                    weekly_rules=[],
+                    date_overrides=[
+                        {
+                            "date": "2026-11-02",
+                            "intervals": [
+                                {"start_local": "10:15", "end_local": "10:55"},
+                                {"start_local": "14:00", "end_local": "16:00"},
+                            ],
+                        }
+                    ],
+                    task_limits=[],
+                    source="manual",
+                    confirmed_at=now_local - timedelta(days=1),
+                )
+            )
+            await db.flush()
+            db.add(
+                PlanningContext(
+                    id=uuid4(),
+                    user_id=user_id,
+                    revision=1,
+                    availability_id=avail_id,
+                    availability_revision=1,
+                    selected_calendar_ids=["primary"],
+                    query_start=now_local - timedelta(hours=2),
+                    query_end=now_local + timedelta(days=3),
+                    busy_intervals=[],
+                    fetched_at=now_local - timedelta(minutes=5),
+                    sync_state="ok",
+                    calendar_errors=[],
+                    event_snapshots=[],
+                    coverage_state="complete",
+                    manual_busy_intervals=[],
+                    excluded_sources=[],
+                    selected_calendar_sources=[],
+                )
+            )
+            # Task A: hạn 11:00 sáng, Step 1 đã xong, Step 2 (order_index=2) cần chạy sáng
+            db.add(
+                TaskRow(
+                    id=task_a_id,
+                    user_id=user_id,
+                    revision=1,
+                    title="Task A hạn 11h sáng",
+                    description="Hoàn tất bước 2 trước 11h",
+                    scope="2 bước",
+                    time_constraint={
+                        "mode": "deadline",
+                        "at": datetime(2026, 11, 2, 11, 0, 0, tzinfo=TZ_VN).isoformat(),
+                        "timezone": "Asia/Ho_Chi_Minh",
+                    },
+                    importance=1,
+                    status="in_progress",
+                    decomposition_state="complete",
+                )
+            )
+            # Task B: hạn 16:00 chiều, Step 1 (order_index=1)
+            db.add(
+                TaskRow(
+                    id=task_b_id,
+                    user_id=user_id,
+                    revision=1,
+                    title="Task B hạn 16h chiều",
+                    description="Làm bước 1 buổi chiều",
+                    scope="1 bước",
+                    time_constraint={
+                        "mode": "deadline",
+                        "at": slot_afternoon_end.isoformat(),
+                        "timezone": "Asia/Ho_Chi_Minh",
+                    },
+                    importance=2,
+                    status="scheduled",
+                    decomposition_state="complete",
+                )
+            )
+            await db.flush()
+            db.add_all(
+                [
+                    StepRow(
+                        id=task_a_s1_id,
+                        user_id=user_id,
+                        task_id=task_a_id,
+                        revision=1,
+                        order_index=1,
+                        title="Task A Bước 1",
+                        expected_output="Xong",
+                        estimated_base_seconds=1500,
+                        remaining_base_seconds=0,
+                        buffer_multiplier=1.0,
+                        estimate_source="ai",
+                        status="completed",
+                    ),
+                    StepRow(
+                        id=task_a_s2_id,
+                        user_id=user_id,
+                        task_id=task_a_id,
+                        revision=1,
+                        order_index=2,
+                        title="Task A Bước 2",
+                        expected_output="Xong trước 11h",
+                        estimated_base_seconds=1500,
+                        remaining_base_seconds=1500,
+                        buffer_multiplier=1.0,
+                        estimate_source="ai",
+                        status="pending",
+                    ),
+                    StepRow(
+                        id=task_b_s1_id,
+                        user_id=user_id,
+                        task_id=task_b_id,
+                        revision=1,
+                        order_index=1,
+                        title="Task B Bước 1",
+                        expected_output="Xong chiều",
+                        estimated_base_seconds=1500,
+                        remaining_base_seconds=1500,
+                        buffer_multiplier=1.0,
+                        estimate_source="ai",
+                        status="pending",
+                    ),
+                ]
+            )
+            await db.flush()
+            db.add_all(
+                [
+                    SessionRow(
+                        id=sess_a_s2_id,
+                        user_id=user_id,
+                        step_id=task_a_s2_id,
+                        revision=1,
+                        scheduled_start=orig_a_s2_start,
+                        scheduled_end=orig_a_s2_end,
+                        title="Phiên A2",
+                        micro_task_text="Bắt đầu A2",
+                        micro_task_seconds=0,
+                        work_seconds=1500,
+                        rest_seconds=0,
+                        segments=[{"order_index": 0, "kind": "work", "duration_seconds": 1500}],
+                        duration_seconds=1500,
+                        schedule_revision=1,
+                        status="scheduled",
+                        start_state="pending",
+                    ),
+                    SessionRow(
+                        id=sess_b_s1_id,
+                        user_id=user_id,
+                        step_id=task_b_s1_id,
+                        revision=1,
+                        scheduled_start=orig_b_s1_start,
+                        scheduled_end=orig_b_s1_end,
+                        title="Phiên B1",
+                        micro_task_text="Bắt đầu B1",
+                        micro_task_seconds=0,
+                        work_seconds=1500,
+                        rest_seconds=0,
+                        segments=[{"order_index": 0, "kind": "work", "duration_seconds": 1500}],
+                        duration_seconds=1500,
+                        schedule_revision=1,
+                        status="scheduled",
+                        start_state="pending",
+                    ),
+                ]
+            )
+            db.add(
+                ScheduleVersionRow(
+                    id=uuid4(),
+                    user_id=user_id,
+                    version_number=1,
+                    base_version=None,
+                    approved_at=now_local - timedelta(hours=2),
+                    affected_task_ids=[str(task_a_id), str(task_b_id)],
+                    min_inter_session_gap_seconds=900,
+                    alarm_sync_state="synced",
+                )
+            )
+            await db.commit()
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            headers = _auth_headers(user_id)
+            r_prop = await client.post(
+                "/api/v1/proposals",
+                headers={**headers, "Idempotency-Key": "pull-multi-task"},
+                json={
+                    "trigger_reason": "early_completion_pull_forward",
+                    "target_task_id": None,
+                    "allowed_task_ids": [str(task_a_id), str(task_b_id)],
+                    "expected_base_schedule_revision": 1,
+                    "expected_source_revisions": {
+                        "task": 1,
+                        "schedule": 1,
+                        "availability": 1,
+                        "settings": 1,
+                        "calendar": 1,
+                    },
+                },
+            )
+            assert r_prop.status_code == 201, r_prop.text
+            prop = r_prop.json()["data"]
+            assert prop["feasibility"]["status"] == "feasible"
+            assert prop["feasibility"]["confirmable"] is True
+            assert prop["feasibility"]["deficit_seconds"] == 0
+            moves_by_id = {m["session_id"]: m for m in prop["proposed_changes"]["sessions_to_move"]}
+            assert str(sess_a_s2_id) in moves_by_id
+            a2_start = datetime.fromisoformat(moves_by_id[str(sess_a_s2_id)]["after"]["start"])
+            assert slot_morning_start <= a2_start < slot_morning_end
+            assert str(sess_b_s1_id) in moves_by_id
+            b1_start = datetime.fromisoformat(moves_by_id[str(sess_b_s1_id)]["after"]["start"])
+            assert b1_start >= slot_afternoon_start
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_uf6_checkin_skipped_multitask_mixed_postpone_and_email_word_boundary(
+    sqlite_migration: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kiểm tra đan xen postpone_session + movable nhiều Task giữ STEP_ORDER trong Task và lọc từ biên 'mai' khỏi 'email'."""
+    url, alembic = sqlite_migration
+    alembic("upgrade", "head")
+    engine = make_engine(url)
+    sf = session_factory(engine)
+
+    async def _override_db():
+        async with sf() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    # 09:00 sáng -> initial_cursor = 09:15; có request_text chứa "email" KHÔNG được nhảy sang ngày mai!
+    now_local = datetime(2026, 11, 2, 9, 0, 0, tzinfo=TZ_VN)
+    monkeypatch.setattr(
+        reschedule_service,
+        "_current_utc_now",
+        lambda now=None: now or now_local.astimezone(UTC),
+    )
+
+    user_id = uuid4()
+    avail_id = uuid4()
+    task_a_id, task_b_id = uuid4(), uuid4()
+    a_step1_id, a_step2_id, b_step1_id = uuid4(), uuid4(), uuid4()
+    a_sess1_id, a_sess2_id, b_sess1_id = uuid4(), uuid4(), uuid4()
+    a_run1_id = uuid4()
+
+    try:
+        async with sf() as db:
+            db.add(User(id=user_id, email="uf6_mixed@proplan.test", display_name="Mixed"))
+            await db.flush()
+            db.add(
+                UserPreferenceRow(
+                    user_id=user_id,
+                    revision=1,
+                    effective_revision=1,
+                    work_interval_seconds=1500,
+                    rest_interval_seconds=0,
+                    micro_task_seconds=0,
+                    reminder_offsets=[900, 600, 300],
+                    buffer_multiplier=1.0,
+                    reminder_style="gentle",
+                )
+            )
+            db.add(
+                AvailabilityRow(
+                    id=avail_id,
+                    user_id=user_id,
+                    revision=1,
+                    timezone="Asia/Ho_Chi_Minh",
+                    weekly_rules=[],
+                    date_overrides=[
+                        {
+                            "date": "2026-11-02",
+                            "intervals": [
+                                {"start_local": "09:15", "end_local": "12:00"},
+                                {"start_local": "14:00", "end_local": "18:00"},
+                            ],
+                        }
+                    ],
+                    task_limits=[],
+                    source="manual",
+                    confirmed_at=now_local - timedelta(days=1),
+                )
+            )
+            await db.flush()
+            db.add(
+                PlanningContext(
+                    id=uuid4(),
+                    user_id=user_id,
+                    revision=1,
+                    availability_id=avail_id,
+                    availability_revision=1,
+                    selected_calendar_ids=["primary"],
+                    query_start=now_local - timedelta(hours=2),
+                    query_end=now_local + timedelta(days=3),
+                    busy_intervals=[],
+                    fetched_at=now_local - timedelta(minutes=5),
+                    sync_state="ok",
+                    calendar_errors=[],
+                    event_snapshots=[],
+                    coverage_state="complete",
+                    manual_busy_intervals=[],
+                    excluded_sources=[],
+                    selected_calendar_sources=[],
+                )
+            )
+            db.add_all(
+                [
+                    TaskRow(
+                        id=task_a_id,
+                        user_id=user_id,
+                        revision=1,
+                        title="Task A hoãn bước 1",
+                        description="Task A",
+                        scope="2 bước",
+                        time_constraint={
+                            "mode": "deadline",
+                            "at": datetime(2026, 11, 2, 18, 0, 0, tzinfo=TZ_VN).isoformat(),
+                            "timezone": "Asia/Ho_Chi_Minh",
+                        },
+                        importance=2,
+                        status="in_progress",
+                        decomposition_state="complete",
+                    ),
+                    TaskRow(
+                        id=task_b_id,
+                        user_id=user_id,
+                        revision=1,
+                        title="Task B gửi email",
+                        description="Task B",
+                        scope="1 bước",
+                        time_constraint={
+                            "mode": "deadline",
+                            "at": datetime(2026, 11, 2, 17, 0, 0, tzinfo=TZ_VN).isoformat(),
+                            "timezone": "Asia/Ho_Chi_Minh",
+                        },
+                        importance=1,
+                        status="scheduled",
+                        decomposition_state="complete",
+                    ),
+                ]
+            )
+            await db.flush()
+            db.add_all(
+                [
+                    StepRow(
+                        id=a_step1_id,
+                        user_id=user_id,
+                        task_id=task_a_id,
+                        revision=1,
+                        order_index=1,
+                        title="A bước 1",
+                        expected_output="Xong A1",
+                        estimated_base_seconds=1500,
+                        remaining_base_seconds=1500,
+                        buffer_multiplier=1.0,
+                        estimate_source="ai",
+                        status="in_progress",
+                    ),
+                    StepRow(
+                        id=a_step2_id,
+                        user_id=user_id,
+                        task_id=task_a_id,
+                        revision=1,
+                        order_index=2,
+                        title="A bước 2",
+                        expected_output="Xong A2",
+                        estimated_base_seconds=1500,
+                        remaining_base_seconds=1500,
+                        buffer_multiplier=1.0,
+                        estimate_source="ai",
+                        status="pending",
+                    ),
+                    StepRow(
+                        id=b_step1_id,
+                        user_id=user_id,
+                        task_id=task_b_id,
+                        revision=1,
+                        order_index=1,
+                        title="B bước 1",
+                        expected_output="Xong B1",
+                        estimated_base_seconds=1500,
+                        remaining_base_seconds=1500,
+                        buffer_multiplier=1.0,
+                        estimate_source="ai",
+                        status="pending",
+                    ),
+                ]
+            )
+            await db.flush()
+            db.add_all(
+                [
+                    SessionRow(
+                        id=a_sess1_id,
+                        user_id=user_id,
+                        step_id=a_step1_id,
+                        revision=1,
+                        scheduled_start=datetime(2026, 11, 2, 8, 30, 0, tzinfo=TZ_VN),
+                        scheduled_end=datetime(2026, 11, 2, 8, 55, 0, tzinfo=TZ_VN),
+                        title="Phiên A1",
+                        micro_task_text="A1",
+                        micro_task_seconds=0,
+                        work_seconds=1500,
+                        rest_seconds=0,
+                        segments=[{"order_index": 0, "kind": "work", "duration_seconds": 1500}],
+                        duration_seconds=1500,
+                        schedule_revision=1,
+                        status="awaiting_checkin",
+                        start_state="started",
+                    ),
+                    SessionRow(
+                        id=a_sess2_id,
+                        user_id=user_id,
+                        step_id=a_step2_id,
+                        revision=1,
+                        scheduled_start=datetime(2026, 11, 2, 11, 0, 0, tzinfo=TZ_VN),
+                        scheduled_end=datetime(2026, 11, 2, 11, 25, 0, tzinfo=TZ_VN),
+                        title="Phiên A2",
+                        micro_task_text="A2",
+                        micro_task_seconds=0,
+                        work_seconds=1500,
+                        rest_seconds=0,
+                        segments=[{"order_index": 0, "kind": "work", "duration_seconds": 1500}],
+                        duration_seconds=1500,
+                        schedule_revision=1,
+                        status="scheduled",
+                        start_state="waiting",
+                    ),
+                    SessionRow(
+                        id=b_sess1_id,
+                        user_id=user_id,
+                        step_id=b_step1_id,
+                        revision=1,
+                        scheduled_start=datetime(2026, 11, 2, 10, 0, 0, tzinfo=TZ_VN),
+                        scheduled_end=datetime(2026, 11, 2, 10, 25, 0, tzinfo=TZ_VN),
+                        title="Phiên B1",
+                        micro_task_text="B1",
+                        micro_task_seconds=0,
+                        work_seconds=1500,
+                        rest_seconds=0,
+                        segments=[{"order_index": 0, "kind": "work", "duration_seconds": 1500}],
+                        duration_seconds=1500,
+                        schedule_revision=1,
+                        status="scheduled",
+                        start_state="waiting",
+                    ),
+                ]
+            )
+            await db.flush()
+            db.add(
+                SessionRun(
+                    id=a_run1_id,
+                    user_id=user_id,
+                    session_id=a_sess1_id,
+                    device_id="mixed_dev",
+                    revision=1,
+                    run_state="awaiting_checkin",
+                    started_at=datetime(2026, 11, 2, 8, 30, 0, tzinfo=TZ_VN),
+                    ended_at=datetime(2026, 11, 2, 8, 55, 0, tzinfo=TZ_VN),
+                    work_elapsed_seconds=1500,
+                    rest_elapsed_seconds=0,
+                    actual_work_seconds=1500,
+                    actual_source="timer",
+                    outcome="unknown",
+                    checkin_timeout_at=datetime(2026, 11, 2, 9, 0, 0, tzinfo=TZ_VN),
+                    settings_snapshot={},
+                )
+            )
+            db.add(
+                ScheduleVersionRow(
+                    id=uuid4(),
+                    user_id=user_id,
+                    version_number=1,
+                    base_version=None,
+                    approved_at=now_local - timedelta(hours=2),
+                    affected_task_ids=[str(task_a_id), str(task_b_id)],
+                    min_inter_session_gap_seconds=900,
+                    alarm_sync_state="synced",
+                )
+            )
+            await db.commit()
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            headers = _auth_headers(user_id)
+            await _create_postpone_checkin(
+                client,
+                headers,
+                run_id=a_run1_id,
+                asked_at=datetime(2026, 11, 2, 8, 55, 0, tzinfo=TZ_VN),
+                key_prefix="mixed-postpone",
+            )
+            r_prop = await client.post(
+                "/api/v1/proposals",
+                headers={**headers, "Idempotency-Key": "mixed-postpone-prop"},
+                json={
+                    "trigger_reason": "checkin_skipped",
+                    "target_task_id": None,
+                    "allowed_task_ids": [str(task_a_id), str(task_b_id)],
+                    "request_text": "Hoãn bước A1 để gửi email trước rồi làm nốt trong hôm nay",
+                    "expected_base_schedule_revision": 1,
+                    "expected_source_revisions": {
+                        "task": 1,
+                        "schedule": 1,
+                        "availability": 1,
+                        "settings": 1,
+                        "calendar": 1,
+                    },
+                },
+            )
+            assert r_prop.status_code == 201, r_prop.text
+            prop = r_prop.json()["data"]
+            assert prop["feasibility"]["status"] == "feasible"
+            adds = prop["proposed_changes"]["sessions_to_add"]
+            assert len(adds) == 1
+            a1_rep_end = datetime.fromisoformat(adds[0]["after"]["end"])
+            # Chắc chắn không bị từ "email" đẩy sang ngày mai (2026-11-03), và STEP_ORDER: A1 bù <= A2
+            assert a1_rep_end.astimezone(TZ_VN).date() == date(2026, 11, 2)
+            moves_by_id = {m["session_id"]: m for m in prop["proposed_changes"]["sessions_to_move"]}
+            a2_start = (
+                datetime.fromisoformat(moves_by_id[str(a_sess2_id)]["after"]["start"])
+                if str(a_sess2_id) in moves_by_id
+                else datetime(2026, 11, 2, 11, 0, 0, tzinfo=TZ_VN)
+            )
+            assert a1_rep_end + timedelta(seconds=900) <= a2_start
     finally:
         app.dependency_overrides.clear()
         await engine.dispose()

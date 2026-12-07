@@ -632,10 +632,15 @@ def _extract_explicit_duration_minutes(text: str | None) -> int | None:
     text_low = text.strip().lower()
     minutes: int | None = None
 
+    tieng_non_dur = (
+        r"rưỡi|anh|việt|nhật|pháp|trung|hàn|đức|nga|tây|hoa|bồ|ý|thái|lào|khmer|ả|"
+        r"động|nổ|kêu|chuông|còi|thở|cười|khóc|nói|gọi|vang|hét|la|gầm|sấm|sét|đàn|hát"
+    )
     if re.search(r"\bnửa\s+(?:tiếng|giờ)\b", text_low):
         minutes = 30
     elif m_dec := re.search(
-        r"(?<!\d)(\d+)[.,](\d+)\s*(?:tiếng(?:\s+đồng\s+hồ)?|giờ\s+đồng\s+hồ)\b",
+        r"(?<!\d)(\d+)[.,](\d+)\s*(?:tiếng(?:\s+đồng\s+hồ)?|giờ\s+đồng\s+hồ)"
+        rf"(?!\s+(?:{tieng_non_dur})\b)\b",
         text_low,
     ):
         minutes = int(round(float(f"{m_dec.group(1)}.{m_dec.group(2)}") * 60))
@@ -660,7 +665,7 @@ def _extract_explicit_duration_minutes(text: str | None) -> int | None:
             minutes = n_val * 60 + 30
     elif m_tieng := re.search(
         rf"\b(?P<num>{_VN_NUM_TOKEN_PATTERN})\s*tiếng(?:\s+đồng\s+hồ)?"
-        r"(?:\s*(?P<mins>\d+)\s*(?:phút|p)\b)?(?!\s*rưỡi\b)",
+        rf"(?:\s*(?P<mins>\d+)\s*(?:phút|p)\b)?(?!\s*(?:{tieng_non_dur})\b)",
         text_low,
     ):
         n_val = _parse_vn_duration_number(m_tieng.group("num"))
@@ -689,7 +694,7 @@ def _extract_explicit_duration_minutes(text: str | None) -> int | None:
             minutes = n_val * 60 + extra_m
     else:
         clock_prefix_re = re.compile(
-            rf"(?:{_VN_NUM_TOKEN_PATTERN})\s*(?:giờ|h|g|:)\s*$"
+            rf"(?:{_VN_NUM_TOKEN_PATTERN})\s*(?:giờ|h|g|:)\s*(?:(?:kém|hơn)\s*)?$"
         )
         for m_min in re.finditer(r"(?<!\d)(\d+)\s*(?:phút|p)\b", text_low):
             if clock_prefix_re.search(text_low[: m_min.start()]):

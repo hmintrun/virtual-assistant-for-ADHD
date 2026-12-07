@@ -80,7 +80,7 @@ async def _validate_postpone_replacements_live(
         return True
 
     approved_run_ids = await _approved_postpone_source_run_ids(db, owner)
-    terminal_statuses = ("completed", "skipped", "cancelled")
+    terminal_statuses = ("completed", "skipped", "cancelled", "archived")
 
     for a_item in postpone_items:
         if not a_item.source_run_id:
@@ -158,6 +158,7 @@ async def _evaluate_proposal_staleness(
     now: datetime,
 ) -> tuple[bool, SourceRevisions, int]:
     """Kiểm tra tính lỗi thời (stale) của RescheduleProposal theo thời gian thực `now` và nguồn hiện hành."""
+    now = _ensure_aware(now)
     prop_revs = SourceRevisions.model_validate(proposal.source_revisions)
     current_sched_rev = await _get_current_schedule_revision(db, owner)
     db_revs, present = await _compute_db_source_revisions(
@@ -252,9 +253,90 @@ async def _evaluate_proposal_staleness(
             if ad.task_id in task_deadlines and _ensure_aware(ad.after.end) > task_deadlines[ad.task_id]:
                 return True, db_revs, current_sched_rev
 
-    # 4. Kiểm tra Step/Task nguồn còn hoạt động cho sessions_to_add & sống cho postpone_session_replacement
+    # 4. Kiểm tra Step/Task/Session nguồn còn hoạt động cho add, move, cancel & postpone_session_replacement
+    terminal_statuses = ("completed", "skipped", "cancelled", "archived")
+    target_session_ids: set[UUID] = set()
+    for mv in changes.sessions_to_move:
+        try:
+            target_session_ids.add(UUID(str(mv.session_id)))
+        except ValueError:
+            return True, db_revs, current_sched_rev
+    for cx in changes.sessions_to_cancel:
+        try:
+            target_session_ids.add(UUID(str(cx.session_id)))
+        except ValueError:
+            return True, db_revs, current_sched_rev
+    if target_session_ids:
+        live_sessions = (
+            await db.scalars(
+                select(SessionRow)
+                .where(
+                    SessionRow.user_id == owner,
+                    SessionRow.id.in_(target_session_ids),
+                )
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+        if len(live_sessions) != len(target_session_ids) or any(
+            s.status != "scheduled" for s in live_sessions
+        ):
+            return True, db_revs, current_sched_rev
+        move_step_uuids = {s.step_id for s in live_sessions}
+        move_steps = (
+            await db.scalars(
+                select(StepRow)
+                .where(
+                    StepRow.user_id == owner,
+                    StepRow.id.in_(move_step_uuids),
+                )
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+        if len(move_steps) != len(move_step_uuids) or any(
+            st.status in terminal_statuses for st in move_steps
+        ):
+            return True, db_revs, current_sched_rev
+        move_task_uuids = {st.task_id for st in move_steps}
+        move_tasks = (
+            await db.scalars(
+                select(TaskRow)
+                .where(
+                    TaskRow.user_id == owner,
+                    TaskRow.id.in_(move_task_uuids),
+                )
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+        if len(move_tasks) != len(move_task_uuids) or any(
+            t.status in terminal_statuses for t in move_tasks
+        ):
+            return True, db_revs, current_sched_rev
+
+    if changes.steps_to_add:
+        step_add_task_uuids: set[UUID] = set()
+        for st in changes.steps_to_add:
+            try:
+                UUID(str(st.step_id))
+                step_add_task_uuids.add(UUID(str(st.task_id)))
+            except ValueError:
+                return True, db_revs, current_sched_rev
+        if step_add_task_uuids:
+            add_tasks = (
+                await db.scalars(
+                    select(TaskRow)
+                    .where(
+                        TaskRow.user_id == owner,
+                        TaskRow.id.in_(step_add_task_uuids),
+                    )
+                    .execution_options(populate_existing=True)
+                )
+            ).all()
+            if len(add_tasks) != len(step_add_task_uuids) or any(
+                t.status in terminal_statuses for t in add_tasks
+            ):
+                return True, db_revs, current_sched_rev
+
     if changes.sessions_to_add:
-        terminal_statuses = ("completed", "skipped", "cancelled")
         added_step_ids = {str(st.step_id) for st in changes.steps_to_add}
         existing_step_uuids: set[UUID] = set()
         for ad in changes.sessions_to_add:
