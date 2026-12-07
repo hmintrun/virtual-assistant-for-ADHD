@@ -243,12 +243,13 @@ async def run_stale_proposal_sweep(
     eval_errors = 0
     for proposal in pending_rows:
         try:
-            stale, _, _ = await reschedule_service._evaluate_proposal_staleness(
-                db,
-                proposal.user_id,
-                proposal,
-                calc_now,
-            )
+            async with db.begin_nested():
+                stale, _, _ = await reschedule_service._evaluate_proposal_staleness(
+                    db,
+                    proposal.user_id,
+                    proposal,
+                    calc_now,
+                )
             if stale:
                 stale_rows.append(proposal)
         except Exception as exc:

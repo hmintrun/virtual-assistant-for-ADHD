@@ -82,18 +82,23 @@ async def advisory_lock(
             try:
                 yield True
             finally:
+                unlock_task = asyncio.ensure_future(
+                    conn.execute(
+                        text("SELECT pg_advisory_unlock(CAST(:k AS bigint))"),
+                        {"k": int(lock_key)},
+                    )
+                )
                 try:
                     await asyncio.wait_for(
-                        asyncio.shield(
-                            conn.execute(
-                                text("SELECT pg_advisory_unlock(CAST(:k AS bigint))"),
-                                {"k": int(lock_key)},
-                            )
-                        ),
+                        asyncio.shield(unlock_task),
                         timeout=max(0.5, float(unlock_timeout_seconds)),
                     )
                     unlocked = True
                 except BaseException:
+                    # Tiêu thụ ngoại lệ nếu task tách rời tiếp tục fail sau invalidate.
+                    unlock_task.add_done_callback(
+                        lambda t: t.exception() if not t.cancelled() else None
+                    )
                     # pg_try_advisory_lock giữ ở mức phiên PG; nếu unlock thất bại hoặc bị hủy
                     # thì bắt buộc hủy kết nối vật lý để không trả connection vẫn giữ lock về pool.
                     if not conn.invalidated:
