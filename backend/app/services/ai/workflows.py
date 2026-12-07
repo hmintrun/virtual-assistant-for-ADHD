@@ -870,4 +870,3 @@ class AIWorkflowBase(AIFallbackBase):
                 proposal_available=proposal_available,
                 deficit_minutes=deficit_minutes,
             )
-

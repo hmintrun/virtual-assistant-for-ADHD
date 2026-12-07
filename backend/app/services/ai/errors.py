@@ -113,4 +113,3 @@ def _classify_provider_error(exc: BaseException) -> tuple[ErrorCategory, bool, f
         return "transient", False, None
 
     return "transient", True, None
-

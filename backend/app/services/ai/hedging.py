@@ -519,4 +519,3 @@ class AIHedgingBase(AIProviderBase):
             for task in (primary_task, backup_task, groq_task):
                 if task is not None:
                     self._cancel_provider_task(task)
-

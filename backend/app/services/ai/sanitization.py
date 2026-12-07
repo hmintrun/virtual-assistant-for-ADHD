@@ -721,4 +721,3 @@ def _strip_time_clauses_from_scope(
     joined = _I5_SCOPE_EDGE_JUNK_RE.sub("", joined).strip()
     joined = re.sub(r"\s{2,}", " ", joined).strip()
     return joined or None
-

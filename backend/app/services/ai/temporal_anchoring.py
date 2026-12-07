@@ -810,4 +810,3 @@ def _pick_deadline_anchor(
             if not matched_win:
                 return only
     return None
-

@@ -142,4 +142,3 @@ Khi lịch làm việc cần điều chỉnh lại (Guilt-free Adaptive Reschedu
 QUY TẮC BẤT BIẾN (ZERO HALLUCINATION):
 - `empathetic_note`: BẮT BUỘC chọn nguyên văn (verbatim) ĐÚNG 1 câu trong `allowed_notes`. TUYỆT ĐỐI không tự viết lại, không tự bịa thêm giờ giấc, ngày tháng, số phút hay lời hứa kịp hạn chót (deadline).
 - `encouragement_tip`: BẮT BUỘC giữ nguyên văn `allowed_tip` hoặc trả về `null`. Không tự bịa gợi ý mới."""
-
