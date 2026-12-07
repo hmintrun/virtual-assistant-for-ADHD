@@ -1,0 +1,723 @@
+"""Chuẩn hóa văn bản tiếng Việt, scope, duration và audio hints cho UF1/UF2."""
+
+from __future__ import annotations
+
+import logging
+import re
+import unicodedata
+
+from app.schemas.task import (
+    LLMTaskExtractionPayload,
+)
+from app.utils.vietnamese_itn import normalize_vietnamese_transcript
+
+logger = logging.getLogger(__name__)
+
+
+_UF1_AUDIO_INLINE_MAX_BYTES = 18 * 1024 * 1024
+_UF1_AUDIO_MIME_ALIASES: dict[str, str] = {
+    "audio/x-m4a": "audio/m4a",
+    "audio/mp4": "audio/m4a",
+    "audio/x-wav": "audio/wav",
+    "audio/wave": "audio/wav",
+    "audio/mpeg": "audio/mp3",
+}
+_UF1_AUDIO_NO_SPEECH_SENTINEL_RE = re.compile(
+    r"^[\s\"'“”`.,!?;:\-–—…()]*\[\s*(?:no[_\s-]*speech|silence|inaudible)\s*\][\s\"'“”`.,!?;:\-–—…()]*$",
+    re.IGNORECASE,
+)
+_UF1_HINT_UNSAFE_RE = re.compile(r"[\x00-\x1f\x7f\r\n\t`\"'\[\]{}<>|\\#]+")
+_UF1_MAX_HINT_CHARS = 400
+
+
+def _normalize_audio_mime_type(mime_type: str) -> str:
+    cleaned = (mime_type or "").split(";", 1)[0].strip().lower()
+    cleaned = _UF1_AUDIO_MIME_ALIASES.get(cleaned, cleaned)
+    if not cleaned.startswith("audio/"):
+        raise ValueError(f"Unsupported audio mime_type: {cleaned or 'empty'}")
+    parts = cleaned.split("/", 1)
+    if len(parts) != 2 or not parts[1].strip():
+        raise ValueError(f"Unsupported audio mime_type: {cleaned or 'empty'}")
+    return cleaned
+
+
+def _sanitize_audio_contextual_hints(
+    contextual_hints: list[str] | None,
+    *,
+    max_items: int = 30,
+    max_chars: int = _UF1_MAX_HINT_CHARS,
+) -> list[str]:
+    if not contextual_hints or max_items <= 0 or max_chars <= 0:
+        return []
+    seen: set[str] = set()
+    cleaned_list: list[str] = []
+    total_chars = 0
+    for raw_item in contextual_hints:
+        if not isinstance(raw_item, str):
+            continue
+        cleaned = " ".join(_UF1_HINT_UNSAFE_RE.sub(" ", raw_item).split()).strip(" ,.;:-–—")
+        if not cleaned:
+            continue
+        folded = cleaned.casefold()
+        if folded in seen:
+            continue
+        if len(cleaned) > max_chars:
+            cleaned = cleaned[:max_chars].rstrip()
+        sep_cost = 2 if cleaned_list else 0
+        if total_chars + sep_cost + len(cleaned) > max_chars:
+            break
+        seen.add(folded)
+        cleaned_list.append(cleaned)
+        total_chars += sep_cost + len(cleaned)
+        if len(cleaned_list) >= max_items:
+            break
+    return cleaned_list
+
+
+_UF1_RELATIVE_DATE_RE = re.compile(r"\b(?:hôm\s+nay|ngày\s+mai|mai|mốt|tuần\s+(?:này|sau)|cuối\s+tuần)\b", re.IGNORECASE)
+_UF1_EXCEPTION_RE = re.compile(r"\b(?:riêng|ngoại\s+lệ|trừ|chỉ\s+khi|bù\s+lại)\b", re.IGNORECASE)
+_UF1_CORRECTION_RE = re.compile(r"\b(?:à\s+nhầm|đính\s+chính|sửa\s+lại|thay\s+vì)\b", re.IGNORECASE)
+_UF1_TIME_RANGE_RE = re.compile(
+    r"\b\d{1,2}\s*(?::\d{2}|h(?:\d{2})?|giờ)\s*(?:–|-|đến|tới)\s*"
+    r"\d{1,2}\s*(?::\d{2}|h(?:\d{2})?|giờ)\b",
+    re.IGNORECASE,
+)
+_UF1_WEEKDAY_RE = re.compile(
+    r"(?<!\w)(?:thứ\s*(?:[2-7]|hai|ba|tư|bốn|năm|lăm|sáu|bảy|bẩy)|chủ\s+nhật|cn)(?!\w)",
+    re.IGNORECASE,
+)
+_UF1_DEFAULT_SCHED_RE = re.compile(
+    r"(?:(?:dùng|sử\s+dụng|lấy|áp\s+dụng|theo|giống)\s+(?:lại\s+)?(?:khung\s+)?(?:lịch|giờ(?:\s+(?:rảnh|rãnh))?)\s+mặc\s+định"
+    r"|(?:lịch|giờ(?:\s+(?:rảnh|rãnh))?|khung(?:\s+giờ(?:\s+(?:rảnh|rãnh))?)?)\s+mặc\s+định(?:\s+(?:của\s+(?:mình|tôi)|đã\s+lưu|nhé|nha|đi))?)",
+    re.IGNORECASE,
+)
+_UF1_DEFAULT_AVAIL_EXCLUDE_RE = re.compile(
+    r"giữ\s+nguyên|chỉ\s+dùng\s+cho|không\s+(?:dùng|lấy|đụng|đổi).*mặc\s+định",
+    re.IGNORECASE,
+)
+_I1_DEADLINE_CUE_RE = re.compile(
+    r"\b(?:hạn(?:\s+chót)?|deadline"
+    r"|nộp(?:\s+(?:bài|trước|vào|lúc|ngày|hôm|mai|mốt|thứ|cuối|\d))"
+    r"|hoàn\s+thành(?:\s+(?:trước|vào|lúc|ngày))?"
+    r"|kết\s+thúc|xong\s+trước"
+    r"|trước\s+(?:ngày|thứ|chủ\s+nhật|cn|hôm|mai|mốt|cuối\s+tuần|\d{1,2}(?:/|h|giờ|:)))\b",
+    re.IGNORECASE,
+)
+_I3_EVENING_PERIOD_RE = re.compile(
+    r"(?<!\w)(?:chiều(?!(?:\s+(?:dài|rộng|cao|sâu|hướng))\b)|tối(?!(?:\s+(?:đa|thiểu|ưu|hậu))\b))(?!\w)",
+    re.IGNORECASE,
+)
+_I3_MORNING_PERIOD_RE = re.compile(
+    r"(?<!\w)(?:sáng(?!(?:\s+(?:tạo|kiến|suốt|lập|chế))\b)|trưa)(?!\w)",
+    re.IGNORECASE,
+)
+_I3_SINGLE_DAY_DEICTIC_RE = re.compile(
+    r"(?<!\w)(?:hôm\s+nay|(?:sáng|trưa|chiều|tối|đêm|khuya)\s+(?:nay|mai)|ngày\s+mai|ngày\s+mốt)(?!\w)",
+    re.IGNORECASE,
+)
+_I5_SCOPE_TIME_SPAN_RE = re.compile(r"\d{1,2}:\d{2}\s*(?:đến|tới|-|–)\s*\d{1,2}:\d{2}")
+_I5_SCOPE_STRIP_SPAN_RE = re.compile(
+    r"(?:(?:rảnh|từ|lúc|vào|khoảng|tầm|cỡ)\s+)*"
+    r"(?:(?:buổi\s+)?(?:sáng|trưa|chiều|tối|đêm|khuya)\s+)?"
+    r"(?P<sh>\d{1,2}):(?P<sm>\d{2})\s*(?:đến|tới|-|–)\s*"
+    r"(?:(?:buổi\s+)?(?:sáng|trưa|chiều|tối|đêm|khuya|khoảng|tầm|cỡ)\s+)*"
+    r"(?P<eh>\d{1,2}):(?P<em>\d{2})"
+    r"(?:\s+(?:hằng\s+ngày|hàng\s+ngày|mỗi\s+ngày|hôm\s+nay|ngày\s+mai|ngày\s+mốt|mai|mốt))?",
+    re.IGNORECASE,
+)
+_I5_SCOPE_CUE_RE = re.compile(
+    r"\b(?:rảnh|từ|lúc|vào|buổi|sáng|trưa|chiều|tối|đêm|khuya|hằng\s+ngày|hàng\s+ngày|mỗi\s+ngày)\b",
+    re.IGNORECASE,
+)
+_I5_SCOPE_EDGE_JUNK_RE = re.compile(
+    r"^(?:[,;.\s\-–]+|\b(?:và|với|lúc|từ|vào|rảnh)\b[,;.\s]*)+|"
+    r"(?:[,;.\s\-–]+|\b(?:và|với|lúc|từ|vào|rảnh)\b[,;.\s]*)+$",
+    re.IGNORECASE,
+)
+_VI_FUNCTION_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "của",
+        "và",
+        "hoặc",
+        "hay",
+        "nhưng",
+        "mà",
+        "thì",
+        "là",
+        "với",
+        "cho",
+        "vào",
+        "lúc",
+        "từ",
+        "đến",
+        "tới",
+        "trong",
+        "ngoài",
+        "trên",
+        "dưới",
+        "về",
+        "theo",
+        "tại",
+        "ở",
+        "để",
+        "khi",
+        "nào",
+        "trước",
+        "sau",
+        "cần",
+        "phải",
+        "muốn",
+        "nên",
+        "mình",
+        "bạn",
+        "tôi",
+        "em",
+        "anh",
+        "chị",
+        "nhé",
+        "nha",
+        "ạ",
+        "ơi",
+        "này",
+        "kia",
+        "đó",
+        "các",
+        "những",
+        "một",
+        "có",
+        "không",
+        "chưa",
+        "đã",
+        "đang",
+        "sẽ",
+        "được",
+        "hãy",
+        "giúp",
+        "xin",
+        "cái",
+        "như",
+        "vì",
+        "rất",
+        "quá",
+        "lắm",
+        "cũng",
+        "đều",
+        "mới",
+        "chỉ",
+        "vừa",
+        "bị",
+        "do",
+        "tuy",
+        "nhiên",
+        "nếu",
+        "thôi",
+        "hết",
+        "nữa",
+        "thêm",
+        "rảnh",
+        "hạn",
+        "deadline",
+    }
+)
+_ALPHA_WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
+_TOKEN_RE = re.compile(r"[^\W\d_]+|\d+", re.UNICODE)
+_SAME_TIME_INHERIT_RE = re.compile(
+    r"\b(?:cũng\s+giờ\s+đó|cùng\s+giờ\s+đó|khung\s+giờ\s+đó|giờ\s+đó|như\s+trên|y\s+như\s+vậy)\b",
+    re.IGNORECASE,
+)
+_COORD_CONNECTOR_RE = re.compile(r"^(?:\s*(?:và|với|hoặc|hay)\b|\s)+$", re.IGNORECASE)
+_UF1_FOLLOWUP_FIELDS = (
+    re.compile(r"\b(?:phạm\s+vi|đầu\s+ra|\d+\s*(?:trang|slide|chương|mục|endpoint))\b", re.IGNORECASE),
+    re.compile(r"\b(?:rảnh|bận|khung\s+giờ)\b", re.IGNORECASE),
+    re.compile(r"\b(?:hạn(?:\s+chót)?|deadline|bắt\s+đầu|mốc\s+kết\s+thúc)\b", re.IGNORECASE),
+)
+
+_TIER3_CLAUSE_SPLIT_RE = re.compile(r"[,;\n]+|\.(?=\s|$)")
+_TIER3_DAILY_RE = re.compile(r"\b(?:hằng\s+ngày|hàng\s+ngày|mỗi\s+ngày)\b", re.IGNORECASE)
+_TIER3_WEEKDAYS_RE = re.compile(
+    r"\bthứ\s*(?:2|hai)\s*(?:đến|tới|-|–)\s*thứ\s*(?:6|sáu)\b", re.IGNORECASE
+)
+_TIER3_WEEKEND_RE = re.compile(r"\bcuối\s+tuần\b", re.IGNORECASE)
+_TIER3_BUSY_HINT_RE = re.compile(
+    r"\b(?:bận|kẹt|trừ|ngoại\s+trừ|nghỉ|họp|không\s+rảnh)\b", re.IGNORECASE
+)
+_EXPLICIT_DEADLINE_WORD_RE = re.compile(r"\b(?:hạn(?:\s+chót)?|deadline)\b", re.IGNORECASE)
+_T19_DEADLINE_KEYWORD_RE = re.compile(
+    r"\b(?:hạn(?:\s+chót)?|deadline|nộp|chậm\s+nhất|trước|hoàn\s+thành|kết\s+thúc|xong)\b",
+    re.IGNORECASE,
+)
+_T02_SINGLE_WINDOW_COMPLETION_RE = re.compile(
+    r"\blàm\s+(?:gọn|một\s+lèo|xong(?:\s+luôn)?|dứt\s+điểm)\b[^,.;!?\n]{0,25}\b(?:trong|vào)\s+(?:đúng\s+)?(?:buổi|sáng|trưa|chiều|tối|đêm|khuya|hôm|ngày|thứ|chủ\s+nhật|cn|khung|phiên|\d)",
+    re.IGNORECASE,
+)
+_SCOPE_INDECISION_RE = re.compile(
+    r"\b(?:phân\s+vân|chưa\s+chốt|chưa\s+biết\s+(?:nên|chọn)|không\s+biết\s+nên|hay\s+là|hoặc)\b",
+    re.IGNORECASE,
+)
+_SCOPE_DISJUNCTION_HAY_RE = re.compile(
+    r"\b(?:\d+|một|hai|ba|bốn|tư|năm|sáu|bảy|bẩy|tám|chín|mười)\s+[^\W\d_]+[^,.;!?\n]{0,25}\bhay\b"
+    r"|\bhay\s+(?:làm|viết|soạn|chọn|là|\d+|một|hai|ba|bốn|tư|năm|sáu|bảy|bẩy|tám|chín|mười)\b",
+    re.IGNORECASE,
+)
+_SCOPE_CARDINAL_NUM_PAT = (
+    r"(?:100|[1-9]\d?"
+    r"|một\s+trăm"
+    r"|(?:hai|ba|bốn|năm|sáu|bảy|bẩy|tám|chín)\s+mươi(?:\s+(?:mốt|một|hai|ba|tư|bốn|lăm|năm|sáu|bảy|bẩy|tám|chín))?"
+    r"|mười(?:\s+(?:một|hai|ba|bốn|lăm|năm|sáu|bảy|bẩy|tám|chín))?"
+    r"|một|hai|ba|bốn|năm|sáu|bảy|bẩy|tám|chín)"
+)
+_SCOPE_UNIT_PAT = (
+    r"(?:trang|slide|câu(?:\s+hỏi)?|bài(?:\s+(?:tập|lab|luận|báo\s+cáo|viết|thuyết\s+trình))?"
+    r"|chương|phần|video|màn\s+hình|biểu\s+mẫu|bảng|tập|kệ|hóa\s+đơn"
+    r"|đề(?:\s+thi)?|module|unit\s+test|mục|mẫu|phim|clip|ảnh|tờ|cuốn|quyển)"
+)
+_SCOPE_QUANTITATIVE_RE = re.compile(
+    rf"(?<![\w/:.\-])(?P<num>{_SCOPE_CARDINAL_NUM_PAT})(?![\d/:hHgG])\s+(?P<unit>{_SCOPE_UNIT_PAT})\b"
+    r"(?P<tail>(?:\s+(?!(?:trong|vào|từ|đến|tới|trước|sau|hạn|hẹn|hạng|rảnh|bận|kẹt|nhưng|trừ|ngoại|mà|và|hay|hoặc|cho|với|để|về|ở|tại|lúc|ngày|hôm|mai|mốt|tối|sáng|trưa|chiều|đêm|khuya|thứ|chủ|cn|tuần|tháng|năm|nhé|nha|ạ)\b)[^\W\d_]+){0,6})",
+    re.IGNORECASE,
+)
+_SCOPE_ORDINAL_PREFIX_RE = re.compile(
+    r"\b(?:thứ|lần|bước|chương|phần|bài|mục|câu|hạng|ngày|tháng|năm)\s+$",
+    re.IGNORECASE,
+)
+_VI_CARDINAL_DIGIT_MAP: dict[str, int] = {
+    "một": 1,
+    "mốt": 1,
+    "hai": 2,
+    "ba": 3,
+    "bốn": 4,
+    "tư": 4,
+    "năm": 5,
+    "lăm": 5,
+    "sáu": 6,
+    "bảy": 7,
+    "bẩy": 7,
+    "tám": 8,
+    "chín": 9,
+}
+
+
+def _parse_scope_cardinal_value(raw_num: str) -> int | None:
+    cleaned = " ".join(raw_num.strip().lower().split())
+    if cleaned.isdigit():
+        val = int(cleaned)
+        return val if 1 <= val <= 100 else None
+    if cleaned == "một trăm":
+        return 100
+    if cleaned == "mười":
+        return 10
+    if cleaned.startswith("mười "):
+        ones = _VI_CARDINAL_DIGIT_MAP.get(cleaned.split(" ", 1)[1])
+        return (10 + ones) if ones is not None else None
+    if " mươi" in cleaned:
+        parts = cleaned.split(" mươi", 1)
+        tens = _VI_CARDINAL_DIGIT_MAP.get(parts[0].strip())
+        if tens is None:
+            return None
+        rest = parts[1].strip()
+        if not rest:
+            return tens * 10
+        ones = _VI_CARDINAL_DIGIT_MAP.get(rest)
+        return (tens * 10 + ones) if ones is not None else None
+    return _VI_CARDINAL_DIGIT_MAP.get(cleaned)
+
+
+def _extract_grounded_quantitative_scope(
+    *,
+    title: str | None,
+    content: str | None,
+    user_input: str,
+) -> str | None:
+    """Khôi phục scope định lượng chuẩn ngữ pháp (<số 1..100> <đơn vị>) khi có thật ở cả title/content lẫn user_input."""
+    if not user_input or not user_input.strip():
+        return None
+    norm_input = normalize_vietnamese_transcript(user_input)
+    for txt in (user_input, norm_input, content or "", title or ""):
+        if txt and (_SCOPE_INDECISION_RE.search(txt) or _SCOPE_DISJUNCTION_HAY_RE.search(txt)):
+            return None
+
+    def _find_matches(src: str) -> list[tuple[int, str, str]]:
+        found: list[tuple[int, str, str]] = []
+        if not src or not src.strip():
+            return found
+        for m in _SCOPE_QUANTITATIVE_RE.finditer(src):
+            prefix = src[max(0, m.start() - 20) : m.start()]
+            if _SCOPE_ORDINAL_PREFIX_RE.search(prefix):
+                continue
+            num_val = _parse_scope_cardinal_value(m.group("num"))
+            if num_val is None:
+                continue
+            unit_key = " ".join(m.group("unit").strip().lower().split())
+            phrase = " ".join(m.group(0).split()).strip(" ,.;:!?-–—")
+            if phrase:
+                found.append((num_val, unit_key, phrase))
+        return found
+
+    input_pairs: set[tuple[int, str]] = set()
+    for src_in in (user_input, norm_input):
+        for num_val, unit_key, _ in _find_matches(src_in):
+            input_pairs.add((num_val, unit_key))
+            input_pairs.add((num_val, unit_key.split(" ", 1)[0]))
+    if not input_pairs:
+        return None
+
+    for candidate_src in (content or "", title or ""):
+        for num_val, unit_key, phrase in _find_matches(candidate_src):
+            if (num_val, unit_key) in input_pairs or (
+                num_val,
+                unit_key.split(" ", 1)[0],
+            ) in input_pairs:
+                return phrase
+    return None
+_TIER3_DEADLINE_PREFIX_RE = re.compile(r"\b(?:hạn(?:\s+chót)?|trước|deadline)\b", re.IGNORECASE)
+_TIER3_NON_WEEKDAY_ORDINAL_RE = re.compile(
+    r"\b(?:lần|bước|chương|phần|tuần|ngày|buổi|mục|câu|bài|phương\s+án|ý|hạng|tập|vị\s+trí)\s+thứ\s*"
+    r"(?:\d+|nhất|hai|ba|tư|bốn|năm|sáu|bảy|bẩy)\b",
+    re.IGNORECASE,
+)
+_TIER3_EXPLICIT_DMY_RE = re.compile(r"(?<!\d)(\d{1,2})/(\d{1,2})/(\d{4})(?!\d)")
+_TIER3_EXPLICIT_TIME_RE = re.compile(
+    r"(?<!\d)(\d{1,2})\s*(?:(?::|h|g)\s*(\d{2})?|giờ\s*(\d{2})?)(?!\d)",
+    re.IGNORECASE,
+)
+_TIER3_EXTRA_REQ_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\btối\s+đa\s+\d+\s*(?:phút|p|giờ|tiếng)(?:\s*/\s*ngày|\s+mỗi\s+ngày)?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bít\s+nhất\s+\d+\s*(?:phút|p)\s+trống\s+liền\b", re.IGNORECASE),
+    re.compile(r"\bưu\s+tiên\s+sau\s+\d{1,2}\s*(?:h|:|g)\s*\d{0,2}\b", re.IGNORECASE),
+)
+
+
+def _requests_default_availability(text: str | None) -> bool:
+    if not text or not text.strip():
+        return False
+    if _UF1_DEFAULT_AVAIL_EXCLUDE_RE.search(text):
+        return False
+    return bool(_UF1_DEFAULT_SCHED_RE.search(text))
+
+
+def _shift_hhmm_plus_12h(hhmm: str | None) -> str | None:
+    if not hhmm or ":" not in hhmm:
+        return hhmm
+    parts = hhmm.split(":", 1)
+    try:
+        hh = int(parts[0])
+        mm = int(parts[1])
+    except ValueError:
+        return hhmm
+    if 1 <= hh <= 11 and 0 <= mm <= 59:
+        return f"{hh + 12:02d}:{mm:02d}"
+    return hhmm
+
+
+_UF1_DURATION_WORD_MAP: dict[str, int] = {
+    "một": 1,
+    "hai": 2,
+    "ba": 3,
+    "bốn": 4,
+    "tư": 4,
+    "năm": 5,
+    "sáu": 6,
+    "bảy": 7,
+    "bẩy": 7,
+    "tám": 8,
+    "chín": 9,
+    "mười": 10,
+    "mười một": 11,
+    "mười hai": 12,
+}
+_UF1_DURATION_NUM_PAT = r"\d+|mười\s+một|mười\s+hai|một|hai|ba|bốn|tư|năm|sáu|bảy|bẩy|tám|chín|mười"
+_UF1_DURATION_CLOCK_PREFIX_RE = re.compile(
+    rf"(?:{_UF1_DURATION_NUM_PAT})\s*(?:giờ|h|g|:)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _parse_uf1_duration_num(token: str) -> int | None:
+    cleaned = " ".join(token.strip().lower().split())
+    if cleaned.isdigit():
+        return int(cleaned)
+    return _UF1_DURATION_WORD_MAP.get(cleaned)
+
+
+def _extract_explicit_duration_minutes(text: str | None) -> int | None:
+    """Trích thời lượng tường minh (1..960 phút) từ câu nói hoặc văn bản đã qua ITN."""
+    if not text or not text.strip():
+        return None
+    normalized = normalize_vietnamese_transcript(text).strip().lower()
+    for candidate_text in (text.strip().lower(), normalized):
+        minutes: int | None = None
+        if re.search(r"\bnửa\s+(?:tiếng|giờ)\b", candidate_text):
+            minutes = 30
+        elif m_dec := re.search(
+            r"(?<!\d)(\d+)[.,](\d+)\s*(?:tiếng(?:\s+đồng\s+hồ)?|giờ\s+đồng\s+hồ)\b",
+            candidate_text,
+        ):
+            minutes = int(round(float(f"{m_dec.group(1)}.{m_dec.group(2)}") * 60))
+        elif m_half_hr := re.search(
+            rf"\b(?:(?P<num>{_UF1_DURATION_NUM_PAT})\s+)?tiếng\s+rưỡi\b",
+            candidate_text,
+        ):
+            raw_num = m_half_hr.group("num")
+            n_val = _parse_uf1_duration_num(raw_num) if raw_num else 1
+            if n_val is not None:
+                minutes = n_val * 60 + 30
+        elif m_tieng := re.search(
+            rf"\b(?P<num>{_UF1_DURATION_NUM_PAT})\s*tiếng(?:\s+đồng\s+hồ)?"
+            r"(?:\s*(?P<mins>\d+)\s*(?:phút|p)\b)?(?!\s*rưỡi\b)",
+            candidate_text,
+        ):
+            n_val = _parse_uf1_duration_num(m_tieng.group("num"))
+            if n_val is not None:
+                extra_m = int(m_tieng.group("mins")) if m_tieng.group("mins") else 0
+                minutes = n_val * 60 + extra_m
+        elif m_gio_dh := re.search(
+            rf"\b(?P<num>{_UF1_DURATION_NUM_PAT})\s*giờ\s+đồng\s+hồ"
+            r"(?:\s*(?P<mins>\d+)\s*(?:phút|p)\b)?",
+            candidate_text,
+        ):
+            n_val = _parse_uf1_duration_num(m_gio_dh.group("num"))
+            if n_val is not None:
+                extra_m = int(m_gio_dh.group("mins")) if m_gio_dh.group("mins") else 0
+                minutes = n_val * 60 + extra_m
+        elif m_gio_ctx := re.search(
+            r"\b(?:làm(?:\s+được)?|rảnh(?:\s+được)?|kéo\s+dài|trong(?:\s+vòng)?|khoảng|tầm|cỡ)\s+"
+            rf"(?P<num>{_UF1_DURATION_NUM_PAT})\s*giờ(?:\s+(?P<ruoi>rưỡi))?\b"
+            r"(?:\s*(?P<mins>\d+)\s*(?:phút|p)\b)?"
+            r"(?!\s*(?:\d|h|p|phút|sáng|trưa|chiều|tối|đêm|khuya|kém|hơn|đến|tới|-|–)\b)",
+            candidate_text,
+        ):
+            n_val = _parse_uf1_duration_num(m_gio_ctx.group("num"))
+            if n_val is not None:
+                extra_m = 30 if m_gio_ctx.group("ruoi") else (
+                    int(m_gio_ctx.group("mins")) if m_gio_ctx.group("mins") else 0
+                )
+                minutes = n_val * 60 + extra_m
+        else:
+            for m_min in re.finditer(r"(?<!\d)(\d+)\s*(?:phút|p)\b", candidate_text):
+                if _UF1_DURATION_CLOCK_PREFIX_RE.search(candidate_text[: m_min.start()]):
+                    continue
+                minutes = int(m_min.group(1))
+                break
+        if minutes is not None and 1 <= minutes <= 960:
+            return minutes
+    return None
+
+
+def _fold_vietnamese_ascii(token: str) -> str:
+    decomposed = unicodedata.normalize("NFD", token.replace("đ", "d").replace("Đ", "d"))
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def _content_word_tokens(text: str) -> set[str]:
+    normalized = unicodedata.normalize("NFC", text).lower()
+    alpha_tokens = _ALPHA_WORD_RE.findall(normalized)
+    filtered = {
+        _fold_vietnamese_ascii(tok)
+        for tok in alpha_tokens
+        if tok not in _VI_FUNCTION_STOPWORDS and len(tok) >= 2
+    }
+    if filtered:
+        return filtered
+    if alpha_tokens:
+        single_alpha = {
+            _fold_vietnamese_ascii(tok)
+            for tok in alpha_tokens
+            if tok not in _VI_FUNCTION_STOPWORDS and len(tok) >= 1
+        }
+        return single_alpha or {_fold_vietnamese_ascii(tok) for tok in alpha_tokens}
+    raw_tokens = _TOKEN_RE.findall(normalized)
+    return {_fold_vietnamese_ascii(tok) for tok in raw_tokens if len(tok) >= 2}
+
+
+_VI_DIACRITIC_RE = re.compile(
+    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
+    re.IGNORECASE,
+)
+_VI_ASCII_COMMON_WORDS: frozenset[str] = frozenset(
+    {
+        "lam",
+        "viet",
+        "hoc",
+        "ranh",
+        "ban",
+        "toi",
+        "sang",
+        "chieu",
+        "trua",
+        "ngay",
+        "mai",
+        "mot",
+        "tuan",
+        "thu",
+        "chu",
+        "nhat",
+        "han",
+        "nop",
+        "xong",
+        "truoc",
+        "sau",
+        "tu",
+        "den",
+        "khong",
+        "duoc",
+        "giup",
+        "minh",
+        "can",
+        "muon",
+        "bao",
+        "cao",
+        "bai",
+        "trang",
+        "gio",
+        "phut",
+        "tieng",
+        "nhung",
+        "hoac",
+        "nha",
+        "nhe",
+    }
+)
+_EN_CLARIFICATION_WORDS: frozenset[str] = frozenset(
+    {
+        "do",
+        "does",
+        "can",
+        "you",
+        "is",
+        "are",
+        "should",
+        "would",
+        "could",
+        "please",
+        "want",
+        "keep",
+        "provide",
+        "specify",
+        "what",
+        "when",
+        "which",
+        "your",
+        "the",
+        "about",
+        "this",
+        "for",
+        "with",
+        "from",
+        "to",
+        "any",
+        "additional",
+        "time",
+        "date",
+        "scope",
+        "task",
+        "due",
+        "window",
+        "schedule",
+        "deadline",
+        "confirm",
+        "clarify",
+    }
+)
+_ASCII_WORD_RE = re.compile(r"[a-zA-Z]+")
+
+
+def _is_predominantly_english(text: str) -> bool:
+    """Nhận diện câu hỏi/thông báo chủ yếu bằng tiếng Anh, tránh dương tính giả với thuật ngữ ngắn."""
+    if not text or not text.strip():
+        return False
+    normalized = unicodedata.normalize("NFC", text).strip()
+    if _VI_DIACRITIC_RE.search(normalized):
+        return False
+    alpha_chars = [ch for ch in normalized if ch.isalpha()]
+    if not alpha_chars:
+        return False
+    ascii_ratio = sum(ch.isascii() for ch in alpha_chars) / len(alpha_chars)
+    if ascii_ratio < 0.85:
+        return False
+    matched_en = {
+        w.lower()
+        for w in _ASCII_WORD_RE.findall(normalized)
+        if w.lower() in _EN_CLARIFICATION_WORDS
+    }
+    return len(matched_en) >= 2
+
+
+def _is_vietnamese_input(text: str) -> bool:
+    """Kiểm tra đầu vào là tiếng Việt (có dấu tiếng Việt hoặc >= 2 từ tiếng Việt phổ biến)."""
+    if not text or not text.strip():
+        return False
+    normalized = unicodedata.normalize("NFC", text).strip()
+    if _VI_DIACRITIC_RE.search(normalized):
+        return True
+    if _is_predominantly_english(normalized):
+        return False
+    matched_vi = {
+        w.lower()
+        for w in _ASCII_WORD_RE.findall(normalized)
+        if w.lower() in _VI_ASCII_COMMON_WORDS
+    }
+    return len(matched_vi) >= 2
+
+
+def _is_degenerate_uf1_extraction(
+    payload: LLMTaskExtractionPayload,
+    user_input: str,
+    previous_draft: LLMTaskExtractionPayload | None = None,
+) -> bool:
+    """Kiểm tra đầu ra UF1 suy biến (rỗng toàn bộ trên câu đủ nghĩa hoặc hỏi lại bằng tiếng Anh)."""
+    _ = previous_draft
+    has_core_field = bool(
+        (payload.title and payload.title.strip())
+        or (payload.content and payload.content.strip())
+        or (payload.scope and payload.scope.strip())
+        or payload.structured_free_windows
+        or any(isinstance(s, str) and s.strip() for s in payload.free_time_slots)
+        or payload.deadline is not None
+        or payload.time_constraint is not None
+    )
+    if len(_content_word_tokens(user_input)) >= 4 and not has_core_field:
+        return True
+    if _is_vietnamese_input(user_input):
+        if any(_is_predominantly_english(q) for q in payload.clarification_questions):
+            return True
+        for issue in payload.clarification_issues:
+            if _is_predominantly_english(issue.message) or _is_predominantly_english(issue.question):
+                return True
+    return False
+
+
+def _strip_time_clauses_from_scope(
+    scope: str,
+    window_pairs: set[tuple[str, str]] | None = None,
+) -> str | None:
+    stripped_any = False
+
+    def _repl(match: re.Match[str]) -> str:
+        nonlocal stripped_any
+        s_norm = f"{int(match.group('sh')):02d}:{match.group('sm')}"
+        e_norm = f"{int(match.group('eh')):02d}:{match.group('em')}"
+        has_cue = bool(_I5_SCOPE_CUE_RE.search(match.group(0)))
+        in_windows = bool(window_pairs and (s_norm, e_norm) in window_pairs)
+        if has_cue or in_windows:
+            stripped_any = True
+            return " "
+        return match.group(0)
+
+    stripped = _I5_SCOPE_STRIP_SPAN_RE.sub(_repl, scope)
+    if not stripped_any:
+        return scope
+    # Clean dangling clause separators left behind after removing time spans
+    parts = [re.sub(r"\s{2,}", " ", p).strip() for p in re.split(r"[,;]+", stripped)]
+    kept: list[str] = []
+    for part in parts:
+        cleaned = _I5_SCOPE_EDGE_JUNK_RE.sub("", part).strip()
+        cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+        if cleaned:
+            kept.append(cleaned)
+    joined = ", ".join(kept)
+    joined = _I5_SCOPE_EDGE_JUNK_RE.sub("", joined).strip()
+    joined = re.sub(r"\s{2,}", " ", joined).strip()
+    return joined or None
