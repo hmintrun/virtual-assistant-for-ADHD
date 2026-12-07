@@ -13,6 +13,7 @@ Triển khai đầy đủ 7 endpoints theo API Sheet (Dòng 64 và Dòng 33–38
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import math
 import zoneinfo
@@ -84,9 +85,10 @@ from app.schemas.reschedule import (
     TimelineSessionItem,
     UpcomingScheduleContextData,
 )
+from app.schemas.schedule import RescheduleEmpatheticResult
 from app.schemas.task import SplitSessionInputItem
 from app.services import command_service, draft_service, run_service
-from app.services.ai_service import ai_service
+from app.services.ai_service import AIService, ai_service
 from app.services.plan_service import build_calendar_event_text
 from app.services.planning.availability import compute_effective_free_intervals
 from app.services.planning.durations import (
@@ -133,11 +135,23 @@ _UF6_REASON_MAP: dict[str, str] = {
 }
 
 
-async def _generate_uf6_explanation_and_tier(
+def _has_schedule_diff(changes: ProposedChanges) -> bool:
+    """Kiểm tra phương án đề xuất có thực sự thêm/dời/hủy phiên hoặc thêm bước mới hay không."""
+    return bool(
+        changes.sessions_to_move
+        or changes.sessions_to_add
+        or changes.sessions_to_cancel
+        or changes.steps_to_add
+    )
+
+
+def _resolve_uf6_empathy_inputs(
     trigger_reason: str,
     feasibility: FeasibilityData,
-) -> tuple[str, GenerationTier]:
-    """Sinh lời giải thích Guilt-free UF6 qua AI Service (fallback Python an toàn)."""
+    *,
+    has_schedule_diff: bool = True,
+) -> tuple[str, bool, int | None]:
+    """Chuẩn hóa tham số sinh thông điệp UF6 từ trigger_reason, feasibility và diff."""
     mapped_reason = _UF6_REASON_MAP.get(
         (trigger_reason or "").strip().lower(),
         "deadline_risk",
@@ -145,13 +159,21 @@ async def _generate_uf6_explanation_and_tier(
     deficit_secs = feasibility.deficit_seconds or 0
     deficit_minutes = (deficit_secs + 59) // 60 if deficit_secs > 0 else None
     proposal_available = feasibility.status in ("feasible", "valid") and feasibility.confirmable
+    if (
+        mapped_reason == "setting_changed"
+        and proposal_available
+        and not has_schedule_diff
+        and deficit_minutes is None
+    ):
+        mapped_reason = "setting_changed_no_schedule_diff"
+    return mapped_reason, proposal_available, deficit_minutes
 
-    empathy = await ai_service.generate_reschedule_empathy(
-        trigger_reason=mapped_reason,
-        task_title=None,
-        proposal_available=proposal_available,
-        deficit_minutes=deficit_minutes,
-    )
+
+def _format_uf6_explanation(
+    empathy: Any,
+    feasibility: FeasibilityData,
+) -> tuple[str, GenerationTier]:
+    """Ghép note/tip thành explanation hoàn chỉnh kèm generation_tier."""
     parts = [empathy.empathetic_note.strip()]
     if feasibility.status == "insufficient_data":
         parts.append("Mình giữ nguyên lịch cũ và cần bạn xác nhận lại giờ rảnh trước khi xếp lịch mới.")
@@ -159,6 +181,81 @@ async def _generate_uf6_explanation_and_tier(
         parts.append(empathy.encouragement_tip.strip())
     explanation = " ".join(part for part in parts if part)
     return explanation, empathy.generation_tier
+
+
+def _build_uf6_fallback_explanation_and_tier(
+    trigger_reason: str,
+    feasibility: FeasibilityData,
+    *,
+    has_schedule_diff: bool = True,
+) -> tuple[str, GenerationTier]:
+    """Sinh lời giải thích Python xác định (không gọi mạng/LLM) để dùng khi đang giữ khóa ghi DB."""
+    mapped_reason, proposal_available, deficit_minutes = _resolve_uf6_empathy_inputs(
+        trigger_reason,
+        feasibility,
+        has_schedule_diff=has_schedule_diff,
+    )
+    fallback_fn = getattr(ai_service, "_fallback_reschedule_empathy", None)
+    if callable(fallback_fn):
+        empathy = fallback_fn(
+            mapped_reason,
+            proposal_available=proposal_available,
+            deficit_minutes=deficit_minutes,
+        )
+    else:
+        notes, tip = AIService._reschedule_copy(
+            mapped_reason,
+            proposal_available,
+            deficit_minutes=deficit_minutes,
+        )
+        empathy = RescheduleEmpatheticResult(
+            empathetic_note=notes[0],
+            encouragement_tip=tip,
+            generation_tier="tier_3_rule_based",
+        )
+    return _format_uf6_explanation(empathy, feasibility)
+
+
+async def _generate_uf6_explanation_and_tier(
+    trigger_reason: str,
+    feasibility: FeasibilityData,
+    *,
+    has_schedule_diff: bool = True,
+) -> tuple[str, GenerationTier]:
+    """Sinh lời giải thích Guilt-free UF6 qua AI Service (fallback Python an toàn)."""
+    mapped_reason, proposal_available, deficit_minutes = _resolve_uf6_empathy_inputs(
+        trigger_reason,
+        feasibility,
+        has_schedule_diff=has_schedule_diff,
+    )
+    empathy = await ai_service.generate_reschedule_empathy(
+        trigger_reason=mapped_reason,
+        task_title=None,
+        proposal_available=proposal_available,
+        deficit_minutes=deficit_minutes,
+    )
+    return _format_uf6_explanation(empathy, feasibility)
+
+
+async def _call_uf6_explanation_and_tier(
+    trigger_reason: str,
+    feasibility: FeasibilityData,
+    *,
+    has_schedule_diff: bool = True,
+) -> tuple[str, GenerationTier]:
+    """Gọi _generate_uf6_explanation_and_tier tương thích ngược với các monkeypatch 2 tham số."""
+    target = getattr(_generate_uf6_explanation_and_tier, "side_effect", None)
+    sig_target = target if callable(target) else _generate_uf6_explanation_and_tier
+    params = inspect.signature(sig_target).parameters
+    if "has_schedule_diff" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    ):
+        return await _generate_uf6_explanation_and_tier(
+            trigger_reason,
+            feasibility,
+            has_schedule_diff=has_schedule_diff,
+        )
+    return await _generate_uf6_explanation_and_tier(trigger_reason, feasibility)
 ScheduleVersionData = ProposalScheduleVersionData
 SessionData = ProposalSessionData
 
@@ -3699,9 +3796,15 @@ async def _build_normal_proposal_plan(
             blocking_reasons=[],
             next_horizon_preview=horizon_preview,
         )
-        explanation = (
-            "Mình đã sắp xếp lại các phiên vào khung giờ rảnh tiếp theo, đảm bảo khoảng nghỉ 15 phút giữa các phiên và giữ nguyên các công việc khác."
-        )
+        if trigger_reason == "settings_change" and not _has_schedule_diff(changes):
+            explanation = (
+                "Các phiên đã xếp hiện tại đều phù hợp với cài đặt mới nên không cần thay đổi giờ. "
+                "Bạn có thể áp dụng để lưu cấu hình mới cho các phiên tiếp theo."
+            )
+        else:
+            explanation = (
+                "Mình đã sắp xếp lại các phiên vào khung giờ rảnh tiếp theo, đảm bảo khoảng nghỉ 15 phút giữa các phiên và giữ nguyên các công việc khác."
+            )
     return target_uuid, affected_tasks, changes, feasibility, explanation
 
 
@@ -3878,9 +3981,10 @@ async def create_proposal(
         if not deferred:
             # Giải phóng toàn bộ transaction/lock DB trước khi gọi AI empathy
             await db.rollback()
-        explanation, gen_tier = await _generate_uf6_explanation_and_tier(
+        explanation, gen_tier = await _call_uf6_explanation_and_tier(
             trigger_reason,
             feasibility,
+            has_schedule_diff=_has_schedule_diff(changes),
         )
 
     if deferred:
@@ -4173,7 +4277,7 @@ async def preview_settings_change_context(
     override_preferences: dict[str, Any] | None = None,
     override_availability: dict[str, Any] | None = None,
     now: datetime | None = None,
-) -> tuple[SourceRevisions, dict[str, bool], int, FeasibilityData]:
+) -> tuple[SourceRevisions, dict[str, bool], int, FeasibilityData, bool]:
     """Tính trước ngữ cảnh và độ khả thi cho UF7->UF6 hoàn toàn read-only, không khóa DB và không gọi AI."""
     calc_now = _current_utc_now(now)
     current_sched_rev = await _get_current_schedule_revision(db, owner)
@@ -4190,7 +4294,7 @@ async def preview_settings_change_context(
         allowed_task_ids=effective_allowed,
         fallback_revisions=None,
     )
-    _, _, _, feasibility, _ = await _build_normal_proposal_plan(
+    _, _, changes, feasibility, _ = await _build_normal_proposal_plan(
         db,
         owner,
         trigger_reason="settings_change",
@@ -4202,14 +4306,20 @@ async def preview_settings_change_context(
         override_availability=override_availability,
         allow_ai_rollback=False,
     )
-    return db_revs, present, current_sched_rev, feasibility
+    return db_revs, present, current_sched_rev, feasibility, _has_schedule_diff(changes)
 
 
 async def generate_settings_change_empathy(
     feasibility: FeasibilityData,
+    *,
+    has_schedule_diff: bool = True,
 ) -> tuple[str, GenerationTier]:
     """Sinh lời giải thích Guilt-free UF6 cho settings_change ngoài DB transaction/lock."""
-    return await _generate_uf6_explanation_and_tier("settings_change", feasibility)
+    return await _call_uf6_explanation_and_tier(
+        "settings_change",
+        feasibility,
+        has_schedule_diff=has_schedule_diff,
+    )
 
 
 async def create_settings_change_proposal(
@@ -4224,6 +4334,8 @@ async def create_settings_change_proposal(
     suggestion_id: str | None = None,
     now: datetime | None = None,
     precomputed_empathy: tuple[str, GenerationTier] | None = None,
+    precomputed_has_schedule_diff: bool | None = None,
+    precomputed_feasibility: FeasibilityData | None = None,
 ) -> ProposalData:
     """Helper nội bộ (không bọc @durable_command) tạo RescheduleProposal cho UF7 settings_change."""
     calc_now = _current_utc_now(now)
@@ -4273,12 +4385,55 @@ async def create_settings_change_proposal(
         override_availability=override_availability,
         suggestion_id=suggestion_id,
     )
+    actual_has_schedule_diff = _has_schedule_diff(changes)
     if precomputed_empathy is not None:
-        explanation, gen_tier = precomputed_empathy
-    else:
-        explanation, gen_tier = await _generate_uf6_explanation_and_tier(
+        diff_matches = (
+            precomputed_has_schedule_diff is None
+            or precomputed_has_schedule_diff == actual_has_schedule_diff
+        )
+        feasibility_matches = precomputed_feasibility is None or (
+            (
+                *_resolve_uf6_empathy_inputs(
+                    "settings_change",
+                    precomputed_feasibility,
+                    has_schedule_diff=(
+                        precomputed_has_schedule_diff
+                        if precomputed_has_schedule_diff is not None
+                        else actual_has_schedule_diff
+                    ),
+                ),
+                precomputed_feasibility.status == "insufficient_data",
+            )
+            == (
+                *_resolve_uf6_empathy_inputs(
+                    "settings_change",
+                    feasibility,
+                    has_schedule_diff=actual_has_schedule_diff,
+                ),
+                feasibility.status == "insufficient_data",
+            )
+        )
+        if diff_matches and feasibility_matches:
+            explanation, gen_tier = precomputed_empathy
+        else:
+            # Đang giữ khóa ghi Phase B: không gọi lại LLM mà dùng fallback Python theo kết quả tính lại.
+            explanation, gen_tier = _build_uf6_fallback_explanation_and_tier(
+                "settings_change",
+                feasibility,
+                has_schedule_diff=actual_has_schedule_diff,
+            )
+    elif bool(db.info.get("defer_command_commit")):
+        # Phòng thủ lồng transaction (@durable_command): không gọi mạng/AI khi khóa ghi đang mở.
+        explanation, gen_tier = _build_uf6_fallback_explanation_and_tier(
             "settings_change",
             feasibility,
+            has_schedule_diff=actual_has_schedule_diff,
+        )
+    else:
+        explanation, gen_tier = await _call_uf6_explanation_and_tier(
+            "settings_change",
+            feasibility,
+            has_schedule_diff=actual_has_schedule_diff,
         )
 
     supersedes_id = await _supersede_existing_pending_proposal(db, owner, calc_now)
@@ -4596,9 +4751,10 @@ async def rebuild_proposal(
         if not deferred:
             # Giải phóng toàn bộ transaction/lock DB trước khi gọi AI empathy
             await db.rollback()
-        explanation, gen_tier = await _generate_uf6_explanation_and_tier(
+        explanation, gen_tier = await _call_uf6_explanation_and_tier(
             row_trigger_reason,
             feasibility,
+            has_schedule_diff=_has_schedule_diff(changes),
         )
 
     if deferred:

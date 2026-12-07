@@ -11,7 +11,6 @@ desktop.ini
 *~
 .idea/
 .vscode/*
-!.vscode/settings.json
 !.vscode/tasks.json
 !.vscode/launch.json
 !.vscode/extensions.json
@@ -120,3 +119,9 @@ mobile/ios/Flutter/Flutter.podspec
 
 
 /_temp
+
+# Local-only personal scripts, logs & agent coordination docs (do not push)
+/AGENT.md
+/activate.bat
+debug.log
+*.log

@@ -224,11 +224,27 @@ def simulated_clock(monkeypatch):
             return now.astimezone(UTC)
         return controller.now()
 
-    from app.services import device_service, run_service
+    from app.services import (
+        device_service,
+        reschedule_service,
+        run_service,
+        settings_service,
+        streak_service,
+    )
+
+    def _get_utc_now(now: datetime | None = None) -> datetime:
+        if now is None:
+            return controller.now()
+        if now.tzinfo is None:
+            return now.replace(tzinfo=UTC)
+        return now.astimezone(UTC)
 
     monkeypatch.setattr(run_service, "_current_utc_now", _get_now)
     monkeypatch.setattr(device_service, "_current_utc_now", _get_now)
     monkeypatch.setattr(device_service, "_now", _get_now)
+    monkeypatch.setattr(reschedule_service, "_current_utc_now", _get_utc_now)
+    monkeypatch.setattr(settings_service, "_utc_now", _get_utc_now)
+    monkeypatch.setattr(streak_service, "_ensure_utc", _get_utc_now)
     return controller
 
 

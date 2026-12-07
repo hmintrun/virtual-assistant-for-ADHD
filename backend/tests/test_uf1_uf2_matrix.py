@@ -1432,6 +1432,7 @@ class TestUF1UF2PDFAlignment(unittest.TestCase):
         # PDF UF2 Lưu ý: Horizon rolling 2-3 tuần (14 ngày)
         from app.schemas.draft import PlanningDraft, TaskSummary
 
+        base_now = datetime.now(UTC).replace(microsecond=0)
         draft = PlanningDraft(
             draft_id="d1",
             client_draft_id="c1",
@@ -1443,8 +1444,8 @@ class TestUF1UF2PDFAlignment(unittest.TestCase):
                 scope="x",
                 time_constraint=TimeConstraint(
                     kind="deadline",
-                    start_at=datetime(2026, 1, 1, 8, tzinfo=UTC),
-                    deadline_at=datetime(2027, 1, 1, 8, tzinfo=UTC),
+                    start_at=base_now,
+                    deadline_at=base_now + timedelta(days=365),
                     input_timezone="UTC",
                 ),
                 availability_ref=AvailabilityRef(availability_id="a", revision=1),
