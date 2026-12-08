@@ -1037,12 +1037,12 @@ void main() {
         value: task,
         child: MaterialApp(
           theme: MelbelTheme.themeFor(isDark: false),
-          home: const CandidateReviewScreen(),
+          home: CandidateReviewScreen(speaker: _SilentPlanSpeaker()),
         ),
       ));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Điều chỉnh'));
+      await tester.tap(find.byKey(const ValueKey('plan-primary-action')));
       await tester.pumpAndSettle();
 
       await tester.dragUntilVisible(
