@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../core/api_client.dart';
 import '../core/responsive_layout.dart';
 import '../core/theme.dart';
+import '../models/planning_models.dart';
 import '../providers/task_provider.dart';
 import '../services/auth_service.dart';
 import '../services/plan_voice_summary.dart';
@@ -29,13 +30,20 @@ import 'uf2_screens.dart'
 abstract class PlanSpeaker {
   Future<void> speak(String text);
   Future<void> stop();
+
+  /// Tải sẵn audio vào cache (không phát) để lúc mở màn đọc được ngay.
+  Future<void> prefetch(String text);
 }
 
 /// Mặc định: Edge-TTS qua Backend, quá 2,5s thì đọc bằng `flutter_tts` trên máy.
 class VoicePlaybackPlanSpeaker implements PlanSpeaker {
-  VoicePlaybackPlanSpeaker()
+  VoicePlaybackPlanSpeaker._()
       : _voice =
             VoicePlaybackService(cache: kIsWeb ? MemoryTtsAudioCache() : null);
+
+  /// Dùng chung 1 instance: request tải sẵn đang chạy được màn duyệt dùng lại
+  /// (không gọi Backend 2 lần) và cache bộ nhớ trên web không bị mất.
+  static final VoicePlaybackPlanSpeaker shared = VoicePlaybackPlanSpeaker._();
 
   final VoicePlaybackService _voice;
 
@@ -45,14 +53,84 @@ class VoicePlaybackPlanSpeaker implements PlanSpeaker {
   }
 
   @override
+  Future<void> prefetch(String text) async {
+    await _voice.prefetchText(text);
+  }
+
+  @override
   Future<void> stop() => _voice.stop();
 }
 
 class CandidateReviewScreen extends StatefulWidget {
   const CandidateReviewScreen({super.key, this.speaker});
 
-  /// null → [VoicePlaybackPlanSpeaker] (tạo lười, chỉ khi thật sự đọc).
+  /// null → [defaultSpeaker] (Edge-TTS dùng chung).
   final PlanSpeaker? speaker;
+
+  /// Bộ đọc mặc định; test thay bằng bản giả để không phát tiếng / gọi mạng.
+  @visibleForTesting
+  static PlanSpeaker? debugDefaultSpeaker;
+
+  static PlanSpeaker get defaultSpeaker =>
+      debugDefaultSpeaker ?? VoicePlaybackPlanSpeaker.shared;
+
+  /// Gọi ngay sau khi AI trả phương án, TRƯỚC khi chuyển sang màn duyệt:
+  /// tải sẵn audio lời Melbel trong lúc màn hình đang chuyển cảnh.
+  static void prefetchVoice(BuildContext context) {
+    final task = Provider.of<TaskProvider>(context, listen: false);
+    final candidate = task.candidate;
+    if (candidate == null) return;
+    final speech =
+        speechFor(task, candidate, displayName: displayNameOf(context));
+    unawaited(defaultSpeaker.prefetch(speech).catchError((_) {}));
+  }
+
+  static String? displayNameOf(BuildContext context) {
+    try {
+      return Provider.of<AuthService?>(context, listen: false)
+          ?.user?['display_name'] as String?;
+    } catch (_) {
+      return null; // Không có AuthService (test/web demo) → gọi "bạn".
+    }
+  }
+
+  static bool hasPastSession(PlanCandidateModel candidate, DateTime now) =>
+      candidate.sessions.any((session) {
+        final value =
+            DateTime.tryParse(session['scheduled_start'] as String? ?? '');
+        return value == null || !value.isAfter(now);
+      });
+
+  /// Lời Melbel cho [candidate] — dùng chung cho bong bóng, đọc to và tải sẵn.
+  static String speechFor(
+    TaskProvider task,
+    PlanCandidateModel candidate, {
+    String? displayName,
+    DateTime? now,
+  }) {
+    final clock = now ?? DateTime.now();
+    final deficitSeconds = candidate.feasibility['deficit_seconds'] as int?;
+    final starts = candidate.sessions
+        .map((s) =>
+            DateTime.tryParse(s['scheduled_start'] as String? ?? '')?.toLocal())
+        .whereType<DateTime>()
+        .toList()
+      ..sort();
+    return PlanVoiceSummary.build(
+      displayName: displayName,
+      taskTitle: task.title.isEmpty ? 'Công việc' : task.title,
+      stepCount: candidate.steps.length,
+      firstStepTitle: candidate.steps.isEmpty
+          ? null
+          : candidate.steps.first['title'] as String?,
+      firstStart: starts.firstOrNull,
+      deadline: task.deadline,
+      feasible: candidate.isFeasible && !hasPastSession(candidate, clock),
+      deficitMinutes:
+          deficitSeconds == null ? null : (deficitSeconds / 60).ceil(),
+      now: clock,
+    );
+  }
 
   @override
   State<CandidateReviewScreen> createState() => _CandidateReviewScreenState();
@@ -66,7 +144,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   final Set<int> _expandedSteps = {};
 
   PlanSpeaker get _voice =>
-      _speaker ??= widget.speaker ?? VoicePlaybackPlanSpeaker();
+      _speaker ??= widget.speaker ?? CandidateReviewScreen.defaultSpeaker;
 
   @override
   void initState() {
@@ -116,15 +194,6 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_speak(speech));
     });
-  }
-
-  String? _displayName(BuildContext context) {
-    try {
-      return Provider.of<AuthService?>(context, listen: false)
-          ?.user?['display_name'] as String?;
-    } catch (_) {
-      return null; // Không có AuthService (test/web demo) → gọi "bạn".
-    }
   }
 
   static DateTime? _start(Map<String, dynamic> session) =>
@@ -186,33 +255,18 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     final unexpandedScope = candidate.unexpandedScope?.trim() ?? '';
     final hasRemainder =
         unexpandedScope.isNotEmpty || stepsWithoutFullSchedule.isNotEmpty;
-    final hasPastSession = candidate.sessions.any((session) {
-      final value = _start(session);
-      return value == null || !value.isAfter(now);
-    });
+    final hasPastSession = CandidateReviewScreen.hasPastSession(candidate, now);
     final canConfirm =
         candidate.isFeasible && !hasPastSession && !task.isApiBusy;
-    final title = task.title.isEmpty ? 'Công việc' : task.title;
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
 
-    final starts = candidate.sessions.map(_start).whereType<DateTime>().toList()
-      ..sort();
-    final firstStart = starts.firstOrNull;
     final totalWorkMinutes = _minutes(candidate.sessions
         .fold<int>(0, (sum, s) => sum + ((s['work_seconds'] as int?) ?? 0)));
-    final firstStepTitle = candidate.steps.isEmpty
-        ? null
-        : candidate.steps.first['title'] as String?;
-    final speech = PlanVoiceSummary.build(
-      displayName: _displayName(context),
-      taskTitle: title,
-      stepCount: candidate.steps.length,
-      firstStepTitle: firstStepTitle,
-      firstStart: firstStart,
-      deadline: task.deadline,
-      feasible: candidate.isFeasible && !hasPastSession,
-      deficitMinutes: deficitSeconds == null ? null : _minutes(deficitSeconds),
+    final speech = CandidateReviewScreen.speechFor(
+      task,
+      candidate,
+      displayName: CandidateReviewScreen.displayNameOf(context),
       now: now,
     );
     _announceIfFresh(task, speech);

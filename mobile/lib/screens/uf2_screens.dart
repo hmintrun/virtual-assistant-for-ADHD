@@ -82,6 +82,7 @@ class _DecompositionChoiceScreenState extends State<DecompositionChoiceScreen> {
         useManualAvailability: useManualAvailability,
       );
       if (!mounted) return;
+      CandidateReviewScreen.prefetchVoice(context);
       if (widget.returnToReview) {
         Navigator.pop(context);
         return;
@@ -1391,6 +1392,7 @@ class AiFallbackScreen extends StatelessWidget {
     try {
       await task.generateCandidateOnBackend();
       if (!context.mounted) return;
+      CandidateReviewScreen.prefetchVoice(context);
       await Navigator.push(
         context,
         MaterialPageRoute<void>(builder: (_) => const CandidateReviewScreen()),

@@ -29,8 +29,13 @@ class _FakeSpeaker implements PlanSpeaker {
   @override
   Future<void> speak(String text) async => spoken.add(text);
 
+  final List<String> prefetched = [];
+
   @override
   Future<void> stop() async => stops++;
+
+  @override
+  Future<void> prefetch(String text) async => prefetched.add(text);
 }
 
 PlanCandidateModel _candidate({bool feasible = true, int deficit = 0}) {
@@ -247,6 +252,39 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const ValueKey('plan-primary-action')).hitTestable(),
           findsOneWidget);
+    });
+
+    testWidgets('tải sẵn audio đúng câu sẽ đọc → mở màn phát ngay từ cache',
+        (tester) async {
+      final speaker = _FakeSpeaker();
+      CandidateReviewScreen.debugDefaultSpeaker = speaker;
+      addTearDown(() => CandidateReviewScreen.debugDefaultSpeaker = null);
+      final task = _FreshTask(_candidate());
+      addTearDown(task.dispose);
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      late BuildContext launcher;
+      await tester.pumpWidget(ChangeNotifierProvider<TaskProvider>.value(
+        value: task,
+        child: MaterialApp(
+          home: Builder(builder: (context) {
+            launcher = context;
+            return const SizedBox();
+          }),
+        ),
+      ));
+      // Giống TaskSummaryScreen: AI trả phương án → tải sẵn → chuyển màn.
+      CandidateReviewScreen.prefetchVoice(launcher);
+      expect(speaker.prefetched, hasLength(1));
+      expect(speaker.spoken, isEmpty);
+
+      Navigator.of(launcher).push(MaterialPageRoute<void>(
+          builder: (_) => const CandidateReviewScreen()));
+      await tester.pumpAndSettle();
+      expect(speaker.spoken, [speaker.prefetched.single]);
     });
   });
 }

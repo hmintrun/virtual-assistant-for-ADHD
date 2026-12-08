@@ -391,6 +391,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
       creatingCandidate = true;
       await task.generateCandidateOnBackend();
       if (!mounted) return;
+      CandidateReviewScreen.prefetchVoice(context);
       if (widget.returnToReview) {
         Navigator.pop(context, true);
         return;
@@ -420,6 +421,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     try {
       await task.generateCandidateOnBackend(useManualAvailability: true);
       if (!mounted) return;
+      CandidateReviewScreen.prefetchVoice(context);
       await Navigator.push(
           context,
           MaterialPageRoute<void>(
