@@ -307,5 +307,32 @@ void main() {
       await tester.pumpAndSettle();
       expect(speaker.spoken, [speaker.prefetched.single]);
     });
+
+    testWidgets('dòng bước: 1 dòng giờ "từ – tới", nút bút chì, không mở rộng',
+        (tester) async {
+      final candidate = _candidate();
+      final task = _FreshTask(candidate, fresh: false);
+      addTearDown(task.dispose);
+      await _pump(tester, task, _FakeSpeaker());
+      await tester.pumpAndSettle();
+
+      final session = candidate.sessions.first;
+      String hm(String iso) {
+        final t = DateTime.parse(iso).toLocal();
+        return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+      }
+
+      final range = '${hm(session['scheduled_start'] as String)} – '
+          '${hm(session['scheduled_end'] as String)}';
+      await tester.dragUntilVisible(
+          find.text(range), find.byType(ListView), const Offset(0, -200));
+      expect(find.text(range), findsOneWidget);
+      expect(find.byIcon(Icons.expand_more_rounded), findsNothing);
+      expect(find.textContaining('gồm đệm'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('plan-step-edit-0')));
+      await tester.pumpAndSettle();
+      expect(find.text('Chỉnh bước kế hoạch'), findsOneWidget);
+    });
   });
 }

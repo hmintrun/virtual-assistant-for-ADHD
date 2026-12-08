@@ -177,7 +177,6 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   PlanSpeaker? _speaker;
   bool _speaking = false;
   int _speakTurn = 0;
-  final Set<int> _expandedSteps = {};
 
   PlanSpeaker get _voice =>
       _speaker ??= widget.speaker ?? CandidateReviewScreen.defaultSpeaker;
@@ -606,8 +605,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     );
   }
 
-  /// 1 dòng / bước: số thứ tự, tên, giờ phiên đầu, thời lượng. Chạm để xem các phiên
-  /// và nút chỉnh. Đầu ra & micro-task chỉ ẩn khỏi UI (dữ liệu vẫn giữ, sheet chỉnh vẫn sửa được).
+  /// 1 dòng / bước: số thứ tự, tên và 1 dòng nhỏ "từ … tới …"; nút bút chì mở
+  /// sheet chỉnh bước. Đầu ra & micro-task chỉ ẩn khỏi UI (dữ liệu vẫn giữ).
   Widget _stepRow(
     BuildContext context,
     Map<String, dynamic> step,
@@ -617,141 +616,74 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   ) {
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
-    final expanded = _expandedSteps.contains(index);
-    final seconds = step['estimated_base_seconds'] as int? ?? 0;
-    final bufferMultiplier =
-        (step['buffer_multiplier'] as num?)?.toDouble() ?? 1.0;
-    final scheduledWorkSeconds = sessions.fold<int>(
-      0,
-      (sum, s) => sum + ((s['work_seconds'] as int?) ?? 0),
-    );
-    final hasBuffer = bufferMultiplier > 1.0 ||
-        (seconds > 0 && scheduledWorkSeconds > seconds);
-    final stepStarts = sessions.map(_start).whereType<DateTime>().toList()
+    final starts = sessions.map(_start).whereType<DateTime>().toList()..sort();
+    final ends = sessions
+        .map((s) =>
+            DateTime.tryParse(s['scheduled_end'] as String? ?? '')?.toLocal())
+        .whereType<DateTime>()
+        .toList()
       ..sort();
-    final minutes =
-        _minutes(scheduledWorkSeconds > 0 ? scheduledWorkSeconds : seconds);
+    final String slot;
+    if (starts.isEmpty) {
+      slot = 'Chưa xếp giờ';
+    } else if (ends.isEmpty) {
+      slot = _shortSlot(starts.first, now);
+    } else {
+      final last = ends.last;
+      final sameDay = last.year == starts.first.year &&
+          last.month == starts.first.month &&
+          last.day == starts.first.day;
+      slot =
+          '${_shortSlot(starts.first, now)} – ${sameDay ? _clock(last) : _shortSlot(last, now)}';
+    }
 
     return MelbelCard(
-      padding: EdgeInsets.zero,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      key: ValueKey('plan-step-$index'),
+      padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+      child: Row(
         children: [
-          InkWell(
-            key: ValueKey('plan-step-$index'),
-            borderRadius: BorderRadius.circular(MelbelMetrics.cardRadius),
-            onTap: () => setState(() {
-              expanded
-                  ? _expandedSteps.remove(index)
-                  : _expandedSteps.add(index);
-            }),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 56),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-                child: Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 15,
-                      backgroundColor: palette.sageSoft,
-                      foregroundColor: palette.onSageSoft,
-                      child: Text(
-                        '${index + 1}',
-                        style: textTheme.labelLarge?.copyWith(
-                          color: palette.onSageSoft,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            step['title'] as String? ?? 'Bước chưa có tên',
-                            style: textTheme.titleSmall?.copyWith(
-                              color: palette.onSurface,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            [
-                              if (stepStarts.isNotEmpty)
-                                _shortSlot(stepStarts.first, now)
-                              else
-                                'Chưa xếp giờ',
-                              '${minutes}p',
-                              if (sessions.length > 1)
-                                '${sessions.length} phiên',
-                            ].join(' · '),
-                            style: textTheme.bodySmall?.copyWith(
-                              color: palette.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Icon(
-                      expanded
-                          ? Icons.expand_less_rounded
-                          : Icons.expand_more_rounded,
-                      color: palette.onSurfaceVariant,
-                    ),
-                  ],
-                ),
-              ),
+          CircleAvatar(
+            radius: 15,
+            backgroundColor: palette.sageSoft,
+            foregroundColor: palette.onSageSoft,
+            child: Text(
+              '${index + 1}',
+              style: textTheme.labelLarge?.copyWith(color: palette.onSageSoft),
             ),
           ),
-          AnimatedSize(
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : const Duration(milliseconds: 180),
-            child: !expanded
-                ? const SizedBox(width: double.infinity)
-                : Padding(
-                    padding: const EdgeInsets.fromLTRB(52, 0, 12, 12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        for (final session in sessions) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            _sessionLine(session, now, hasBuffer: hasBuffer),
-                            style: textTheme.bodySmall?.copyWith(
-                              color: palette.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
-                            onPressed: () => _editStep(context, step),
-                            icon: const Icon(Icons.edit_outlined, size: 18),
-                            label: const Text('Chỉnh bước này'),
-                          ),
-                        ),
-                      ],
-                    ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  step['title'] as String? ?? 'Bước chưa có tên',
+                  style:
+                      textTheme.titleSmall?.copyWith(color: palette.onSurface),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  slot,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: palette.onSurfaceVariant,
                   ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: ValueKey('plan-step-edit-$index'),
+            tooltip: 'Chỉnh bước này',
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            onPressed: () {
+              unawaited(_stopSpeaking());
+              _editStep(context, step);
+            },
+            icon: Icon(Icons.edit_outlined, color: palette.accentInk),
           ),
         ],
       ),
     );
-  }
-
-  static String _sessionLine(
-    Map<String, dynamic> session,
-    DateTime now, {
-    required bool hasBuffer,
-  }) {
-    final start = _start(session);
-    final end =
-        DateTime.tryParse(session['scheduled_end'] as String? ?? '')?.toLocal();
-    final slot = start == null
-        ? 'Chưa xếp giờ'
-        : '${_shortSlot(start, now)}${end == null ? '' : '–${_clock(end)}'}';
-    return '$slot · làm ${_minutes(session['work_seconds'] as int? ?? 0)}p'
-        '${hasBuffer ? ' (gồm đệm)' : ''} · nghỉ ${_minutes(session['rest_seconds'] as int? ?? 0)}p';
   }
 
   static int _minutes(int seconds) => (seconds / 60).ceil();

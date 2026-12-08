@@ -49,10 +49,6 @@ void main() {
       // Đầu ra chỉ ẩn khỏi UI màn duyệt; dữ liệu vẫn giữ và sửa được trong sheet.
       expect(find.textContaining('Đầu ra'), findsNothing);
       expect(find.textContaining('Khởi động 2 phút'), findsNothing);
-      await tester.ensureVisible(find.text('Chỉnh bước này'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Chỉnh bước này'));
-      await tester.pumpAndSettle();
       final output = entry.value['expected_output'] as String?;
       final field = tester.widget<TextFormField>(
           find.widgetWithText(TextFormField, 'Kết quả mong muốn'));
@@ -80,9 +76,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
     await _openStep(tester);
-    await tester.ensureVisible(find.text('Chỉnh bước này'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Chỉnh bước này'));
+
     await tester.pumpAndSettle();
     await tester.enterText(
         find.widgetWithText(TextFormField, 'Tên bước'), 'Viết phần mở đầu');
@@ -95,11 +89,11 @@ void main() {
   });
 }
 
-/// Cuộn tới dòng bước 1 và chạm để mở chi tiết (đầu ra, phiên, nút chỉnh).
+/// Cuộn tới dòng bước 1 và chạm nút bút chì → mở sheet "Chỉnh bước kế hoạch".
 Future<void> _openStep(WidgetTester tester) async {
   await tester.pumpAndSettle();
   await tester.drag(find.byType(ListView).first, const Offset(0, -900));
   await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const ValueKey('plan-step-0')));
+  await tester.tap(find.byKey(const ValueKey('plan-step-edit-0')));
   await tester.pumpAndSettle();
 }

@@ -323,14 +323,10 @@ void main() {
     expect(find.text('Khởi động 2 phút cùng Melbel'), findsNothing);
     expect(find.byIcon(Icons.lock_outline_rounded), findsNothing);
 
-    // Chạm dòng bước → mở chi tiết → "Chỉnh bước này" mở sheet có preset thời lượng.
+    // Nút bút chì trên dòng bước mở sheet có preset thời lượng.
     await tester.drag(find.byType(ListView).first, const Offset(0, -900));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('plan-step-0')));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Chỉnh bước này'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Chỉnh bước này'));
+    await tester.tap(find.byKey(const ValueKey('plan-step-edit-0')));
     await tester.pumpAndSettle();
 
     expect(find.text('Chỉnh bước kế hoạch'), findsOneWidget);
