@@ -349,45 +349,44 @@ class _CalendarScreenState extends State<CalendarScreen> {
 
   Widget _quickHeaderPill({
     required IconData icon,
-    required String label,
     required String tooltip,
     required Color bg,
     required Color fg,
-    required Color borderColor,
     required VoidCallback? onPressed,
   }) =>
-      Tooltip(
-        message: tooltip,
-        child: Material(
-          color: bg,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: borderColor),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onPressed,
-            borderRadius: BorderRadius.circular(16),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 48),
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(icon, size: 19, color: fg),
-                    const SizedBox(width: 6),
-                    Text(
-                      label,
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                            color: fg,
-                            fontWeight: FontWeight.w700,
-                          ),
-                    ),
-                  ],
-                ),
-              ),
+      Semantics(
+        label: tooltip,
+        button: true,
+        child: Tooltip(
+          message: tooltip,
+          child: Material(
+            color: bg,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(999),
+              side: MediaQuery.highContrastOf(context)
+                  ? BorderSide(
+                      color: context.melbel.controlOutline,
+                      width: 1.5,
+                    )
+                  : BorderSide.none,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onPressed,
+              borderRadius: BorderRadius.circular(999),
+              child: const BoxConstraints(minWidth: 36, minHeight: 32)
+                          .minHeight >
+                      0
+                  ? SizedBox(
+                      height: 32,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: Center(
+                          child: Icon(icon, size: 16, color: fg),
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
             ),
           ),
         ),
@@ -406,7 +405,11 @@ class _CalendarScreenState extends State<CalendarScreen> {
     final activeTint = palette.accentInk;
 
     return Scaffold(
-      appBar: MelbelAppBar(title: 'Lịch', showBack: !widget.embeddedInShell),
+      appBar: MelbelAppBar(
+        title: 'Lịch',
+        showBack: !widget.embeddedInShell,
+        showAccountAction: false,
+      ),
       body: SafeArea(
         child: ListView(
           padding: MelbelLayout.pageInsets(context, top: 4, bottom: 16),
@@ -530,79 +533,90 @@ class _CalendarScreenState extends State<CalendarScreen> {
                             ],
                           ),
                           const SizedBox(height: 8),
-                          SizedBox(
-                            width: double.infinity,
-                            child: Wrap(
-                              alignment: WrapAlignment.spaceBetween,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: 8,
-                              runSpacing: 6,
-                              children: [
-                                _quickHeaderPill(
-                                  icon: Icons.today_rounded,
-                                  label: 'Hôm nay',
-                                  tooltip: 'Xem hôm nay',
-                                  bg: palette.sageSoft,
-                                  fg: palette.accentInk,
-                                  borderColor:
-                                      palette.sage.withValues(alpha: 0.25),
-                                  onPressed: _loading ? null : _showToday,
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              _quickHeaderPill(
+                                icon: Icons.today_rounded,
+                                tooltip: 'Xem hôm nay',
+                                bg: palette.sageSoft,
+                                fg: palette.accentInk,
+                                onPressed: _loading ? null : _showToday,
+                              ),
+                              const SizedBox(width: 6),
+                              _quickHeaderPill(
+                                icon: Icons.mic_none_rounded,
+                                tooltip: 'Hỏi lịch',
+                                bg: palette.amberSoft,
+                                fg: palette.amberInk,
+                                onPressed: () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) =>
+                                        const CalendarVoiceQuestionScreen(),
+                                  ),
                                 ),
-                                Wrap(
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: [
-                                    if (streak != null)
-                                      InkWell(
-                                        borderRadius:
-                                            BorderRadius.circular(999),
-                                        onTap: () => showMelbelStreakSheet(
-                                            context, streak),
-                                        child: MelbelStatusPill(
-                                          label: streak.repairPending
-                                              ? 'Nối ${streak.effectiveDisplayStreak} ngày'
-                                              : !streak.isUnlocked
-                                                  ? '${streak.effectiveDisplayStreak}/${StreakProvider.unlockDays}'
-                                                  : '${streak.effectiveDisplayStreak} ngày',
-                                          icon: streak.isUnlocked
-                                              ? Icons
-                                                  .local_fire_department_outlined
-                                              : Icons.eco_outlined,
-                                          tone: streak.repairPending ||
-                                                  !streak.isUnlocked
-                                              ? MelbelCardTone.amber
-                                              : MelbelCardTone.sage,
-                                        ),
-                                      ),
-                                    if (!_loading &&
-                                        _error == null &&
-                                        _sessions.isNotEmpty)
-                                      MelbelStatusPill(
-                                        label: '${_sessions.length} phiên',
-                                        icon: Icons.event_note_outlined,
-                                        tone: MelbelCardTone.sage,
-                                      ),
-                                    _quickHeaderPill(
-                                      icon: Icons.mic_none_rounded,
-                                      label: 'Hỏi',
-                                      tooltip: 'Hỏi lịch',
-                                      bg: palette.amberSoft,
-                                      fg: palette.amberInk,
-                                      borderColor:
-                                          palette.amber.withValues(alpha: 0.28),
-                                      onPressed: () =>
-                                          Navigator.of(context).push(
-                                        MaterialPageRoute<void>(
-                                          builder: (_) =>
-                                              const CalendarVoiceQuestionScreen(),
-                                        ),
-                                      ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    reverse: true,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.center,
+                                      children: [
+                                        if (streak != null)
+                                          SizedBox(
+                                            height: 32,
+                                            child: InkWell(
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                              onTap: () =>
+                                                  showMelbelStreakSheet(
+                                                      context, streak),
+                                              child: MelbelStatusPill(
+                                                label: streak.repairPending
+                                                    ? 'Nối ${streak.effectiveDisplayStreak} ngày'
+                                                    : !streak.isUnlocked
+                                                        ? '${streak.effectiveDisplayStreak}/${StreakProvider.unlockDays}'
+                                                        : '${streak.effectiveDisplayStreak} ngày',
+                                                icon: streak.isUnlocked
+                                                    ? Icons
+                                                        .local_fire_department_outlined
+                                                    : Icons.eco_outlined,
+                                                tone: streak.repairPending ||
+                                                        !streak.isUnlocked
+                                                    ? MelbelCardTone.amber
+                                                    : MelbelCardTone.sage,
+                                              ),
+                                            ),
+                                          ),
+                                        if (streak != null &&
+                                            !_loading &&
+                                            _error == null &&
+                                            _sessions.isNotEmpty)
+                                          const SizedBox(width: 6),
+                                        if (!_loading &&
+                                            _error == null &&
+                                            _sessions.isNotEmpty)
+                                          SizedBox(
+                                            height: 32,
+                                            child: MelbelStatusPill(
+                                              label:
+                                                  '${_sessions.length} phiên',
+                                              icon: Icons.event_note_outlined,
+                                              tone: MelbelCardTone.sage,
+                                            ),
+                                          ),
+                                      ],
                                     ),
-                                  ],
+                                  ),
                                 ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 8),
                           Row(

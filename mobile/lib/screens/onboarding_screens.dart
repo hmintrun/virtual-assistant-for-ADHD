@@ -45,6 +45,24 @@ class _LoginScreenState extends State<LoginScreen> {
                   hasScrollBody: false,
                   child: Column(
                     children: [
+                      Align(
+                        alignment: Alignment.topRight,
+                        child: MelbelThemeTogglePill(
+                          isDark:
+                              Theme.of(context).brightness == Brightness.dark,
+                          onToggle: () {
+                            final isDark =
+                                Theme.of(context).brightness == Brightness.dark;
+                            try {
+                              context.read<ThemeProvider>().setAppearance(
+                                    isDark ? 'light' : 'dark',
+                                  );
+                            } on ProviderNotFoundException {
+                              MelbelColors.isDark = !isDark;
+                            }
+                          },
+                        ),
+                      ),
                       const Spacer(),
                       MelbelEntrance(
                         child: MelbelMascot(

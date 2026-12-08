@@ -588,7 +588,7 @@ class FeasibilityScreen extends StatefulWidget {
 }
 
 class _FeasibilityScreenState extends State<FeasibilityScreen> {
-  FeasibilityAdjustment _choice = FeasibilityAdjustment.deadline;
+  FeasibilityAdjustment _choice = FeasibilityAdjustment.availability;
 
   String get _ctaLabel => switch (_choice) {
         FeasibilityAdjustment.deadline => 'Chọn hạn chót mới',
@@ -605,12 +605,6 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
     final textTheme = theme.textTheme;
     const options = [
       (
-        FeasibilityAdjustment.deadline,
-        'Nới hạn chót',
-        'Lùi hạn để thêm ngày xếp lịch',
-        Icons.event_outlined,
-      ),
-      (
         FeasibilityAdjustment.availability,
         'Bổ sung giờ rảnh',
         'Thêm khung giờ trống trước hạn',
@@ -625,7 +619,7 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
       (
         FeasibilityAdjustment.keepCurrent,
         'Giữ giờ rảnh hiện tại',
-        'Lưu bản chưa chốt, không đổi lịch',
+        'Giữ giờ rảnh này, chốt phần đã xếp',
         Icons.bookmark_outline_rounded,
       ),
     ];

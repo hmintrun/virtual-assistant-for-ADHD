@@ -393,6 +393,7 @@ class ConfirmCandidateRequest(ApiModel):
     expected_summary_revision: int = Field(ge=0)
     expected_planning_input_revision: int = Field(ge=0)
     expected_source_revisions: SourceRevisions
+    allow_partial: bool = False
 
 
 # Giữ bí danh tương thích

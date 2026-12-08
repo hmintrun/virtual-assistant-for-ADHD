@@ -16,9 +16,11 @@ import 'package:proplan_va/providers/theme_provider.dart';
 import 'package:proplan_va/screens/candidate_review_screen.dart';
 import 'package:proplan_va/screens/focus_screen.dart';
 import 'package:proplan_va/screens/settings_screen.dart';
+import 'package:proplan_va/screens/support_screens.dart';
 import 'package:proplan_va/screens/task_entry_screen.dart';
 import 'package:proplan_va/screens/task_summary_screen.dart';
 import 'package:proplan_va/screens/uf2_screens.dart';
+import 'package:proplan_va/services/auth_service.dart';
 import 'package:proplan_va/services/calendar_api.dart';
 import 'package:proplan_va/services/planning_api.dart';
 import 'package:proplan_va/widgets/melbel_habitat_banner.dart';
@@ -406,12 +408,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Top quick-jump chips show missing fields & duplicate availability asks collapse to 1.
-        expect(find.text('Còn thiếu:'), findsOneWidget);
-        expect(find.widgetWithText(ActionChip, 'Phạm vi'), findsOneWidget);
-        expect(find.widgetWithText(ActionChip, 'Hạn chót'), findsOneWidget);
-        expect(find.text('Khi nào bạn rảnh trong tuần?'), findsOneWidget);
-        expect(find.text('Bạn có thể làm vào khung giờ nào?'), findsNothing);
+        // Redundant "Còn thiếu:" & "Cần bổ sung" chrome are removed; slot controls stay clear.
+        expect(find.text('Còn thiếu:'), findsNothing);
+        expect(find.text('Cần bổ sung'), findsNothing);
 
         // Slot count badge + single-slot delete + Undo SnackBar.
         expect(find.text('2 khung giờ'), findsOneWidget);
@@ -478,12 +477,8 @@ void main() {
         await tester.tap(find.text('Open'));
         await tester.pumpAndSettle();
 
-        expect(
-          find.widgetWithText(PrimaryCta, 'Chọn hạn chót mới'),
-          findsOneWidget,
-        );
-        await tester.tap(find.text('Bổ sung giờ rảnh'));
-        await tester.pumpAndSettle();
+        expect(find.text('Nới hạn chót'), findsNothing);
+        expect(find.text('Chọn hạn chót mới'), findsNothing);
         expect(
           find.widgetWithText(PrimaryCta, 'Thêm giờ rảnh trước hạn'),
           findsOneWidget,
@@ -662,6 +657,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        expect(find.text('Nhịp tuần này'), findsNothing);
+        expect(find.text('Hiện thẻ ở Trang chủ'), findsNothing);
+
         await tester.scrollUntilVisible(
           find.text('Huy chương'),
           200,
@@ -678,6 +676,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        expect(find.textContaining('Mỗi 30 ngày giữ chuỗi'), findsNothing);
         expect(find.text('Mở xem'), findsNWidgets(2));
         expect(find.text('Th1 · 30n'), findsNothing);
 
@@ -715,11 +714,13 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Chạm để nói'), findsOneWidget);
-        expect(find.text('Gõ phím'), findsOneWidget);
+        expect(find.text('Chạm để nói'), findsNothing);
+        expect(find.text('Gõ phím'), findsNothing);
+        expect(find.byTooltip('Bắt đầu nói'), findsOneWidget);
+        expect(find.byTooltip('Nhập bằng bàn phím'), findsOneWidget);
         expect(
-          tester.getCenter(find.text('Gõ phím')).dy,
-          greaterThan(tester.getCenter(find.text('Chạm để nói')).dy),
+          tester.getCenter(find.byTooltip('Nhập bằng bàn phím')).dy,
+          greaterThan(tester.getCenter(find.byTooltip('Bắt đầu nói')).dy),
         );
         expect(find.text('Gợi ý nhanh'), findsNothing);
         expect(find.text('Chọn nhanh'), findsOneWidget);
@@ -1000,6 +1001,102 @@ void main() {
           ),
         );
         expect(titleWidget.style?.color, MelbelColors.kOnBrandLavender);
+
+        bool circlePredicate(Widget w) =>
+            w is Container &&
+            w.decoration is BoxDecoration &&
+            (w.decoration! as BoxDecoration).shape == BoxShape.circle;
+        expect(
+          find.descendant(
+            of: find.byTooltip('Quay lại'),
+            matching: find.byWidgetPredicate(circlePredicate),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byTooltip('Trợ giúp & Hướng dẫn'),
+            matching: find.byWidgetPredicate(circlePredicate),
+          ),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'MelbelFloatingNavBar renders icon-only tabs with tooltips and no visible text labels',
+      (tester) async {
+        var selected = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: MelbelTheme.themeFor(isDark: false),
+            home: Scaffold(
+              bottomNavigationBar: MelbelFloatingNavBar(
+                selectedIndex: 0,
+                onSelected: (index) => selected = index,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        for (final label
+            in const ['Hôm nay', 'Lịch', 'Thêm việc', 'Nhật ký', 'Tài khoản']) {
+          expect(find.text(label), findsNothing);
+          expect(find.byTooltip(label), findsOneWidget);
+        }
+        await tester.tap(find.byTooltip('Thêm việc'));
+        expect(selected, 2);
+      },
+    );
+
+    testWidgets(
+      'AccountScreen omits appearance toggle, initial setup, and companion card while keeping sign-out at bottom',
+      (tester) async {
+        final auth = AuthService();
+        final theme = ThemeProvider();
+        final focus = FocusProvider();
+        final task = TaskProvider();
+
+        try {
+          await tester.pumpWidget(
+            MultiProvider(
+              providers: [
+                ChangeNotifierProvider<AuthService>.value(value: auth),
+                ChangeNotifierProvider<ThemeProvider>.value(value: theme),
+                ChangeNotifierProvider<FocusProvider>.value(value: focus),
+                ChangeNotifierProvider<TaskProvider>.value(value: task),
+              ],
+              child: MaterialApp(
+                theme: MelbelTheme.themeFor(isDark: false),
+                home: const AccountScreen(),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 500));
+
+          expect(find.text('Giao diện'), findsNothing);
+          expect(find.text('Thiết lập ban đầu'), findsNothing);
+          expect(find.text('Nhịp đồng hành'), findsNothing);
+          expect(find.text('Trợ giúp & Hướng dẫn'), findsOneWidget);
+
+          final signOut = find.text('Đăng xuất');
+          if (signOut.evaluate().isNotEmpty) {
+            expect(
+              tester.getTopLeft(signOut).dy,
+              greaterThan(
+                  tester.getBottomLeft(find.text('Trợ giúp & Hướng dẫn')).dy),
+            );
+          }
+          expect(tester.takeException(), isNull);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump(const Duration(milliseconds: 200));
+          auth.dispose();
+          theme.dispose();
+          focus.dispose();
+          task.dispose();
+        }
       },
     );
   });

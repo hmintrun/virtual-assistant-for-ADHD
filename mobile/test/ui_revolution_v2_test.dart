@@ -189,7 +189,8 @@ void main() {
       );
     }
 
-    await tester.tap(find.text('Lịch'));
+    expect(find.text('Lịch'), findsNothing);
+    await tester.tap(find.byTooltip('Lịch'));
     await tester.pumpAndSettle();
 
     expect(find.byIcon(Icons.home_outlined), findsOneWidget);
@@ -265,7 +266,8 @@ void main() {
     await tester.pump();
 
     expect(find.text('Tóm tắt công việc'), findsOneWidget);
-    expect(find.text('Đủ thông tin để chia việc'), findsOneWidget);
+    expect(find.text('Kiểm tra thông tin'), findsOneWidget);
+    expect(find.text('Đủ thông tin để chia việc'), findsNothing);
     expect(find.text('Tên công việc'), findsOneWidget);
     expect(find.text('Phạm vi'), findsOneWidget);
     expect(find.text('Giờ rảnh'), findsOneWidget);
@@ -322,7 +324,7 @@ void main() {
     expect(find.text('Khởi động 2 phút cùng Melbel'), findsNothing);
 
     await tester.dragUntilVisible(
-      find.text('Chốt kế hoạch'),
+      find.text('Chốt phần đã xếp lịch'),
       find.byType(ListView),
       const Offset(0, -280),
     );

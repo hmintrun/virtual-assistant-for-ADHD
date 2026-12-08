@@ -23,6 +23,7 @@ class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.showAccountAction = true,
     this.leadingIcon,
     this.showThemeToggle = false,
+    this.showThemePill = true,
     this.showTitleRays = false,
     this.trailingAction,
     this.onBack,
@@ -35,6 +36,7 @@ class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
   final bool showAccountAction;
   final IconData? leadingIcon;
   final bool showThemeToggle;
+  final bool showThemePill;
   final bool showTitleRays;
   final Widget? trailingAction;
   final VoidCallback? onBack;
@@ -48,7 +50,6 @@ class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final highContrast = MediaQuery.highContrastOf(context);
-    final ink = MelbelFinchColors.text(isDark);
     final barBg =
         isDark ? const Color(0xFF3E236E) : MelbelColors.kBrandLavender;
     const titleInk = MelbelColors.kOnBrandLavender;
@@ -81,7 +82,8 @@ class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
           child: Container(
             height: MelbelMetrics.headerHeight,
             padding: EdgeInsets.only(
-                left: showBack || showThemeToggle ? 8 : 16, right: 12),
+                left: showBack || (showThemeToggle && !showThemePill) ? 8 : 16,
+                right: 12),
             color: Colors.transparent,
             child: Row(
               children: [
@@ -92,16 +94,13 @@ class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
                         const BoxConstraints(minWidth: 48, minHeight: 48),
                     padding: EdgeInsets.zero,
                     onPressed: onBack ?? () => Navigator.maybePop(context),
-                    icon: buildActionBadge(
-                      bg: MelbelFinchColors.surface(isDark),
-                      child: Icon(
-                        Icons.arrow_back_rounded,
-                        color: ink,
-                        size: 20,
-                      ),
+                    icon: const Icon(
+                      Icons.arrow_back_rounded,
+                      color: titleInk,
+                      size: 24,
                     ),
                   )
-                else if (showThemeToggle)
+                else if (showThemeToggle && !showThemePill)
                   IconButton(
                     tooltip: isDark ? 'Bật chế độ sáng' : 'Bật chế độ tối',
                     constraints:
@@ -113,15 +112,12 @@ class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
                             isDark ? 'light' : 'dark',
                           );
                     },
-                    icon: buildActionBadge(
-                      bg: MelbelFinchColors.surface(isDark),
-                      child: Icon(
-                        isDark
-                            ? Icons.nightlight_outlined
-                            : Icons.wb_sunny_outlined,
-                        color: isDark ? palette.amberInk : palette.accentInk,
-                        size: 20,
-                      ),
+                    icon: Icon(
+                      isDark
+                          ? Icons.nightlight_outlined
+                          : Icons.wb_sunny_outlined,
+                      color: titleInk,
+                      size: 22,
                     ),
                   )
                 else if (leadingIcon != null) ...[
@@ -132,7 +128,8 @@ class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
                   ),
                   const SizedBox(width: 8),
                 ],
-                if (showBack || showThemeToggle) const SizedBox(width: 4),
+                if (showBack || (showThemeToggle && !showThemePill))
+                  const SizedBox(width: 4),
                 Expanded(
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -186,8 +183,48 @@ class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
                   ),
                 ),
                 if (trailingAction != null) ...[
-                  trailingAction!,
-                  const SizedBox(width: 2),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth:
+                          (MediaQuery.sizeOf(context).width - 215).clamp(72.0, 148.0),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: TextButtonTheme(
+                        data: TextButtonThemeData(
+                          style: TextButton.styleFrom(
+                            foregroundColor: titleInk,
+                            disabledForegroundColor:
+                                titleInk.withValues(alpha: 0.55),
+                          ),
+                        ),
+                        child: DefaultTextStyle.merge(
+                          style: const TextStyle(color: titleInk),
+                          child: IconTheme.merge(
+                            data: const IconThemeData(color: titleInk),
+                            child: trailingAction!,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                if (showThemePill) ...[
+                  MelbelThemeTogglePill(
+                    isDark: isDark,
+                    onToggle: () {
+                      try {
+                        context.read<ThemeProvider>().setAppearance(
+                              isDark ? 'light' : 'dark',
+                            );
+                      } on ProviderNotFoundException {
+                        MelbelColors.isDark = !isDark;
+                      }
+                    },
+                  ),
+                  if (showGlobalActions) const SizedBox(width: 4),
                 ],
                 if (showGlobalActions) ...[
                   IconButton(
@@ -196,13 +233,10 @@ class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
                         const BoxConstraints(minWidth: 48, minHeight: 48),
                     padding: EdgeInsets.zero,
                     onPressed: () => Navigator.of(context).pushNamed('/help'),
-                    icon: buildActionBadge(
-                      bg: MelbelFinchColors.surface(isDark),
-                      child: Icon(
-                        Icons.help_outline_rounded,
-                        color: ink,
-                        size: 20,
-                      ),
+                    icon: const Icon(
+                      Icons.help_outline_rounded,
+                      color: titleInk,
+                      size: 23,
                     ),
                   ),
                   if (showAccountAction)
@@ -2341,15 +2375,19 @@ class MelbelStatusPill extends StatelessWidget {
         ),
     };
 
+    final highContrast = MediaQuery.highContrastOf(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: borderColor, width: 1),
+        border: highContrast
+            ? Border.all(color: palette.controlOutline, width: 1.5)
+            : null,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           if (icon != null) ...[
             Icon(icon, size: 14, color: fg),
@@ -2574,10 +2612,7 @@ class SecondaryCta extends StatelessWidget {
     final radius = BorderRadius.circular(borderRadius);
     final borderSide = highContrast
         ? BorderSide(color: palette.controlOutline, width: 1.5)
-        : BorderSide(
-            color: MelbelFinchColors.line(isDark).withValues(alpha: 0.45),
-            width: 1,
-          );
+        : BorderSide.none;
 
     return _MelbelPressScale(
       enabled: enabled,
@@ -3573,6 +3608,7 @@ class MelbelHeroBanner extends StatelessWidget {
         ? palette.onSageSoft
         : palette.onSageSoft.withValues(alpha: 0.78);
 
+    final highContrast = MediaQuery.highContrastOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxWidth < 340;
@@ -3586,10 +3622,12 @@ class MelbelHeroBanner extends StatelessWidget {
           decoration: BoxDecoration(
             color: palette.heroSurface,
             borderRadius: BorderRadius.circular(28),
-            border: Border.all(
-              color: palette.hairline,
-              width: 1.0,
-            ),
+            border: highContrast
+                ? Border.all(
+                    color: palette.controlOutline,
+                    width: 1.5,
+                  )
+                : null,
             boxShadow: isDark
                 ? [
                     BoxShadow(
@@ -3942,111 +3980,89 @@ class MelbelFloatingNavBar extends StatelessWidget {
                           for (var i = 0; i < _items.length; i++)
                             Expanded(
                               child: Semantics(
+                                label: _items[i].$3,
                                 selected: i == selectedIndex,
                                 button: true,
-                                child: i == 2
-                                    ? _MelbelPressScale(
-                                        enabled: true,
-                                        pressTranslateY: 1.5,
-                                        child: InkWell(
+                                child: Tooltip(
+                                  message: _items[i].$3,
+                                  child: i == 2
+                                      ? _MelbelPressScale(
+                                          enabled: true,
+                                          pressTranslateY: 1.5,
+                                          child: InkWell(
+                                            onTap: () => onSelected(i),
+                                            borderRadius:
+                                                BorderRadius.circular(20),
+                                            child: Container(
+                                              constraints: const BoxConstraints(
+                                                minHeight: 52,
+                                              ),
+                                              margin:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 3,
+                                                vertical: 4,
+                                              ),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 2,
+                                                vertical: 6,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: palette.sage,
+                                                borderRadius:
+                                                    BorderRadius.circular(18),
+                                                border: highContrast
+                                                    ? Border.all(
+                                                        color: palette
+                                                            .controlOutline,
+                                                        width: 1.5,
+                                                      )
+                                                    : null,
+                                                boxShadow: highContrast
+                                                    ? const []
+                                                    : [
+                                                        BoxShadow(
+                                                          color: palette.sage
+                                                              .withValues(
+                                                            alpha: dark
+                                                                ? 0.34
+                                                                : 0.24,
+                                                          ),
+                                                          blurRadius: 8,
+                                                          offset: const Offset(
+                                                              0, 3),
+                                                        ),
+                                                      ],
+                                              ),
+                                              child: Center(
+                                                child: Icon(
+                                                  i == selectedIndex
+                                                      ? _items[i].$2
+                                                      : _items[i].$1,
+                                                  size: 27,
+                                                  color: palette.onSage,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        )
+                                      : InkWell(
                                           onTap: () => onSelected(i),
                                           borderRadius:
                                               BorderRadius.circular(20),
                                           child: Container(
                                             constraints: const BoxConstraints(
-                                              minHeight: 60,
+                                              minHeight: 52,
                                             ),
-                                            margin: const EdgeInsets.symmetric(
-                                              horizontal: 1,
-                                              vertical: 4,
-                                            ),
+                                            margin: const EdgeInsets.all(2),
                                             padding: const EdgeInsets.symmetric(
-                                              horizontal: 2,
-                                              vertical: 5,
+                                              horizontal: 1,
+                                              vertical: 6,
                                             ),
-                                            decoration: BoxDecoration(
-                                              color: palette.sage,
-                                              borderRadius:
-                                                  BorderRadius.circular(18),
-                                              border: highContrast
-                                                  ? Border.all(
-                                                      color: palette
-                                                          .controlOutline,
-                                                      width: 1.5,
-                                                    )
-                                                  : null,
-                                              boxShadow: highContrast
-                                                  ? const []
-                                                  : [
-                                                      BoxShadow(
-                                                        color: palette.sage
-                                                            .withValues(
-                                                          alpha:
-                                                              dark ? 0.34 : 0.24,
-                                                        ),
-                                                        blurRadius: 8,
-                                                        offset:
-                                                            const Offset(0, 3),
-                                                      ),
-                                                    ],
-                                            ),
-                                            child: Column(
-                                              mainAxisAlignment:
-                                                  MainAxisAlignment.center,
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Icon(
-                                                  i == selectedIndex
-                                                      ? _items[i].$2
-                                                      : _items[i].$1,
-                                                  size: 23,
-                                                  color: palette.onSage,
-                                                ),
-                                                const SizedBox(height: 2),
-                                                FittedBox(
-                                                  fit: BoxFit.scaleDown,
-                                                  child: Text(
-                                                    _items[i].$3,
-                                                    textAlign: TextAlign.center,
-                                                    maxLines: 1,
-                                                    softWrap: false,
-                                                    style: Theme.of(context)
-                                                        .textTheme
-                                                        .labelSmall
-                                                        ?.copyWith(
-                                                          fontSize: 13.5,
-                                                          letterSpacing: -0.2,
-                                                          fontWeight:
-                                                              FontWeight.w800,
-                                                          color: palette.onSage,
-                                                        ),
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                      )
-                                    : InkWell(
-                                        onTap: () => onSelected(i),
-                                        borderRadius: BorderRadius.circular(20),
-                                        child: Container(
-                                          constraints: const BoxConstraints(
-                                            minHeight: 60,
-                                          ),
-                                          margin: const EdgeInsets.all(2),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 1,
-                                            vertical: 5,
-                                          ),
-                                          child: Column(
-                                            mainAxisAlignment:
-                                                MainAxisAlignment.center,
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              AnimatedScale(
+                                            child: Center(
+                                              child: AnimatedScale(
                                                 scale: i == selectedIndex
-                                                    ? 1.08
+                                                    ? 1.1
                                                     : 1.0,
                                                 duration: reducedMotion
                                                     ? Duration.zero
@@ -4058,40 +4074,16 @@ class MelbelFloatingNavBar extends StatelessWidget {
                                                   i == selectedIndex
                                                       ? _items[i].$2
                                                       : _items[i].$1,
-                                                  size: 22,
+                                                  size: 25,
                                                   color: i == selectedIndex
                                                       ? palette.onAmberSoft
                                                       : palette.onSurface,
                                                 ),
                                               ),
-                                              const SizedBox(height: 3),
-                                              FittedBox(
-                                                fit: BoxFit.scaleDown,
-                                                child: Text(
-                                                  _items[i].$3,
-                                                  textAlign: TextAlign.center,
-                                                  maxLines: 1,
-                                                  softWrap: false,
-                                                  style: Theme.of(context)
-                                                      .textTheme
-                                                      .labelSmall
-                                                      ?.copyWith(
-                                                        fontSize: 13.5,
-                                                        letterSpacing: -0.2,
-                                                        fontWeight:
-                                                            i == selectedIndex
-                                                                ? FontWeight.w800
-                                                                : FontWeight.w700,
-                                                        color: i == selectedIndex
-                                                          ? palette.onAmberSoft
-                                                          : palette.onSurface,
-                                                    ),
-                                                ),
-                                              ),
-                                            ],
+                                            ),
                                           ),
                                         ),
-                                      ),
+                                ),
                               ),
                             ),
                         ],
@@ -4149,9 +4141,7 @@ class MelbelMorphSegmentedControl<T> extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         border: highContrast
             ? Border.all(color: palette.controlOutline, width: 1.5)
-            : Border.all(
-                color: palette.sage.withValues(alpha: isDark ? 0.30 : 0.16),
-              ),
+            : null,
       ),
       child: Stack(
         children: [
@@ -4862,6 +4852,7 @@ class MelbelSectionBanner extends StatelessWidget {
     final palette = context.melbel;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
     final bg = palette.heroSurface;
 
     return Semantics(
@@ -4872,10 +4863,12 @@ class MelbelSectionBanner extends StatelessWidget {
         decoration: BoxDecoration(
           color: bg,
           borderRadius: BorderRadius.circular(24),
-          border: Border.all(
-            color: palette.hairline,
-            width: 1.0,
-          ),
+          border: highContrast
+              ? Border.all(
+                  color: palette.controlOutline,
+                  width: 1.5,
+                )
+              : null,
           boxShadow: isDark
               ? [
                   BoxShadow(
@@ -5739,9 +5732,7 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
                   borderRadius: BorderRadius.circular(28),
                   side: highContrast
                       ? BorderSide(color: palette.controlOutline, width: 1.5)
-                      : isDark
-                          ? BorderSide(color: palette.hairline, width: 1.0)
-                          : BorderSide.none,
+                      : BorderSide.none,
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: Padding(
@@ -6003,7 +5994,6 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
   final now = DateTime.now();
   final today = DateUtils.dateOnly(now);
   final tomorrow = today.add(const Duration(days: 1));
-  final dayAfter = today.add(const Duration(days: 2));
   final deadlineLocal = deadline?.toLocal();
 
   late DateTime selectedDay;
@@ -6081,7 +6071,6 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
   String formatDateChip(DateTime d) {
     if (d == today) return 'Hôm nay';
     if (d == tomorrow) return 'Ngày mai';
-    if (d == dayAfter) return 'Ngày kia';
     return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}';
   }
 
@@ -6127,9 +6116,7 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
                     ? 'Thời lượng: $durationRem phút'
                     : 'Thời lượng: $durationHours giờ $durationRem phút';
 
-        final isCustomDay = selectedDay != today &&
-            selectedDay != tomorrow &&
-            selectedDay != dayAfter;
+        final isCustomDay = selectedDay != today && selectedDay != tomorrow;
 
         return SafeArea(
           child: Padding(
@@ -6164,7 +6151,7 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
                     spacing: 8,
                     runSpacing: 4,
                     children: [
-                      for (final dayOption in [today, tomorrow, dayAfter])
+                      for (final dayOption in [today, tomorrow])
                         ChoiceChip(
                           label: Text(formatDateChip(dayOption)),
                           selected: selectedDay == dayOption,
@@ -6380,13 +6367,22 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
                     spacing: 8,
                     runSpacing: 4,
                     children: [
-                      for (final hours in const [1, 2, 3])
-                        ActionChip(
-                          label: Text('+$hours giờ'),
-                          onPressed: () => setSheetState(() {
-                            endTime = fromMin(toMin(startTime) + hours * 60);
-                          }),
-                        ),
+                      ActionChip(
+                        label: const Text('+1 giờ'),
+                        onPressed: toMin(endTime) < 23 * 60 + 55
+                            ? () => setSheetState(() {
+                                  endTime = fromMin(toMin(endTime) + 60);
+                                })
+                            : null,
+                      ),
+                      ActionChip(
+                        label: const Text('-1 giờ'),
+                        onPressed: toMin(endTime) - toMin(startTime) > 60
+                            ? () => setSheetState(() {
+                                  endTime = fromMin(toMin(endTime) - 60);
+                                })
+                            : null,
+                      ),
                     ],
                   ),
                   const SizedBox(height: 6),

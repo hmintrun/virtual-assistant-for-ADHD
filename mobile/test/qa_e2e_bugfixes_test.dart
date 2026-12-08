@@ -300,22 +300,22 @@ void main() {
       expect(find.byType(MelbelFloatingNavBar), findsOneWidget);
       expect(find.byTooltip('Quay lại'), findsNothing);
 
-      await tester.tap(find.text('Lịch'));
+      await tester.tap(find.byTooltip('Lịch'));
       await tester.pumpAndSettle();
       expect(find.byType(MelbelFloatingNavBar), findsOneWidget);
       expect(find.byTooltip('Quay lại'), findsNothing);
 
-      await tester.tap(find.text('Nhật ký'));
+      await tester.tap(find.byTooltip('Nhật ký'));
       await tester.pumpAndSettle();
       expect(find.byType(MelbelFloatingNavBar), findsOneWidget);
       expect(find.byTooltip('Quay lại'), findsNothing);
 
-      await tester.tap(find.text('Tài khoản'));
+      await tester.tap(find.byTooltip('Tài khoản'));
       await tester.pumpAndSettle();
       expect(find.byType(MelbelFloatingNavBar), findsOneWidget);
       expect(find.byTooltip('Quay lại'), findsNothing);
 
-      await tester.tap(find.text('Hôm nay'));
+      await tester.tap(find.byTooltip('Hôm nay'));
       await tester.pumpAndSettle();
       expect(find.byType(MelbelFloatingNavBar), findsOneWidget);
       expect(tester.takeException(), isNull);

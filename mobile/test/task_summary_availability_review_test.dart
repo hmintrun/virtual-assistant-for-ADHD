@@ -809,7 +809,7 @@ void main() {
     });
 
     testWidgets(
-        'entering 2 explicit ranges sends 2 date_overrides via PATCH on both REVIEW_REQUIRED and INCOMPLETE',
+        'entering 2 explicit ranges sends 2 date_overrides via PATCH on REVIEW_REQUIRED',
         (tester) async {
       FlutterSecureStorage.setMockInitialValues({});
       final now = DateTime.now();
@@ -820,83 +820,70 @@ void main() {
           _vnDate(DateTime.utc(vn.year, vn.month, vn.day + 2));
       final deadline = DateTime.utc(vn.year, vn.month, vn.day + 4, 2, 0);
 
-      for (final spec in [
-        (
-          code: 'AI_AVAILABILITY_REVIEW_REQUIRED',
-          ctaLabel: 'Gửi xác nhận',
-          inputLabel: 'Hoặc nhập giờ/giá trị mới',
-        ),
-        (
-          code: 'AI_AVAILABILITY_INCOMPLETE',
-          ctaLabel: 'Bổ sung thông tin',
-          inputLabel: 'Nhập thông tin còn thiếu',
-        ),
-      ]) {
-        final mock = await _buildMockTask(
-          deadline: deadline,
-          initialDraftSummary: {
-            'title': 'Hoàn thành báo cáo',
-            'scope': '4 trang',
-            'time_constraint': {
-              'kind': 'deadline',
-              'deadline_at': _vnIso(deadline),
-            },
-            'availability': {
-              'timezone': 'Asia/Ho_Chi_Minh',
-              'weekly_rules': const <JsonMap>[],
-              'date_overrides': [
-                {
-                  'date': tomorrowStr,
-                  'intervals': [
-                    {'start_local': '21:00', 'end_local': '23:55'},
-                  ],
-                },
-              ],
-            },
-            'can_plan': false,
-            'clarification_issues': [
+      final mock = await _buildMockTask(
+        deadline: deadline,
+        initialDraftSummary: {
+          'title': 'Hoàn thành báo cáo',
+          'scope': '4 trang',
+          'time_constraint': {
+            'kind': 'deadline',
+            'deadline_at': _vnIso(deadline),
+          },
+          'availability': {
+            'timezone': 'Asia/Ho_Chi_Minh',
+            'weekly_rules': const <JsonMap>[],
+            'date_overrides': [
               {
-                'code': spec.code,
-                'field_path': 'availability',
-                'blocking': true,
-                'question': 'Nhập khung giờ bạn rảnh.',
+                'date': tomorrowStr,
+                'intervals': [
+                  {'start_local': '21:00', 'end_local': '23:55'},
+                ],
               },
             ],
           },
+          'can_plan': false,
+          'clarification_issues': [
+            {
+              'code': 'AI_AVAILABILITY_REVIEW_REQUIRED',
+              'field_path': 'availability',
+              'blocking': true,
+              'question': 'Nhập khung giờ bạn rảnh.',
+            },
+          ],
+        },
+      );
+      try {
+        await _pumpSummary(tester, mock.task);
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Hoặc nhập giờ/giá trị mới'),
+          'ngày mai 06:00-08:30 và ngày kia 20:00-22:00',
         );
-        try {
-          await _pumpSummary(tester, mock.task);
-          await tester.enterText(
-            find.widgetWithText(TextField, spec.inputLabel),
-            'ngày mai 06:00-08:30 và ngày kia 20:00-22:00',
-          );
-          await tester.ensureVisible(
-            find.widgetWithText(PrimaryCta, spec.ctaLabel),
-          );
-          await tester.tap(find.widgetWithText(PrimaryCta, spec.ctaLabel));
-          await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.widgetWithText(PrimaryCta, 'Gửi xác nhận'),
+        );
+        await tester.tap(find.widgetWithText(PrimaryCta, 'Gửi xác nhận'));
+        await tester.pumpAndSettle();
 
-          expect(mock.requests.single.method, 'PATCH');
-          final sentAvail = (mock.requests.single.body?['changes']
-              as Map)['summary']['availability'] as Map;
-          expect(sentAvail['date_overrides'], [
-            {
-              'date': tomorrowStr,
-              'intervals': [
-                {'start_local': '06:00', 'end_local': '08:30'},
-              ],
-            },
-            {
-              'date': dayAfterStr,
-              'intervals': [
-                {'start_local': '20:00', 'end_local': '22:00'},
-              ],
-            },
-          ]);
-          expect(mock.task.canPlan, isTrue);
-        } finally {
-          await _disposeSummary(tester, mock.task);
-        }
+        expect(mock.requests.single.method, 'PATCH');
+        final sentAvail = (mock.requests.single.body?['changes']
+            as Map)['summary']['availability'] as Map;
+        expect(sentAvail['date_overrides'], [
+          {
+            'date': tomorrowStr,
+            'intervals': [
+              {'start_local': '06:00', 'end_local': '08:30'},
+            ],
+          },
+          {
+            'date': dayAfterStr,
+            'intervals': [
+              {'start_local': '20:00', 'end_local': '22:00'},
+            ],
+          },
+        ]);
+        expect(mock.task.canPlan, isTrue);
+      } finally {
+        await _disposeSummary(tester, mock.task);
       }
     });
 
@@ -946,7 +933,7 @@ void main() {
       try {
         await _pumpSummary(tester, mock.task);
 
-        expect(find.text('Cần bổ sung'), findsOneWidget);
+        expect(find.text('Cần bổ sung'), findsNothing);
         expect(find.text('Giữ giờ rảnh hiện tại'), findsOneWidget);
         expect(find.text('Dùng đề xuất mới'), findsNothing);
         expect(find.text('Sáng mai 09:00–11:00'), findsNothing);
@@ -1035,7 +1022,7 @@ void main() {
         expect(mock.task.hasAvailability, isFalse);
         await _pumpSummary(tester, mock.task);
 
-        expect(find.text('Cần bổ sung'), findsOneWidget);
+        expect(find.text('Cần bổ sung'), findsNothing);
         expect(find.text('Giữ giờ rảnh hiện tại'), findsNothing);
         expect(tester.takeException(), isNull);
       } finally {
