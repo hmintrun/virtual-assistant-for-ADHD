@@ -12,6 +12,7 @@ import '../providers/task_provider.dart';
 import '../services/auth_service.dart';
 import '../services/plan_voice_summary.dart';
 import '../services/pre_session_reminder_sync.dart';
+import '../services/streaming_tts_service.dart';
 import '../services/voice_playback_service.dart';
 import '../widgets/calendar_fallback.dart';
 import '../widgets/melbel_ui.dart';
@@ -61,6 +62,34 @@ class VoicePlaybackPlanSpeaker implements PlanSpeaker {
   Future<void> stop() => _voice.stop();
 }
 
+/// Giọng chính: Gemini TTS stream (tự nhiên, phát sau ~1–2s). Không có mẩu đầu
+/// kịp (hết quota / mất mạng / Gemini tắt) → [fallback] (Edge-TTS → giọng máy).
+class StreamingPlanSpeaker implements PlanSpeaker {
+  StreamingPlanSpeaker({StreamingTtsPlayer? player, PlanSpeaker? fallback})
+      : _player = player ?? StreamingTtsPlayer(),
+        _fallback = fallback ?? VoicePlaybackPlanSpeaker.shared;
+
+  static final StreamingPlanSpeaker shared = StreamingPlanSpeaker();
+
+  final StreamingTtsPlayer _player;
+  final PlanSpeaker _fallback;
+
+  @override
+  Future<void> speak(String text) async {
+    final played = await _player.play(text);
+    if (!played) await _fallback.speak(text);
+  }
+
+  @override
+  Future<void> prefetch(String text) async => _player.prefetch(text);
+
+  @override
+  Future<void> stop() async {
+    await _player.stop();
+    await _fallback.stop();
+  }
+}
+
 class CandidateReviewScreen extends StatefulWidget {
   const CandidateReviewScreen({super.key, this.speaker});
 
@@ -72,7 +101,10 @@ class CandidateReviewScreen extends StatefulWidget {
   static PlanSpeaker? debugDefaultSpeaker;
 
   static PlanSpeaker get defaultSpeaker =>
-      debugDefaultSpeaker ?? VoicePlaybackPlanSpeaker.shared;
+      debugDefaultSpeaker ??
+      (!kIsWeb && defaultTargetPlatform == TargetPlatform.android
+          ? StreamingPlanSpeaker.shared
+          : VoicePlaybackPlanSpeaker.shared);
 
   /// Gọi ngay sau khi AI trả phương án, TRƯỚC khi chuyển sang màn duyệt:
   /// tải sẵn audio lời Melbel trong lúc màn hình đang chuyển cảnh.

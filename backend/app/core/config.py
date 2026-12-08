@@ -169,6 +169,19 @@ class Settings(BaseSettings):
     VOICE_TTS_HEDGE_DELAY_SECONDS: float = Field(default=1.2, ge=0.0, le=10.0)
     # Tổng hợp sẵn các câu hỏi Check-in UF5 (mẫu cố định, không gọi LLM) khi server khởi động.
     VOICE_TTS_PREWARM: bool = True
+    # Gemini TTS stream (UF2 Melbel đọc kế hoạch): giọng tự nhiên, phát sau ~1–2s nhờ stream.
+    # Free tier ~10 lượt/ngày → endpoint stream có cache; lỗi/hết quota → app dùng /voice/tts rồi giọng máy.
+    GEMINI_TTS_ENABLED: bool = True
+    GEMINI_TTS_MODEL: str = "gemini-3.8-flash-lite-tts"
+    GEMINI_TTS_VOICE: str = "Sulafat"
+    GEMINI_TTS_STYLE: str = (
+        "Đọc bằng tiếng Việt với giọng ấm áp, nhẹ nhàng, thân thiện như một người bạn "
+        "đang động viên, tốc độ vừa phải, ngắt nghỉ tự nhiên giữa các câu"
+    )
+    # Chờ mẩu âm thanh đầu tiên tối đa chừng này; quá thì báo lỗi để app đổi giọng dự phòng.
+    GEMINI_TTS_FIRST_CHUNK_TIMEOUT_SECONDS: float = Field(default=4.0, gt=0.0, le=30.0)
+    GEMINI_TTS_TOTAL_TIMEOUT_SECONDS: float = Field(default=40.0, gt=0.0, le=120.0)
+    GEMINI_TTS_CACHE_SIZE: int = Field(default=32, ge=0, le=256)
 
     # UF1: trần cơ sở, ưu tiên Gemini và mốc hedge là ba giới hạn riêng.
     UF1_AUDIO_NATIVE_ENABLED: bool = False
