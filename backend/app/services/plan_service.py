@@ -70,3 +70,6 @@ from app.services.plan.tasks_schedule import (
 from app.services.plan.tasks_schedule import (
     list_tasks as list_tasks,
 )
+from app.services.plan.tasks_schedule import (
+    update_task_metadata as update_task_metadata,
+)

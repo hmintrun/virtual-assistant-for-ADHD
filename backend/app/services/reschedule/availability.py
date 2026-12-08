@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import zoneinfo
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal
@@ -14,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError
 from app.models.calendar import (
     CalendarConnection,
+    CalendarEventLink,
     PlanningContext,
 )
 from app.models.planning import ScheduleVersion as ScheduleVersionRow
@@ -269,13 +271,34 @@ async def _compute_db_source_revisions(
     )
 
 
-async def _load_google_busy_items(
+_PROPLAN_GOOGLE_EVENT_ID_RE = re.compile(r"^session[0-9a-f]{32}(?:v\d+)?$")
+
+
+def _is_proplan_google_event(
+    event_id: str | None,
+    proactive_event_ids: set[str],
+) -> bool:
+    """Kiểm tra google_event_id có thuộc sự kiện do ProPlan VA tạo hay không (BUG-02)."""
+    if not event_id:
+        return False
+    clean = str(event_id).strip()
+    return bool(clean) and (
+        clean in proactive_event_ids or bool(_PROPLAN_GOOGLE_EVENT_ID_RE.match(clean))
+    )
+
+
+async def _load_external_and_manual_busy_items(
     db: AsyncSession,
     owner: UUID,
     from_time: datetime,
     to_time: datetime,
-) -> tuple[list[TimelineGoogleBusyItem], Literal["ok", "stale", "unavailable"], datetime | None]:
-    """Đọc các khoảng bận Google Calendar từ PlanningContext valid gần nhất của user."""
+) -> tuple[
+    list[TimelineGoogleBusyItem],
+    list[TimelineGoogleBusyItem],
+    Literal["ok", "stale", "unavailable"],
+    datetime | None,
+]:
+    """Đọc tách biệt khoảng bận Google ngoại vi (đã lọc link ProPlan trên event_snapshots) và manual_busy_intervals (BUG-02)."""
     conn_states = (
         await db.scalars(
             select(CalendarConnection.connection_state).where(
@@ -283,8 +306,7 @@ async def _load_google_busy_items(
             )
         )
     ).all()
-    if conn_states and all(state == "disconnected" for state in conn_states):
-        return [], "ok", None
+    all_disconnected = bool(conn_states) and all(state == "disconnected" for state in conn_states)
 
     latest_ctx = await db.scalar(
         select(PlanningContext)
@@ -301,6 +323,67 @@ async def _load_google_busy_items(
         .order_by(PlanningContext.created_at.desc(), PlanningContext.id.desc())
         .limit(1)
     )
+
+    if all_disconnected:
+        manual_only: list[TimelineGoogleBusyItem] = []
+        if valid_ctx is not None:
+            raw_manual_dc = (
+                valid_ctx.manual_busy_intervals
+                if isinstance(valid_ctx.manual_busy_intervals, list)
+                else []
+            )
+            raw_busy_dc = (
+                valid_ctx.busy_intervals
+                if isinstance(valid_ctx.busy_intervals, list)
+                else []
+            )
+            seen_manual_dc: set[str] = set()
+            seen_manual_dc_spans: set[tuple[datetime, datetime]] = set()
+
+            def _append_manual_dc(
+                item: dict[str, Any], idx: int, fallback_id: str | None = None
+            ) -> None:
+                start_dt = _parse_iso_dt(item.get("start") or item.get("start_at"))
+                end_dt = _parse_iso_dt(item.get("end") or item.get("end_at"))
+                if start_dt is None or end_dt is None:
+                    return
+                if end_dt <= from_time or start_dt >= to_time:
+                    return
+                raw_mid = str(
+                    fallback_id
+                    or item.get("client_interval_id")
+                    or item.get("id")
+                    or f"manual_busy_{idx + 1}"
+                )
+                ev_id = raw_mid if raw_mid.startswith("manual:") else f"manual:{raw_mid}"
+                span = (start_dt.astimezone(UTC), end_dt.astimezone(UTC))
+                if ev_id in seen_manual_dc or span in seen_manual_dc_spans:
+                    return
+                seen_manual_dc.add(ev_id)
+                seen_manual_dc_spans.add(span)
+                manual_only.append(
+                    TimelineGoogleBusyItem(
+                        kind="google_busy",
+                        event_id=ev_id,
+                        title=str(item.get("title") or "Bận nhập tay"),
+                        start=start_dt,
+                        end=end_dt,
+                        is_locked=True,
+                        is_movable=False,
+                    )
+                )
+
+            for idx, item in enumerate(raw_manual_dc):
+                if isinstance(item, dict):
+                    _append_manual_dc(item, idx)
+            for idx, item in enumerate(raw_busy_dc):
+                if not isinstance(item, dict):
+                    continue
+                src = item.get("source") if isinstance(item.get("source"), dict) else {}
+                if src.get("kind") == "manual":
+                    _append_manual_dc(item, idx, fallback_id=src.get("client_interval_id"))
+        return [], manual_only, "ok", None
+
     if latest_ctx is None and valid_ctx is None:
         conn = await db.scalar(
             select(CalendarConnection)
@@ -309,7 +392,7 @@ async def _load_google_busy_items(
             .limit(1)
         )
         fetched_at = conn.last_successful_sync_at if conn is not None else None
-        return [], "ok", fetched_at
+        return [], [], "ok", fetched_at
 
     cal_status: Literal["ok", "stale", "unavailable"] = "ok"
     if latest_ctx is not None:
@@ -318,66 +401,48 @@ async def _load_google_busy_items(
         elif latest_ctx.sync_state == "stale":
             cal_status = "stale"
 
-    busy_items: list[TimelineGoogleBusyItem] = []
-    seen_ids: set[str] = set()
+    external_google_busy: list[TimelineGoogleBusyItem] = []
+    manual_busy_items: list[TimelineGoogleBusyItem] = []
+    seen_google_ids: set[str] = set()
+    seen_manual_ids: set[str] = set()
+    seen_manual_spans: set[tuple[datetime, datetime]] = set()
 
     if valid_ctx is not None:
-        # Đọc từ event_snapshots hoặc busy_intervals trong PlanningContext hợp lệ gần nhất
-        raw_snapshots = valid_ctx.event_snapshots if isinstance(valid_ctx.event_snapshots, list) else []
-        for idx, item in enumerate(raw_snapshots):
-            if not isinstance(item, dict):
-                continue
-            start_dt = _parse_iso_dt(item.get("start") or item.get("start_at"))
-            end_dt = _parse_iso_dt(item.get("end") or item.get("end_at"))
-            if start_dt is None or end_dt is None:
-                continue
-            if end_dt <= from_time or start_dt >= to_time:
-                continue
-            ev_id = str(
-                item.get("event_id")
-                or item.get("google_event_id")
-                or item.get("id")
-                or f"gcal_event_{idx + 1}"
-            )
-            if ev_id in seen_ids:
-                continue
-            seen_ids.add(ev_id)
-            busy_items.append(
-                TimelineGoogleBusyItem(
-                    kind="google_busy",
-                    event_id=ev_id,
-                    title=str(item.get("title") or item.get("summary") or "Busy"),
-                    start=start_dt,
-                    end=end_dt,
-                    is_locked=bool(item.get("is_locked", True)),
-                    is_movable=bool(item.get("is_movable", False)),
+        proactive_event_ids: set[str] = {
+            str(eid).strip()
+            for eid in (
+                await db.scalars(
+                    select(CalendarEventLink.google_event_id).where(
+                        CalendarEventLink.user_id == owner,
+                        CalendarEventLink.google_event_id.is_not(None),
+                    )
                 )
-            )
+            ).all()
+            if isinstance(eid, str) and eid.strip()
+        }
 
-        raw_busy = valid_ctx.busy_intervals if isinstance(valid_ctx.busy_intervals, list) else []
-        for idx, item in enumerate(raw_busy):
-            if not isinstance(item, dict):
-                continue
+        def _append_manual(item: dict[str, Any], idx: int, fallback_id: str | None = None) -> None:
             start_dt = _parse_iso_dt(item.get("start") or item.get("start_at"))
             end_dt = _parse_iso_dt(item.get("end") or item.get("end_at"))
-            if start_dt is None or end_dt is None:
-                continue
-            if end_dt <= from_time or start_dt >= to_time:
-                continue
-            ev_id = str(
-                item.get("event_id")
-                or item.get("source_event_id")
+            if start_dt is None or end_dt is None or end_dt <= from_time or start_dt >= to_time:
+                return
+            raw_mid = str(
+                fallback_id
+                or item.get("client_interval_id")
                 or item.get("id")
-                or f"gcal_busy_{idx + 1}"
+                or f"manual_busy_{idx + 1}"
             )
-            if ev_id in seen_ids:
-                continue
-            seen_ids.add(ev_id)
-            busy_items.append(
+            ev_id = raw_mid if raw_mid.startswith("manual:") else f"manual:{raw_mid}"
+            span = (start_dt.astimezone(UTC), end_dt.astimezone(UTC))
+            if ev_id in seen_manual_ids or span in seen_manual_spans:
+                return
+            seen_manual_ids.add(ev_id)
+            seen_manual_spans.add(span)
+            manual_busy_items.append(
                 TimelineGoogleBusyItem(
                     kind="google_busy",
                     event_id=ev_id,
-                    title=str(item.get("title") or item.get("summary") or "Busy"),
+                    title=str(item.get("title") or "Bận nhập tay"),
                     start=start_dt,
                     end=end_dt,
                     is_locked=True,
@@ -385,12 +450,125 @@ async def _load_google_busy_items(
                 )
             )
 
+        raw_manual = (
+            valid_ctx.manual_busy_intervals
+            if isinstance(valid_ctx.manual_busy_intervals, list)
+            else []
+        )
+        for idx, item in enumerate(raw_manual):
+            if isinstance(item, dict):
+                _append_manual(item, idx)
+
+        raw_snapshots = (
+            valid_ctx.event_snapshots if isinstance(valid_ctx.event_snapshots, list) else []
+        )
+        raw_busy = (
+            valid_ctx.busy_intervals if isinstance(valid_ctx.busy_intervals, list) else []
+        )
+
+        if raw_snapshots:
+            # Ưu tiên tuyệt đối event_snapshots chưa gộp để lọc sạch link ProPlan mà vẫn bảo toàn lịch họp thật liền kề
+            for idx, item in enumerate(raw_snapshots):
+                if not isinstance(item, dict):
+                    continue
+                start_dt = _parse_iso_dt(item.get("start") or item.get("start_at"))
+                end_dt = _parse_iso_dt(item.get("end") or item.get("end_at"))
+                if start_dt is None or end_dt is None:
+                    continue
+                if end_dt <= from_time or start_dt >= to_time:
+                    continue
+                ev_id = str(
+                    item.get("event_id")
+                    or item.get("google_event_id")
+                    or item.get("id")
+                    or f"gcal_event_{idx + 1}"
+                )
+                if _is_proplan_google_event(ev_id, proactive_event_ids):
+                    continue
+                if ev_id in seen_google_ids:
+                    continue
+                seen_google_ids.add(ev_id)
+                external_google_busy.append(
+                    TimelineGoogleBusyItem(
+                        kind="google_busy",
+                        event_id=ev_id,
+                        title=str(item.get("title") or item.get("summary") or "Busy"),
+                        start=start_dt,
+                        end=end_dt,
+                        is_locked=bool(item.get("is_locked", True)),
+                        is_movable=bool(item.get("is_movable", False)),
+                    )
+                )
+            # Nạp bổ sung manual intervals nếu chỉ nằm trong busy_intervals (chưa có ở manual_busy_intervals)
+            for idx, item in enumerate(raw_busy):
+                if not isinstance(item, dict):
+                    continue
+                src = item.get("source") if isinstance(item.get("source"), dict) else {}
+                if src.get("kind") == "manual":
+                    _append_manual(item, idx, fallback_id=src.get("client_interval_id"))
+        else:
+            # Fallback sang busy_intervals khi event_snapshots rỗng (legacy/test context)
+            for idx, item in enumerate(raw_busy):
+                if not isinstance(item, dict):
+                    continue
+                src = item.get("source") if isinstance(item.get("source"), dict) else {}
+                src_kind = src.get("kind")
+                if src_kind == "manual":
+                    _append_manual(item, idx, fallback_id=src.get("client_interval_id"))
+                    continue
+                if src_kind == "confirmed_session":
+                    continue
+                start_dt = _parse_iso_dt(item.get("start") or item.get("start_at"))
+                end_dt = _parse_iso_dt(item.get("end") or item.get("end_at"))
+                if start_dt is None or end_dt is None:
+                    continue
+                if end_dt <= from_time or start_dt >= to_time:
+                    continue
+                src_ev_id = src.get("google_event_id") if src_kind == "calendar_event" else None
+                ev_id = str(
+                    src_ev_id
+                    or item.get("event_id")
+                    or item.get("source_event_id")
+                    or item.get("google_event_id")
+                    or item.get("id")
+                    or f"gcal_busy_{idx + 1}"
+                )
+                if _is_proplan_google_event(src_ev_id or ev_id, proactive_event_ids):
+                    continue
+                if ev_id in seen_google_ids:
+                    continue
+                seen_google_ids.add(ev_id)
+                external_google_busy.append(
+                    TimelineGoogleBusyItem(
+                        kind="google_busy",
+                        event_id=ev_id,
+                        title=str(item.get("title") or item.get("summary") or "Busy"),
+                        start=start_dt,
+                        end=end_dt,
+                        is_locked=True,
+                        is_movable=False,
+                    )
+                )
+
     fetched_at = (
         valid_ctx.fetched_at
         if valid_ctx is not None
         else (latest_ctx.fetched_at if latest_ctx is not None else None)
     )
-    return busy_items, cal_status, fetched_at
+    return external_google_busy, manual_busy_items, cal_status, fetched_at
+
+
+async def _load_google_busy_items(
+    db: AsyncSession,
+    owner: UUID,
+    from_time: datetime,
+    to_time: datetime,
+) -> tuple[list[TimelineGoogleBusyItem], Literal["ok", "stale", "unavailable"], datetime | None]:
+    """Đọc các khoảng bận Google Calendar (đã lọc ProPlan) và manual_busy_intervals từ PlanningContext valid gần nhất."""
+    ext_google, manual_busy, cal_status, fetched_at = await _load_external_and_manual_busy_items(
+        db, owner, from_time, to_time
+    )
+    return [*ext_google, *manual_busy], cal_status, fetched_at
 
 
 def _parse_local_time_hhmm(raw: Any) -> time | None:
@@ -563,12 +741,22 @@ def _subtract_blocked_from_free(
     *,
     gap_seconds: int = STANDARD_INTER_SESSION_GAP_SECONDS,
 ) -> list[tuple[datetime, datetime]]:
-    """Trừ các khoảng bận/phiên cố định (mở rộng thêm gap hai đầu) khỏi tập khoảng rảnh."""
+    """Trừ các khoảng bận/phiên cố định khỏi tập khoảng rảnh.
+
+    Đồng nhất với UF2 (RISK-01): lịch bận Google (`busy:*`) và bận nhập tay (`manual:*`) trừ theo
+    đúng biên sự kiện (0s gap); các phiên Focus cố định giữ đệm hai đầu `±gap_seconds` (900s).
+    """
     if not free_intervals:
         return []
     gap = timedelta(seconds=gap_seconds)
     blocked = sorted(
-        [(s - gap, e + gap) for s, e, _ in fixed_intervals if e > s],
+        [
+            (s, e)
+            if (tag.startswith("busy:") or tag.startswith("manual:"))
+            else (s - gap, e + gap)
+            for s, e, tag in fixed_intervals
+            if e > s
+        ],
         key=lambda x: (x[0], x[1]),
     )
     if not blocked:

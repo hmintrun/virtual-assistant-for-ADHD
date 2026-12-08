@@ -5,28 +5,33 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
+from app.models.calendar import CalendarConnection, PlanningContext
 from app.models.execution import CheckIn, SessionRun
 from app.models.session import Session as SessionRow
 from app.models.settings import Availability as AvailabilityRow
 from app.models.step import Step as StepRow
 from app.models.task import Task as TaskRow
 from app.models.user import UserPreference as UserPreferenceRow
+from app.schemas.availability import DraftAvailability
+from app.schemas.calendar import CalendarSource, ManualBusyInterval
 from app.schemas.common import (
     BlockingReason,
     SessionSegment,
+    TimeConstraint,
 )
+from app.schemas.planning import CandidateStep
 from app.schemas.reschedule import (
     CreateProposalRequest,
+    ManualRescheduleEdits,
     ProposalTimeRange,
     ProposedChanges,
     ProposedSessionAddAfter,
@@ -34,14 +39,24 @@ from app.schemas.reschedule import (
     ProposedSessionCancelItem,
     ProposedSessionMoveItem,
     ProposedStepItem,
+    ProposedStepSkipItem,
 )
+from app.schemas.settings import UserPreference
+from app.schemas.task import Session as TaskSessionSchema
 from app.schemas.task import SplitSessionInputItem
-from app.services.planning.availability import compute_effective_free_intervals
+from app.services.planning.availability import (
+    compute_effective_free_intervals,
+    compute_raw_free_intervals,
+)
+from app.services.planning.calendar_ingestion import ingest_calendar_sources
 from app.services.planning.durations import (
     calculate_buffered_work,
 )
 from app.services.planning.scheduling import (
     ExtraSchedulingConstraints,
+    compute_time_budget_breakdown,
+    estimate_extra_free_seconds_per_day,
+    find_earliest_feasible_end_at,
 )
 from app.services.reschedule._facade import get_ai_service
 from app.services.reschedule.availability import (
@@ -51,21 +66,357 @@ from app.services.reschedule.availability import (
     _find_free_slot_with_constraints,
     _get_local_timezone,
     _is_scheduled_session_parent_active,
+    _load_external_and_manual_busy_items,
     _load_google_busy_items,
     _plan_step_sessions_with_constraints,
     _resolve_task_availability,
     _subtract_blocked_from_free,
     _uuid_or_404,
+    _validation_error,
 )
 from app.services.reschedule.constants import (
+    _TERMINAL_OR_ARCHIVED_STATUSES,
     STANDARD_INTER_SESSION_GAP_SECONDS,
     FeasibilityData,
     SourceRevisions,
 )
 from app.services.reschedule.empathy import _has_schedule_diff
 from app.services.reschedule.staleness import _approved_postpone_source_run_ids
+from app.utils.temporal_parser import extract_temporal_anchors
 
 logger = logging.getLogger(__name__)
+
+_PERIOD_DEFAULT_HHMM: dict[str, tuple[int, int]] = {
+    "sáng": (8, 0),
+    "trưa": (12, 0),
+    "chiều": (13, 30),
+    "tối": (19, 0),
+    "đêm": (21, 0),
+    "khuya": (22, 0),
+}
+
+
+def _extract_time_constraint_bounds(
+    tc: TimeConstraint | None,
+) -> tuple[datetime | None, datetime | None]:
+    if tc is None:
+        return None, None
+    start_at = _ensure_aware(tc.start_at).astimezone(UTC) if tc.start_at is not None else None
+    raw_end = tc.deadline_at if tc.kind == "deadline" else tc.finish_by_at
+    end_at = _ensure_aware(raw_end).astimezone(UTC) if raw_end is not None else None
+    return start_at, end_at
+
+
+def _extract_request_cursor_from_text(
+    request_text: str | None,
+    calc_now: datetime,
+    local_tz: Any,
+) -> tuple[datetime | None, bool]:
+    """Dùng temporal_parser (Mini-Duckling) trích mốc thời gian đích từ request_text UF6."""
+    if not request_text or not request_text.strip():
+        return None, False
+    tz_name = getattr(local_tz, "key", None) or "Asia/Ho_Chi_Minh"
+    anchors = extract_temporal_anchors(
+        request_text,
+        reference_now=calc_now,
+        timezone=tz_name,
+    )
+    today_local = calc_now.astimezone(local_tz).date()
+    for anchor in anchors:
+        if anchor.weekday_date_conflict:
+            continue
+        target_date: date | None = None
+        if anchor.resolved_date:
+            try:
+                target_date = date.fromisoformat(anchor.resolved_date)
+            except ValueError:
+                target_date = None
+        if target_date is None:
+            if (anchor.has_explicit_clock_time and anchor.start_local) or anchor.period is not None:
+                target_date = today_local
+            else:
+                continue
+
+        hh, mm = 9, 0
+        if anchor.has_explicit_clock_time and anchor.start_local:
+            parts = anchor.start_local.split(":")
+            try:
+                hh = int(parts[0])
+                mm = int(parts[1]) if len(parts) > 1 else 0
+                if hh == 24 and mm == 0:
+                    hh, mm = 23, 59
+            except (ValueError, IndexError):
+                hh, mm = 9, 0
+        elif anchor.period and anchor.period in _PERIOD_DEFAULT_HHMM:
+            hh, mm = _PERIOD_DEFAULT_HHMM[anchor.period]
+        elif target_date > today_local:
+            hh, mm = 9, 0
+        else:
+            continue
+
+        local_dt = datetime(
+            target_date.year,
+            target_date.month,
+            target_date.day,
+            hh,
+            mm,
+            0,
+            tzinfo=local_tz,
+        )
+        # Nếu user chỉ nói giờ (vd: "dời sang 8h sáng") mà giờ đó hôm nay đã qua -> hiểu là ngày mai
+        if not anchor.resolved_date and local_dt <= calc_now.astimezone(local_tz):
+            next_day = target_date + timedelta(days=1)
+            local_dt = datetime(
+                next_day.year,
+                next_day.month,
+                next_day.day,
+                hh,
+                mm,
+                0,
+                tzinfo=local_tz,
+            )
+        return local_dt.astimezone(UTC), bool(anchor.has_explicit_clock_time)
+    return None, False
+
+
+async def _extend_planning_context_if_needed(
+    db: AsyncSession,
+    owner: UUID,
+    *,
+    calc_now: datetime,
+    horizon_end: datetime,
+    allow_network: bool,
+    force_check: bool = False,
+) -> None:
+    """Mở rộng PlanningContext.query_end và event_snapshots ở Pha A khi horizon vượt >21d/query_end (BUG-06).
+
+    Giữ nguyên revision của PlanningContext (hoặc khớp conn.revision nếu tạo mới) để không gây
+    REVISION_CONFLICT giả giữa Phase A và Phase B của create_proposal / rebuild_proposal.
+    """
+    if not allow_network:
+        return
+    valid_ctx = await db.scalar(
+        select(PlanningContext)
+        .where(
+            PlanningContext.user_id == owner,
+            PlanningContext.sync_state.in_(("valid", "ok", "synced")),
+        )
+        .order_by(PlanningContext.created_at.desc(), PlanningContext.id.desc())
+        .limit(1)
+    )
+    needs_extension = (
+        horizon_end > calc_now + timedelta(days=21)
+        and (valid_ctx is None or _ensure_aware(valid_ctx.query_end) < horizon_end)
+    ) or (
+        force_check
+        and valid_ctx is not None
+        and _ensure_aware(valid_ctx.query_end) < horizon_end
+    )
+    if not needs_extension:
+        return
+
+    connected_conns = list(
+        (
+            await db.scalars(
+                select(CalendarConnection).where(
+                    CalendarConnection.user_id == owner,
+                    CalendarConnection.connection_state == "connected",
+                )
+            )
+        ).all()
+    )
+    selected_sources: list[CalendarSource] = []
+    for conn in connected_conns:
+        for cal_id in conn.read_calendar_ids or []:
+            if isinstance(cal_id, str) and cal_id.strip():
+                selected_sources.append(
+                    CalendarSource(
+                        connection_id=str(conn.id),
+                        google_calendar_id=cal_id.strip(),
+                    )
+                )
+    if not selected_sources:
+        return
+
+    existing_ctx_id = valid_ctx.id if valid_ctx is not None else None
+    existing_query_start = _ensure_aware(valid_ctx.query_start) if valid_ctx is not None else calc_now
+    existing_query_end = _ensure_aware(valid_ctx.query_end) if valid_ctx is not None else calc_now
+    # Khớp chính xác cách tính calendar revision của _compute_db_source_revisions để không gây false 409 ở Pha B
+    latest_any_ctx_rev = await db.scalar(
+        select(PlanningContext.revision)
+        .where(PlanningContext.user_id == owner)
+        .order_by(PlanningContext.created_at.desc())
+        .limit(1)
+    )
+    latest_any_conn_rev = await db.scalar(
+        select(CalendarConnection.revision)
+        .where(CalendarConnection.user_id == owner)
+        .order_by(CalendarConnection.created_at.desc())
+        .limit(1)
+    )
+    fallback_conn_rev = int(
+        latest_any_ctx_rev
+        if latest_any_ctx_rev is not None
+        else (
+            latest_any_conn_rev
+            if latest_any_conn_rev is not None
+            else connected_conns[0].revision
+        )
+    )
+    fetch_start = min(calc_now, existing_query_start)
+
+    # Giải phóng transaction đọc trước khi gọi Google HTTP (không giữ lock DB khi chờ mạng)
+    await db.rollback()
+    prev_defer_flag = db.info.get("defer_command_commit")
+    try:
+        # Chặn ingest_calendar_sources tự commit mark_connection_needs_reconnect làm nhảy
+        # CalendarConnection.revision giữa Pha A và Pha B của create/rebuild_proposal.
+        db.info["defer_command_commit"] = True
+        try:
+            ingestion = await ingest_calendar_sources(
+                db=db,
+                user_id=str(owner),
+                selected_sources=selected_sources,
+                excluded_sources=[],
+                query_start=fetch_start,
+                query_end=horizon_end,
+                manual_busy_intervals=[],
+            )
+        finally:
+            if prev_defer_flag is None:
+                db.info.pop("defer_command_commit", None)
+            else:
+                db.info["defer_command_commit"] = prev_defer_flag
+        await db.rollback()
+        if ingestion.coverage_state == "degraded":
+            return
+        new_snapshots = [item.model_dump(mode="json") for item in ingestion.event_snapshots]
+        new_busy = [item.model_dump(mode="json") for item in ingestion.busy_intervals]
+        if existing_ctx_id is not None:
+            ctx_row = await db.scalar(
+                select(PlanningContext)
+                .where(PlanningContext.id == existing_ctx_id, PlanningContext.user_id == owner)
+                .execution_options(populate_existing=True)
+            )
+            if ctx_row is not None:
+                merged_snaps = list(ctx_row.event_snapshots or [])
+                seen_snap_keys = {
+                    (
+                        str(s.get("google_event_id") or s.get("event_id") or s.get("id") or ""),
+                        str(s.get("start_at") or s.get("start") or ""),
+                        str(s.get("end_at") or s.get("end") or ""),
+                    )
+                    for s in merged_snaps
+                    if isinstance(s, dict)
+                }
+                for snap in new_snapshots:
+                    s_key = (
+                        str(snap.get("google_event_id") or snap.get("event_id") or snap.get("id") or ""),
+                        str(snap.get("start_at") or snap.get("start") or ""),
+                        str(snap.get("end_at") or snap.get("end") or ""),
+                    )
+                    if s_key not in seen_snap_keys:
+                        seen_snap_keys.add(s_key)
+                        merged_snaps.append(snap)
+                merged_busy = list(ctx_row.busy_intervals or [])
+                seen_busy_keys = {
+                    (
+                        str(b.get("start_at") or b.get("start") or ""),
+                        str(b.get("end_at") or b.get("end") or ""),
+                        str((b.get("source") or {}).get("google_event_id") or "")
+                        if isinstance(b.get("source"), dict)
+                        else "",
+                    )
+                    for b in merged_busy
+                    if isinstance(b, dict)
+                }
+                for b_item in new_busy:
+                    b_end = b_item.get("end_at") or b_item.get("end")
+                    if isinstance(b_end, str):
+                        try:
+                            if datetime.fromisoformat(b_end.replace("Z", "+00:00")) > existing_query_end:
+                                b_key = (
+                                    str(b_item.get("start_at") or b_item.get("start") or ""),
+                                    b_end,
+                                    str((b_item.get("source") or {}).get("google_event_id") or "")
+                                    if isinstance(b_item.get("source"), dict)
+                                    else "",
+                                )
+                                if b_key not in seen_busy_keys:
+                                    seen_busy_keys.add(b_key)
+                                    merged_busy.append(b_item)
+                        except ValueError:
+                            pass
+                new_query_end = max(_ensure_aware(ctx_row.query_end), horizon_end)
+                # Dùng Core SQL update để mở rộng cửa sổ query_end mà KHÔNG làm tăng version_id_col (revision)
+                # tránh gây false 409 SOURCE_CHANGED ngay ở Pha B cùng request.
+                await db.execute(
+                    update(PlanningContext)
+                    .where(
+                        PlanningContext.id == existing_ctx_id,
+                        PlanningContext.user_id == owner,
+                    )
+                    .values(
+                        event_snapshots=merged_snaps,
+                        busy_intervals=merged_busy,
+                        query_end=new_query_end,
+                        fetched_at=calc_now,
+                    )
+                )
+                await db.commit()
+        else:
+            avail_row = await db.scalar(
+                select(AvailabilityRow)
+                .where(AvailabilityRow.user_id == owner)
+                .order_by(AvailabilityRow.revision.desc())
+                .limit(1)
+            )
+            if avail_row is not None:
+                new_ctx_id = uuid4()
+                db.add(
+                    PlanningContext(
+                        id=new_ctx_id,
+                        user_id=owner,
+                        availability_id=avail_row.id,
+                        availability_revision=avail_row.revision,
+                        source_draft_id=None,
+                        source_summary_revision=None,
+                        availability_snapshot=None,
+                        query_start=fetch_start,
+                        query_end=horizon_end,
+                        fetched_at=calc_now,
+                        sync_state="valid",
+                        coverage_state=ingestion.coverage_state,
+                        selected_calendar_ids=[s.google_calendar_id for s in selected_sources],
+                        selected_calendar_sources=[
+                            s.model_dump(mode="json") for s in selected_sources
+                        ],
+                        busy_intervals=new_busy,
+                        calendar_errors=[
+                            e.model_dump(mode="json") for e in ingestion.calendar_errors
+                        ],
+                        event_snapshots=new_snapshots,
+                        manual_busy_intervals=[],
+                        excluded_sources=[],
+                        expires_at=None,
+                    )
+                )
+                await db.flush()
+                # RecordMixin.version_id_col ép revision=1 khi ORM INSERT; dùng Core SQL update để khớp đúng fallback_conn_rev.
+                if fallback_conn_rev != 1:
+                    await db.execute(
+                        update(PlanningContext)
+                        .where(PlanningContext.id == new_ctx_id, PlanningContext.user_id == owner)
+                        .values(revision=fallback_conn_rev)
+                    )
+                await db.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "UF6 Phase A mở rộng PlanningContext >21d thất bại (%s); tiếp tục với ngữ cảnh hiện có.",
+            type(exc).__name__,
+        )
+        if db.in_transaction():
+            await db.rollback()
 
 async def _get_unscheduled_pending_steps(
     db: AsyncSession, owner: UUID, task_id: UUID
@@ -111,9 +462,10 @@ async def _build_normal_proposal_plan(
     calc_now: datetime,
     override_preferences: dict[str, Any] | None = None,
     override_availability: dict[str, Any] | None = None,
+    manual_edits: ManualRescheduleEdits | None = None,
     allow_ai_rollback: bool = True,
 ) -> tuple[UUID | None, list[str], ProposedChanges, FeasibilityData, str]:
-    """Tính toán phương án tái lập lịch thường & tái phân đoạn UF7 (giữ cứng gap = 900s)."""
+    """Tính toán phương án tái lập lịch thường, chỉnh sửa thủ công có cấu trúc & tái phân đoạn UF7 (giữ cứng gap = 900s)."""
     target_uuid: UUID | None = None
     target_row: TaskRow | None = None
     if target_task_id:
@@ -133,6 +485,48 @@ async def _build_normal_proposal_plan(
                 next_action="reload",
             )
 
+    if (
+        manual_edits is not None
+        and target_row is None
+        and (manual_edits.new_time_constraint is not None or manual_edits.availability_override is not None)
+    ):
+        if allowed_task_ids and len(allowed_task_ids) == 1:
+            target_uuid = _uuid_or_404(allowed_task_ids[0], "Không tìm thấy công việc mục tiêu.")
+            target_row = await db.scalar(
+                select(TaskRow).where(
+                    TaskRow.id == target_uuid,
+                    TaskRow.user_id == owner,
+                    TaskRow.status != "cancelled",
+                )
+            )
+            if target_row is None:
+                raise AppError(
+                    status_code=404,
+                    code="RESOURCE_NOT_FOUND",
+                    message="Không tìm thấy công việc mục tiêu.",
+                    next_action="reload",
+                )
+        else:
+            raise _validation_error(
+                "Cần chỉ định target_task_id khi thay đổi thời hạn hoặc giờ rảnh của công việc.",
+                "target_task_id",
+            )
+
+    if (
+        manual_edits is not None
+        and target_row is not None
+        and (manual_edits.new_time_constraint is not None or manual_edits.availability_override is not None)
+        and target_row.status in _TERMINAL_OR_ARCHIVED_STATUSES
+    ):
+        raise _validation_error(
+            "Công việc mục tiêu đã hoàn thành hoặc đã đóng nên không thể thay đổi thời hạn hoặc giờ rảnh.",
+            "target_task_id",
+        )
+
+    effective_override_availability: dict[str, Any] | None = override_availability
+    if manual_edits is not None and manual_edits.availability_override is not None:
+        effective_override_availability = manual_edits.availability_override.model_dump(mode="json")
+
     pending_unscheduled_steps: list[StepRow] = []
     if trigger_reason == "expand_next_horizon":
         if target_row is None:
@@ -141,7 +535,7 @@ async def _build_normal_proposal_plan(
                     select(TaskRow)
                     .where(
                         TaskRow.user_id == owner,
-                        TaskRow.status.not_in(("completed", "cancelled")),
+                        TaskRow.status.not_in(("completed", "cancelled", "skipped")),
                     )
                     .order_by(TaskRow.created_at.asc())
                 )
@@ -173,6 +567,65 @@ async def _build_normal_proposal_plan(
                 next_action="reload_and_review",
             )
 
+    horizon_days = 21 if trigger_reason != "expand_next_horizon" else 14
+    horizon_end = calc_now + timedelta(days=horizon_days)
+    # Mở rộng horizon_end vượt quá 21 ngày khi deadline mới/hiện hành hoặc session_moves nằm xa hơn (BUG-06)
+    target_tc_start, target_tc_deadline = (
+        _extract_time_constraint_bounds(manual_edits.new_time_constraint)
+        if manual_edits is not None and manual_edits.new_time_constraint is not None
+        else _extract_task_time_bounds(target_row)
+    )
+    if target_tc_deadline is not None and target_tc_deadline > horizon_end:
+        horizon_end = max(horizon_end, min(target_tc_deadline, calc_now + timedelta(days=90)))
+    if manual_edits is not None and manual_edits.session_moves:
+        for mv_req in manual_edits.session_moves:
+            mv_horizon_probe = _ensure_aware(mv_req.target_start).astimezone(UTC) + timedelta(
+                hours=8
+            )
+            if mv_horizon_probe > horizon_end:
+                horizon_end = max(
+                    horizon_end,
+                    min(mv_horizon_probe, calc_now + timedelta(days=365)),
+                )
+
+    await _extend_planning_context_if_needed(
+        db,
+        owner,
+        calc_now=calc_now,
+        horizon_end=horizon_end,
+        allow_network=allow_ai_rollback and not bool(db.info.get("defer_command_commit")),
+        force_check=(manual_edits is not None),
+    )
+    if target_uuid is not None:
+        target_row = await db.scalar(
+            select(TaskRow)
+            .where(
+                TaskRow.id == target_uuid,
+                TaskRow.user_id == owner,
+                TaskRow.status != "cancelled",
+            )
+            .execution_options(populate_existing=True)
+        )
+        if target_row is None:
+            raise AppError(
+                status_code=404,
+                code="RESOURCE_NOT_FOUND",
+                message="Không tìm thấy công việc mục tiêu.",
+                next_action="reload",
+            )
+        if (
+            manual_edits is not None
+            and (
+                manual_edits.new_time_constraint is not None
+                or manual_edits.availability_override is not None
+            )
+            and target_row.status in _TERMINAL_OR_ARCHIVED_STATUSES
+        ):
+            raise _validation_error(
+                "Công việc mục tiêu đã hoàn thành hoặc đã đóng nên không thể thay đổi thời hạn hoặc giờ rảnh.",
+                "target_task_id",
+            )
+
     avail_row = await db.scalar(
         select(AvailabilityRow)
         .where(AvailabilityRow.user_id == owner)
@@ -181,7 +634,7 @@ async def _build_normal_proposal_plan(
     )
     has_task_avail = (
         (target_row is not None and bool(target_row.availability))
-        or override_availability is not None
+        or effective_override_availability is not None
         or trigger_reason == "settings_change"
     )
 
@@ -213,7 +666,7 @@ async def _build_normal_proposal_plan(
                     await db.scalars(
                         select(TaskRow).where(
                             TaskRow.user_id == owner,
-                            TaskRow.status.not_in(("completed", "cancelled")),
+                            TaskRow.status.not_in(("completed", "cancelled", "skipped")),
                         )
                     )
                 ).all()
@@ -416,18 +869,20 @@ async def _build_normal_proposal_plan(
             if target_row is None and target_uuid is not None and target_uuid in tasks_map:
                 target_row = tasks_map[target_uuid]
 
-    horizon_days = 21 if trigger_reason != "expand_next_horizon" else 14
-    horizon_end = calc_now + timedelta(days=horizon_days)
     if trigger_reason == "expand_next_horizon":
         for sess in all_scheduled:
             s_task_id = str(step_to_task.get(sess.step_id, target_uuid or ""))
             if allow_all_tasks or s_task_id in effective_allowed:
                 horizon_end = max(horizon_end, _ensure_aware(sess.scheduled_end))
-    busy_items, _, _ = await _load_google_busy_items(db, owner, calc_now, horizon_end)
+    ext_google_busy, manual_busy_items, _, _ = await _load_external_and_manual_busy_items(
+        db, owner, calc_now, horizon_end
+    )
 
     movable_sessions: list[SessionRow] = []
     fixed_intervals: list[tuple[datetime, datetime, str]] = [
-        (b.start, b.end, f"busy:{b.event_id}") for b in busy_items
+        (b.start, b.end, f"busy:{b.event_id}") for b in ext_google_busy
+    ] + [
+        (b.start, b.end, f"manual:{b.event_id}") for b in manual_busy_items
     ]
 
     for sess in all_scheduled:
@@ -439,7 +894,7 @@ async def _build_normal_proposal_plan(
         else:
             fixed_intervals.append((s_start, s_end, f"task:{s_task_id}"))
 
-    local_tz = _get_local_timezone(avail_row, target_row, override_availability)
+    local_tz = _get_local_timezone(avail_row, target_row, effective_override_availability)
 
     # UF6-BUG-06 (A4 / Bug 2.1): Nạp các phiên đang chạy / vừa kết thúc (completed/incomplete)
     # vào fixed_intervals để giữ khoảng nghỉ đệm 900s, đồng thời cộng ngân sách làm việc đã dùng trong ngày (UF6-BUG-05).
@@ -530,6 +985,16 @@ async def _build_normal_proposal_plan(
             t_used = daily_work_by_task.setdefault(ns_task_uuid, {})
             t_used[ns_day] = t_used.get(ns_day, 0) + ns_work
 
+    # Bản chụp các phiên cố định của Task khác + phiên gần đây phục vụ Waterfall Breakdown (Tầng 3)
+    base_other_fixed_intervals: list[tuple[datetime, datetime]] = [
+        (s, e)
+        for s, e, tag in fixed_intervals
+        if not tag.startswith("busy:") and not tag.startswith("manual:")
+    ]
+    active_run_session_ids: set[UUID] = {
+        r.session_id for r in recent_runs if r.run_state in ("running", "paused")
+    }
+
     task_constraints_cache: dict[UUID | None, ExtraSchedulingConstraints] = {}
 
     def _get_constraints(t_uuid: UUID | None, task_obj: TaskRow | None) -> ExtraSchedulingConstraints:
@@ -547,12 +1012,32 @@ async def _build_normal_proposal_plan(
         t_used[d_local] = t_used.get(d_local, 0) + work_secs_val
 
     initial_cursor = (calc_now + timedelta(minutes=15)).replace(second=0, microsecond=0)
-    if request_text and re.search(r"(?<!\w)(?:ngày\s+)?mai(?!\w)", request_text.lower()):
-        local_tomorrow_9am = (calc_now.astimezone(local_tz) + timedelta(days=1)).replace(
-            hour=9, minute=0, second=0, microsecond=0
-        )
-        initial_cursor = max(initial_cursor, local_tomorrow_9am.astimezone(UTC))
+    parsed_req_cursor, parsed_req_explicit_clock = _extract_request_cursor_from_text(
+        request_text, calc_now, local_tz
+    )
+    if parsed_req_cursor is not None:
+        initial_cursor = max(initial_cursor, parsed_req_cursor)
     task_cursors: dict[UUID | None, datetime] = {}
+    explicit_req_time_used: set[UUID | None] = set()
+
+    proposed_time_constraint: TimeConstraint | None = (
+        manual_edits.new_time_constraint if manual_edits is not None else None
+    )
+    proposed_availability: DraftAvailability | None = (
+        manual_edits.availability_override if manual_edits is not None else None
+    )
+
+    def _effective_task_bounds(
+        task_obj: TaskRow | None,
+    ) -> tuple[datetime | None, datetime | None]:
+        if (
+            proposed_time_constraint is not None
+            and task_obj is not None
+            and target_uuid is not None
+            and task_obj.id == target_uuid
+        ):
+            return _extract_time_constraint_bounds(proposed_time_constraint)
+        return _extract_task_time_bounds(task_obj)
 
     def _task_free_windows(
         task_obj: TaskRow | None,
@@ -560,7 +1045,7 @@ async def _build_normal_proposal_plan(
         window_start_override: datetime | None = None,
         window_end_override: datetime | None = None,
     ) -> tuple[list[tuple[datetime, datetime]], datetime | None]:
-        t_start_bound, t_deadline = _extract_task_time_bounds(task_obj)
+        t_start_bound, t_deadline = _effective_task_bounds(task_obj)
         base_start = window_start_override if window_start_override is not None else calc_now
         base_end = window_end_override if window_end_override is not None else horizon_end
         w_start = max(base_start, t_start_bound) if t_start_bound is not None else base_start
@@ -570,8 +1055,8 @@ async def _build_normal_proposal_plan(
         t_avail = _resolve_task_availability(
             task_obj,
             avail_row,
-            override_availability=override_availability,
-            override_target_task_id=target_task_id,
+            override_availability=effective_override_availability,
+            override_target_task_id=str(target_uuid) if target_uuid is not None else target_task_id,
         )
         if t_avail is not None:
             ivs = compute_effective_free_intervals(
@@ -587,10 +1072,17 @@ async def _build_normal_proposal_plan(
     adds: list[ProposedSessionAddItem] = []
     cancels: list[ProposedSessionCancelItem] = []
     steps_to_add: list[ProposedStepItem] = []
+    steps_to_skip: list[ProposedStepSkipItem] = []
     affected_tasks: list[str] = []
     blocking_reasons: list[BlockingReason] = []
     seen_blocking_codes: set[str] = set()
+    extra_summary_notes: list[str] = []
     deficit_seconds = 0
+
+    def _add_blocking_reason(code: str, message: str) -> None:
+        if code not in seen_blocking_codes:
+            seen_blocking_codes.add(code)
+            blocking_reasons.append(BlockingReason(code=code, message=message))
 
     def _record_blocking(
         t_deadline: datetime | None,
@@ -616,11 +1108,662 @@ async def _build_normal_proposal_plan(
         else:
             code = "INSUFFICIENT_AVAILABILITY"
             msg = "Không còn khung giờ rảnh khả dụng phù hợp để xếp toàn bộ phiên tập trung."
-        if code not in seen_blocking_codes:
-            seen_blocking_codes.add(code)
-            blocking_reasons.append(BlockingReason(code=code, message=msg))
+        _add_blocking_reason(code, msg)
 
-    if seg_config_changed and movable_sessions:
+    if manual_edits is not None and not seg_config_changed:
+        gap_td = timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS)
+        if target_uuid is not None and (
+            proposed_time_constraint is not None or proposed_availability is not None
+        ):
+            if str(target_uuid) not in affected_tasks:
+                affected_tasks.append(str(target_uuid))
+
+        # 1. Xử lý skip_step_ids
+        skipped_step_uuids: set[UUID] = set()
+        cancelled_session_uuids: set[UUID] = set()
+        if manual_edits.skip_step_ids:
+            dedup_step_uuids: list[UUID] = []
+            seen_st_u: set[UUID] = set()
+            for raw_sid in manual_edits.skip_step_ids:
+                su = _uuid_or_404(raw_sid, "Không tìm thấy bước cần bỏ qua.")
+                if su not in seen_st_u:
+                    seen_st_u.add(su)
+                    dedup_step_uuids.append(su)
+            skip_step_rows = list(
+                (
+                    await db.scalars(
+                        select(StepRow).where(
+                            StepRow.user_id == owner,
+                            StepRow.id.in_(dedup_step_uuids),
+                        )
+                    )
+                ).all()
+            )
+            skip_steps_by_id = {st.id: st for st in skip_step_rows}
+            miss_sk_tasks = list(
+                {st.task_id for st in skip_step_rows if st.task_id not in tasks_map}
+            )
+            if miss_sk_tasks:
+                for t_row in (
+                    await db.scalars(
+                        select(TaskRow).where(
+                            TaskRow.user_id == owner,
+                            TaskRow.id.in_(miss_sk_tasks),
+                        )
+                    )
+                ).all():
+                    tasks_map[t_row.id] = t_row
+            for su in dedup_step_uuids:
+                st_obj = skip_steps_by_id.get(su)
+                if st_obj is None:
+                    raise AppError(
+                        status_code=404,
+                        code="RESOURCE_NOT_FOUND",
+                        message="Không tìm thấy bước cần bỏ qua.",
+                        next_action="reload",
+                    )
+                st_tid = str(st_obj.task_id)
+                if not allow_all_tasks and st_tid not in effective_allowed:
+                    raise _validation_error(
+                        "Bước cần bỏ qua không thuộc phạm vi công việc được phép điều chỉnh.",
+                        "manual_edits.skip_step_ids",
+                    )
+                if st_obj.status in _TERMINAL_OR_ARCHIVED_STATUSES:
+                    raise _validation_error(
+                        "Bước này đã hoàn thành hoặc đã đóng nên không thể bỏ qua.",
+                        "manual_edits.skip_step_ids",
+                    )
+                sk_parent_task = tasks_map.get(st_obj.task_id)
+                if (
+                    sk_parent_task is None
+                    or sk_parent_task.status in _TERMINAL_OR_ARCHIVED_STATUSES
+                ):
+                    raise _validation_error(
+                        "Công việc chứa bước này đã hoàn thành hoặc đã đóng nên không thể bỏ qua bước.",
+                        "manual_edits.skip_step_ids",
+                    )
+                steps_map[st_obj.id] = st_obj
+                step_to_task[st_obj.id] = st_obj.task_id
+                step_sessions_live = list(
+                    (
+                        await db.scalars(
+                            select(SessionRow).where(
+                                SessionRow.user_id == owner,
+                                SessionRow.step_id == st_obj.id,
+                                SessionRow.status.in_(("scheduled", "in_progress")),
+                            )
+                        )
+                    ).all()
+                )
+                if any(
+                    s.status == "in_progress" or s.id in active_run_session_ids
+                    for s in step_sessions_live
+                ):
+                    _add_blocking_reason(
+                        "SESSION_RUNNING_OR_PAUSED",
+                        "Bước này đang có phiên chạy hoặc tạm dừng; vui lòng kết thúc phiên trước khi bỏ qua bước.",
+                    )
+                    continue
+                skipped_step_uuids.add(st_obj.id)
+                cancelled_count = 0
+                for s_row in step_sessions_live:
+                    if s_row.status == "scheduled" and s_row.id not in cancelled_session_uuids:
+                        cancelled_session_uuids.add(s_row.id)
+                        cancels.append(
+                            ProposedSessionCancelItem(
+                                session_id=str(s_row.id),
+                                task_id=st_tid,
+                                step_id=str(st_obj.id),
+                                reason="user_skip_step",
+                            )
+                        )
+                        cancelled_count += 1
+                steps_to_skip.append(
+                    ProposedStepSkipItem(
+                        task_id=st_tid,
+                        step_id=str(st_obj.id),
+                        step_title=st_obj.title,
+                        cancelled_session_count=cancelled_count,
+                    )
+                )
+                if st_tid not in affected_tasks:
+                    affected_tasks.append(st_tid)
+
+        # 2. Xử lý cancel_session_ids
+        if manual_edits.cancel_session_ids:
+            dedup_cancel_uuids: list[UUID] = []
+            seen_c_u: set[UUID] = set()
+            for raw_cid in manual_edits.cancel_session_ids:
+                cu = _uuid_or_404(raw_cid, "Không tìm thấy phiên cần hủy.")
+                if cu not in seen_c_u and cu not in cancelled_session_uuids:
+                    seen_c_u.add(cu)
+                    dedup_cancel_uuids.append(cu)
+            if dedup_cancel_uuids:
+                cancel_rows = list(
+                    (
+                        await db.scalars(
+                            select(SessionRow).where(
+                                SessionRow.user_id == owner,
+                                SessionRow.id.in_(dedup_cancel_uuids),
+                            )
+                        )
+                    ).all()
+                )
+                cancel_by_id = {s.id: s for s in cancel_rows}
+                missing_st = list(
+                    {s.step_id for s in cancel_rows if s.step_id not in step_to_task}
+                )
+                if missing_st:
+                    for st in (
+                        await db.scalars(
+                            select(StepRow).where(
+                                StepRow.user_id == owner, StepRow.id.in_(missing_st)
+                            )
+                        )
+                    ).all():
+                        steps_map[st.id] = st
+                        step_to_task[st.id] = st.task_id
+                miss_c_tasks = list(
+                    {
+                        step_to_task[s.step_id]
+                        for s in cancel_rows
+                        if s.step_id in step_to_task and step_to_task[s.step_id] not in tasks_map
+                    }
+                )
+                if miss_c_tasks:
+                    for t_row in (
+                        await db.scalars(
+                            select(TaskRow).where(
+                                TaskRow.user_id == owner, TaskRow.id.in_(miss_c_tasks)
+                            )
+                        )
+                    ).all():
+                        tasks_map[t_row.id] = t_row
+                for cu in dedup_cancel_uuids:
+                    s_obj = cancel_by_id.get(cu)
+                    if s_obj is None:
+                        raise AppError(
+                            status_code=404,
+                            code="RESOURCE_NOT_FOUND",
+                            message="Không tìm thấy phiên cần hủy.",
+                            next_action="reload",
+                        )
+                    s_tid_uuid = step_to_task.get(s_obj.step_id)
+                    s_tid = str(s_tid_uuid) if s_tid_uuid else ""
+                    if not allow_all_tasks and s_tid not in effective_allowed:
+                        raise _validation_error(
+                            "Phiên cần hủy không thuộc phạm vi công việc được phép điều chỉnh.",
+                            "manual_edits.cancel_session_ids",
+                        )
+                    c_parent_step = steps_map.get(s_obj.step_id)
+                    c_parent_task = tasks_map.get(s_tid_uuid) if s_tid_uuid is not None else None
+                    if (
+                        c_parent_step is None
+                        or c_parent_step.status in _TERMINAL_OR_ARCHIVED_STATUSES
+                        or c_parent_task is None
+                        or c_parent_task.status in _TERMINAL_OR_ARCHIVED_STATUSES
+                    ):
+                        raise _validation_error(
+                            "Công việc hoặc bước chứa phiên này đã hoàn thành hoặc đã đóng nên không thể hủy phiên.",
+                            "manual_edits.cancel_session_ids",
+                        )
+                    if s_obj.status != "scheduled" or s_obj.id in active_run_session_ids:
+                        _add_blocking_reason(
+                            "SESSION_RUNNING_OR_PAUSED",
+                            "Chỉ có thể hủy phiên ở trạng thái scheduled và không có lượt chạy đang mở.",
+                        )
+                        continue
+                    cancelled_session_uuids.add(s_obj.id)
+                    cancels.append(
+                        ProposedSessionCancelItem(
+                            session_id=str(s_obj.id),
+                            task_id=s_tid or None,
+                            step_id=str(s_obj.step_id),
+                            reason="user_manual_cancel",
+                        )
+                    )
+                    if s_tid and s_tid not in affected_tasks:
+                        affected_tasks.append(s_tid)
+
+        remaining_movable: list[SessionRow] = [
+            s for s in movable_sessions if s.id not in cancelled_session_uuids
+        ]
+
+        # 3. Xử lý và kiểm tra 5 ràng buộc cứng + manual_busy_intervals cho session_moves
+        explicit_moves: dict[UUID, tuple[SessionRow, datetime, datetime]] = {}
+        if manual_edits.session_moves:
+            move_uuids = [
+                _uuid_or_404(req.session_id, "Không tìm thấy phiên cần dời.")
+                for req in manual_edits.session_moves
+            ]
+            fetched_move_rows = list(
+                (
+                    await db.scalars(
+                        select(SessionRow).where(
+                            SessionRow.user_id == owner,
+                            SessionRow.id.in_(move_uuids),
+                        )
+                    )
+                ).all()
+            )
+            fetched_move_map = {s.id: s for s in fetched_move_rows}
+            miss_m_steps = list(
+                {s.step_id for s in fetched_move_rows if s.step_id not in step_to_task}
+            )
+            if miss_m_steps:
+                for st in (
+                    await db.scalars(
+                        select(StepRow).where(
+                            StepRow.user_id == owner, StepRow.id.in_(miss_m_steps)
+                        )
+                    )
+                ).all():
+                    steps_map[st.id] = st
+                    step_to_task[st.id] = st.task_id
+            miss_m_tasks = list(
+                {
+                    step_to_task[s.step_id]
+                    for s in fetched_move_rows
+                    if s.step_id in step_to_task and step_to_task[s.step_id] not in tasks_map
+                }
+            )
+            if miss_m_tasks:
+                for t_row in (
+                    await db.scalars(
+                        select(TaskRow).where(
+                            TaskRow.user_id == owner, TaskRow.id.in_(miss_m_tasks)
+                        )
+                    )
+                ).all():
+                    tasks_map[t_row.id] = t_row
+
+            for mv_req, mv_uuid in zip(manual_edits.session_moves, move_uuids, strict=True):
+                s_obj = fetched_move_map.get(mv_uuid)
+                if s_obj is None:
+                    raise AppError(
+                        status_code=404,
+                        code="RESOURCE_NOT_FOUND",
+                        message="Không tìm thấy phiên cần dời.",
+                        next_action="reload",
+                    )
+                if s_obj.step_id in skipped_step_uuids:
+                    raise _validation_error(
+                        "Không thể vừa dời phiên vừa bỏ qua bước chứa phiên đó.",
+                        "manual_edits.session_moves",
+                    )
+                s_tid_uuid = step_to_task.get(s_obj.step_id)
+                s_tid = str(s_tid_uuid) if s_tid_uuid else ""
+                if not allow_all_tasks and s_tid not in effective_allowed:
+                    raise _validation_error(
+                        "Phiên cần dời không thuộc phạm vi công việc được phép điều chỉnh.",
+                        "manual_edits.session_moves",
+                    )
+                mv_parent_step = steps_map.get(s_obj.step_id)
+                mv_parent_task = tasks_map.get(s_tid_uuid) if s_tid_uuid is not None else None
+                if (
+                    mv_parent_step is None
+                    or mv_parent_step.status in _TERMINAL_OR_ARCHIVED_STATUSES
+                    or mv_parent_task is None
+                    or mv_parent_task.status in _TERMINAL_OR_ARCHIVED_STATUSES
+                ):
+                    raise _validation_error(
+                        "Công việc hoặc bước chứa phiên này đã hoàn thành hoặc đã đóng nên không thể dời phiên.",
+                        "manual_edits.session_moves",
+                    )
+                mv_start = _ensure_aware(mv_req.target_start).astimezone(UTC)
+                mv_end = mv_start + timedelta(seconds=s_obj.duration_seconds)
+                explicit_moves[s_obj.id] = (s_obj, mv_start, mv_end)
+                if s_tid and s_tid not in affected_tasks:
+                    affected_tasks.append(s_tid)
+
+            # Kiểm tra 5 ràng buộc cứng + manual_busy_intervals + phiên chưa dời cùng Task/pairwise/intra-step
+            outside_weekly_manual = False
+            explicit_list = list(explicit_moves.items())
+            unmoved_remaining_by_task: dict[UUID | None, list[SessionRow]] = {}
+            for s_rem in remaining_movable:
+                if s_rem.id not in explicit_moves:
+                    unmoved_remaining_by_task.setdefault(
+                        step_to_task.get(s_rem.step_id), []
+                    ).append(s_rem)
+
+            for sess_id, (s_obj, mv_start, mv_end) in explicit_list:
+                t_uuid_s = step_to_task.get(s_obj.step_id, target_uuid)
+                t_obj_s = tasks_map.get(t_uuid_s) if t_uuid_s is not None else target_row
+                t_start_b, t_deadline_b = _effective_task_bounds(t_obj_s)
+
+                # Ràng buộc cứng #3: scheduled & không running/paused
+                if s_obj.status != "scheduled" or sess_id in active_run_session_ids:
+                    _add_blocking_reason(
+                        "SESSION_RUNNING_OR_PAUSED",
+                        "Phiên đang chạy, tạm dừng hoặc không ở trạng thái scheduled nên không thể dời.",
+                    )
+                # Ràng buộc cứng #1: không ở quá khứ (>= calc_now + 2 phút)
+                if mv_start < calc_now + timedelta(minutes=2):
+                    _add_blocking_reason(
+                        "PAST_SESSION",
+                        "Giờ bắt đầu mới phải sau thời điểm hiện tại ít nhất 2 phút.",
+                    )
+                # Ràng buộc cứng #2: trong giới hạn deadline / time_constraint
+                if t_deadline_b is not None and mv_end > t_deadline_b:
+                    _add_blocking_reason(
+                        "DEADLINE_EXCEEDED",
+                        f"Phiên kết thúc sau hạn chót ({t_deadline_b.astimezone(local_tz).isoformat()}).",
+                    )
+                if t_start_b is not None and mv_start < t_start_b:
+                    _add_blocking_reason(
+                        "OUTSIDE_TIME_CONSTRAINT",
+                        "Phiên bắt đầu sớm hơn mốc cho phép của công việc.",
+                    )
+                # Ràng buộc cứng #4a: không trùng và giữ gap >= 900s với Task khác & phiên gần đây
+                for f_s, f_e in base_other_fixed_intervals:
+                    if not (mv_end + gap_td <= f_s or f_e + gap_td <= mv_start):
+                        _add_blocking_reason(
+                            "OVERLAPS_OTHER_TASK",
+                            "Khung giờ mới trùng hoặc chưa cách phiên của công việc khác ít nhất 15 phút.",
+                        )
+                        break
+                # Ràng buộc cứng #4b: kiểm tra chéo cặp đôi giữa các mục trong session_moves (gap >= 900s)
+                for other_id, (_, o_s, o_e) in explicit_list:
+                    if other_id == sess_id:
+                        continue
+                    if not (mv_end + gap_td <= o_s or o_e + gap_td <= mv_start):
+                        _add_blocking_reason(
+                            "OVERLAPS_MOVED_SESSION",
+                            "Các phiên được dời bị trùng giờ hoặc chưa cách nhau ít nhất 15 phút.",
+                        )
+                        break
+                # Ràng buộc cứng #4c: kiểm tra với các phiên chưa dời của CÙNG Task (gap >= 900s)
+                for unmoved_s in unmoved_remaining_by_task.get(t_uuid_s, []):
+                    u_s = _ensure_aware(unmoved_s.scheduled_start)
+                    u_e = _ensure_aware(unmoved_s.scheduled_end)
+                    if not (mv_end + gap_td <= u_s or u_e + gap_td <= mv_start):
+                        _add_blocking_reason(
+                            "OVERLAPS_SAME_TASK",
+                            "Khung giờ mới trùng hoặc chưa cách phiên chưa dời khác của cùng công việc ít nhất 15 phút.",
+                        )
+                        break
+                # Ràng buộc cứng #5a: không đè external_google_busy (0s gap, đã lọc ProPlan BUG-02)
+                for g_busy in ext_google_busy:
+                    if not (mv_end <= g_busy.start or g_busy.end <= mv_start):
+                        _add_blocking_reason(
+                            "OVERLAPS_GOOGLE_CALENDAR",
+                            f"Khung giờ mới trùng sự kiện Google Calendar ({g_busy.title}).",
+                        )
+                        break
+                # Ràng buộc cứng #5b: không đè manual_busy_intervals (0s gap)
+                for m_busy in manual_busy_items:
+                    if not (mv_end <= m_busy.start or m_busy.end <= mv_start):
+                        _add_blocking_reason(
+                            "OVERLAPS_MANUAL_BUSY",
+                            f"Khung giờ mới trùng khung bận đã khai báo ({m_busy.title}).",
+                        )
+                        break
+
+                # Kiểm tra khung rảnh weekly_rules/date_overrides (Chính sách Lead #3: không chặn, ghi lưu ý nhẹ;
+                # dùng raw free không bị cắt theo deadline để không báo nhầm ngoài khung rảnh khi chỉ vượt deadline)
+                t_avail_chk = _resolve_task_availability(
+                    t_obj_s,
+                    avail_row,
+                    override_availability=effective_override_availability,
+                    override_target_task_id=str(target_uuid)
+                    if target_uuid is not None
+                    else target_task_id,
+                )
+                if t_avail_chk is not None:
+                    raw_check = compute_raw_free_intervals(
+                        t_avail_chk,
+                        mv_start - timedelta(days=1),
+                        mv_end + timedelta(days=1),
+                        task_id=str(t_obj_s.id) if t_obj_s is not None else None,
+                    )
+                    if not any(fs <= mv_start and mv_end <= fe for fs, fe in raw_check):
+                        outside_weekly_manual = True
+
+            # Ràng buộc cứng #5c: giữ thứ tự Step i -> Step i+1 VÀ thứ tự các phiên trong cùng Step (Session j -> j+1, gap >= 900s)
+            # Bao gồm cả phiên in_progress cùng Task để chặn xếp Step sau trước Step đang chạy.
+            moved_task_uuids = {
+                step_to_task.get(s_obj.step_id)
+                for s_obj, _, _ in explicit_moves.values()
+                if step_to_task.get(s_obj.step_id) is not None
+            }
+            for t_uuid_check in moved_task_uuids:
+                assert t_uuid_check is not None
+                task_active_sess: list[tuple[int, datetime, UUID, datetime, datetime]] = []
+                seen_order_sess_ids: set[UUID] = set()
+                for s_rem in remaining_movable:
+                    if step_to_task.get(s_rem.step_id) != t_uuid_check:
+                        continue
+                    seen_order_sess_ids.add(s_rem.id)
+                    st_row_c = steps_map.get(s_rem.step_id)
+                    st_ord = st_row_c.order_index if st_row_c is not None else 0
+                    orig_st = _ensure_aware(s_rem.scheduled_start)
+                    if s_rem.id in explicit_moves:
+                        _, p_s, p_e = explicit_moves[s_rem.id]
+                    else:
+                        p_s = orig_st
+                        p_e = _ensure_aware(s_rem.scheduled_end)
+                    task_active_sess.append((st_ord, orig_st, s_rem.id, p_s, p_e))
+                # Nạp thêm phiên in_progress cùng Task
+                in_prog_task_sessions = list(
+                    (
+                        await db.scalars(
+                            select(SessionRow)
+                            .join(StepRow, StepRow.id == SessionRow.step_id)
+                            .where(
+                                SessionRow.user_id == owner,
+                                StepRow.task_id == t_uuid_check,
+                                SessionRow.status == "in_progress",
+                            )
+                        )
+                    ).all()
+                )
+                for s_ip in in_prog_task_sessions:
+                    if s_ip.id in seen_order_sess_ids or s_ip.id in cancelled_session_uuids:
+                        continue
+                    seen_order_sess_ids.add(s_ip.id)
+                    st_row_ip = steps_map.get(s_ip.step_id)
+                    if st_row_ip is None:
+                        st_row_ip = await db.get(StepRow, s_ip.step_id)
+                        if st_row_ip is not None:
+                            steps_map[st_row_ip.id] = st_row_ip
+                    st_ord_ip = st_row_ip.order_index if st_row_ip is not None else 0
+                    ip_s = _ensure_aware(s_ip.scheduled_start)
+                    ip_e = _ensure_aware(s_ip.scheduled_end)
+                    task_active_sess.append((st_ord_ip, ip_s, s_ip.id, ip_s, ip_e))
+                # Sắp theo thứ tự tự nhiên: (step.order_index, original scheduled_start, session_id)
+                task_active_sess.sort(key=lambda item: (item[0], item[1], str(item[2])))
+                for idx_p in range(len(task_active_sess) - 1):
+                    ord_a, _, id_a, _, end_a = task_active_sess[idx_p]
+                    ord_b, _, id_b, start_b, _ = task_active_sess[idx_p + 1]
+                    if end_a + gap_td > start_b:
+                        if ord_a < ord_b:
+                            _add_blocking_reason(
+                                "STEP_ORDER_VIOLATION",
+                                "Phiên của bước sau không thể bắt đầu trước khi bước trước kết thúc và nghỉ đủ 15 phút.",
+                            )
+                        else:
+                            _add_blocking_reason(
+                                "STEP_ORDER_VIOLATION",
+                                "Các phiên trong cùng một bước phải giữ đúng thứ tự và cách nhau ít nhất 15 phút.",
+                            )
+                        break
+
+            if outside_weekly_manual:
+                extra_summary_notes.append(
+                    "Phiên được đặt theo giờ bạn chọn ngoài khung rảnh thường lệ."
+                )
+
+            # Khóa các phiên dời thủ công hợp lệ vào moves & fixed_intervals
+            for _sess_id, (s_obj, mv_start, mv_end) in explicit_list:
+                orig_s = _ensure_aware(s_obj.scheduled_start)
+                orig_e = _ensure_aware(s_obj.scheduled_end)
+                s_tid_u = step_to_task.get(s_obj.step_id, target_uuid)
+                s_tid = str(s_tid_u) if s_tid_u else None
+                if mv_start != orig_s or mv_end != orig_e:
+                    moves.append(
+                        ProposedSessionMoveItem(
+                            session_id=str(s_obj.id),
+                            task_id=s_tid,
+                            step_id=str(s_obj.step_id),
+                            from_start=orig_s,
+                            from_end=orig_e,
+                            to_start=mv_start,
+                            to_end=mv_end,
+                            before=ProposalTimeRange(start=orig_s, end=orig_e),
+                            after=ProposalTimeRange(start=mv_start, end=mv_end),
+                            shift_seconds=int((mv_start - orig_s).total_seconds()),
+                            reason="user_manual_move",
+                        )
+                    )
+                fixed_intervals.append((mv_start, mv_end, f"session:{s_obj.id}"))
+                _record_daily_work(s_tid_u, mv_start, s_obj.work_seconds)
+
+        # 4. Với các phiên chưa dời của công việc mục tiêu: chỉ tự động dời nếu nay vi phạm deadline/availability mới hoặc đã trôi qua
+        #    (TUYỆT ĐỐI không đẩy +30p vô cớ; mọi phiên auto-shift BẮT BUỘC nằm trong weekly_rules + date_overrides)
+        ordered_remaining = sorted(
+            remaining_movable,
+            key=lambda s: (
+                steps_map[s.step_id].order_index if s.step_id in steps_map else 0,
+                _ensure_aware(s.scheduled_start),
+                str(s.id),
+            ),
+        )
+        # Tìm mốc chặn sau gần nhất của phiên đã khóa thủ công cho từng phiên chưa dời cùng Task
+        next_locked_start_by_sess: dict[UUID, datetime] = {}
+        by_task_ordered: dict[UUID | None, list[SessionRow]] = {}
+        for s_item in ordered_remaining:
+            by_task_ordered.setdefault(step_to_task.get(s_item.step_id, target_uuid), []).append(
+                s_item
+            )
+        for task_sess_seq in by_task_ordered.values():
+            next_locked: datetime | None = None
+            for s_item in reversed(task_sess_seq):
+                if s_item.id in explicit_moves:
+                    _, m_s, _ = explicit_moves[s_item.id]
+                    next_locked = m_s if next_locked is None else min(next_locked, m_s)
+                elif next_locked is not None:
+                    next_locked_start_by_sess[s_item.id] = next_locked
+
+        for sess in ordered_remaining:
+            if sess.id in explicit_moves:
+                _, mv_s, mv_e = explicit_moves[sess.id]
+                t_u_m = step_to_task.get(sess.step_id, target_uuid)
+                task_cursors[t_u_m] = max(
+                    task_cursors.get(t_u_m, initial_cursor),
+                    mv_e + gap_td,
+                )
+                continue
+
+            s_start = _ensure_aware(sess.scheduled_start)
+            s_end = _ensure_aware(sess.scheduled_end)
+            t_uuid = step_to_task.get(sess.step_id, target_uuid)
+            task_row = tasks_map.get(t_uuid) if t_uuid is not None else target_row
+            s_task_id = str(t_uuid or "")
+            dur = sess.duration_seconds
+            constraints = _get_constraints(t_uuid, task_row)
+            t_daily_used = daily_work_by_task.setdefault(t_uuid, {})
+            t_start_b, t_deadline_b = _effective_task_bounds(task_row)
+
+            # Giới hạn biên trên bởi phiên thủ công đã khóa phía sau (nếu có) để bảo toàn thứ tự Step/Session
+            upper_bound = next_locked_start_by_sess.get(sess.id)
+            win_end_override = (
+                upper_bound - gap_td
+                if upper_bound is not None
+                else None
+            )
+            task_free, t_deadline = _task_free_windows(
+                task_row,
+                window_end_override=win_end_override,
+            )
+
+            overlaps_busy = any(
+                not (s_end <= b.start or b.end <= s_start)
+                for b in (*ext_google_busy, *manual_busy_items)
+            )
+            overlaps_other_fixed = any(
+                not (s_end + gap_td <= fs or fe + gap_td <= s_start)
+                for fs, fe, tag in fixed_intervals
+                if not tag.startswith("busy:") and not tag.startswith("manual:")
+            )
+            violates_deadline = t_deadline_b is not None and s_end > t_deadline_b
+            violates_start_bound = t_start_b is not None and s_start < t_start_b
+            violates_avail_override = (
+                proposed_availability is not None
+                and target_uuid is not None
+                and t_uuid == target_uuid
+                and not any(fs <= s_start and s_end <= fe for fs, fe in task_free)
+            )
+            violates_past = s_start < calc_now
+            violates_prev_cursor = t_uuid in task_cursors and s_start < task_cursors[t_uuid]
+            violates_next_locked = upper_bound is not None and s_end + gap_td > upper_bound
+
+            needs_auto_shift = (
+                violates_past
+                or violates_deadline
+                or violates_start_bound
+                or violates_avail_override
+                or overlaps_busy
+                or (
+                    overlaps_other_fixed
+                    and not any(r.code == "OVERLAPS_SAME_TASK" for r in blocking_reasons)
+                )
+                or (
+                    (violates_prev_cursor or violates_next_locked)
+                    and not any(r.code == "STEP_ORDER_VIOLATION" for r in blocking_reasons)
+                )
+            )
+            if not needs_auto_shift:
+                fixed_intervals.append((s_start, s_end, f"session:{sess.id}"))
+                _record_daily_work(t_uuid, s_start, sess.work_seconds)
+                task_cursors[t_uuid] = max(
+                    task_cursors.get(t_uuid, initial_cursor),
+                    s_end + gap_td,
+                )
+                continue
+
+            candidate_earliest = task_cursors.get(t_uuid, initial_cursor)
+            slot = _find_free_slot_with_constraints(
+                task_free,
+                fixed_intervals,
+                candidate_earliest,
+                dur,
+                work_seconds=sess.work_seconds,
+                constraints=constraints,
+                daily_work_used=t_daily_used,
+                local_tz=local_tz,
+            )
+            if slot is None:
+                _record_blocking(t_deadline, candidate_earliest, dur, task_free)
+                if s_task_id and s_task_id not in affected_tasks:
+                    affected_tasks.append(s_task_id)
+                continue
+
+            candidate_start, candidate_end = slot
+            moves.append(
+                ProposedSessionMoveItem(
+                    session_id=str(sess.id),
+                    task_id=s_task_id or None,
+                    step_id=str(sess.step_id),
+                    from_start=s_start,
+                    from_end=s_end,
+                    to_start=candidate_start,
+                    to_end=candidate_end,
+                    before=ProposalTimeRange(start=s_start, end=s_end),
+                    after=ProposalTimeRange(start=candidate_start, end=candidate_end),
+                    shift_seconds=int((candidate_start - s_start).total_seconds()),
+                    reason=trigger_reason,
+                )
+            )
+            if s_task_id and s_task_id not in affected_tasks:
+                affected_tasks.append(s_task_id)
+            fixed_intervals.append((candidate_start, candidate_end, f"session:{sess.id}"))
+            _record_daily_work(t_uuid, candidate_start, sess.work_seconds)
+            task_cursors[t_uuid] = max(
+                candidate_earliest,
+                candidate_end + gap_td,
+            )
+
+    elif seg_config_changed and movable_sessions:
         grouped_steps: dict[UUID, list[SessionRow]] = {}
         for sess in movable_sessions:
             grouped_steps.setdefault(sess.step_id, []).append(sess)
@@ -1034,26 +2177,77 @@ async def _build_normal_proposal_plan(
                 )
                 continue
 
-            if (
-                s_start <= calc_now
-                or not existing_valid
-                or s_start < task_cursor
-                or not is_targeted_reschedule
-            ):
-                candidate_earliest = task_cursor
-            else:
-                candidate_earliest = max(task_cursor, s_start + timedelta(minutes=30))
-
-            slot = _find_free_slot_with_constraints(
-                task_free,
-                fixed_intervals,
-                candidate_earliest,
-                dur,
-                work_seconds=sess.work_seconds,
-                constraints=constraints,
-                daily_work_used=t_daily_used,
-                local_tz=local_tz,
+            use_explicit_req_clock = (
+                trigger_reason == "user_reschedule"
+                and is_targeted_reschedule
+                and parsed_req_explicit_clock
+                and parsed_req_cursor is not None
+                and t_uuid not in explicit_req_time_used
+                and t_uuid not in task_cursors
+                and parsed_req_cursor >= calc_now + timedelta(minutes=2)
             )
+            slot: tuple[datetime, datetime] | None = None
+            if use_explicit_req_clock and parsed_req_cursor is not None:
+                explicit_req_time_used.add(t_uuid)
+                req_start = parsed_req_cursor
+                req_end = req_start + timedelta(seconds=dur)
+                t_start_lim, t_end_lim = _effective_task_bounds(task_row)
+                gap_req_td = timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS)
+                cur_step_ord = (
+                    steps_map[sess.step_id].order_index if sess.step_id in steps_map else 0
+                )
+                prior_in_prog_conflict = any(
+                    ns.status == "in_progress"
+                    and step_to_task.get(ns.step_id) == t_uuid
+                    and (steps_map[ns.step_id].order_index if ns.step_id in steps_map else 0)
+                    <= cur_step_ord
+                    and _ensure_aware(ns.scheduled_end) + gap_req_td > req_start
+                    for ns in recent_non_scheduled
+                )
+                req_hard_ok = (
+                    not prior_in_prog_conflict
+                    and (t_start_lim is None or req_start >= t_start_lim)
+                    and (t_end_lim is None or req_end <= t_end_lim)
+                    and not any(
+                        not (req_end <= b.start or b.end <= req_start)
+                        for b in (*ext_google_busy, *manual_busy_items)
+                    )
+                    and not any(
+                        not (req_end + gap_req_td <= fs or fe + gap_req_td <= req_start)
+                        for fs, fe, tag in fixed_intervals
+                        if not tag.startswith("busy:") and not tag.startswith("manual:")
+                    )
+                )
+                if req_hard_ok:
+                    slot = (req_start, req_end)
+                    if not any(fs <= req_start and req_end <= fe for fs, fe in task_free):
+                        note_outside = "Phiên được đặt theo giờ bạn chọn ngoài khung rảnh thường lệ."
+                        if note_outside not in extra_summary_notes:
+                            extra_summary_notes.append(note_outside)
+                else:
+                    candidate_earliest = max(task_cursor, req_start)
+            else:
+                if (
+                    s_start <= calc_now
+                    or not existing_valid
+                    or s_start < task_cursor
+                    or not is_targeted_reschedule
+                ):
+                    candidate_earliest = task_cursor
+                else:
+                    candidate_earliest = max(task_cursor, s_start + timedelta(minutes=30))
+
+            if slot is None:
+                slot = _find_free_slot_with_constraints(
+                    task_free,
+                    fixed_intervals,
+                    candidate_earliest,
+                    dur,
+                    work_seconds=sess.work_seconds,
+                    constraints=constraints,
+                    daily_work_used=t_daily_used,
+                    local_tz=local_tz,
+                )
             if slot is None:
                 _record_blocking(t_deadline, candidate_earliest, dur, task_free)
                 if s_task_id and s_task_id not in affected_tasks:
@@ -1096,6 +2290,48 @@ async def _build_normal_proposal_plan(
         if target_row is not None
         else None
     )
+
+    # Chụp dữ liệu thuần Python cho Waterfall Breakdown & recovery TRƯỚC khi expand_next_horizon gọi db.rollback()
+    rep_task_pre: TaskRow | None = target_row
+    if rep_task_pre is None and affected_tasks:
+        for tid_str in affected_tasks:
+            try:
+                rep_task_pre = tasks_map.get(UUID(tid_str))
+            except ValueError:
+                rep_task_pre = None
+            if rep_task_pre is not None:
+                break
+    if rep_task_pre is None and tasks_map:
+        rep_task_pre = next(iter(tasks_map.values()))
+
+    rep_task_uuid_snap: UUID | None = rep_task_pre.id if rep_task_pre is not None else None
+    rep_avail_snap = _resolve_task_availability(
+        rep_task_pre,
+        avail_row,
+        override_availability=effective_override_availability,
+        override_target_task_id=str(target_uuid) if target_uuid is not None else target_task_id,
+    )
+    rep_start_bound_snap, rep_deadline_snap = _effective_task_bounds(rep_task_pre)
+    rep_constraints_snap = _get_constraints(rep_task_uuid_snap, rep_task_pre)
+    rep_extra_reqs_snap: list[str] | None = (
+        list(rep_task_pre.extra_requirements or []) if rep_task_pre is not None else None
+    )
+    cancelled_ids_for_snap = {str(c.session_id) for c in cancels}
+    movable_work_snap: list[tuple[UUID, UUID | None, int, int, str, str]] = []
+    for s_m in movable_sessions:
+        if str(s_m.id) in cancelled_ids_for_snap:
+            continue
+        st_m = steps_map.get(s_m.step_id)
+        movable_work_snap.append(
+            (
+                s_m.step_id,
+                step_to_task.get(s_m.step_id),
+                st_m.order_index if st_m is not None else 0,
+                int(s_m.work_seconds),
+                st_m.title if st_m is not None else "Bước",
+                (st_m.expected_output or st_m.title) if st_m is not None else "Hoàn thành bước",
+            )
+        )
 
     if trigger_reason == "expand_next_horizon" and target_row is not None:
         target_row_id = target_row.id
@@ -1518,7 +2754,14 @@ async def _build_normal_proposal_plan(
             affected_tasks.append(target_id_str)
 
     if target_uuid is not None and str(target_uuid) not in affected_tasks and (
-        moves or adds or cancels or steps_to_add or trigger_reason == "settings_change"
+        moves
+        or adds
+        or cancels
+        or steps_to_add
+        or steps_to_skip
+        or proposed_time_constraint is not None
+        or proposed_availability is not None
+        or trigger_reason == "settings_change"
     ):
         affected_tasks.insert(0, str(target_uuid))
     if not affected_tasks and trigger_reason == "settings_change" and effective_allowed:
@@ -1529,6 +2772,9 @@ async def _build_normal_proposal_plan(
         sessions_to_add=adds,
         sessions_to_cancel=cancels,
         steps_to_add=steps_to_add,
+        steps_to_skip=steps_to_skip,
+        proposed_time_constraint=proposed_time_constraint,
+        proposed_availability=proposed_availability,
         next_horizon_from=horizon_from_dt,
         next_horizon_to=horizon_to_dt,
     )
@@ -1541,17 +2787,174 @@ async def _build_normal_proposal_plan(
         if trigger_reason == "expand_next_horizon"
         else None
     )
-    if deficit_seconds > 0:
+
+    # Tính Waterfall Breakdown 4 tầng + gợi ý hồi phục hoàn toàn từ snapshot thuần Python (an toàn sau AI rollback)
+    b_start = max(calc_now, rep_start_bound_snap) if rep_start_bound_snap is not None else calc_now
+    b_end = (
+        min(horizon_end, rep_deadline_snap)
+        if (rep_deadline_snap is not None and rep_deadline_snap > b_start)
+        else max(horizon_end, b_start + timedelta(hours=1))
+    )
+    if rep_avail_snap is not None:
+        raw_i0 = compute_raw_free_intervals(
+            rep_avail_snap,
+            b_start,
+            b_end,
+            task_id=str(rep_task_uuid_snap) if rep_task_uuid_snap is not None else None,
+        )
+    else:
+        raw_i0 = [(b_start, b_end)]
+    ext_busy_pairs = [(b.start, b.end) for b in ext_google_busy] + [
+        (b.start, b.end) for b in manual_busy_items
+    ]
+    scope_buffered_secs = sum(item[3] for item in movable_work_snap) + sum(
+        int(a.after.work_seconds) for a in adds if a.reason == "expand_next_horizon"
+    )
+    eff_buf_val = max(1.0, float(new_buffer))
+    scope_base_secs = (
+        math.floor(scope_buffered_secs / eff_buf_val) if scope_buffered_secs > 0 else 0
+    )
+    is_infeasible = deficit_seconds > 0 or bool(blocking_reasons)
+    breakdown = compute_time_budget_breakdown(
+        raw_free_intervals=raw_i0,
+        external_busy_intervals=ext_busy_pairs,
+        fixed_session_intervals=base_other_fixed_intervals,
+        min_gap_seconds=STANDARD_INTER_SESSION_GAP_SECONDS,
+        work_interval_seconds=max(1, new_work_int),
+        constraints=rep_constraints_snap,
+        local_tz=local_tz,
+        base_work_seconds=scope_base_secs,
+        buffered_work_seconds=scope_buffered_secs,
+        buffer_multiplier=eff_buf_val,
+        deficit_seconds=deficit_seconds,
+        unscheduled_seconds=deficit_seconds if is_infeasible else 0,
+        status="infeasible" if is_infeasible else "feasible",
+        extra_summary_notes=extra_summary_notes,
+    )
+
+    earliest_feasible_end_at: datetime | None = None
+    suggested_extra_free_per_day: int | None = None
+    if deficit_seconds > 0 and rep_avail_snap is not None:
+        pseudo_pref = UserPreference(
+            revision=1,
+            effective_revision=1,
+            work_interval_seconds=max(1, new_work_int),
+            rest_interval_seconds=max(0, new_rest_int),
+            micro_task_seconds=max(0, new_micro_sec),
+            reminder_offsets=[900, 600, 300],
+            buffer_multiplier=min(2.0, max(1.0, eff_buf_val)),
+            reminder_style="gentle",
+        )
+        tz_str = getattr(local_tz, "key", None) or "Asia/Ho_Chi_Minh"
+        suggested_extra_free_per_day = estimate_extra_free_seconds_per_day(
+            deficit_seconds,
+            b_start,
+            b_end,
+            pseudo_pref,
+            input_timezone=tz_str,
+        )
+        try:
+            # Ước lượng mốc hoàn thành khả thi sớm nhất dựa trên khối lượng cần xếp và quỹ giờ rảnh
+            step_work_map: dict[UUID, tuple[int, int, str, str]] = {}
+            for st_id_s, t_id_s, st_ord_s, w_s, st_title_s, st_out_s in movable_work_snap:
+                if rep_task_uuid_snap is None or t_id_s == rep_task_uuid_snap:
+                    prev_entry = step_work_map.get(st_id_s)
+                    if prev_entry is None:
+                        step_work_map[st_id_s] = (st_ord_s, w_s, st_title_s, st_out_s)
+                    else:
+                        step_work_map[st_id_s] = (
+                            prev_entry[0],
+                            prev_entry[1] + w_s,
+                            prev_entry[2],
+                            prev_entry[3],
+                        )
+            recovery_steps: list[CandidateStep] = []
+            for idx_st, (_st_u, (_st_ord, w_secs, st_title_s, st_out_s)) in enumerate(
+                sorted(step_work_map.items(), key=lambda kv: kv[1][0])
+            ):
+                if w_secs <= 0:
+                    continue
+                base_est = max(60, math.ceil(w_secs / eff_buf_val))
+                recovery_steps.append(
+                    CandidateStep(
+                        client_step_key=f"step-{idx_st + 1}",
+                        title=st_title_s,
+                        expected_output=st_out_s,
+                        order_index=idx_st,
+                        estimated_base_seconds=base_est,
+                        remaining_base_seconds=base_est,
+                        buffer_multiplier=min(2.0, max(1.0, eff_buf_val)),
+                        estimate_source="user_confirmed",
+                        status="pending",
+                    )
+                )
+            if recovery_steps:
+                fixed_schemas = [
+                    TaskSessionSchema(
+                        session_id=f"fixed-{idx_f}",
+                        step_id=f"fixed-step-{idx_f}",
+                        scheduled_start=f_s,
+                        scheduled_end=f_e,
+                        micro_task_text="Phiên cố định",
+                        micro_task_seconds=0,
+                        work_seconds=max(1, int((f_e - f_s).total_seconds())),
+                        rest_seconds=0,
+                        segments=[
+                            SessionSegment(
+                                order_index=0,
+                                kind="work",
+                                duration_seconds=max(1, int((f_e - f_s).total_seconds())),
+                            )
+                        ],
+                        duration_seconds=max(1, int((f_e - f_s).total_seconds())),
+                        schedule_revision=1,
+                        status="scheduled",
+                        start_state="waiting",
+                        start_decision_due_at=f_s + timedelta(seconds=900),
+                    )
+                    for idx_f, (f_s, f_e) in enumerate(base_other_fixed_intervals)
+                    if f_e > f_s
+                ]
+                manual_busy_schemas = [
+                    ManualBusyInterval(
+                        client_interval_id=f"ext-{idx_b}",
+                        start_at=b_s,
+                        end_at=b_e,
+                    )
+                    for idx_b, (b_s, b_e) in enumerate(ext_busy_pairs)
+                    if b_e > b_s
+                ]
+                earliest_feasible_end_at = find_earliest_feasible_end_at(
+                    recovery_steps,
+                    rep_avail_snap,
+                    fixed_schemas,
+                    b_start,
+                    pseudo_pref,
+                    calendar_context=None,
+                    manual_busy=manual_busy_schemas,
+                    min_gap_seconds=STANDARD_INTER_SESSION_GAP_SECONDS,
+                    max_search_days=90,
+                    extra_requirements=rep_extra_reqs_snap,
+                    input_timezone=tz_str,
+                    task_id=str(rep_task_uuid_snap) if rep_task_uuid_snap is not None else None,
+                )
+        except Exception:  # noqa: BLE001
+            earliest_feasible_end_at = None
+
+    if is_infeasible:
         feasibility = FeasibilityData(
             status="infeasible",
             confirmable=False,
             deficit_seconds=deficit_seconds,
             blocking_reasons=blocking_reasons,
             next_horizon_preview=horizon_preview,
+            breakdown=breakdown,
+            earliest_feasible_end_at=earliest_feasible_end_at,
+            suggested_extra_free_seconds_per_day=suggested_extra_free_per_day,
         )
         explanation = (
-            "Không đủ khung giờ rảnh khả dụng trước hạn chót để xếp lại toàn bộ các phiên. "
-            "Mình giữ nguyên lịch cũ để bạn nới hạn chót hoặc mở thêm giờ rảnh."
+            "Không đủ khung giờ rảnh khả dụng trước hạn chót hoặc có ràng buộc xung đột để xếp lại toàn bộ các phiên. "
+            "Mình giữ nguyên lịch cũ để bạn điều chỉnh lại khung giờ hoặc hạn chót."
         )
     else:
         feasibility = FeasibilityData(
@@ -1560,6 +2963,9 @@ async def _build_normal_proposal_plan(
             deficit_seconds=0,
             blocking_reasons=[],
             next_horizon_preview=horizon_preview,
+            breakdown=breakdown,
+            earliest_feasible_end_at=None,
+            suggested_extra_free_seconds_per_day=None,
         )
         if trigger_reason == "settings_change" and not _has_schedule_diff(changes):
             explanation = (
