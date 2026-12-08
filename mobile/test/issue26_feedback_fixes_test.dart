@@ -158,8 +158,7 @@ class _FixedStageFocusProvider extends FocusProvider {
   FocusSessionInfo? get session => _fixedSession;
 
   @override
-  int get remainingSeconds =>
-      _fixedStage == FocusStage.breakTime ? 300 : 900;
+  int get remainingSeconds => _fixedStage == FocusStage.breakTime ? 300 : 900;
 
   @override
   double get progress => 0.4;
@@ -168,10 +167,11 @@ class _FixedStageFocusProvider extends FocusProvider {
   bool get isActiveRun => true;
 }
 
-Future<({
-  TaskProvider task,
-  List<({String method, String path, Map<String, dynamic>? body})> requests,
-})> _buildSummaryMockTask({
+Future<
+    ({
+      TaskProvider task,
+      List<({String method, String path, Map<String, dynamic>? body})> requests,
+    })> _buildSummaryMockTask({
   required JsonMap initialSummary,
   bool firstCandidateInfeasible = false,
 }) async {
@@ -182,12 +182,12 @@ Future<({
 
   bool computeCanPlan(Map<String, dynamic> s) {
     final tc = s['time_constraint'] as Map?;
-    final hasDeadline =
-        (tc?['deadline_at'] ?? tc?['finish_by_at']) is String &&
-            ((tc?['deadline_at'] ?? tc?['finish_by_at']) as String).isNotEmpty;
+    final hasDeadline = (tc?['deadline_at'] ?? tc?['finish_by_at']) is String &&
+        ((tc?['deadline_at'] ?? tc?['finish_by_at']) as String).isNotEmpty;
     final avail = s['availability'] as Map?;
-    final hasAvail = ((avail?['date_overrides'] as List?)?.isNotEmpty ?? false) ||
-        ((avail?['weekly_rules'] as List?)?.isNotEmpty ?? false);
+    final hasAvail =
+        ((avail?['date_overrides'] as List?)?.isNotEmpty ?? false) ||
+            ((avail?['weekly_rules'] as List?)?.isNotEmpty ?? false);
     final hasScope = (s['scope'] as String? ?? '').trim().isNotEmpty;
     return hasDeadline && hasAvail && hasScope;
   }
@@ -350,9 +350,8 @@ Future<({
   final draft = PlanningDraftModel.fromJson({
     'draft_id': 'draft-1',
     'client_draft_id': 'client-1',
-    'stage': initialSummary['can_plan'] == true
-        ? 'summary_review'
-        : 'collecting',
+    'stage':
+        initialSummary['can_plan'] == true ? 'summary_review' : 'collecting',
     'summary_revision': 1,
     'planning_input_revision': 1,
     'raw_input': 'Viết báo cáo môn học',
@@ -592,17 +591,22 @@ void main() {
       addTearDown(mock.task.dispose);
 
       expect(mock.task.candidate?.isFeasible, isFalse);
+      final speaker = _SilentPlanSpeaker();
 
       await tester.pumpWidget(ChangeNotifierProvider<TaskProvider>.value(
         value: mock.task,
         child: MaterialApp(
           theme: MelbelTheme.themeFor(isDark: false),
-          home: const CandidateReviewScreen(),
+          home: CandidateReviewScreen(speaker: speaker),
         ),
       ));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Điều chỉnh'));
+      // Phương án mới → Melbel tự đọc to đúng 1 lần.
+      expect(speaker.spoken, hasLength(1));
+      expect(speaker.spoken.single, contains('thiếu khoảng'));
+
+      await tester.tap(find.byKey(const ValueKey('plan-primary-action')));
       await tester.pumpAndSettle();
 
       expect(find.text('Nới hạn chót'), findsNothing);
@@ -1072,4 +1076,17 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
     });
   });
+}
+
+class _SilentPlanSpeaker implements PlanSpeaker {
+  final List<String> spoken = [];
+
+  @override
+  Future<void> speak(String text) async => spoken.add(text);
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> prefetch(String text) async {}
 }

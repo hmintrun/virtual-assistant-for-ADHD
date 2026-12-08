@@ -293,6 +293,27 @@ class TaskProvider extends ChangeNotifier {
   bool get planSavedForLater => _planSavedForLater;
   PlanningDraftModel? get draft => _draft;
   PlanCandidateModel? get candidate => _candidate;
+
+  /// Phương án vừa được AI tạo / tính lại trong lần chạy app này mà Melbel
+  /// chưa đọc to. Mở lại màn Kế hoạch từ Trang chủ (khôi phục) không đọc lại.
+  String? _unannouncedCandidateKey;
+
+  static String candidateAnnouncementKey(PlanCandidateModel candidate) =>
+      '${candidate.candidateId}:${candidate.reviewRevision}';
+
+  /// Trả true đúng 1 lần cho mỗi phương án mới → màn Kế hoạch tự đọc to.
+  bool takeCandidateAnnouncement(PlanCandidateModel candidate) {
+    final key = candidateAnnouncementKey(candidate);
+    if (_unannouncedCandidateKey != key) return false;
+    _unannouncedCandidateKey = null;
+    return true;
+  }
+
+  void _markCandidateFresh() {
+    final candidate = _candidate;
+    _unannouncedCandidateKey =
+        candidate == null ? null : candidateAnnouncementKey(candidate);
+  }
   TaskModel? get confirmedTask => _confirmedTask;
   bool get isApiBusy => _isApiBusy;
   String? get apiError => _apiError;
@@ -797,6 +818,7 @@ class TaskProvider extends ChangeNotifier {
         revision,
       );
       _candidate = generated;
+      _markCandidateFresh();
       await _persist();
     });
   }
@@ -856,6 +878,7 @@ class TaskProvider extends ChangeNotifier {
         ),
         revision,
       );
+      _markCandidateFresh();
       await _persist();
     });
   }

@@ -1,0 +1,213 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:proplan_va/screens/candidate_review_screen.dart';
+import 'package:proplan_va/services/streaming_tts_service.dart';
+
+class _FakeSource implements PcmStreamSource {
+  _FakeSource({this.error});
+
+  final Object? error;
+  int opens = 0;
+  StreamController<Uint8List>? last;
+
+  @override
+  Future<({Stream<Uint8List> chunks, int sampleRate})> open(String text) async {
+    opens++;
+    if (error != null) throw error!;
+    final controller = StreamController<Uint8List>();
+    last = controller;
+    return (chunks: controller.stream, sampleRate: 24000);
+  }
+}
+
+class _FakeSink implements PcmSink {
+  final List<int> fed = [];
+  int? rate;
+  bool released = false;
+  final Completer<void> _drained = Completer<void>();
+
+  @override
+  Future<void> setup(int sampleRate) async => rate = sampleRate;
+
+  @override
+  Future<void> feed(Uint8List pcm16le) async => fed.addAll(pcm16le);
+
+  @override
+  void markEnd() {
+    if (!_drained.isCompleted) _drained.complete();
+  }
+
+  @override
+  Future<void> drained() => _drained.future;
+
+  @override
+  Future<void> release() async => released = true;
+}
+
+class _RecordingSpeaker implements PlanSpeaker {
+  final List<String> spoken = [];
+
+  @override
+  Future<void> speak(String text) async => spoken.add(text);
+
+  @override
+  Future<void> prefetch(String text) async {}
+
+  @override
+  Future<void> stop() async {}
+}
+
+Uint8List _b(List<int> bytes) => Uint8List.fromList(bytes);
+
+void main() {
+  test('phát từng mẩu theo thứ tự, ghép byte lẻ bị mạng cắt giữa mẫu 16-bit',
+      () async {
+    final source = _FakeSource();
+    final sinks = <_FakeSink>[];
+    final player = StreamingTtsPlayer(
+      source: source,
+      sinkFactory: () => sinks.last..fed.clear(),
+    );
+    sinks.add(_FakeSink());
+
+    final playing = player.play('Chào bạn');
+    await pumpEventQueue();
+    source.last!
+      ..add(_b([1, 2, 3])) // byte 3 lẻ → giữ lại
+      ..add(_b([4, 5, 6]));
+    await source.last!.close();
+    expect(await playing, isTrue);
+
+    expect(sinks.single.rate, 24000);
+    expect(sinks.single.fed, [1, 2, 3, 4, 5, 6]);
+    expect(sinks.single.released, isTrue);
+  });
+
+  test('tải sẵn lúc chuyển màn + phát khi màn hiện → chỉ gọi Backend 1 lần',
+      () async {
+    final source = _FakeSource();
+    final player =
+        StreamingTtsPlayer(source: source, sinkFactory: _FakeSink.new);
+    player.prefetch('Câu A');
+    await pumpEventQueue();
+    source.last!.add(_b([1, 0]));
+    await source.last!.close();
+
+    expect(await player.play('Câu   A'), isTrue);
+    expect(await player.play('Câu A'), isTrue); // nghe lại từ bộ nhớ
+    expect(source.opens, 1);
+  });
+
+  test('Backend lỗi (hết quota) → play trả false để đọc giọng dự phòng',
+      () async {
+    final player = StreamingTtsPlayer(
+      source: _FakeSource(error: Exception('503')),
+      sinkFactory: _FakeSink.new,
+    );
+    expect(await player.play('Chào'), isFalse);
+  });
+
+  test('quá lâu chưa có mẩu đầu → false (không bắt người dùng chờ im lặng)',
+      () async {
+    final player = StreamingTtsPlayer(
+      source: _FakeSource(),
+      sinkFactory: _FakeSink.new,
+      firstChunkTimeout: const Duration(milliseconds: 30),
+    );
+    expect(await player.play('Chào'), isFalse);
+  });
+
+  test('bấm dừng giữa chừng → play thoát ngay, nhả loa', () async {
+    final source = _FakeSource();
+    final sink = _FakeSink();
+    final player = StreamingTtsPlayer(source: source, sinkFactory: () => sink);
+    final playing = player.play('Câu dài');
+    await pumpEventQueue();
+    source.last!.add(_b([1, 0, 2, 0]));
+    await pumpEventQueue();
+
+    await player.stop();
+    expect(await playing.timeout(const Duration(seconds: 1)), isTrue);
+    expect(sink.released, isTrue);
+  });
+
+  test('StreamingPlanSpeaker: Gemini không kịp → đọc bằng giọng dự phòng',
+      () async {
+    final fallback = _RecordingSpeaker();
+    final speaker = StreamingPlanSpeaker(
+      player: StreamingTtsPlayer(
+        source: _FakeSource(error: Exception('quota')),
+        sinkFactory: _FakeSink.new,
+      ),
+      fallback: fallback,
+    );
+    await speaker.speak('Chào bạn!');
+    expect(fallback.spoken, ['Chào bạn!']);
+  });
+
+  test('chỉ tải sẵn mà Backend lỗi → không ném lỗi "unhandled"', () async {
+    final player = StreamingTtsPlayer(
+      source: _FakeSource(error: Exception('400')),
+      sinkFactory: _FakeSink.new,
+    );
+    player.prefetch('Chào');
+    await pumpEventQueue();
+  });
+
+  test('chống rè: chưa đủ 0,4s thì chưa phát; sau đó feed theo khối lớn',
+      () async {
+    final source = _FakeSource();
+    final sink = _FakeSink();
+    final feeds = <int>[];
+    final player = StreamingTtsPlayer(
+      source: source,
+      sinkFactory: () => _CountingSink(sink, feeds),
+    );
+    final playing = player.play('Câu dài');
+    await pumpEventQueue();
+    // 24 kHz × 2 byte = 48000 B/s → 0,4s = 19200 B; mẩu 4800 B = 0,1s.
+    for (var i = 0; i < 3; i++) {
+      source.last!.add(Uint8List(4800));
+      await pumpEventQueue();
+    }
+    expect(feeds, isEmpty, reason: 'mới 0,3s → còn gom');
+    source.last!.add(Uint8List(4800));
+    await pumpEventQueue();
+    expect(feeds, [19200], reason: 'đủ 0,4s → feed 1 khối');
+    source.last!.add(Uint8List(4800));
+    await pumpEventQueue();
+    expect(feeds, [19200], reason: 'khối sau phải >= 0,2s');
+    source.last!.add(Uint8List(4800));
+    await pumpEventQueue();
+    expect(feeds, [19200, 9600]);
+    await source.last!.close();
+    expect(await playing, isTrue);
+  });
+}
+
+class _CountingSink implements PcmSink {
+  _CountingSink(this._inner, this.feeds);
+
+  final _FakeSink _inner;
+  final List<int> feeds;
+
+  @override
+  Future<void> setup(int sampleRate) => _inner.setup(sampleRate);
+
+  @override
+  Future<void> feed(Uint8List pcm16le) async {
+    feeds.add(pcm16le.length);
+    await _inner.feed(pcm16le);
+  }
+
+  @override
+  void markEnd() => _inner.markEnd();
+
+  @override
+  Future<void> drained() => _inner.drained();
+
+  @override
+  Future<void> release() => _inner.release();
+}

@@ -446,7 +446,7 @@ void main() {
   });
 
   testWidgets(
-      'CandidateReviewScreen removes buffer jargon & planning window pill and renders MelbelDisclosure cleanly at 320x640 1.3x',
+      'CandidateReviewScreen removes buffer jargon & planning window pill and renders step rows & pinned confirm cleanly at 320x640 1.3x',
       (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;
@@ -512,22 +512,27 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Phiên bản 3'), findsOneWidget);
-    expect(find.text('1 phiên'), findsOneWidget);
+    expect(find.text('Phiên bản 3'), findsNothing);
+    await tester.dragUntilVisible(
+      find.textContaining('1 phiên'),
+      find.byType(ListView),
+      const Offset(0, -200),
+    );
+    expect(find.textContaining('1 phiên'), findsOneWidget);
     expect(find.textContaining('đệm ×'), findsNothing);
     expect(find.textContaining('Khoảng lập lịch:'), findsNothing);
+    // Mọi bước hiện thẳng thành dòng (không còn gập "Xem N bước còn lại").
+    expect(find.textContaining('bước còn lại'), findsNothing);
     await tester.dragUntilVisible(
-      find.text('Xem 1 bước còn lại'),
-      find.byType(ListView),
-      const Offset(0, -240),
-    );
-    await tester.dragUntilVisible(
-      find.text('Xem lịch 1 phiên'),
+      find.byKey(const ValueKey('plan-step-1')),
       find.byType(ListView),
       const Offset(0, -240),
     );
     await tester.pumpAndSettle();
-    expect(find.byType(MelbelDisclosure), findsNWidgets(2));
+    expect(find.byKey(const ValueKey('plan-step-1')), findsOneWidget);
+    // Nút chốt ghim đáy luôn thấy ở 320x640 1.3x.
+    expect(find.byKey(const ValueKey('plan-primary-action')).hitTestable(),
+        findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

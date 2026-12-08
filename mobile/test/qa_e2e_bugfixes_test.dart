@@ -408,7 +408,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Cần kiểm tra lại khả năng xếp lịch.'), findsOneWidget);
+    // Trạng thái lạ → câu thân thiện, nút chính dẫn tới điều chỉnh, không lộ mã.
+    expect(find.text('Mình chia xong rồi nè'), findsOneWidget);
+    expect(find.text('Nới hạn hoặc thêm giờ rảnh'), findsOneWidget);
     expect(find.textContaining('mystery_internal_token'), findsNothing);
     expect(tester.takeException(), isNull);
   });

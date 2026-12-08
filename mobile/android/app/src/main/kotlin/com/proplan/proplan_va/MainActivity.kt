@@ -81,8 +81,18 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // Phát giọng Gemini TTS dạng stream (thay plugin flutter_pcm_sound bị rè).
+    private var pcmPlayer: PcmStreamPlayer? = null
+
+    override fun onDestroy() {
+        pcmPlayer?.release()
+        pcmPlayer = null
+        super.onDestroy()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        pcmPlayer = PcmStreamPlayer(flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "proplan/device_state")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

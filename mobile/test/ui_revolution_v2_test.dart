@@ -276,7 +276,7 @@ void main() {
   });
 
   testWidgets(
-      'CandidateReviewScreen removes lock icon, shows inline adjust chip & duration presets',
+      'CandidateReviewScreen removes lock icon, pins adjust action & duration presets',
       (tester) async {
     _setPhoneViewport(tester);
     final candidate = PlanCandidateModel.fromJson({
@@ -320,28 +320,15 @@ void main() {
     await tester.pump();
 
     expect(find.text('Kế hoạch đề xuất'), findsOneWidget);
-    expect(find.text('Điều chỉnh'), findsOneWidget);
+    // Thiếu giờ → nút chính ghim đáy dẫn thẳng tới điều chỉnh (thay chip cũ).
+    expect(find.text('Nới hạn hoặc thêm giờ rảnh'), findsOneWidget);
     expect(find.text('Khởi động 2 phút cùng Melbel'), findsNothing);
-
-    await tester.dragUntilVisible(
-      find.text('Chốt phần đã xếp lịch'),
-      find.byType(ListView),
-      const Offset(0, -280),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
     expect(find.byIcon(Icons.lock_outline_rounded), findsNothing);
 
-    final editIcon = find.byIcon(Icons.edit_outlined);
-    await tester.dragUntilVisible(
-      editIcon,
-      find.byType(ListView),
-      const Offset(0, 280),
-    );
+    // Nút bút chì trên dòng bước mở sheet có preset thời lượng.
+    await tester.drag(find.byType(ListView).first, const Offset(0, -900));
     await tester.pumpAndSettle();
-    expect(editIcon, findsOneWidget);
-    await tester.tap(editIcon);
+    await tester.tap(find.byKey(const ValueKey('plan-step-edit-0')));
     await tester.pumpAndSettle();
 
     expect(find.text('Chỉnh bước kế hoạch'), findsOneWidget);

@@ -1800,6 +1800,79 @@
         ]
       }
     },
+    "/api/v1/voice/tts/stream": {
+      "post": {
+        "tags": [
+          "voice"
+        ],
+        "summary": "Stream giọng Gemini TTS (PCM 16-bit mono 24 kHz) để phát sau ~1–2s",
+        "description": "Chờ mẩu âm thanh đầu tiên rồi mới trả 200 → lỗi luôn là JSON có mã rõ ràng.",
+        "operationId": "stream_speech_api_v1_voice_tts_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TtsSynthesizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Thân là PCM s16le mono; tần số trong header X-Audio-Sample-Rate.",
+            "content": {
+              "audio/L16": {}
+            }
+          },
+          "401": {
+            "description": "Chưa đăng nhập hoặc thiếu Bearer Token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Văn bản rỗng hoặc quá dài",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Gemini TTS chưa bật / hết quota → dùng /voice/tts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Quá thời gian chờ mẩu âm thanh đầu tiên",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AppBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/voice/uf5-checkin-prompt": {
       "post": {
         "tags": [

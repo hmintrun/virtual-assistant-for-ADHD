@@ -780,15 +780,15 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Phiên bản 2'), findsOneWidget);
+        expect(find.text('Phiên bản 2'), findsNothing);
         expect(
           find.text('Đã tính lại theo thay đổi mới nhất'),
           findsOneWidget,
         );
-        expect(find.text('Tùy chỉnh kế hoạch'), findsOneWidget);
+        expect(find.text('Sửa một chút'), findsOneWidget);
         expect(find.text('Tùy chỉnh bằng giọng nói'), findsNothing);
 
-        await tester.tap(find.text('Tùy chỉnh kế hoạch'));
+        await tester.tap(find.byKey(const ValueKey('plan-customize')));
         await tester.pumpAndSettle();
 
         expect(find.text('Tùy chỉnh theo ý tôi'), findsOneWidget);
