@@ -57,11 +57,11 @@ void main() {
         expect(find.text('Chưa chia thành bước: Viết báo cáo cuối kỳ'),
             findsOneWidget);
         expect(find.text('Bước chưa xếp đủ: Phân tích'), findsOneWidget);
-        expect(find.text('Chốt phần đã xếp lịch'), findsOneWidget);
-        expect(find.text('Chốt kế hoạch'), findsNothing);
+        expect(find.text('Ổn rồi, chốt phần đã xếp lịch'), findsOneWidget);
+        expect(find.text('Ổn rồi, chốt kế hoạch'), findsNothing);
       } else {
         expect(find.text('Phần chưa có lịch'), findsNothing);
-        expect(find.text('Chốt kế hoạch'), findsOneWidget);
+        expect(find.text('Ổn rồi, chốt kế hoạch'), findsOneWidget);
       }
     });
   }

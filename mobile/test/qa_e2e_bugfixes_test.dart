@@ -408,7 +408,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Cần kiểm tra lại khả năng xếp lịch.'), findsOneWidget);
+    expect(find.textContaining('cùng kiểm tra lại'), findsOneWidget);
     expect(find.textContaining('mystery_internal_token'), findsNothing);
     expect(tester.takeException(), isNull);
   });

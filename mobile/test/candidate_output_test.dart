@@ -43,12 +43,14 @@ void main() {
         value: task,
         child: const MaterialApp(home: CandidateReviewScreen()),
       ));
-      expect(find.text('Phiên bản 2'), findsOneWidget);
+      // Chữ kỹ thuật "Phiên bản N" đã bỏ khỏi màn duyệt.
+      expect(find.text('Phiên bản 2'), findsNothing);
+      await _openStep(tester);
       final output = entry.value['expected_output'] as String?;
       expect(
         find.text(output == null || output.trim().isEmpty
-            ? 'Chưa có kết quả đầu ra'
-            : output),
+            ? 'Đầu ra: Chưa có kết quả đầu ra'
+            : 'Đầu ra: $output'),
         findsOneWidget,
       );
     });
@@ -73,13 +75,10 @@ void main() {
       child: const MaterialApp(home: CandidateReviewScreen()),
     ));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.byTooltip('Chỉnh bước'),
-      160,
-      scrollable: find.byType(Scrollable).first,
-    );
+    await _openStep(tester);
+    await tester.ensureVisible(find.text('Chỉnh bước này'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Chỉnh bước'));
+    await tester.tap(find.text('Chỉnh bước này'));
     await tester.pumpAndSettle();
     await tester.enterText(
         find.widgetWithText(TextFormField, 'Tên bước'), 'Viết phần mở đầu');
@@ -90,4 +89,13 @@ void main() {
     expect(find.text('Viết phần mở đầu'), findsOneWidget);
     expect(find.text('Chỉnh bước kế hoạch'), findsOneWidget);
   });
+}
+
+/// Cuộn tới dòng bước 1 và chạm để mở chi tiết (đầu ra, phiên, nút chỉnh).
+Future<void> _openStep(WidgetTester tester) async {
+  await tester.pumpAndSettle();
+  await tester.drag(find.byType(ListView).first, const Offset(0, -900));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('plan-step-0')));
+  await tester.pumpAndSettle();
 }

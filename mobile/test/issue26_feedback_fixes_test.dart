@@ -587,17 +587,22 @@ void main() {
       addTearDown(mock.task.dispose);
 
       expect(mock.task.candidate?.isFeasible, isFalse);
+      final speaker = _SilentPlanSpeaker();
 
       await tester.pumpWidget(ChangeNotifierProvider<TaskProvider>.value(
         value: mock.task,
         child: MaterialApp(
           theme: MelbelTheme.themeFor(isDark: false),
-          home: const CandidateReviewScreen(),
+          home: CandidateReviewScreen(speaker: speaker),
         ),
       ));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Điều chỉnh'));
+      // Phương án mới → Melbel tự đọc to đúng 1 lần.
+      expect(speaker.spoken, hasLength(1));
+      expect(speaker.spoken.single, contains('thiếu khoảng'));
+
+      await tester.tap(find.byKey(const ValueKey('plan-primary-action')));
       await tester.pumpAndSettle();
 
       expect(find.text('Nới hạn chót'), findsOneWidget);
@@ -877,4 +882,14 @@ void main() {
       });
     }
   });
+}
+
+class _SilentPlanSpeaker implements PlanSpeaker {
+  final List<String> spoken = [];
+
+  @override
+  Future<void> speak(String text) async => spoken.add(text);
+
+  @override
+  Future<void> stop() async {}
 }
