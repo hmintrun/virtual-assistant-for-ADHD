@@ -516,5 +516,127 @@ void main() {
         await service.cancel();
       },
     );
+
+    test(
+      'Uf1VoiceRecorderService reuses single-subscription onAmplitudeChanged stream across 3 cycles without Bad state',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('uf1_multi_cycle_');
+        addTearDown(() async {
+          if (await tempDir.exists()) await tempDir.delete(recursive: true);
+        });
+        final audioRec = _SingleSubscriptionAudioRecorder();
+        final service = Uf1VoiceRecorderService(
+          recorder: audioRec,
+          tempDirectoryProvider: () async => tempDir,
+        );
+        addTearDown(service.dispose);
+
+        final speechSamples = <bool>[];
+        service.onAmplitudeLevel = (_, hasSpeech) => speechSamples.add(hasSpeech);
+
+        // Cycle 1: start -> speech amplitude -> stopAndFinalize
+        await service.start();
+        audioRec.controller.add(Amplitude(current: -14.0, max: -10.0));
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        final rec1 = await service.stopAndFinalize();
+        expect(rec1.sizeBytes, greaterThan(0));
+        expect(speechSamples.last, isTrue);
+
+        // Cycle 2: start -> cancel (reproduces lifecycle HOME interrupt)
+        await service.start();
+        audioRec.controller.add(Amplitude(current: -55.0, max: -50.0));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(service.hasDetectedSpeech, isFalse);
+        await service.cancel();
+        expect(audioRec.cancelCalls, 1);
+
+        // Cycle 3: start -> speech amplitude -> stopAndFinalize
+        await service.start();
+        audioRec.controller.add(Amplitude(current: -16.0, max: -12.0));
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        final rec3 = await service.stopAndFinalize();
+        expect(rec3.sizeBytes, greaterThan(0));
+        expect(audioRec.onAmplitudeCalls, 3);
+      },
+    );
+
+    test(
+      'Uf1VoiceRecorderService cancels native recorder if onAmplitudeChanged throws after start',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('uf1_start_err_');
+        addTearDown(() async {
+          if (await tempDir.exists()) await tempDir.delete(recursive: true);
+        });
+        final audioRec = _SingleSubscriptionAudioRecorder()
+          ..throwOnAmplitudeChanged = true;
+        final service = Uf1VoiceRecorderService(
+          recorder: audioRec,
+          tempDirectoryProvider: () async => tempDir,
+        );
+        addTearDown(service.dispose);
+
+        await expectLater(
+          service.start(),
+          throwsA(
+            isA<RecorderException>()
+                .having((e) => e.errorCode, 'errorCode', 'MIC_START_FAILED'),
+          ),
+        );
+        expect(audioRec.cancelCalls, 1);
+        expect(service.isRecording, isFalse);
+        final leftFiles = tempDir.existsSync()
+            ? tempDir.listSync(recursive: true).whereType<File>().length
+            : 0;
+        expect(leftFiles, 0);
+      },
+    );
   });
+}
+
+class _SingleSubscriptionAudioRecorder extends Fake implements AudioRecorder {
+  final StreamController<Amplitude> controller = StreamController<Amplitude>();
+  String? _activePath;
+  int cancelCalls = 0;
+  int onAmplitudeCalls = 0;
+  bool throwOnAmplitudeChanged = false;
+
+  @override
+  Future<bool> hasPermission({bool request = true}) async => true;
+
+  @override
+  Future<void> start(RecordConfig config, {required String path}) async {
+    _activePath = path;
+    await File(path).writeAsBytes(const [0, 0, 0, 28, 102, 116, 121, 112]);
+  }
+
+  @override
+  Stream<Amplitude> onAmplitudeChanged(Duration interval) {
+    onAmplitudeCalls += 1;
+    if (throwOnAmplitudeChanged) {
+      throw StateError('amplitude stream unavailable');
+    }
+    return controller.stream;
+  }
+
+  @override
+  Future<String?> stop() async {
+    final p = _activePath;
+    _activePath = null;
+    return p;
+  }
+
+  @override
+  Future<void> cancel() async {
+    cancelCalls += 1;
+    _activePath = null;
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (controller.hasListener) {
+      await controller.close();
+    } else {
+      unawaited(controller.close());
+    }
+  }
 }

@@ -108,7 +108,7 @@ class Uf1VoiceRecorderService {
   DateTime? _startedAt;
   Timer? _maxDurationTimer;
   StreamSubscription<Amplitude>? _amplitudeSub;
-  Stream<Amplitude>? _rawAmplitudeStream;
+  StreamSubscription<Amplitude>? _rawAmplitudeSub;
   Stream<Amplitude>? _broadcastAmplitudeStream;
   bool _finalizing = false;
 
@@ -129,6 +129,7 @@ class Uf1VoiceRecorderService {
   Future<void> start({Duration maxDuration = defaultMaxDuration}) async {
     if (isRecording || _finalizing) return;
     String? path;
+    var nativeStarted = false;
     try {
       if (!await _recorder.hasPermission()) {
         throw const RecorderException(
@@ -152,17 +153,28 @@ class Uf1VoiceRecorderService {
         ),
         path: path,
       );
+      nativeStarted = true;
       _currentPath = path;
       _startedAt = DateTime.now();
       await _amplitudeSub?.cancel();
-      var amplitudeStream = _recorder.onAmplitudeChanged(amplitudeInterval);
-      if (!amplitudeStream.isBroadcast) {
-        if (!identical(amplitudeStream, _rawAmplitudeStream)) {
-          _rawAmplitudeStream = amplitudeStream;
-          _broadcastAmplitudeStream = amplitudeStream.asBroadcastStream();
-        }
-        amplitudeStream = _broadcastAmplitudeStream!;
+      final rawStream = _recorder.onAmplitudeChanged(amplitudeInterval);
+      if (rawStream.isBroadcast) {
+        _broadcastAmplitudeStream = rawStream;
+      } else {
+        // record-5.2.1 tạo mỗi lần gọi một wrapper _ControllerStream trỏ chung
+        // StreamController single-subscription: chỉ gọi asBroadcastStream() 1 lần duy nhất.
+        _broadcastAmplitudeStream ??= rawStream.asBroadcastStream(
+          onListen: (sub) {
+            _rawAmplitudeSub = sub;
+            if (sub.isPaused) sub.resume();
+          },
+          onCancel: (sub) {
+            _rawAmplitudeSub = sub;
+            sub.pause();
+          },
+        );
       }
+      final amplitudeStream = _broadcastAmplitudeStream!;
       _amplitudeSub = amplitudeStream.listen(
         (amp) {
           if (!isRecording || _finalizing) return;
@@ -186,6 +198,11 @@ class Uf1VoiceRecorderService {
       _currentPath = null;
       _startedAt = null;
       _silenceTracker.reset();
+      if (nativeStarted) {
+        try {
+          await _recorder.cancel();
+        } catch (_) {}
+      }
       if (path != null) await _deleteIfExists(path);
       throw error is RecorderException
           ? error
@@ -276,7 +293,8 @@ class Uf1VoiceRecorderService {
 
   Future<void> dispose() async {
     await cancel();
-    _rawAmplitudeStream = null;
+    await _rawAmplitudeSub?.cancel();
+    _rawAmplitudeSub = null;
     _broadcastAmplitudeStream = null;
     await _recorder.dispose();
   }
