@@ -502,6 +502,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Phiên bản 3'), findsNothing);
+    await tester.dragUntilVisible(
+      find.textContaining('1 phiên'),
+      find.byType(ListView),
+      const Offset(0, -200),
+    );
     expect(find.textContaining('1 phiên'), findsOneWidget);
     expect(find.textContaining('đệm ×'), findsNothing);
     expect(find.textContaining('Khoảng lập lịch:'), findsNothing);

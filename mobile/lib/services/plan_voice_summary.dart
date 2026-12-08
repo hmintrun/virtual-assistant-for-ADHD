@@ -61,25 +61,22 @@ class PlanVoiceSummary {
     final title = taskTitle.trim().isEmpty ? 'việc này' : taskTitle.trim();
     final parts = <String>[greeting];
 
-    if (stepCount <= 0) {
-      parts.add('Mình đã xếp lịch cho $title.');
-    } else {
-      parts.add('Mình đã chia $title thành $stepCount bước.');
-    }
-
-    final firstTitle = firstStepTitle?.trim() ?? '';
-    if (firstStart != null) {
-      parts.add(firstTitle.isEmpty
-          ? 'Bắt đầu lúc ${spokenMoment(firstStart, clock)}.'
-          : 'Bắt đầu lúc ${spokenMoment(firstStart, clock)} với bước $firstTitle.');
-    }
+    // Câu ngắn: tên từng bước đã hiện ngay bên dưới, không đọc lại.
+    final what = stepCount <= 0
+        ? 'Mình đã xếp lịch cho $title'
+        : 'Mình đã chia $title thành $stepCount bước';
+    final when = firstStart == null
+        ? ''
+        : ', bắt đầu lúc ${spokenMoment(firstStart, clock)}';
 
     if (feasible) {
-      if (deadline != null) {
-        parts.add('Vẫn kịp trước ${spokenMoment(deadline, clock)}.');
-      }
+      final until = deadline == null
+          ? ''
+          : ', vẫn kịp trước ${spokenMoment(deadline, clock)}';
+      parts.add('$what$when$until.');
       parts.add('Bạn thấy ổn không?');
     } else {
+      parts.add('$what$when.');
       final deficit = deficitMinutes ?? 0;
       parts.add(deficit > 0
           ? 'Còn thiếu khoảng $deficit phút trước hạn, mình nới hạn hoặc thêm giờ rảnh nhé?'

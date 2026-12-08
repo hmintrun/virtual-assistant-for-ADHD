@@ -199,6 +199,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   static DateTime? _start(Map<String, dynamic> session) =>
       DateTime.tryParse(session['scheduled_start'] as String? ?? '')?.toLocal();
 
+  static String _lowerFirst(String text) =>
+      text.isEmpty ? text : text[0].toLowerCase() + text.substring(1);
+
   static String _clock(DateTime time) =>
       '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
 
@@ -319,38 +322,50 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                   footnote: candidate.reviewRevision > 1
                       ? 'Đã tính lại theo thay đổi mới nhất'
                       : null,
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      MelbelStatusPill(
-                        label: 'Hạn ${task.formatDeadline(task.deadline)}',
-                        icon: Icons.flag_outlined,
-                        tone: MelbelCardTone.muted,
-                      ),
-                      if (candidate.sessions.isNotEmpty)
+                  mascotWidth: 64,
+                  mascotHeight: 58,
+                ),
+              ),
+              const SizedBox(height: 8),
+              // Hàng thông tin + nút loa nằm NGOÀI bong bóng → bong bóng rộng,
+              // danh sách bước lên được màn hình đầu tiên.
+              Row(
+                children: [
+                  Expanded(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
                         MelbelStatusPill(
                           label:
-                              '${candidate.sessions.length} phiên · ${totalWorkMinutes}p',
-                          icon: Icons.schedule_rounded,
+                              'Hạn ${_lowerFirst(task.formatDeadline(task.deadline))}',
+                          icon: Icons.flag_outlined,
                           tone: MelbelCardTone.muted,
                         ),
-                      IconButton.filledTonal(
-                        key: const ValueKey('plan-voice-toggle'),
-                        tooltip: _speaking ? 'Dừng đọc' : 'Nghe Melbel đọc',
-                        constraints:
-                            const BoxConstraints(minWidth: 48, minHeight: 48),
-                        onPressed: () => _speaking
-                            ? unawaited(_stopSpeaking())
-                            : unawaited(_speak(speech)),
-                        icon: Icon(_speaking
-                            ? Icons.stop_rounded
-                            : Icons.volume_up_rounded),
-                      ),
-                    ],
+                        if (candidate.sessions.isNotEmpty)
+                          MelbelStatusPill(
+                            label:
+                                '${candidate.sessions.length} phiên · ${totalWorkMinutes}p',
+                            icon: Icons.schedule_rounded,
+                            tone: MelbelCardTone.muted,
+                          ),
+                      ],
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 6),
+                  IconButton.filledTonal(
+                    key: const ValueKey('plan-voice-toggle'),
+                    tooltip: _speaking ? 'Dừng đọc' : 'Nghe Melbel đọc',
+                    constraints:
+                        const BoxConstraints(minWidth: 48, minHeight: 48),
+                    onPressed: () => _speaking
+                        ? unawaited(_stopSpeaking())
+                        : unawaited(_speak(speech)),
+                    icon: Icon(_speaking
+                        ? Icons.stop_rounded
+                        : Icons.volume_up_rounded),
+                  ),
+                ],
               ),
               if (candidate.stale || hasPastSession) ...[
                 const SizedBox(height: 10),

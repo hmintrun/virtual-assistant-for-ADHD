@@ -119,9 +119,9 @@ void main() {
       );
       expect(
         text,
-        'Chào Khải! Mình đã chia Ôn tập toán thành 3 bước. '
-        'Bắt đầu lúc 9 giờ 36 hôm nay với bước Đọc đề. '
-        'Vẫn kịp trước 23 giờ hôm nay. Bạn thấy ổn không?',
+        'Chào Khải! Mình đã chia Ôn tập toán thành 3 bước, '
+        'bắt đầu lúc 9 giờ 36 hôm nay, vẫn kịp trước 23 giờ hôm nay. '
+        'Bạn thấy ổn không?',
       );
       expect(text, isNot(contains('09:36')));
     });
