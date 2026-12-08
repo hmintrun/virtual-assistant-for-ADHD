@@ -174,10 +174,9 @@ class Settings(BaseSettings):
     GEMINI_TTS_ENABLED: bool = True
     GEMINI_TTS_MODEL: str = "gemini-3.8-flash-lite-tts"
     GEMINI_TTS_VOICE: str = "Sulafat"
-    GEMINI_TTS_STYLE: str = (
-        "Đọc bằng tiếng Việt với giọng ấm áp, nhẹ nhàng, thân thiện như một người bạn "
-        "đang động viên, tốc độ vừa phải, ngắt nghỉ tự nhiên giữa các câu"
-    )
+    # Để trống: model TTS hay ĐỌC TO luôn câu mô tả phong cách ghép trước nội dung
+    # (đo 08/12: câu 6–7s ra 17,6s audio). Giọng Sulafat vốn đã ấm áp.
+    GEMINI_TTS_STYLE: str = ""
     # Chờ mẩu âm thanh đầu tiên tối đa chừng này; quá thì báo lỗi để app đổi giọng dự phòng.
     GEMINI_TTS_FIRST_CHUNK_TIMEOUT_SECONDS: float = Field(default=4.0, gt=0.0, le=30.0)
     GEMINI_TTS_TOTAL_TIMEOUT_SECONDS: float = Field(default=40.0, gt=0.0, le=120.0)

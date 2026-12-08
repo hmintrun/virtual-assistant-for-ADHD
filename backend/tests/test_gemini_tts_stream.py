@@ -168,3 +168,25 @@ def test_endpoint_quota_error_returns_json_before_streaming(client) -> None:
         resp = client.post("/api/v1/voice/tts/stream", json={"text": "Chào bạn!"})
     assert resp.status_code == 503
     assert resp.json()["error"]["code"] == "TTS_UNAVAILABLE"
+
+
+def test_no_style_sends_only_the_text_so_nothing_extra_is_read_aloud() -> None:
+    """Model TTS đọc to cả câu mô tả phong cách nếu ghép trước nội dung → mặc định để trống."""
+    models = _FakeModels([_response(b"\x01\x00")])
+    client = SimpleNamespace(aio=SimpleNamespace(models=models))
+    streamer = GeminiTtsStreamer(
+        api_key="fake", model="m", voice="Sulafat", style="", client=client
+    )
+
+    async def run():
+        chunks, _ = await streamer.open_stream("Chào bạn! Mình chia xong rồi nè.")
+        await _drain(chunks)
+
+    asyncio.run(run())
+    assert models.calls[0]["contents"] == "Chào bạn! Mình chia xong rồi nè."
+
+
+def test_default_settings_have_no_style_prefix() -> None:
+    from app.core.config import Settings
+
+    assert Settings().GEMINI_TTS_STYLE == ""
