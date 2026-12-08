@@ -580,6 +580,16 @@ class AIWorkflowBase(AIFallbackBase):
                 **llm_payload.model_dump(),
                 generation_tier=winner_tier,
             )
+            raw_result = raw_result.model_copy(
+                update={
+                    "steps": [
+                        step.model_copy(
+                            update={"complexity_tier": step.complexity_tier or complexity_profile.tier}
+                        )
+                        for step in raw_result.steps
+                    ]
+                }
+            )
             return calibrate_decomposition_for_complexity(
                 raw_result,
                 profile=complexity_profile,

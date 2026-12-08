@@ -49,6 +49,7 @@ class PlanningSources:
     context: CalendarContext
     revisions: SourceRevisions
     fixed_sessions: list[Session]
+    proactive_event_ids: frozenset[str] = frozenset()
 
 
 def _error(

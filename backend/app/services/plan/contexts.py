@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError
 from app.models.calendar import (
     CalendarConnection,
+    CalendarEventLink,
     PlanningContext,
 )
 from app.models.session import Session as SessionRow
@@ -528,6 +529,18 @@ async def _sources(
             )
         )
     ).all()
+    proactive_event_ids = frozenset(
+        str(eid).strip()
+        for eid in (
+            await db.scalars(
+                select(CalendarEventLink.google_event_id).where(
+                    CalendarEventLink.user_id == owner,
+                    CalendarEventLink.google_event_id.is_not(None),
+                )
+            )
+        ).all()
+        if isinstance(eid, str) and eid.strip()
+    )
     return PlanningSources(
         availability,
         preferences,
@@ -541,4 +554,5 @@ async def _sources(
             ),
         ),
         [_session_schema(item) for item in fixed],
+        proactive_event_ids=proactive_event_ids,
     )
