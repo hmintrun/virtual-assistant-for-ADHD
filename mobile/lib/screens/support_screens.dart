@@ -622,12 +622,15 @@ class _CalendarVoiceQuestionScreenState
       recorder.onAutoStopped = (rec) {
         if (mounted) unawaited(_transcribeRecording(rec));
       };
-      recorder.onAutoStopFailed = (_) {
+      recorder.onAutoStopFailed = (error) {
         if (!mounted) return;
+        final keepServer = Uf1VoiceRecorderService.shouldKeepServerVoice(error);
         setState(() {
           _listening = false;
-          _useOnDevice = true;
-          _hint = 'Chuyển sang nghe trực tiếp trên máy. Chạm mic để nói lại.';
+          if (!keepServer) _useOnDevice = true;
+          _hint = keepServer
+              ? error.message
+              : 'Chuyển sang nghe trực tiếp trên máy. Chạm mic để nói lại.';
         });
       };
       if (_listening) {
@@ -641,6 +644,17 @@ class _CalendarVoiceQuestionScreenState
             await _transcribeRecording(recording);
           } else {
             await recorder.deleteRecording(recording.path);
+          }
+        } on RecorderException catch (error) {
+          if (mounted) {
+            final keepServer =
+                Uf1VoiceRecorderService.shouldKeepServerVoice(error);
+            setState(() {
+              if (!keepServer) _useOnDevice = true;
+              _hint = keepServer
+                  ? error.message
+                  : 'Chưa thu được ghi âm. Bạn có thể chạm mic để nói trên máy hoặc nhập chữ.';
+            });
           }
         } catch (_) {
           if (mounted) {
@@ -663,6 +677,18 @@ class _CalendarVoiceQuestionScreenState
       });
       try {
         await recorder.start(maxDuration: const Duration(seconds: 25));
+      } on RecorderException catch (error) {
+        if (mounted) {
+          final keepServer =
+              Uf1VoiceRecorderService.shouldKeepServerVoice(error);
+          setState(() {
+            _listening = false;
+            if (!keepServer) _useOnDevice = true;
+            _hint = keepServer
+                ? error.message
+                : 'Chuyển sang nghe trực tiếp trên máy. Chạm mic để nói.';
+          });
+        }
       } catch (_) {
         if (mounted) {
           setState(() {

@@ -239,13 +239,15 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         if (mounted)
           unawaited(_transcribeCheckInRecording(focus, session, rec));
       };
-      recorder.onAutoStopFailed = (_) {
+      recorder.onAutoStopFailed = (error) {
         if (!mounted) return;
+        final keepServer = Uf1VoiceRecorderService.shouldKeepServerVoice(error);
         setState(() {
           _checkInListening = false;
-          _checkInOnDeviceOnly = true;
-          _checkInVoiceHint =
-              'Chưa thu được ghi âm. Thử nói trực tiếp trên máy nhé.';
+          if (!keepServer) _checkInOnDeviceOnly = true;
+          _checkInVoiceHint = keepServer
+              ? error.message
+              : 'Chưa thu được ghi âm. Thử nói trực tiếp trên máy nhé.';
         });
       };
       if (_checkInListening) {
@@ -256,6 +258,17 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             await _transcribeCheckInRecording(focus, session, recording);
           } else {
             await recorder.deleteRecording(recording.path);
+          }
+        } on RecorderException catch (error) {
+          if (mounted) {
+            final keepServer =
+                Uf1VoiceRecorderService.shouldKeepServerVoice(error);
+            setState(() {
+              if (!keepServer) _checkInOnDeviceOnly = true;
+              _checkInVoiceHint = keepServer
+                  ? error.message
+                  : 'Bạn có thể nói trực tiếp trên máy hoặc chọn thẻ bên dưới.';
+            });
           }
         } catch (_) {
           if (mounted) {
@@ -275,6 +288,18 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       });
       try {
         await recorder.start(maxDuration: const Duration(seconds: 25));
+      } on RecorderException catch (error) {
+        if (mounted) {
+          final keepServer =
+              Uf1VoiceRecorderService.shouldKeepServerVoice(error);
+          setState(() {
+            _checkInListening = false;
+            if (!keepServer) _checkInOnDeviceOnly = true;
+            _checkInVoiceHint = keepServer
+                ? error.message
+                : 'Chuyển sang nghe trực tiếp trên máy. Chạm mic để nói lại.';
+          });
+        }
       } catch (_) {
         if (mounted) {
           setState(() {

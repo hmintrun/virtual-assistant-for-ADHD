@@ -31,12 +31,17 @@ class TaskEntryScreen extends StatefulWidget {
   State<TaskEntryScreen> createState() => _TaskEntryScreenState();
 }
 
-class _TaskEntryScreenState extends State<TaskEntryScreen> {
+class _TaskEntryScreenState extends State<TaskEntryScreen>
+    with WidgetsBindingObserver {
   late final TextEditingController _titleController;
   final FocusNode _titleFocusNode = FocusNode();
   bool _isNavigating = false;
   bool _isListening = false;
   bool _startingSpeech = false;
+  bool _isTranscribing = false;
+  Timer? _recordingTicker;
+  int _recordingSeconds = 0;
+  bool _hasHeardSpeech = false;
   String _recognizedWords = '';
   late final OnDeviceSpeechService _speechService =
       widget.speechService ?? OnDeviceSpeechService();
@@ -104,20 +109,37 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _titleController = TextEditingController(
       text: context.read<TaskProvider>().inputText,
     );
     _showEditor = _titleController.text.trim().isNotEmpty;
     final recorder = _recorder;
     if (recorder != null) {
-      recorder.onAutoStopped = (recording) => unawaited(_transcribe(recording));
-      recorder.onAutoStopFailed = (_) => _offerOnDevice();
+      recorder.onAutoStopped = (recording) {
+        _stopRecordingFeedback();
+        unawaited(_transcribe(recording));
+      };
+      recorder.onAutoStopFailed = (error) {
+        if (mounted) _handleRecorderError(error);
+      };
+      try {
+        recorder.onAmplitudeLevel = (_, hasSpeech) {
+          if (!mounted || !_isListening || !hasSpeech || _hasHeardSpeech) {
+            return;
+          }
+          setState(() => _hasHeardSpeech = true);
+        };
+      } on UnimplementedError {
+        // Fake test recorders chưa implement callback biên độ vẫn hoạt động bình thường.
+      }
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && recorder == null) {
         _speechService.requestAndroidPermission();
       }
       if (mounted && recorder != null) {
+        unawaited(Uf1VoiceRecorderService.cleanupOrphanRecordings());
         _recordingStart = recorder
             .hasPermission()
             .then<void>((_) {}, onError: (Object _, StackTrace __) {});
@@ -126,7 +148,39 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    if (!_isListening && !_startingSpeech && !_isTranscribing) return;
+    _stopRecordingFeedback();
+    if (_isListening && !_isTranscribing) {
+      final recorder = _recorder;
+      if (_useOnDevice || recorder == null) {
+        unawaited(_speechService.cancel());
+      } else {
+        unawaited(recorder.cancel());
+      }
+    }
+    if (_isTranscribing) {
+      _stt.cancel();
+    }
+    if (mounted) {
+      setState(() {
+        _isListening = false;
+        _startingSpeech = false;
+        _isTranscribing = false;
+        _voiceHint =
+            'Đã tạm dừng thu âm khi rời màn hình. Chạm mic để nói lại.';
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _stopRecordingFeedback();
     _stt.cancel();
     _speechService.dispose();
     final recorder = _recorder;
@@ -134,6 +188,11 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
       recorder.onAutoStopped =
           (recording) => unawaited(recorder.deleteRecording(recording.path));
       recorder.onAutoStopFailed = null;
+      try {
+        recorder.onAmplitudeLevel = null;
+      } on UnimplementedError {
+        // Fake test recorders chưa implement callback biên độ vẫn dọn dẹp an toàn.
+      }
       unawaited((_recordingStart ?? Future<void>.value())
           .whenComplete(recorder.dispose));
     }
@@ -142,6 +201,42 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
     super.dispose();
   }
 
+  void _startRecordingFeedback() {
+    _recordingTicker?.cancel();
+    _recordingSeconds = 0;
+    _hasHeardSpeech = false;
+    _recordingTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || !_isListening) return;
+      setState(() => _recordingSeconds += 1);
+    });
+  }
+
+  void _stopRecordingFeedback() {
+    _recordingTicker?.cancel();
+    _recordingTicker = null;
+    _recordingSeconds = 0;
+    _hasHeardSpeech = false;
+  }
+
+  void _handleRecorderError(RecorderException error) {
+    _stopRecordingFeedback();
+    if (Uf1VoiceRecorderService.shouldKeepServerVoice(error)) {
+      if (!mounted) return;
+      setState(() {
+        _isListening = false;
+        _startingSpeech = false;
+        if (error.errorCode == 'MIC_PERMISSION_DENIED') {
+          _showEditor = true;
+          _voiceHint =
+              'Chưa có quyền dùng micro. Hãy cấp quyền hoặc gõ công việc bên dưới.';
+        } else {
+          _voiceHint = error.message;
+        }
+      });
+      return;
+    }
+    _offerOnDevice();
+  }
   Future<void> _continue() async {
     final task = context.read<TaskProvider>();
     if (task.isApiBusy || _isNavigating) return;
@@ -197,8 +292,10 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
   void _finishSpeechAttempt({
     bool failed = false,
     bool lowConfidence = false,
+    String? customHint,
   }) {
     if (!mounted || !_isListening) return;
+    _stopRecordingFeedback();
     final words = _recognizedWords.trim();
     final success = !failed && words.isNotEmpty;
     setState(() {
@@ -222,24 +319,33 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
         _showEditor = true;
       }
     });
-    if (!success) _showVoiceFailure();
+    if (!success) _showVoiceFailure(customHint);
   }
 
-  void _showVoiceFailure() {
+  void _showVoiceFailure([String? customHint]) {
     setState(() {
       _voiceFailures++;
       if (_voiceFailures >= 3) _showEditor = true;
-      _voiceHint = _showEditor
-          ? 'Bạn có thể nhập công việc bên dưới.'
-          : 'Chưa nghe rõ ($_voiceFailures/3). Chạm mic để thử lại.';
+      final trimmedCustom = customHint?.trim() ?? '';
+      if (_showEditor) {
+        _voiceHint = trimmedCustom.isNotEmpty
+            ? '$trimmedCustom Bạn có thể nhập công việc bên dưới.'
+            : 'Bạn có thể nhập công việc bên dưới.';
+      } else {
+        _voiceHint = trimmedCustom.isNotEmpty
+            ? '$trimmedCustom ($_voiceFailures/3). Chạm mic để thử lại.'
+            : 'Chưa nghe rõ ($_voiceFailures/3). Chạm mic để thử lại.';
+      }
     });
   }
 
   void _offerOnDevice() {
+    _stopRecordingFeedback();
     if (!mounted || _useOnDevice) return;
     setState(() {
       _useOnDevice = true;
       _startingSpeech = false;
+      _isTranscribing = false;
       _isListening = false;
       _voiceHint = null;
     });
@@ -252,11 +358,38 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
       ));
   }
 
+  void _resetToServerVoice() {
+    if (!mounted) return;
+    _stopRecordingFeedback();
+    setState(() {
+      _useOnDevice = false;
+      _voiceFailures = 0;
+      _voiceHint = null;
+    });
+  }
+
+  void _cancelPendingTranscription() {
+    if (!_isTranscribing) return;
+    _stt.cancel();
+    _stopRecordingFeedback();
+    setState(() {
+      _isTranscribing = false;
+      _startingSpeech = false;
+      _isListening = false;
+      _showEditor = true;
+      _voiceHint = 'Đã hủy chờ nhận diện. Bạn có thể nói lại hoặc gõ bên dưới.';
+    });
+  }
+
   Future<void> _transcribe(ThoughtRecording recording) async {
     final recorder = _recorder!;
+    _stopRecordingFeedback();
     try {
       if (!mounted) return;
-      setState(() => _startingSpeech = true);
+      setState(() {
+        _startingSpeech = true;
+        _isTranscribing = true;
+      });
       final result = await _stt.transcribeTwoTier(
         recording.path,
         recordingId: recording.path,
@@ -264,29 +397,54 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
       _recognizedWords = result.text;
       _finishSpeechAttempt(lowConfidence: result.lowConfidence);
     } on SttCancelled {
-      if (mounted) setState(() => _isListening = false);
+      if (mounted) {
+        setState(() {
+          _isListening = false;
+          _showEditor = true;
+          _voiceHint =
+              'Đã hủy chờ nhận diện. Bạn có thể nói lại hoặc gõ bên dưới.';
+        });
+      }
     } on SttNeedsOnDeviceFallback {
       _offerOnDevice();
     } on ApiException catch (error) {
       if (mounted) {
+        final isUnsupportedAudio =
+            error.code == 'UNSUPPORTED_AUDIO' || error.statusCode == 422;
+        var shouldOfferFallback = false;
         setState(() {
           _isListening = false;
           if (error.isNoSpeechDetected) {
             _showEditor = true;
             _voiceHint =
                 'Chưa nghe rõ giọng nói. Bạn có thể chạm mic nói lại hoặc gõ bên dưới.';
+          } else if (isUnsupportedAudio) {
+            _voiceFailures++;
+            _showEditor = true;
+            if (_voiceFailures >= 2 && !_useOnDevice) {
+              shouldOfferFallback = true;
+            } else {
+              _voiceHint =
+                  '${error.message} Bạn có thể thử nói lại hoặc gõ bên dưới.';
+            }
           } else {
             _voiceFailures++;
             if (_voiceFailures >= 3) _showEditor = true;
             _voiceHint = error.message;
           }
         });
+        if (shouldOfferFallback) _offerOnDevice();
       }
     } catch (_) {
       _offerOnDevice();
     } finally {
       await recorder.deleteRecording(recording.path);
-      if (mounted) setState(() => _startingSpeech = false);
+      if (mounted) {
+        setState(() {
+          _startingSpeech = false;
+          _isTranscribing = false;
+        });
+      }
     }
   }
 
@@ -302,12 +460,16 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
         isFinalizing = false;
       }
       if (isFinalizing) {
+        _stopRecordingFeedback();
         setState(() => _startingSpeech = true);
         return;
       }
+      _stopRecordingFeedback();
       setState(() => _startingSpeech = true);
       try {
         await _transcribe(await recorder.stopAndFinalize());
+      } on RecorderException catch (error) {
+        _handleRecorderError(error);
       } catch (_) {
         _offerOnDevice();
       }
@@ -315,6 +477,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
     }
     _textBeforeListening = _titleController.text.trim();
     _recognizedWords = '';
+    _voiceHint = null;
     setState(() => _startingSpeech = true);
     try {
       await _recordingStart;
@@ -323,7 +486,12 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
       _recordingStart =
           start.then<void>((_) {}, onError: (Object _, StackTrace __) {});
       await start;
-      if (mounted) setState(() => _isListening = true);
+      if (mounted) {
+        _startRecordingFeedback();
+        setState(() => _isListening = true);
+      }
+    } on RecorderException catch (error) {
+      _handleRecorderError(error);
     } catch (_) {
       _offerOnDevice();
     } finally {
@@ -334,6 +502,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
   Future<void> _toggleOnDevice() async {
     if (_startingSpeech) return;
     if (_isListening) {
+      _stopRecordingFeedback();
       setState(() => _startingSpeech = true);
       try {
         await _speechService.stop().timeout(const Duration(seconds: 2));
@@ -350,7 +519,9 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
 
     _textBeforeListening = _titleController.text.trim();
     _recognizedWords = '';
+    _voiceHint = null;
     _startingSpeech = true;
+    _startRecordingFeedback();
     setState(() => _isListening = true);
     try {
       final started = await _speechService.start(
@@ -359,12 +530,15 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
           if (words.trim().isNotEmpty) {
             _recognizedWords = words;
             if (!isFinal) {
-              setState(() {});
+              setState(() => _hasHeardSpeech = true);
             }
           }
           if (isFinal) _finishSpeechAttempt();
         },
-        onError: (_) => _finishSpeechAttempt(failed: true),
+        onError: (msg) => _finishSpeechAttempt(
+          failed: true,
+          customHint: msg.trim().startsWith('error_') ? null : msg,
+        ),
         onDone: _finishSpeechAttempt,
       );
       if (!started) _finishSpeechAttempt(failed: true);
@@ -481,6 +655,49 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                                   onPressed: busy || _startingSpeech
                                       ? null
                                       : _toggleListening,
+                                ),
+                              ),
+                            if (_isListening && !_startingSpeech)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: Text(
+                                  _useOnDevice || _recorder == null
+                                      ? '${_recordingSeconds}s • Đang nghe trên máy...'
+                                      : '${_recordingSeconds}s • ${_hasHeardSpeech ? "Đã nghe thấy giọng nói" : "Đang chờ bạn nói..."}',
+                                  textAlign: TextAlign.center,
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: palette.onSurfaceVariant,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            if (_isTranscribing)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: Center(
+                                  child: TextButton.icon(
+                                    onPressed: _cancelPendingTranscription,
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      size: 16,
+                                    ),
+                                    label: const Text('Hủy chờ'),
+                                  ),
+                                ),
+                              ),
+                            if (_useOnDevice &&
+                                _recorder != null &&
+                                !_isListening &&
+                                !_startingSpeech)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Center(
+                                  child: TextButton(
+                                    onPressed: busy ? null : _resetToServerVoice,
+                                    child: const Text(
+                                      'Dùng lại giọng nói máy chủ',
+                                    ),
+                                  ),
                                 ),
                               ),
                             if (_voiceHint != null &&

@@ -108,24 +108,35 @@ class Uf1VoiceRecorderService {
   DateTime? _startedAt;
   Timer? _maxDurationTimer;
   StreamSubscription<Amplitude>? _amplitudeSub;
-  Stream<Amplitude>? _rawAmplitudeStream;
+  StreamSubscription<Amplitude>? _rawAmplitudeSub;
   Stream<Amplitude>? _broadcastAmplitudeStream;
   bool _finalizing = false;
 
   void Function(ThoughtRecording recording)? onAutoStopped;
   void Function(RecorderException error)? onAutoStopFailed;
+  void Function(double db, bool hasSpeech)? onAmplitudeLevel;
 
   bool get isRecording => _currentPath != null;
   bool get isFinalizing => _finalizing;
+  bool get hasDetectedSpeech => _silenceTracker.hasDetectedSpeech;
+
+  /// Các lỗi thu âm tạm thời / chưa cấp quyền micro không nên khóa người dùng sang STT trên máy.
+  static bool shouldKeepServerVoice(RecorderException error) =>
+      !error.countsAsFailure || error.errorCode == 'MIC_PERMISSION_DENIED';
 
   Future<bool> hasPermission() => _recorder.hasPermission();
 
   Future<void> start({Duration maxDuration = defaultMaxDuration}) async {
     if (isRecording || _finalizing) return;
     String? path;
+    var nativeStarted = false;
     try {
       if (!await _recorder.hasPermission()) {
-        throw const RecorderException('Chưa có quyền dùng micro.');
+        throw const RecorderException(
+          'Chưa có quyền dùng micro.',
+          countsAsFailure: false,
+          errorCode: 'MIC_PERMISSION_DENIED',
+        );
       }
       path = await _newRecordingPath();
       _silenceTracker.reset();
@@ -142,23 +153,41 @@ class Uf1VoiceRecorderService {
         ),
         path: path,
       );
+      nativeStarted = true;
       _currentPath = path;
       _startedAt = DateTime.now();
       await _amplitudeSub?.cancel();
-      var amplitudeStream = _recorder.onAmplitudeChanged(amplitudeInterval);
-      if (!amplitudeStream.isBroadcast) {
-        if (!identical(amplitudeStream, _rawAmplitudeStream)) {
-          _rawAmplitudeStream = amplitudeStream;
-          _broadcastAmplitudeStream = amplitudeStream.asBroadcastStream();
-        }
-        amplitudeStream = _broadcastAmplitudeStream!;
+      final rawStream = _recorder.onAmplitudeChanged(amplitudeInterval);
+      if (rawStream.isBroadcast) {
+        _broadcastAmplitudeStream = rawStream;
+      } else {
+        // record-5.2.1 tạo mỗi lần gọi một wrapper _ControllerStream trỏ chung
+        // StreamController single-subscription: chỉ gọi asBroadcastStream() 1 lần duy nhất.
+        _broadcastAmplitudeStream ??= rawStream.asBroadcastStream(
+          onListen: (sub) {
+            _rawAmplitudeSub = sub;
+            if (sub.isPaused) sub.resume();
+          },
+          onCancel: (sub) {
+            _rawAmplitudeSub = sub;
+            sub.pause();
+          },
+        );
       }
-      _amplitudeSub = amplitudeStream.listen((amp) {
-        if (!isRecording || _finalizing) return;
-        if (_silenceTracker.onSample(amp.current, DateTime.now())) {
-          unawaited(_autoStop());
-        }
-      });
+      final amplitudeStream = _broadcastAmplitudeStream!;
+      _amplitudeSub = amplitudeStream.listen(
+        (amp) {
+          if (!isRecording || _finalizing) return;
+          final now = DateTime.now();
+          final shouldStopForSilence = _silenceTracker.onSample(amp.current, now);
+          onAmplitudeLevel?.call(amp.current, _silenceTracker.hasDetectedSpeech);
+          final elapsed = _startedAt == null ? Duration.zero : now.difference(_startedAt!);
+          if (shouldStopForSilence || elapsed >= maxDuration) {
+            unawaited(_autoStop());
+          }
+        },
+        onError: (Object _, StackTrace __) {},
+      );
       _maxDurationTimer = Timer(maxDuration, () => unawaited(_autoStop()));
     } catch (error) {
       final sub = _amplitudeSub;
@@ -169,10 +198,18 @@ class Uf1VoiceRecorderService {
       _currentPath = null;
       _startedAt = null;
       _silenceTracker.reset();
+      if (nativeStarted) {
+        try {
+          await _recorder.cancel();
+        } catch (_) {}
+      }
       if (path != null) await _deleteIfExists(path);
       throw error is RecorderException
           ? error
-          : const RecorderException('Chưa bắt đầu thu được.');
+          : const RecorderException(
+              'Chưa bắt đầu thu được.',
+              errorCode: 'MIC_START_FAILED',
+            );
     }
   }
 
@@ -202,23 +239,33 @@ class Uf1VoiceRecorderService {
         throw const RecorderException(
           'Giữ nút lâu hơn một chút để nói nhé.',
           countsAsFailure: false,
+          errorCode: 'MIC_TOO_SHORT',
         );
       }
       final file = File(path);
       if (!await file.exists()) {
-        throw const RecorderException('Chưa lưu được tệp ghi âm.');
+        throw const RecorderException(
+          'Chưa lưu được tệp ghi âm.',
+          errorCode: 'AUDIO_FILE_MISSING',
+        );
       }
       final size = await file.length();
       if (size == 0) {
         await _deleteIfExists(path);
-        throw const RecorderException('Tệp ghi âm bị rỗng.');
+        throw const RecorderException(
+          'Tệp ghi âm bị rỗng.',
+          errorCode: 'AUDIO_FILE_EMPTY',
+        );
       }
       return ThoughtRecording(path: path, duration: duration, sizeBytes: size);
     } catch (error) {
       await _deleteIfExists(expectedPath);
       throw error is RecorderException
           ? error
-          : const RecorderException('Chưa lưu được tệp ghi âm.');
+          : const RecorderException(
+              'Chưa lưu được tệp ghi âm.',
+              errorCode: 'MIC_WRITE_FAILED',
+            );
     } finally {
       _finalizing = false;
       _silenceTracker.reset();
@@ -246,7 +293,8 @@ class Uf1VoiceRecorderService {
 
   Future<void> dispose() async {
     await cancel();
-    _rawAmplitudeStream = null;
+    await _rawAmplitudeSub?.cancel();
+    _rawAmplitudeSub = null;
     _broadcastAmplitudeStream = null;
     await _recorder.dispose();
   }
@@ -465,29 +513,36 @@ class OnDeviceSpeechService {
     var localeId = 'vi-VN';
     if (!kIsWeb) {
       final locales = await _speech.locales();
-      final vietnamese = locales.where(
-        (locale) => locale.localeId.toLowerCase().startsWith('vi'),
-      );
-      if (vietnamese.isEmpty) {
-        onError('Thiết bị chưa có dịch vụ nhận diện tiếng Việt.');
-        return false;
+      if (locales.isNotEmpty) {
+        final vietnamese = locales.where(
+          (locale) => locale.localeId.toLowerCase().startsWith('vi'),
+        );
+        if (vietnamese.isEmpty) {
+          onError('Thiết bị chưa có dịch vụ nhận diện tiếng Việt.');
+          return false;
+        }
+        localeId = vietnamese.first.localeId;
       }
-      localeId = vietnamese.first.localeId;
     }
 
-    await _speech.listen(
-      listenOptions: SpeechListenOptions(
-        listenMode: ListenMode.dictation,
-        partialResults: true,
-        cancelOnError: true,
-        localeId: localeId,
-        listenFor: const Duration(seconds: 45),
-        pauseFor: silenceTimeout,
-      ),
-      onSoundLevelChange: onSoundLevel,
-      onResult: (result) =>
-          _handleSpeechResult(result.recognizedWords, result.finalResult),
-    );
+    try {
+      await _speech.listen(
+        listenOptions: SpeechListenOptions(
+          listenMode: ListenMode.dictation,
+          partialResults: true,
+          cancelOnError: true,
+          localeId: localeId,
+          listenFor: const Duration(seconds: 45),
+          pauseFor: silenceTimeout,
+        ),
+        onSoundLevelChange: onSoundLevel,
+        onResult: (result) =>
+            _handleSpeechResult(result.recognizedWords, result.finalResult),
+      );
+    } catch (_) {
+      onError('Chưa bật được nhận diện giọng nói trên máy.');
+      return false;
+    }
     _sessionActive = true;
     _noSpeechTimer = Timer(noSpeechTimeout, () => unawaited(_autoStop()));
     return true;
@@ -540,7 +595,11 @@ class VoiceTranscriptionService {
         'purpose': purpose,
         'device_id': device,
         if (thoughtId != null) 'thought_id': thoughtId,
-        'file': await MultipartFile.fromFile(path, filename: 'recording.m4a'),
+        'file': await MultipartFile.fromFile(
+          path,
+          filename: 'recording.m4a',
+          contentType: DioMediaType('audio', 'mp4'),
+        ),
       }),
     );
     final result = VoiceTranscriptionResult.fromJson(data);
