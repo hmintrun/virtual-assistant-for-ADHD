@@ -43,13 +43,28 @@ class PlanVoiceSummary {
   static String spokenMoment(DateTime time, DateTime now) =>
       '${spokenTime(time)} ${spokenDay(time, now)}';
 
-  /// Câu Melbel nói sau khi phân rã xong. Không trách móc khi thiếu giờ.
+  static const _ordinals = [
+    'một',
+    'hai',
+    'ba',
+    'bốn',
+    'năm',
+    'sáu',
+    'bảy',
+    'tám',
+    'chín',
+    'mười'
+  ];
+
+  /// Đọc tối đa 4 bước; nhiều hơn → 3 bước đầu + "và N bước nữa" cho câu khỏi dài.
+  static const int maxSpokenSteps = 4;
+
+  /// Câu Melbel nói sau khi phân rã xong: chào, đọc từng bước kèm giờ, rồi hỏi
+  /// ý kiến. Không trách móc khi thiếu giờ.
   static String build({
     required String? displayName,
     required String taskTitle,
-    required int stepCount,
-    String? firstStepTitle,
-    DateTime? firstStart,
+    List<({String title, DateTime? start})> steps = const [],
     DateTime? deadline,
     required bool feasible,
     int? deficitMinutes,
@@ -57,31 +72,50 @@ class PlanVoiceSummary {
   }) {
     final clock = now ?? DateTime.now();
     final name = callName(displayName);
-    final greeting = name == null ? 'Chào bạn!' : 'Chào $name!';
     final title = taskTitle.trim().isEmpty ? 'việc này' : taskTitle.trim();
-    final parts = <String>[greeting];
+    final parts = <String>[name == null ? 'Chào bạn!' : 'Chào $name!'];
 
-    // Câu ngắn: tên từng bước đã hiện ngay bên dưới, không đọc lại.
-    final what = stepCount <= 0
-        ? 'Mình đã xếp lịch cho $title'
-        : 'Mình đã chia $title thành $stepCount bước';
-    final when = firstStart == null
-        ? ''
-        : ', bắt đầu lúc ${spokenMoment(firstStart, clock)}';
+    if (steps.isEmpty) {
+      parts.add('Mình đã xếp lịch cho $title rồi nè.');
+    } else {
+      parts.add('Mình đã chia $title thành ${steps.length} bước nè.');
+      final spoken = steps.length > maxSpokenSteps
+          ? steps.take(maxSpokenSteps - 1).toList()
+          : steps;
+      for (var i = 0; i < spoken.length; i++) {
+        final step = spoken[i];
+        final label = i < _ordinals.length ? _ordinals[i] : '${i + 1}';
+        final stepTitle =
+            step.title.trim().isEmpty ? 'bước chưa có tên' : step.title.trim();
+        final start = step.start;
+        parts.add(start == null
+            ? 'Bước $label, $stepTitle.'
+            : 'Bước $label, $stepTitle, lúc ${_spokenStepTime(start, clock, first: i == 0)}.');
+      }
+      if (steps.length > spoken.length) {
+        parts.add('Và ${steps.length - spoken.length} bước nữa ở bên dưới.');
+      }
+    }
 
     if (feasible) {
-      final until = deadline == null
-          ? ''
-          : ', vẫn kịp trước ${spokenMoment(deadline, clock)}';
-      parts.add('$what$when$until.');
+      if (deadline != null) {
+        parts.add('Vẫn kịp trước ${spokenMoment(deadline, clock)}.');
+      }
       parts.add('Bạn thấy ổn không?');
     } else {
-      parts.add('$what$when.');
       final deficit = deficitMinutes ?? 0;
       parts.add(deficit > 0
           ? 'Còn thiếu khoảng $deficit phút trước hạn, mình nới hạn hoặc thêm giờ rảnh nhé?'
           : 'Mình chưa chắc lịch này vừa trước hạn, mình cùng kiểm tra lại nhé?');
     }
     return parts.join(' ');
+  }
+
+  /// Bước đầu đọc kèm ngày; các bước sau chỉ thêm ngày khi khác ngày bước đầu.
+  static String _spokenStepTime(DateTime start, DateTime now,
+      {required bool first}) {
+    if (first) return spokenMoment(start, now);
+    final day = spokenDay(start, now);
+    return day == 'hôm nay' ? spokenTime(start) : '${spokenTime(start)} $day';
   }
 }

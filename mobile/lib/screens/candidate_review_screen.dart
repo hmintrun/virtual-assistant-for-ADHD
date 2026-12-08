@@ -110,20 +110,24 @@ class CandidateReviewScreen extends StatefulWidget {
   }) {
     final clock = now ?? DateTime.now();
     final deficitSeconds = candidate.feasibility['deficit_seconds'] as int?;
-    final starts = candidate.sessions
-        .map((s) =>
-            DateTime.tryParse(s['scheduled_start'] as String? ?? '')?.toLocal())
-        .whereType<DateTime>()
-        .toList()
-      ..sort();
+    DateTime? startOf(Map<String, dynamic> step) {
+      final starts = candidate.sessions
+          .where((s) => s['client_step_key'] == step['client_step_key'])
+          .map((s) => DateTime.tryParse(s['scheduled_start'] as String? ?? '')
+              ?.toLocal())
+          .whereType<DateTime>()
+          .toList()
+        ..sort();
+      return starts.firstOrNull;
+    }
+
     return PlanVoiceSummary.build(
       displayName: displayName,
       taskTitle: task.title.isEmpty ? 'Công việc' : task.title,
-      stepCount: candidate.steps.length,
-      firstStepTitle: candidate.steps.isEmpty
-          ? null
-          : candidate.steps.first['title'] as String?,
-      firstStart: starts.firstOrNull,
+      steps: [
+        for (final step in candidate.steps)
+          (title: step['title'] as String? ?? '', start: startOf(step)),
+      ],
       deadline: task.deadline,
       feasible: candidate.isFeasible && !hasPastSession(candidate, clock),
       deficitMinutes:
@@ -318,7 +322,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                   tone: candidate.isFeasible && !hasPastSession
                       ? MelbelCardTone.sage
                       : MelbelCardTone.amber,
-                  message: speech,
+                  // Chỉ 1 câu ngắn; chi tiết do Melbel đọc + danh sách bước bên dưới.
+                  message: 'Mình chia xong rồi nè',
                   footnote: candidate.reviewRevision > 1
                       ? 'Đã tính lại theo thay đổi mới nhất'
                       : null,

@@ -105,33 +105,50 @@ void main() {
   group('PlanVoiceSummary.build', () {
     final now = DateTime(2026, 12, 8, 9, 0);
 
-    test('đủ giờ: chào tên, số bước, giờ bắt đầu đọc tự nhiên, hỏi ổn không',
-        () {
+    test('đủ giờ: chào tên, đọc từng bước kèm giờ tự nhiên, hỏi ổn không', () {
       final text = PlanVoiceSummary.build(
         displayName: 'Lê Quang Khải',
         taskTitle: 'Ôn tập toán',
-        stepCount: 3,
-        firstStepTitle: 'Đọc đề',
-        firstStart: DateTime(2026, 12, 8, 9, 36),
-        deadline: DateTime(2026, 12, 8, 23, 0),
+        steps: [
+          (title: 'Đọc đề', start: DateTime(2026, 12, 8, 9, 36)),
+          (title: 'Làm bài', start: DateTime(2026, 12, 8, 10, 30)),
+          (title: 'Dò lại', start: DateTime(2026, 12, 9, 8, 0)),
+        ],
+        deadline: DateTime(2026, 12, 9, 23, 0),
         feasible: true,
         now: now,
       );
       expect(
         text,
-        'Chào Khải! Mình đã chia Ôn tập toán thành 3 bước, '
-        'bắt đầu lúc 9 giờ 36 hôm nay, vẫn kịp trước 23 giờ hôm nay. '
-        'Bạn thấy ổn không?',
+        'Chào Khải! Mình đã chia Ôn tập toán thành 3 bước nè. '
+        'Bước một, Đọc đề, lúc 9 giờ 36 hôm nay. '
+        'Bước hai, Làm bài, lúc 10 giờ 30. '
+        'Bước ba, Dò lại, lúc 8 giờ ngày mai. '
+        'Vẫn kịp trước 23 giờ ngày mai. Bạn thấy ổn không?',
       );
       expect(text, isNot(contains('09:36')));
+    });
+
+    test('nhiều hơn 4 bước: đọc 3 bước đầu + "và N bước nữa"', () {
+      final text = PlanVoiceSummary.build(
+        displayName: null,
+        taskTitle: 'Đồ án',
+        steps: [
+          for (var i = 1; i <= 6; i++) (title: 'Phần $i', start: null),
+        ],
+        feasible: true,
+        now: now,
+      );
+      expect(text, contains('Bước ba, Phần 3.'));
+      expect(text, isNot(contains('Phần 4')));
+      expect(text, contains('Và 3 bước nữa ở bên dưới.'));
     });
 
     test('thiếu giờ: báo số phút thiếu, gợi ý nới hạn — không trách móc', () {
       final text = PlanVoiceSummary.build(
         displayName: null,
         taskTitle: 'Báo cáo',
-        stepCount: 2,
-        firstStart: DateTime(2026, 12, 9, 8, 0),
+        steps: [(title: 'Viết', start: DateTime(2026, 12, 9, 8, 0))],
         feasible: false,
         deficitMinutes: 20,
         now: now,
@@ -145,7 +162,7 @@ void main() {
 
   group('CandidateReviewScreen — giọng Melbel & nút bấm', () {
     testWidgets(
-        'phương án mới → tự đọc đúng 1 lần, lời đọc = chữ trong bong bóng',
+        'phương án mới → tự đọc đúng 1 lần, đọc từng bước, bong bóng chỉ 1 câu',
         (tester) async {
       final task = _FreshTask(_candidate());
       addTearDown(task.dispose);
@@ -154,8 +171,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(speaker.spoken, hasLength(1));
-      expect(find.text(speaker.spoken.single), findsOneWidget);
+      // Bong bóng chỉ 1 câu ngắn; Melbel đọc chi tiết từng bước.
+      expect(find.text('Mình chia xong rồi nè'), findsOneWidget);
+      expect(find.text(speaker.spoken.single), findsNothing);
       expect(speaker.spoken.single, contains('2 bước'));
+      expect(speaker.spoken.single, contains('Bước một, Đọc đề'));
+      expect(speaker.spoken.single, contains('Bước hai, Làm bài'));
 
       // Rebuild (vd. provider notify) không đọc lại.
       task.notifyListeners();
