@@ -3,7 +3,7 @@ import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:flutter_pcm_sound/flutter_pcm_sound.dart';
+import 'package:flutter/services.dart';
 
 import '../core/api_client.dart';
 
@@ -50,55 +50,61 @@ abstract class PcmSink {
   Future<void> release();
 }
 
-class FlutterPcmSink implements PcmSink {
-  Completer<void>? _drained;
-  bool _ended = false;
+/// Loa PCM native (`PcmStreamPlayer.kt`): bộ đệm ~0,5s, luồng ghi ưu tiên âm thanh.
+/// Thay plugin flutter_pcm_sound — plugin dùng bộ đệm tối thiểu nên giọng bị rè.
+class NativePcmSink implements PcmSink {
+  NativePcmSink() {
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onDrained') _active?._completeDrained();
+    });
+  }
+
+  static const MethodChannel _channel = MethodChannel('proplan/pcm_player');
+
+  /// Chỉ 1 loa phát tại một thời điểm → callback "onDrained" về đúng sink đang mở.
+  static NativePcmSink? _active;
+
+  Completer<void> _drained = Completer<void>();
   int _fed = 0;
+
+  void _completeDrained() {
+    if (!_drained.isCompleted) _drained.complete();
+  }
 
   @override
   Future<void> setup(int sampleRate) async {
+    _active = this;
     _drained = Completer<void>();
-    _ended = false;
     _fed = 0;
-    await FlutterPcmSound.setLogLevel(LogLevel.error);
-    await FlutterPcmSound.setup(sampleRate: sampleRate, channelCount: 1);
-    // Ngưỡng ~0,25s: plugin báo khi bộ đệm gần cạn và khi cạn hẳn (remaining = 0).
-    await FlutterPcmSound.setFeedThreshold(sampleRate ~/ 4);
-    FlutterPcmSound.setFeedCallback((remaining) {
-      if (_ended && remaining == 0 && _fed > 0) {
-        final done = _drained;
-        if (done != null && !done.isCompleted) done.complete();
-      }
-    });
+    final ok =
+        await _channel.invokeMethod<bool>('setup', {'sampleRate': sampleRate});
+    if (ok != true) throw StateError('pcm_setup_failed');
   }
 
   @override
   Future<void> feed(Uint8List pcm16le) async {
     if (pcm16le.isEmpty) return;
     _fed += pcm16le.length;
-    // Plugin gửi NGUYÊN buffer bên dưới → copy để không gửi nhầm byte ngoài view.
-    final copy = Uint8List.fromList(pcm16le);
-    await FlutterPcmSound.feed(PcmArrayInt16(bytes: copy.buffer.asByteData()));
+    await _channel.invokeMethod<bool>('feed', {'bytes': pcm16le});
   }
 
   @override
   void markEnd() {
-    _ended = true;
     if (_fed == 0) {
-      final done = _drained;
-      if (done != null && !done.isCompleted) done.complete();
+      _completeDrained();
+      return;
     }
+    unawaited(_channel.invokeMethod<bool>('end').catchError((_) => false));
   }
 
   @override
-  Future<void> drained() => _drained?.future ?? Future<void>.value();
+  Future<void> drained() => _drained.future;
 
   @override
   Future<void> release() async {
-    FlutterPcmSound.setFeedCallback(null);
-    final done = _drained;
-    if (done != null && !done.isCompleted) done.complete();
-    await FlutterPcmSound.release();
+    _completeDrained();
+    if (identical(_active, this)) _active = null;
+    await _channel.invokeMethod<bool>('release');
   }
 }
 
@@ -160,7 +166,7 @@ class StreamingTtsPlayer {
     this.prebuffer = const Duration(milliseconds: 400),
     this.minFeedBlock = const Duration(milliseconds: 200),
   })  : _source = source ?? BackendPcmStreamSource(),
-        _sinkFactory = sinkFactory ?? FlutterPcmSink.new;
+        _sinkFactory = sinkFactory ?? NativePcmSink.new;
 
   final PcmStreamSource _source;
   final PcmSink Function() _sinkFactory;
