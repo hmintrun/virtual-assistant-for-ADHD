@@ -18,7 +18,7 @@ from typing import Annotated
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunparse
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Body, Query, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -296,16 +296,7 @@ async def get_connection_detail(
     if not conn:
         raise _not_found("Không tìm thấy kết nối lịch tương ứng.")
 
-    data = CalendarConnectionRead(
-        connection_id=str(conn.id),
-        provider=conn.provider,
-        account_ref=conn.account_ref,
-        connection_state=conn.connection_state,
-        read_calendar_ids=conn.read_calendar_ids or [],
-        write_calendar_id=conn.write_calendar_id,
-        granted_scopes=conn.granted_scopes or [],
-        last_successful_sync_at=conn.last_successful_sync_at,
-    )
+    data = await service.build_connection_read(conn)
     return SuccessEnvelope(data=data, meta=build_response_meta())
 
 
@@ -396,16 +387,7 @@ async def confirm_configuration_preview(
     except CalendarClientError as exc:
         raise _calendar_client_error(exc) from exc
 
-    data = CalendarConnectionRead(
-        connection_id=str(conn.id),
-        provider=conn.provider,
-        account_ref=conn.account_ref,
-        connection_state=conn.connection_state,
-        read_calendar_ids=conn.read_calendar_ids or [],
-        write_calendar_id=conn.write_calendar_id,
-        granted_scopes=conn.granted_scopes or [],
-        last_successful_sync_at=conn.last_successful_sync_at,
-    )
+    data = await service.build_connection_read(conn)
     return SuccessEnvelope(data=data, meta=build_response_meta())
 
 
@@ -457,16 +439,7 @@ async def disconnect_connection(
     except CalendarClientError as exc:
         raise _calendar_client_error(exc) from exc
 
-    data = CalendarConnectionRead(
-        connection_id=str(conn.id),
-        provider=conn.provider,
-        account_ref=conn.account_ref,
-        connection_state=conn.connection_state,
-        read_calendar_ids=conn.read_calendar_ids or [],
-        write_calendar_id=conn.write_calendar_id,
-        granted_scopes=conn.granted_scopes or [],
-        last_successful_sync_at=conn.last_successful_sync_at,
-    )
+    data = await service.build_connection_read(conn)
     return SuccessEnvelope(data=data, meta=build_response_meta())
 
 
@@ -847,35 +820,50 @@ async def confirm_event_change_preview(
         return SuccessEnvelope(data=data, meta=build_response_meta())
 
 
-# 57 | POST /api/v1/calendar/connections/{connection_id}/refresh
-@router.post(
-    "/connections/{connection_id}/refresh",
-    response_model=SuccessEnvelope[dict[str, str]],
-    summary="Kích hoạt làm mới và chạy worker xử lý sync jobs",
-)
-async def refresh_calendar(
+async def _execute_calendar_refresh(
+    *,
     connection_id: UUID,
-    payload: CalendarRefreshRequest,
-    current_user: CurrentUserDep,
+    user_id: str,
     db: DbSessionDep,
 ) -> SuccessEnvelope[dict[str, str]]:
     service = CalendarService(db)
-    conn = await service.get_connection_by_id(current_user.user_id, connection_id)
-    if not conn:
+    uid = _resolve_uuid(user_id)
+    probe_conn = await service.get_connection_by_id(user_id, connection_id)
+    if not probe_conn:
         raise _not_found("Không tìm thấy kết nối lịch.")
 
     async with get_connection_sync_lock(connection_id):
-        db.expire_all()
+        if db.in_transaction():
+            await db.rollback()
+        conn = (
+            await db.execute(
+                select(CalendarConnection)
+                .where(
+                    CalendarConnection.user_id == uid,
+                    CalendarConnection.id == connection_id,
+                )
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if not conn:
+            raise _not_found("Không tìm thấy kết nối lịch.")
+
+        enqueued = await service.enqueue_missing_session_links(
+            user_id,
+            conn,
+            connection_lock_held=True,
+        )
+        await db.commit()
         processed = await process_calendar_sync_jobs(
             db,
-            user_id=current_user.user_id,
+            user_id=user_id,
             connection_id=connection_id,
-            limit=20,
+            limit=50,
             connection_lock_held=True,
         )
         try:
             reconciled = await service.reconcile_external_link_changes(
-                current_user.user_id, connection_id
+                user_id, connection_id
             )
         except CalendarAuthError as exc:
             raise _calendar_auth_error(exc) from exc
@@ -885,12 +873,58 @@ async def refresh_calendar(
     return SuccessEnvelope(
         data={
             "status": "refreshed",
+            "links_enqueued": str(enqueued),
             "jobs_processed": str(processed),
             "links_checked": str(reconciled["links_checked"]),
             "links_deleted_externally": str(reconciled["links_deleted_externally"]),
             "links_diverged": str(reconciled["links_diverged"]),
         },
         meta=build_response_meta(),
+    )
+
+
+# 57 | POST /api/v1/calendar/connections/{connection_id}/refresh
+@router.post(
+    "/connections/{connection_id}/refresh",
+    response_model=SuccessEnvelope[dict[str, str]],
+    summary="Kích hoạt làm mới, backfill phiên thiếu và chạy worker xử lý sync jobs",
+)
+async def refresh_calendar(
+    connection_id: UUID,
+    current_user: CurrentUserDep,
+    db: DbSessionDep,
+    payload: Annotated[
+        CalendarRefreshRequest,
+        Body(default_factory=CalendarRefreshRequest),
+    ],
+) -> SuccessEnvelope[dict[str, str]]:
+    _ = payload
+    return await _execute_calendar_refresh(
+        connection_id=connection_id,
+        user_id=current_user.user_id,
+        db=db,
+    )
+
+
+@router.post(
+    "/connections/{connection_id}/sync-now",
+    response_model=SuccessEnvelope[dict[str, str]],
+    summary="Alias của /refresh: backfill phiên thiếu và đồng bộ ngay sang Google Calendar",
+)
+async def sync_calendar_now(
+    connection_id: UUID,
+    current_user: CurrentUserDep,
+    db: DbSessionDep,
+    payload: Annotated[
+        CalendarRefreshRequest,
+        Body(default_factory=CalendarRefreshRequest),
+    ],
+) -> SuccessEnvelope[dict[str, str]]:
+    _ = payload
+    return await _execute_calendar_refresh(
+        connection_id=connection_id,
+        user_id=current_user.user_id,
+        db=db,
     )
 
 

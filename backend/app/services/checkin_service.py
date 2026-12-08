@@ -26,6 +26,10 @@ from app.schemas.execution import (
     CheckInResponseRequest,
 )
 from app.services import command_service, run_service, streak_service
+from app.services.calendar_service import (
+    _validate_iana_timezone,
+    resolve_user_iana_timezone,
+)
 from app.services.plan_service import build_calendar_event_text
 from app.services.reschedule_service import _next_session_google_event_id
 
@@ -288,8 +292,10 @@ def _build_session_calendar_payload_snapshot(
     *,
     event_id: str,
     step_title: str | None,
+    time_zone: str = "Asia/Ho_Chi_Minh",
 ) -> dict[str, Any]:
     """Dựng payload_snapshot chuẩn Google Calendar cho phiên cần tạo/cập nhật lại."""
+    resolved_tz = _validate_iana_timezone(time_zone)
     summary, description = build_calendar_event_text(
         sess.title,
         step_title,
@@ -301,11 +307,11 @@ def _build_session_calendar_payload_snapshot(
         "summary": summary,
         "start": {
             "dateTime": _ensure_utc(sess.scheduled_start).isoformat(),
-            "timeZone": "Asia/Ho_Chi_Minh",
+            "timeZone": resolved_tz,
         },
         "end": {
             "dateTime": _ensure_utc(sess.scheduled_end).isoformat(),
-            "timeZone": "Asia/Ho_Chi_Minh",
+            "timeZone": resolved_tz,
         },
         "transparency": "opaque",
         "reminders": {"useDefault": False, "overrides": []},
@@ -561,8 +567,13 @@ async def _restore_calendar_link_for_session(
             db.add(new_link)
             await db.flush()
 
+            sess_task = await db.get(TaskRow, sess_step.task_id)
+            sess_tz = await resolve_user_iana_timezone(db, user_uuid, task=sess_task)
             payload_snapshot = _build_session_calendar_payload_snapshot(
-                sess, event_id=new_event_id, step_title=sess_step.title
+                sess,
+                event_id=new_event_id,
+                step_title=sess_step.title,
+                time_zone=sess_tz,
             )
             db.add(
                 CalendarSyncJob(
@@ -630,8 +641,13 @@ async def _restore_calendar_link_for_session(
             link.revision += 1
 
             op = "create" if link.synced_schedule_revision is None else "update"
+            sess_task = await db.get(TaskRow, sess_step.task_id)
+            sess_tz = await resolve_user_iana_timezone(db, user_uuid, task=sess_task)
             payload_snapshot = _build_session_calendar_payload_snapshot(
-                sess, event_id=event_id, step_title=sess_step.title
+                sess,
+                event_id=event_id,
+                step_title=sess_step.title,
+                time_zone=sess_tz,
             )
             db.add(
                 CalendarSyncJob(

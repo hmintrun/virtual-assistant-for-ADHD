@@ -255,6 +255,7 @@ async def ingest_calendar_sources(
     )
     active_links = (await db.execute(stmt)).all()
     event_to_session: dict[tuple[str, str], _SessionWindow] = {}
+    event_id_to_session: dict[str, _SessionWindow] = {}
     session_id_to_session: dict[str, _SessionWindow] = {}
     session_id_to_task_id: dict[str, str] = {}
     for link, sess, task_id in active_links:
@@ -267,6 +268,7 @@ async def ingest_calendar_sources(
         )
         if link.google_calendar_id and link.google_event_id:
             event_to_session[(link.google_calendar_id, link.google_event_id)] = win
+            event_id_to_session[link.google_event_id] = win
         session_id_to_session[str(win.id)] = win
         if task_id:
             session_id_to_task_id[str(win.id)] = str(task_id)
@@ -340,6 +342,9 @@ async def ingest_calendar_sources(
                             pass
                 if matched_session is None and (src.google_calendar_id, normalized.google_event_id) in event_to_session:
                     matched_session = event_to_session[(src.google_calendar_id, normalized.google_event_id)]
+                elif matched_session is None and normalized.google_event_id in event_id_to_session:
+                    # Hỗ trợ alias 'primary' <-> email ID thật giữa read_calendar_ids và write_calendar_id (BUG-02)
+                    matched_session = event_id_to_session[normalized.google_event_id]
 
                 if matched_session is not None:
                     # So khớp thời gian (dung sai 60s)
@@ -353,27 +358,10 @@ async def ingest_calendar_sources(
                         and abs((ev_end - sess_end).total_seconds()) < 60.0
                     )
                     if is_untouched:
-                        if matched_session.status in ("cancelled", "skipped"):
-                            continue
-                        # Chỉ bỏ qua nếu session thuộc chính task đang lập lịch lại (để không tự chặn chính nó).
-                        # Session thuộc các Task khác BẮT BUỘC phải giữ lại để không bị xếp đè (Inter-task collision)!
-                        is_own_rescheduled = False
-                        if ignored_session_ids:
-                            sess_id_str = str(matched_session.id)
-                            if sess_id_str in ignored_session_ids or matched_session.id in ignored_session_ids:
-                                is_own_rescheduled = True
-                        if target_task_id and not is_own_rescheduled:
-                            t_id = session_id_to_task_id.get(str(matched_session.id))
-                            if not t_id and getattr(matched_session, "step_id", None):
-                                step = await db.get(Step, matched_session.step_id)
-                                if step and step.task_id:
-                                    t_id = str(step.task_id)
-                                    session_id_to_task_id[str(matched_session.id)] = t_id
-                            if t_id and str(t_id) == str(target_task_id):
-                                is_own_rescheduled = True
-
-                        if is_own_rescheduled:
-                            continue
+                        # BUG-02: Loại bỏ mọi sự kiện ProPlan chưa bị sửa thuộc owner (cả task hiện tại lẫn task khác)
+                        # khỏi busy_intervals/event_snapshots Google Calendar — phần phiên của Task khác đã được
+                        # xử lý bởi source.fixed_sessions (kèm gap 900s) để tránh báo nhầm trùng Google Calendar.
+                        continue
 
                 event_snapshots.append(normalized)
                 clipped = clip_busy_interval(
