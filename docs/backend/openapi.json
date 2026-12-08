@@ -7995,6 +7995,11 @@
           },
           "expected_source_revisions": {
             "$ref": "#/components/schemas/SourceRevisions"
+          },
+          "allow_partial": {
+            "type": "boolean",
+            "title": "Allow Partial",
+            "default": false
           }
         },
         "additionalProperties": false,
