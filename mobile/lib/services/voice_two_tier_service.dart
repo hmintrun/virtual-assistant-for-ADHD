@@ -121,17 +121,25 @@ class TwoTierSttService {
     final cancelSignal = Completer<void>();
     _cancelSignal = cancelSignal;
 
-    // Future.sync: hàm backend ném lỗi đồng bộ cũng thành Future lỗi,
-    // đi qua cùng nhánh phân loại bên dưới thay vì văng ra ngoài.
     final request = Future<TwoTierTranscript>.sync(
       () => _backend(path, recordingId: recordingId, thoughtId: thoughtId),
-    ).timeout(timeout);
-    // Không để lỗi của request bị bỏ rơi khi người dùng đã hủy.
+    );
+    final timeoutSignal = Completer<TwoTierTranscript?>();
+    final timeoutTimer = Timer(timeout, () {
+      if (!timeoutSignal.isCompleted) {
+        timeoutSignal.completeError(
+          TimeoutException('STT quá thời gian chờ.', timeout),
+        );
+      }
+    });
+    // Không để lỗi của request/timeout bị bỏ rơi khi người dùng đã hủy hoặc đã xong.
     unawaited(request.then((_) {}, onError: (_) {}));
+    unawaited(timeoutSignal.future.then((_) {}, onError: (_) {}));
 
     try {
       final result = await Future.any<TwoTierTranscript?>([
         request,
+        timeoutSignal.future,
         cancelSignal.future.then((_) => null),
       ]);
       if (result == null || generation != _generation) {
@@ -152,6 +160,7 @@ class TwoTierSttService {
       if (reason != null) throw SttNeedsOnDeviceFallback(reason);
       rethrow;
     } finally {
+      timeoutTimer.cancel();
       if (identical(_cancelSignal, cancelSignal)) _cancelSignal = null;
     }
   }

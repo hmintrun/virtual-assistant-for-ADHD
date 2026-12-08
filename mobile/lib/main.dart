@@ -35,13 +35,31 @@ import 'services/focus_native_controller.dart';
 import 'services/voice_playback_service.dart';
 import 'services/voice_service.dart';
 
+const List<DeviceOrientation> kProPlanPreferredOrientations =
+    <DeviceOrientation>[
+  DeviceOrientation.portraitUp,
+];
+
+/// Locks mobile targets to upright portrait orientation so rotating a device
+/// sideways preserves the compact ADHD-I vertical layout without distortion.
+Future<void> lockPortraitOrientation() async {
+  if (kIsWeb) return;
+  await SystemChrome.setPreferredOrientations(
+    kProPlanPreferredOrientations,
+  );
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await lockPortraitOrientation();
   PaintingBinding.instance.imageCache.maximumSize = 60;
   PaintingBinding.instance.imageCache.maximumSizeBytes = 25 * 1024 * 1024;
   LicenseRegistry.addLicense(() async* {
     final license = await rootBundle.loadString('assets/fonts/OFL.txt');
-    yield LicenseEntryWithLineBreaks(const ['Be Vietnam Pro'], license);
+    yield LicenseEntryWithLineBreaks(
+      const ['Noto Sans', 'Be Vietnam Pro'],
+      license,
+    );
   });
   if (!kIsWeb) {
     unawaited(Uf1VoiceRecorderService.cleanupOrphanRecordings());
@@ -230,7 +248,7 @@ class _OwnerAppState extends State<_OwnerApp> {
                         const MelbelMascot(
                           width: 72,
                           height: 60,
-                          interactive: false,
+                          interactive: true,
                         ),
                         const SizedBox(height: 14),
                         Text(
@@ -332,6 +350,10 @@ class _ProPlanAppState extends State<ProPlanApp> {
 
   Future<void> _handleNotificationPayload(String? payload) async {
     if (!mounted || payload == null || _handlingNotificationNav) return;
+    if (AlarmService.focusEndRunId(payload) != null) {
+      _openFocusFromEndAlarm();
+      return;
+    }
     if (!payload.startsWith(AlarmService.preSessionPayloadPrefix)) return;
     final sessionId =
         payload.substring(AlarmService.preSessionPayloadPrefix.length).trim();
@@ -369,6 +391,19 @@ class _ProPlanAppState extends State<ProPlanApp> {
     } finally {
       _handlingNotificationNav = false;
     }
+  }
+
+  /// Chuông hết phiên (chạm hoặc full-screen intent lúc máy khóa) → mở màn
+  /// Focus để Check-in UF5. FocusProvider tự khôi phục trạng thái phiên
+  /// (restore/recoverOnAppStart); ở đây KHÔNG đánh dấu hoàn thành gì cả.
+  void _openFocusFromEndAlarm() {
+    if (FocusScreen.isOpen) return; // Đang ở sẵn màn Focus: tự chuyển sang Check-in.
+    final nav = _navigatorKey.currentState;
+    if (nav == null) return;
+    // Không await: giữ cờ suốt thời gian màn mở sẽ chặn các thông báo khác.
+    unawaited(
+      nav.push(MaterialPageRoute<void>(builder: (_) => const FocusScreen())),
+    );
   }
 
   Future<void> _openAccount() async {
@@ -444,6 +479,8 @@ class _ProPlanAppState extends State<ProPlanApp> {
           ),
           child: LayoutBuilder(
             builder: (context, constraints) {
+              final palette = Theme.of(context).extension<MelbelPalette>();
+              final bgColor = palette?.background ?? MelbelColors.kBackground;
               final isWide =
                   constraints.maxWidth > MelbelLayout.maxContentWidth + 16;
               final frameBackdrop = MelbelColors.isDark
@@ -454,7 +491,7 @@ class _ProPlanAppState extends State<ProPlanApp> {
                   Expanded(child: child ?? const SizedBox.shrink()),
                   if (needsSignIn)
                     Material(
-                      color: MelbelColors.kSurface,
+                      color: palette?.surface ?? MelbelColors.kSurface,
                       child: SafeArea(
                         top: false,
                         child: ListTile(
@@ -471,7 +508,10 @@ class _ProPlanAppState extends State<ProPlanApp> {
               );
 
               if (!isWide) {
-                return ColoredBox(color: MelbelColors.kBackground, child: shell);
+                return ColoredBox(
+                  color: bgColor,
+                  child: shell,
+                );
               }
 
               return ColoredBox(
@@ -480,7 +520,7 @@ class _ProPlanAppState extends State<ProPlanApp> {
                   child: Container(
                     width: MelbelLayout.maxContentWidth,
                     decoration: BoxDecoration(
-                      color: MelbelColors.kBackground,
+                      color: bgColor,
                       boxShadow: [
                         BoxShadow(
                           color: Colors.black.withValues(

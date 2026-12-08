@@ -71,6 +71,31 @@ class _LocalValidationSummaryTask extends TaskProvider {
 }
 
 void main() {
+  testWidgets(
+      'navigation supports large text at 320dp without shrinking labels',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var selected = 0;
+    await tester.pumpWidget(MaterialApp(
+      theme: MelbelTheme.themeFor(isDark: false),
+      home: MediaQuery(
+        data: const MediaQueryData(
+            size: Size(320, 640), textScaler: TextScaler.linear(2)),
+        child: Scaffold(
+          bottomNavigationBar: MelbelFloatingNavBar(
+              selectedIndex: 0, onSelected: (index) => selected = index),
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Tài khoản'), findsOneWidget);
+    await tester.tap(find.text('Lịch'));
+    expect(selected, 1);
+  });
+
   testWidgets('MelbelMascot responds to tap and stroke petting cleanly',
       (tester) async {
     final whispers = <String>[];
@@ -132,7 +157,11 @@ void main() {
       ),
     ));
 
-    for (final tooltip in const ['Quay lại', 'Trợ giúp & Hướng dẫn', 'Tài khoản']) {
+    for (final tooltip in const [
+      'Quay lại',
+      'Trợ giúp & Hướng dẫn',
+      'Tài khoản'
+    ]) {
       final size = tester.getSize(find.byTooltip(tooltip));
       expect(size.width, greaterThanOrEqualTo(48));
       expect(size.height, greaterThanOrEqualTo(48));
@@ -261,7 +290,8 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test('Dark mode adapts primary and semantic accents with dark-ink pastel contrast',
+  test(
+      'Dark mode adapts primary and semantic accents with dark-ink pastel contrast',
       () {
     expect(MelbelPalette.dark.sage, isNot(MelbelPalette.light.sage));
     expect(
@@ -378,7 +408,7 @@ void main() {
     });
   }
 
-  testWidgets('MelbelFloatingNavBar renders all 4 tabs and fires callbacks',
+  testWidgets('MelbelFloatingNavBar renders all 5 tabs and fires callbacks',
       (tester) async {
     final tapped = <int>[];
     await tester.pumpWidget(MaterialApp(
@@ -391,13 +421,15 @@ void main() {
       ),
     ));
 
-    for (final label in const ['Hôm nay', 'Lịch', 'Thêm việc', 'Tài khoản']) {
+    for (final label
+        in const ['Hôm nay', 'Lịch', 'Thêm việc', 'Nhật ký', 'Tài khoản']) {
       expect(find.text(label), findsOneWidget);
     }
     await tester.tap(find.text('Lịch'));
     await tester.tap(find.text('Thêm việc'));
+    await tester.tap(find.text('Nhật ký'));
     await tester.tap(find.text('Tài khoản'));
-    expect(tapped, [1, 2, 3]);
+    expect(tapped, [1, 2, 3, 4]);
     expect(tester.takeException(), isNull);
   });
 
@@ -423,7 +455,6 @@ void main() {
       expect(find.byType(MelbelDoodleRays), findsWidgets);
       expect(find.text('Chưa tải được lịch.'), findsOneWidget);
       expect(find.text('Google Calendar'), findsOneWidget);
-      expect(find.text('Đổi lịch'), findsOneWidget);
       expect(find.text('Thêm việc'), findsOneWidget);
       expect(find.byTooltip('Xem hôm nay'), findsOneWidget);
       expect(find.byTooltip('Hỏi lịch'), findsOneWidget);
@@ -431,7 +462,7 @@ void main() {
     });
 
     testWidgets(
-        'HelpScreen renders banners and top back button cleanly without duplicate bottom CTA (dark=$isDark)',
+        'HelpScreen renders search, 2x2 shortcut cards and grouped FAQ without duplicate bottom CTA (dark=$isDark)',
         (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
@@ -448,8 +479,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(MelbelPageBackdrop), findsOneWidget);
-      expect(find.byType(MelbelSectionBanner), findsNWidgets(2));
-      expect(find.text('Các thao tác thường dùng'), findsOneWidget);
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.hintText == 'Bạn cần tìm gì?',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Lưu ý tưởng'), findsOneWidget);
+      expect(find.text('Chuỗi ngày'), findsOneWidget);
       expect(find.text('Câu hỏi thường gặp'), findsOneWidget);
       expect(find.byTooltip('Quay lại'), findsOneWidget);
       expect(find.widgetWithText(SecondaryCta, 'Quay lại'), findsNothing);
@@ -457,7 +494,7 @@ void main() {
     });
 
     testWidgets(
-        'TaskEntryScreen renders cushion Melbel, voice rays and pill CTA (dark=$isDark)',
+        'TaskEntryScreen renders PlanningStageHeader, MelbelChatBlock, voice rays, and Gõ phím toggle (dark=$isDark)',
         (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
@@ -480,7 +517,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(MelbelPageBackdrop), findsOneWidget);
-        expect(find.byType(MelbelCushionAvatar), findsOneWidget);
+        expect(find.byType(PlanningStageHeader), findsOneWidget);
+        expect(find.byType(MelbelChatBlock), findsOneWidget);
         expect(find.byType(MelbelDoodleRays), findsWidgets);
         expect(find.text('Chạm để nói'), findsOneWidget);
         expect(find.text('Gõ phím'), findsOneWidget);
@@ -494,7 +532,7 @@ void main() {
     });
 
     testWidgets(
-        'AccountScreen renders hero banner, grouped tiles and primary CTA (dark=$isDark)',
+        'AccountScreen renders hero banner, grouped tiles and setup row (dark=$isDark)',
         (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
@@ -526,11 +564,9 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
 
         expect(find.byType(MelbelPageBackdrop), findsOneWidget);
+        expect(find.text('Cá nhân'), findsOneWidget);
         expect(find.text('Tài khoản của bạn'), findsOneWidget);
-        expect(
-          find.widgetWithText(PrimaryCta, 'Mở thiết lập ban đầu'),
-          findsOneWidget,
-        );
+        expect(find.text('Thiết lập ban đầu'), findsOneWidget);
         expect(tester.takeException(), isNull);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
@@ -623,8 +659,7 @@ void main() {
       await tester.enterText(
         find.byWidgetPredicate(
           (w) =>
-              w is TextField &&
-              w.decoration?.hintText == 'Ghi nhanh ý chợt nảy ra...',
+              w is TextField && w.decoration?.hintText == 'Ghi nhanh ý tưởng…',
         ),
         'Nhớ mua nước uống',
       );
@@ -698,7 +733,13 @@ void main() {
         find.text('Bạn có thể làm việc khung giờ nào trong tuần?'),
         findsOneWidget,
       );
-      expect(find.text('Tối nay 20:00–22:00'), findsOneWidget);
+      final now = DateTime.now();
+      final tonightEnd = DateTime(now.year, now.month, now.day, 22);
+      expect(find.text('Sáng mai 09:00–11:00'), findsOneWidget);
+      expect(
+        find.text('Tối nay 20:00–22:00'),
+        now.isBefore(tonightEnd) ? findsOneWidget : findsNothing,
+      );
 
       await tester.ensureVisible(
         find.widgetWithText(PrimaryCta, 'Bổ sung thông tin'),
@@ -860,6 +901,42 @@ void main() {
     final lightDeco = lightBackdrop.decoration! as BoxDecoration;
     expect(lightDeco.shape, BoxShape.circle);
     expect(lightDeco.color, MelbelMascot.lightBackdropColor);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'MelbelMascot adds subtle Dark Mode moonlight rim without duplicating black_neutral or mascot backdrop',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: const Scaffold(
+          body: Center(
+            child: MelbelMascot(showBackdrop: false, outfitMonth: 1),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('black_neutral')), findsOneWidget);
+    expect(find.byKey(const ValueKey('melbel_dark_rim')), findsOneWidget);
+    expect(find.byKey(const ValueKey('melbel_mascot_backdrop')), findsNothing);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.light(),
+        home: const Scaffold(
+          body: Center(
+            child: MelbelMascot(showBackdrop: false, outfitMonth: 1),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('black_neutral')), findsOneWidget);
+    expect(find.byKey(const ValueKey('melbel_dark_rim')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }
