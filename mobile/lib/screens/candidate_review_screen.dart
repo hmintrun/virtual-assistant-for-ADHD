@@ -574,7 +574,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     );
   }
 
-  /// 1 dòng / bước: số thứ tự, tên, giờ phiên đầu, thời lượng. Chạm để xem chi tiết.
+  /// 1 dòng / bước: số thứ tự, tên, giờ phiên đầu, thời lượng. Chạm để xem các phiên
+  /// và nút chỉnh. Đầu ra & micro-task chỉ ẩn khỏi UI (dữ liệu vẫn giữ, sheet chỉnh vẫn sửa được).
   Widget _stepRow(
     BuildContext context,
     Map<String, dynamic> step,
@@ -594,13 +595,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     );
     final hasBuffer = bufferMultiplier > 1.0 ||
         (seconds > 0 && scheduledWorkSeconds > seconds);
-    final output = step['expected_output'] as String?;
     final stepStarts = sessions.map(_start).whereType<DateTime>().toList()
       ..sort();
-    final microTask = sessions
-        .map((s) => (s['micro_task_text'] as String?)?.trim() ?? '')
-        .where((text) => text.isNotEmpty)
-        .firstOrNull;
     final minutes =
         _minutes(scheduledWorkSeconds > 0 ? scheduledWorkSeconds : seconds);
 
@@ -660,19 +656,6 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                               color: palette.onSurfaceVariant,
                             ),
                           ),
-                          if (index == 0 && microTask != null) ...[
-                            const SizedBox(height: 4),
-                            Text(
-                              'Khởi động 2 phút: $microTask',
-                              maxLines: expanded ? null : 1,
-                              overflow: expanded
-                                  ? TextOverflow.visible
-                                  : TextOverflow.ellipsis,
-                              style: textTheme.bodySmall?.copyWith(
-                                color: palette.accentInk,
-                              ),
-                            ),
-                          ],
                         ],
                       ),
                     ),
@@ -698,19 +681,6 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Đầu ra: ${output == null || output.trim().isEmpty ? 'Chưa có kết quả đầu ra' : output}',
-                          style: textTheme.bodyMedium,
-                        ),
-                        if (index != 0 && microTask != null) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            'Khởi động 2 phút: $microTask',
-                            style: textTheme.bodySmall?.copyWith(
-                              color: palette.accentInk,
-                            ),
-                          ),
-                        ],
                         for (final session in sessions) ...[
                           const SizedBox(height: 4),
                           Text(
@@ -759,7 +729,6 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     Map<String, dynamic> session, {
     bool hasBuffer = false,
   }) {
-    final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
     final start =
         DateTime.tryParse(session['scheduled_start'] as String? ?? '');
@@ -780,13 +749,6 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
               '${hasBuffer ? ' (gồm đệm)' : ''} · '
               'nghỉ ${_minutes(session['rest_seconds'] as int? ?? 0)}p',
               style: textTheme.bodySmall),
-          const SizedBox(height: 6),
-          Text(
-            'Khởi động 2 phút: ${session['micro_task_text'] ?? 'Chưa có gợi ý'}',
-            style: textTheme.bodySmall?.copyWith(
-              color: palette.onSurfaceVariant,
-            ),
-          ),
         ],
       ),
     );

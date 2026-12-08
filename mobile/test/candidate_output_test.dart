@@ -46,13 +46,17 @@ void main() {
       // Chữ kỹ thuật "Phiên bản N" đã bỏ khỏi màn duyệt.
       expect(find.text('Phiên bản 2'), findsNothing);
       await _openStep(tester);
+      // Đầu ra chỉ ẩn khỏi UI màn duyệt; dữ liệu vẫn giữ và sửa được trong sheet.
+      expect(find.textContaining('Đầu ra'), findsNothing);
+      expect(find.textContaining('Khởi động 2 phút'), findsNothing);
+      await tester.ensureVisible(find.text('Chỉnh bước này'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Chỉnh bước này'));
+      await tester.pumpAndSettle();
       final output = entry.value['expected_output'] as String?;
-      expect(
-        find.text(output == null || output.trim().isEmpty
-            ? 'Đầu ra: Chưa có kết quả đầu ra'
-            : 'Đầu ra: $output'),
-        findsOneWidget,
-      );
+      final field = tester.widget<TextFormField>(
+          find.widgetWithText(TextFormField, 'Kết quả mong muốn'));
+      expect(field.initialValue ?? field.controller?.text ?? '', output ?? '');
     });
   }
   testWidgets('chỉnh bước giữ dữ liệu khi thiếu kết quả', (tester) async {
