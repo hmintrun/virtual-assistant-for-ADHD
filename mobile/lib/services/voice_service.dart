@@ -114,9 +114,15 @@ class Uf1VoiceRecorderService {
 
   void Function(ThoughtRecording recording)? onAutoStopped;
   void Function(RecorderException error)? onAutoStopFailed;
+  void Function(double db, bool hasSpeech)? onAmplitudeLevel;
 
   bool get isRecording => _currentPath != null;
   bool get isFinalizing => _finalizing;
+  bool get hasDetectedSpeech => _silenceTracker.hasDetectedSpeech;
+
+  /// Các lỗi thu âm tạm thời / chưa cấp quyền micro không nên khóa người dùng sang STT trên máy.
+  static bool shouldKeepServerVoice(RecorderException error) =>
+      !error.countsAsFailure || error.errorCode == 'MIC_PERMISSION_DENIED';
 
   Future<bool> hasPermission() => _recorder.hasPermission();
 
@@ -125,7 +131,11 @@ class Uf1VoiceRecorderService {
     String? path;
     try {
       if (!await _recorder.hasPermission()) {
-        throw const RecorderException('Chưa có quyền dùng micro.');
+        throw const RecorderException(
+          'Chưa có quyền dùng micro.',
+          countsAsFailure: false,
+          errorCode: 'MIC_PERMISSION_DENIED',
+        );
       }
       path = await _newRecordingPath();
       _silenceTracker.reset();
@@ -153,12 +163,19 @@ class Uf1VoiceRecorderService {
         }
         amplitudeStream = _broadcastAmplitudeStream!;
       }
-      _amplitudeSub = amplitudeStream.listen((amp) {
-        if (!isRecording || _finalizing) return;
-        if (_silenceTracker.onSample(amp.current, DateTime.now())) {
-          unawaited(_autoStop());
-        }
-      });
+      _amplitudeSub = amplitudeStream.listen(
+        (amp) {
+          if (!isRecording || _finalizing) return;
+          final now = DateTime.now();
+          final shouldStopForSilence = _silenceTracker.onSample(amp.current, now);
+          onAmplitudeLevel?.call(amp.current, _silenceTracker.hasDetectedSpeech);
+          final elapsed = _startedAt == null ? Duration.zero : now.difference(_startedAt!);
+          if (shouldStopForSilence || elapsed >= maxDuration) {
+            unawaited(_autoStop());
+          }
+        },
+        onError: (Object _, StackTrace __) {},
+      );
       _maxDurationTimer = Timer(maxDuration, () => unawaited(_autoStop()));
     } catch (error) {
       final sub = _amplitudeSub;
@@ -172,7 +189,10 @@ class Uf1VoiceRecorderService {
       if (path != null) await _deleteIfExists(path);
       throw error is RecorderException
           ? error
-          : const RecorderException('Chưa bắt đầu thu được.');
+          : const RecorderException(
+              'Chưa bắt đầu thu được.',
+              errorCode: 'MIC_START_FAILED',
+            );
     }
   }
 
@@ -202,23 +222,33 @@ class Uf1VoiceRecorderService {
         throw const RecorderException(
           'Giữ nút lâu hơn một chút để nói nhé.',
           countsAsFailure: false,
+          errorCode: 'MIC_TOO_SHORT',
         );
       }
       final file = File(path);
       if (!await file.exists()) {
-        throw const RecorderException('Chưa lưu được tệp ghi âm.');
+        throw const RecorderException(
+          'Chưa lưu được tệp ghi âm.',
+          errorCode: 'AUDIO_FILE_MISSING',
+        );
       }
       final size = await file.length();
       if (size == 0) {
         await _deleteIfExists(path);
-        throw const RecorderException('Tệp ghi âm bị rỗng.');
+        throw const RecorderException(
+          'Tệp ghi âm bị rỗng.',
+          errorCode: 'AUDIO_FILE_EMPTY',
+        );
       }
       return ThoughtRecording(path: path, duration: duration, sizeBytes: size);
     } catch (error) {
       await _deleteIfExists(expectedPath);
       throw error is RecorderException
           ? error
-          : const RecorderException('Chưa lưu được tệp ghi âm.');
+          : const RecorderException(
+              'Chưa lưu được tệp ghi âm.',
+              errorCode: 'MIC_WRITE_FAILED',
+            );
     } finally {
       _finalizing = false;
       _silenceTracker.reset();
@@ -332,14 +362,96 @@ class Uf1VoiceRecorderService {
   }
 }
 
-/// Speech recognition handled by the browser or the device.
+/// Speech recognition handled by the browser or the device, with automatic
+/// silence endpointing so recognition stops shortly after the user finishes
+/// speaking (including web browsers that ignore native `pauseFor` in dictation).
 class OnDeviceSpeechService {
-  final SpeechToText _speech = SpeechToText();
+  OnDeviceSpeechService({
+    SpeechToText? speech,
+    this.silenceTimeout = const Duration(milliseconds: 2200),
+    this.noSpeechTimeout = const Duration(seconds: 7),
+  }) : _speech = speech ?? SpeechToText();
+
+  final SpeechToText _speech;
+  final Duration silenceTimeout;
+  final Duration noSpeechTimeout;
+
   Future<bool>? _initializing;
+  void Function(String words, bool isFinal)? _onWords;
   void Function(String)? _onError;
   void Function()? _onDone;
+  Timer? _silenceTimer;
+  Timer? _noSpeechTimer;
+  bool _sessionActive = false;
+  bool _doneFired = false;
+  bool _hasRecognizedSpeech = false;
 
   bool get isListening => _speech.isListening;
+  @visibleForTesting
+  bool get hasRecognizedSpeech => _hasRecognizedSpeech;
+
+  void _clearTimers() {
+    _silenceTimer?.cancel();
+    _silenceTimer = null;
+    _noSpeechTimer?.cancel();
+    _noSpeechTimer = null;
+  }
+
+  void _notifyDoneOnce() {
+    if (_doneFired) return;
+    _doneFired = true;
+    _sessionActive = false;
+    _clearTimers();
+    _onDone?.call();
+  }
+
+  Future<void> _autoStop() async {
+    if (!_sessionActive) return;
+    _sessionActive = false;
+    _clearTimers();
+    try {
+      await _speech.stop().timeout(const Duration(seconds: 1));
+    } catch (_) {
+      try {
+        await _speech.cancel().timeout(const Duration(milliseconds: 500));
+      } catch (_) {}
+    } finally {
+      _notifyDoneOnce();
+    }
+  }
+
+  void _handleSpeechResult(String words, bool isFinal) {
+    _onWords?.call(words, isFinal);
+    final hasText = words.trim().isNotEmpty;
+    if (hasText) {
+      _hasRecognizedSpeech = true;
+      _noSpeechTimer?.cancel();
+      _noSpeechTimer = null;
+    }
+    if (isFinal) {
+      _clearTimers();
+      _sessionActive = false;
+      _doneFired = true;
+      return;
+    }
+    if (hasText && _sessionActive) {
+      _silenceTimer?.cancel();
+      _silenceTimer = Timer(silenceTimeout, () => unawaited(_autoStop()));
+    }
+  }
+
+  @visibleForTesting
+  void handleSpeechWordsForTest(String words, {bool isFinal = false}) {
+    _handleSpeechResult(words, isFinal);
+  }
+
+  Future<bool> hasMicPermission() async {
+    try {
+      return await _speech.hasPermission;
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<void> requestAndroidPermission() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
@@ -352,9 +464,14 @@ class OnDeviceSpeechService {
 
   Future<bool> _initialize() => _initializing ??= _speech
       .initialize(
-        onError: (error) => _onError?.call(error.errorMsg),
+        onError: (error) {
+          _clearTimers();
+          _sessionActive = false;
+          _doneFired = true;
+          _onError?.call(error.errorMsg);
+        },
         onStatus: (status) {
-          if (status == SpeechToText.doneStatus) _onDone?.call();
+          if (status == SpeechToText.doneStatus) _notifyDoneOnce();
         },
       )
       .whenComplete(() => _initializing = null);
@@ -365,6 +482,11 @@ class OnDeviceSpeechService {
     required void Function() onDone,
     void Function(double level)? onSoundLevel,
   }) async {
+    _clearTimers();
+    _doneFired = false;
+    _hasRecognizedSpeech = false;
+    _sessionActive = false;
+    _onWords = onWords;
     _onError = onError;
     _onDone = onDone;
     if (!await _initialize()) return false;
@@ -373,36 +495,61 @@ class OnDeviceSpeechService {
     var localeId = 'vi-VN';
     if (!kIsWeb) {
       final locales = await _speech.locales();
-      final vietnamese = locales.where(
-        (locale) => locale.localeId.toLowerCase().startsWith('vi'),
-      );
-      if (vietnamese.isEmpty) {
-        onError('Thiết bị chưa có dịch vụ nhận diện tiếng Việt.');
-        return false;
+      if (locales.isNotEmpty) {
+        final vietnamese = locales.where(
+          (locale) => locale.localeId.toLowerCase().startsWith('vi'),
+        );
+        if (vietnamese.isEmpty) {
+          onError('Thiết bị chưa có dịch vụ nhận diện tiếng Việt.');
+          return false;
+        }
+        localeId = vietnamese.first.localeId;
       }
-      localeId = vietnamese.first.localeId;
     }
 
-    await _speech.listen(
-      listenOptions: SpeechListenOptions(
-        listenMode: ListenMode.dictation,
-        partialResults: true,
-        cancelOnError: true,
-        localeId: localeId,
-        listenFor: const Duration(seconds: 45),
-        pauseFor: const Duration(seconds: 4),
-      ),
-      onSoundLevelChange: onSoundLevel,
-      onResult: (result) => onWords(result.recognizedWords, result.finalResult),
-    );
+    try {
+      await _speech.listen(
+        listenOptions: SpeechListenOptions(
+          listenMode: ListenMode.dictation,
+          partialResults: true,
+          cancelOnError: true,
+          localeId: localeId,
+          listenFor: const Duration(seconds: 45),
+          pauseFor: silenceTimeout,
+        ),
+        onSoundLevelChange: onSoundLevel,
+        onResult: (result) =>
+            _handleSpeechResult(result.recognizedWords, result.finalResult),
+      );
+    } catch (_) {
+      onError('Chưa bật được nhận diện giọng nói trên máy.');
+      return false;
+    }
+    _sessionActive = true;
+    _noSpeechTimer = Timer(noSpeechTimeout, () => unawaited(_autoStop()));
     return true;
   }
 
-  Future<void> stop() => _speech.stop();
+  Future<void> stop() {
+    _clearTimers();
+    _sessionActive = false;
+    _doneFired = true;
+    return _speech.stop();
+  }
 
-  Future<void> cancel() => _speech.cancel();
+  Future<void> cancel() {
+    _clearTimers();
+    _sessionActive = false;
+    _doneFired = true;
+    return _speech.cancel();
+  }
 
-  Future<void> dispose() => _speech.cancel();
+  Future<void> dispose() {
+    _clearTimers();
+    _sessionActive = false;
+    _doneFired = true;
+    return _speech.cancel();
+  }
 }
 
 class VoiceTranscriptionService {
@@ -430,7 +577,11 @@ class VoiceTranscriptionService {
         'purpose': purpose,
         'device_id': device,
         if (thoughtId != null) 'thought_id': thoughtId,
-        'file': await MultipartFile.fromFile(path, filename: 'recording.m4a'),
+        'file': await MultipartFile.fromFile(
+          path,
+          filename: 'recording.m4a',
+          contentType: DioMediaType('audio', 'mp4'),
+        ),
       }),
     );
     final result = VoiceTranscriptionResult.fromJson(data);

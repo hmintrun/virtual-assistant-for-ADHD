@@ -1,14 +1,22 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:record/record.dart';
 
 import '../core/api_client.dart';
 import '../core/theme.dart';
+import '../core/responsive_layout.dart';
 import '../providers/streak_provider.dart';
 import '../providers/theme_provider.dart';
 import '../services/adaptation_api.dart';
+import '../services/alarm_service.dart';
+import '../services/dnd_service.dart';
+import '../services/lock_screen_service.dart';
 import '../services/pre_session_reminder_sync.dart';
+import '../services/voice_service.dart';
+import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/shimmer_loading.dart';
 import 'focus_review_screens.dart';
@@ -23,7 +31,8 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver {
   late final _api = widget.api ?? ApiClient();
   late final _adaptation = widget.adaptation ?? AdaptationApi(_api);
   Map<String, dynamic>? _suggestion;
@@ -41,10 +50,77 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _busy = false;
   String? _error;
 
+  bool? _micGranted;
+  bool? _notifGranted;
+  bool? _dndGranted;
+  bool? _exactAlarmGranted;
+  bool? _fullScreenGranted;
+
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+    if (_isAndroid) {
+      unawaited(_loadDevicePermissions());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _isAndroid) {
+      unawaited(_loadDevicePermissions());
+    }
+  }
+
+  Future<void> _loadDevicePermissions() async {
+    bool? mic;
+    bool? notif;
+    bool? dnd;
+    bool? exact;
+    bool? fullScreen;
+    try {
+      mic = await OnDeviceSpeechService().hasMicPermission();
+    } catch (_) {}
+    try {
+      notif = await AlarmService.instance.canSendNotifications();
+    } catch (_) {}
+    try {
+      dnd = await DndService.instance.hasPermission;
+    } catch (_) {}
+    try {
+      exact = await AlarmService.instance.canScheduleExactAlarms();
+    } catch (_) {}
+    try {
+      fullScreen = await LockScreenService.instance.canUseFullScreenIntent();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _micGranted = mic;
+      _notifGranted = notif;
+      _dndGranted = dnd;
+      _exactAlarmGranted = exact;
+      _fullScreenGranted = fullScreen;
+    });
+  }
+
+  Future<void> _requestDevicePermission(
+      Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (_) {}
+    if (_isAndroid) {
+      await _loadDevicePermissions();
+    }
   }
 
   Future<void> _load() async {
@@ -184,8 +260,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 child: Text(
                   'Bỏ qua gợi ý này?',
                   style: textTheme.titleMedium?.copyWith(
@@ -233,13 +308,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ));
     if (mounted) await _load();
   }
-
-  String _suggestionValue(Object? value) => value is List
-      ? value
-          .whereType<int>()
-          .map((seconds) => '${seconds ~/ 60} phút')
-          .join(', ')
-      : '×$value';
 
   Future<String?> _showPreferenceEditor(Object value) async {
     final isList = value is List;
@@ -521,37 +589,117 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _duration(int seconds) =>
       seconds % 60 == 0 ? '${seconds ~/ 60} phút' : '$seconds giây';
 
-  Widget _minutes(
-    String label,
-    List<int> options,
-    int? selected,
-    ValueChanged<int> choose,
-  ) {
-    final values = <int>{
-      ...options.map((minutes) => minutes * 60),
-      if (selected != null) selected,
-    };
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: Theme.of(context).textTheme.titleSmall),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            for (final seconds in values)
-              ChoiceChip(
-                label: Text(
-                  _duration(seconds),
-                ),
-                selected: seconds == selected,
-                onSelected: _busy ? null : (_) => choose(seconds),
-              ),
-          ],
-        ),
-      ],
+  Widget _stepperRow({
+    required String label,
+    required int seconds,
+    required int minMinutes,
+    required int maxMinutes,
+    required int stepMinutes,
+    required ValueChanged<int> onChanged,
+  }) {
+    final palette = context.melbel;
+    final textTheme = Theme.of(context).textTheme;
+    final stepSeconds = stepMinutes * 60;
+    final canDec = !_busy && seconds - stepSeconds >= minMinutes * 60;
+    final canInc = !_busy && seconds + stepSeconds <= maxMinutes * 60;
+
+    Widget stepBtn({
+      required IconData icon,
+      required String tooltip,
+      required VoidCallback? onTap,
+    }) =>
+        IconButton(
+          tooltip: tooltip,
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          padding: EdgeInsets.zero,
+          onPressed: onTap,
+          icon: Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              color: palette.sageSoft,
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              icon,
+              size: 16,
+              color: onTap == null
+                  ? palette.onSurfaceVariant.withValues(alpha: 0.4)
+                  : palette.accentInk,
+            ),
+          ),
+        );
+
+    final controls = DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.sageSoft,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          stepBtn(
+              icon: Icons.remove_rounded,
+              tooltip: 'Giảm $label',
+              onTap: canDec ? () => onChanged(seconds - stepSeconds) : null),
+          ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 66),
+              child: Text(_duration(seconds),
+                  textAlign: TextAlign.center,
+                  style: textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()]))),
+          stepBtn(
+              icon: Icons.add_rounded,
+              tooltip: 'Tăng $label',
+              onTap: canInc ? () => onChanged(seconds + stepSeconds) : null),
+        ],
+      ),
     );
+    final title = Text(label, style: textTheme.titleMedium);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: LayoutBuilder(builder: (context, constraints) {
+        if (constraints.maxWidth < 270 ||
+            MediaQuery.textScalerOf(context).scale(16) > 22) {
+          return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                title,
+                const SizedBox(height: 8),
+                controls,
+              ]);
+        }
+        return Row(children: [
+          Expanded(child: title),
+          const SizedBox(width: 8),
+          controls,
+        ]);
+      }),
+    );
+  }
+
+  String _suggestionTitle(Object? kind) => switch (kind) {
+        'buffer_multiplier' => 'Thêm thời gian dự phòng',
+        'reminder_offsets' => 'Điều chỉnh mốc nhắc',
+        _ => 'Gợi ý nhịp học',
+      };
+
+  String _suggestionValue(Object? value) {
+    if (value is List) {
+      return value
+          .whereType<int>()
+          .map((seconds) => '${seconds ~/ 60} phút')
+          .join(', ');
+    }
+    if (value is num) {
+      final pct = ((value - 1) * 100).round();
+      if (pct >= 0 && value >= 1 && value <= 2.5) {
+        return '$pct%';
+      }
+    }
+    return '×$value';
   }
 
   @override
@@ -560,6 +708,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final streak = StreakProvider.maybeOf(context);
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final pendingProposalId = _preferences?['pending_proposal_id'] as String?;
     final inMemoryChange = pendingProposalId != null &&
             pendingProposalId == _pendingChange?['pending_proposal_id']
@@ -577,9 +726,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return FocusReviewPage(
       title: 'Cài đặt',
       children: [
-        const ReviewHeader(
-          'Nhịp làm việc',
-          'Áp dụng từ phiên sau.',
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Semantics(
+                header: true,
+                child: Text(
+                  'Nhịp làm việc',
+                  style: textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: palette.onSurface,
+                  ),
+                ),
+              ),
+            ),
+            if (_suggestion == null) ...[
+              const SizedBox(width: 10),
+              if (_suggestion == null) ...[
+                const MelbelArtwork(
+                  asset: MelbelAssets.sharedAlarmClock,
+                  width: 44,
+                  height: 52,
+                  semanticLabel: 'Nhịp thời gian làm việc',
+                ),
+                const SizedBox(width: 6),
+              ],
+              const MelbelMascot(
+                width: 56,
+                height: 48,
+                showBackdrop: false,
+              ),
+            ],
+          ],
         ),
         if (_busy && _preferences == null)
           const MelbelLoadingSkeleton(
@@ -634,7 +813,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   if (pendingProposalId != null) ...[
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                     SecondaryCta(
                       label: 'Xem thay đổi chờ duyệt',
                       icon: Icons.event_repeat_rounded,
@@ -670,204 +849,318 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
           if (_suggestion case final suggestion?)
-            MelbelCard(
-              tone: MelbelCardTone.sage,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const MelbelStatusPill(
-                    label: 'Gợi ý cho phiên sau',
-                    icon: Icons.auto_awesome_outlined,
-                    tone: MelbelCardTone.neutral,
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '${_suggestionValue(suggestion['current_value'])} → ${_suggestionValue(suggestion['suggested_value'])}',
-                    style: textTheme.titleMedium?.copyWith(
-                      color: palette.onSageSoft,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  if (suggestion['reason'] case final String reason) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      reason,
-                      style: textTheme.bodySmall?.copyWith(
-                        color: palette.onSageSoft.withValues(alpha: 0.9),
-                      ),
-                    ),
-                  ],
-                  if (pendingProposalId != null &&
-                      suggestion['status'] == 'pending') ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      'Đang chờ duyệt lịch ở mục trên.',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: palette.onSageSoft.withValues(alpha: 0.85),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      FilledButton.tonal(
-                        onPressed: _busy ? null : () => _respond('accept'),
-                        child: const Text('Áp dụng'),
-                      ),
-                      if (suggestion['suggested_value'] case final Object value)
-                        OutlinedButton(
-                          onPressed:
-                              _busy ? null : () => _editSuggestion(value),
-                          child: const Text('Tùy chỉnh'),
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 20),
+                  child: MelbelCard(
+                    tone: MelbelCardTone.amber,
+                    flatSpecShadow: true,
+                    borderRadius: MelbelMetrics.cardRadius,
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const MelbelStatusPill(
+                          label: 'Gợi ý cho phiên sau',
+                          icon: Icons.auto_awesome_outlined,
+                          tone: MelbelCardTone.neutral,
                         ),
-                      TextButton(
-                        onPressed: _busy ? null : _rejectSuggestion,
-                        child: const Text('Bỏ qua'),
-                      ),
-                    ],
+                        const SizedBox(height: 6),
+                        Text(
+                          _suggestionTitle(suggestion['kind']),
+                          style: textTheme.titleMedium?.copyWith(
+                            color: palette.onAmberSoft,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Đề xuất: ${_suggestionValue(suggestion['current_value'])} → ${_suggestionValue(suggestion['suggested_value'])}',
+                          style: textTheme.titleSmall?.copyWith(
+                            color: palette.amberInk,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        if (suggestion['reason'] case final String reason) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            reason,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.bodySmall?.copyWith(
+                              color:
+                                  palette.onAmberSoft.withValues(alpha: 0.88),
+                            ),
+                          ),
+                        ],
+                        if (pendingProposalId != null &&
+                            suggestion['status'] == 'pending') ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            'Đang chờ duyệt lịch ở mục trên.',
+                            style: textTheme.bodySmall?.copyWith(
+                              color:
+                                  palette.onAmberSoft.withValues(alpha: 0.85),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            FilledButton.icon(
+                              onPressed:
+                                  _busy ? null : () => _respond('accept'),
+                              icon: const Icon(Icons.play_arrow_rounded,
+                                  size: 16),
+                              label: const Text('Áp dụng'),
+                            ),
+                            if (suggestion['suggested_value']
+                                case final Object value)
+                              OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  backgroundColor:
+                                      isDark ? palette.surface : Colors.white,
+                                ),
+                                onPressed:
+                                    _busy ? null : () => _editSuggestion(value),
+                                child: const Text('Tùy chỉnh'),
+                              ),
+                            TextButton(
+                              onPressed: _busy ? null : _rejectSuggestion,
+                              child: const Text('Bỏ qua'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
-                ],
-              ),
+                ),
+                const Positioned(
+                  top: 0,
+                  right: 16,
+                  child: MelbelMascot(
+                    pose: MelbelPose.peeking,
+                    width: 68,
+                    height: 46,
+                    showBackdrop: false,
+                  ),
+                ),
+              ],
             ),
-          MelbelDisclosure(
-            title: 'Tập trung và nghỉ',
-            icon: Icons.timer_outlined,
-            summary: [
-              if (_work != null) 'Làm ${_duration(_work!)}',
-              if (_rest != null) 'Nghỉ ${_duration(_rest!)}',
-            ].join(' · '),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _minutes(
-                'Tập trung',
-                [15, 25, 40],
-                _work,
-                (value) => setState(() => _work = value),
+              MelbelSectionHeader(
+                'Nhịp phiên',
+                leading: MelbelPackIcon(
+                  'bolt',
+                  size: 18,
+                  color: palette.amberInk,
+                ),
+                padding: const EdgeInsets.fromLTRB(2, 0, 2, 6),
               ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 12),
-                child: Divider(),
-              ),
-              _minutes(
-                'Nghỉ',
-                [0, 5, 10],
-                _rest,
-                (value) => setState(() => _rest = value),
+              MelbelCard(
+                color: palette.surface,
+                flatSpecShadow: true,
+                borderRadius: MelbelMetrics.cardRadius,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 6,
+                ),
+                child: Column(
+                  children: [
+                    _stepperRow(
+                      label: 'Tập trung',
+                      seconds: _work ?? 1500,
+                      minMinutes: 10,
+                      maxMinutes: 60,
+                      stepMinutes: 5,
+                      onChanged: (value) => setState(() => _work = value),
+                    ),
+                    const MelbelFlatDivider(),
+                    _stepperRow(
+                      label: 'Nghỉ ngắn',
+                      seconds: _rest ?? 300,
+                      minMinutes: 0,
+                      maxMinutes: 20,
+                      stepMinutes: 5,
+                      onChanged: (value) => setState(() => _rest = value),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
-          MelbelDisclosure(
-            title: 'Nhắc nhở và thời gian dự phòng',
-            icon: Icons.notifications_none_rounded,
-            children: [
-              Text('Giọng nhắc', style: textTheme.titleSmall),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  for (final entry in const {
-                    'gentle': 'Nhẹ nhàng',
-                    'upbeat': 'Tươi vui',
-                    'encouraging': 'Khích lệ',
-                  }.entries)
-                    ChoiceChip(
-                      label: Text(entry.value),
-                      selected: _reminderStyle == entry.key,
-                      onSelected: _busy
-                          ? null
-                          : (_) => setState(() => _reminderStyle = entry.key),
+          MelbelCard(
+            color: palette.surface,
+            flatSpecShadow: true,
+            borderRadius: MelbelMetrics.cardRadius,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                MelbelDisclosure(
+                  title: 'Nhắc nhở',
+                  icon: Icons.notifications_none_rounded,
+                  boxed: false,
+                  initiallyExpanded: false,
+                  summary: _reminders == null || _reminders!.isEmpty
+                      ? null
+                      : _reminders!
+                          .map((seconds) => _duration(seconds))
+                          .join(' · '),
+                  children: [
+                    Text('Giọng nhắc', style: textTheme.titleSmall),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final entry in const {
+                          'gentle': 'Nhẹ nhàng',
+                          'upbeat': 'Tươi vui',
+                          'encouraging': 'Khích lệ',
+                        }.entries)
+                          ChoiceChip(
+                            label: Text(entry.value),
+                            selected: _reminderStyle == entry.key,
+                            onSelected: _busy
+                                ? null
+                                : (_) =>
+                                    setState(() => _reminderStyle = entry.key),
+                          ),
+                      ],
                     ),
-                ],
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 12),
-                child: Divider(),
-              ),
-              Text('Mốc nhắc trước phiên', style: textTheme.titleSmall),
-              if (_reminders != null && _reminders!.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(
-                  'Đang chọn: ${_reminders!.map((seconds) => '${seconds ~/ 60} phút').join(', ')}',
-                  style: textTheme.bodySmall?.copyWith(
-                    color: palette.onSurfaceVariant,
-                  ),
-                ),
-              ],
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  for (final entry in const {
-                    '5 phút': [300],
-                    '10 và 5 phút': [600, 300],
-                    '15, 10 và 5 phút': [900, 600, 300],
-                  }.entries)
-                    ChoiceChip(
-                      label: Text(entry.key),
-                      selected: _reminders?.join(',') == entry.value.join(','),
-                      onSelected: _busy
-                          ? null
-                          : (_) => setState(() => _reminders = entry.value),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Divider(),
                     ),
-                ],
-              ),
-              if (_bufferMultiplier case final buffer?) ...[
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12),
-                  child: Divider(),
+                    Text('Nhắc trước', style: textTheme.titleSmall),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final entry in const {
+                          '5 phút': [300],
+                          '10 và 5 phút': [600, 300],
+                          '15, 10 và 5 phút': [900, 600, 300],
+                        }.entries)
+                          ChoiceChip(
+                            label: Text(entry.key),
+                            selected:
+                                _reminders?.join(',') == entry.value.join(','),
+                            onSelected: _busy
+                                ? null
+                                : (_) =>
+                                    setState(() => _reminders = entry.value),
+                          ),
+                      ],
+                    ),
+                  ],
                 ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.shield_outlined, color: palette.accentInk),
-                  title: Text('Hệ số đệm: ×$buffer'),
-                  trailing: const MelbelStatusPill(
-                    label: 'Chỉnh',
-                    tone: MelbelCardTone.sage,
+                if (_bufferMultiplier case final buffer?) ...[
+                  const MelbelFlatDivider(indent: 36),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: _busy ? null : () => _editBuffer(buffer),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 2,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.schedule_outlined,
+                            size: 20,
+                            color: palette.accentInk,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              'Thời gian đệm',
+                              style: textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: palette.onSurface,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '${((buffer - 1) * 100).round()}%',
+                            style: textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: palette.onSurface,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            color: palette.onSurfaceVariant,
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                  onTap: _busy ? null : () => _editBuffer(buffer),
-                ),
+                ],
               ],
-            ],
+            ),
           ),
         ],
         if (streak != null && !streak.isUnlocked)
           MelbelCard(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            color: palette.surface,
+            flatSpecShadow: true,
+            borderRadius: MelbelMetrics.cardRadius,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
             child: SwitchListTile.adaptive(
-              contentPadding: EdgeInsets.zero,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
               title: const Text('Thẻ nhịp tập trung ở Trang chủ'),
               value: !streak.introDismissed,
               onChanged: (show) =>
                   show ? streak.restoreIntro() : streak.dismissIntro(),
             ),
           ),
-        MelbelDisclosure(
-          title: 'Giao diện',
-          icon: Icons.contrast_rounded,
-          summary: switch (theme.appearance) {
-            'dark' => 'Tối',
-            'light' => 'Sáng',
-            _ => 'Tự động theo giờ địa phương',
-          },
+        _buildPermissionsSection(palette, textTheme),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                for (final entry in const {
-                  'dark': 'Tối',
-                  'light': 'Sáng',
-                  'system': 'Tự động',
-                }.entries)
-                  ChoiceChip(
-                    label: Text(entry.value),
-                    selected: theme.appearance == entry.key,
-                    onSelected: (_) => theme.setAppearance(entry.key),
-                  ),
+            const MelbelSectionHeader(
+              'Giao diện',
+              icon: Icons.contrast_rounded,
+              padding: EdgeInsets.fromLTRB(2, 0, 2, 8),
+            ),
+            MelbelMorphSegmentedControl<String>(
+              options: const [
+                (
+                  value: 'light',
+                  label: 'Sáng',
+                  icon: Icons.wb_sunny_outlined,
+                ),
+                (
+                  value: 'dark',
+                  label: 'Tối',
+                  icon: Icons.nightlight_outlined,
+                ),
+                (
+                  value: 'system',
+                  label: 'Tự động',
+                  icon: Icons.brightness_auto_outlined,
+                ),
               ],
+              selected:
+                  (theme.appearance == 'light' || theme.appearance == 'dark')
+                      ? theme.appearance
+                      : 'system',
+              onChanged: theme.setAppearance,
             ),
           ],
         ),
@@ -877,6 +1170,170 @@ class _SettingsScreenState extends State<SettingsScreen> {
             icon: Icons.check_rounded,
             onPressed: _busy ? null : _save,
           ),
+      ],
+    );
+  }
+
+  Future<void> _requestMicPermission() async {
+    final recorder = AudioRecorder();
+    try {
+      final granted = await recorder.hasPermission();
+      if (!granted) {
+        await OnDeviceSpeechService().requestAndroidPermission();
+      }
+    } finally {
+      try {
+        await recorder.dispose();
+      } catch (_) {}
+    }
+  }
+
+  Widget _buildPermissionsSection(
+    MelbelPalette palette,
+    TextTheme textTheme,
+  ) {
+    final rows = [
+      (
+        icon: Icons.mic_none_rounded,
+        title: 'Micro',
+        subtitle: 'Ghi âm nhập việc',
+        granted: _micGranted,
+        onTap: () => _requestDevicePermission(_requestMicPermission),
+      ),
+      (
+        icon: Icons.notifications_active_outlined,
+        title: 'Thông báo',
+        subtitle: 'Nhắc trước phiên',
+        granted: _notifGranted,
+        onTap: () => _requestDevicePermission(
+          AlarmService.instance.requestNotificationPermission,
+        ),
+      ),
+      (
+        icon: Icons.do_not_disturb_on_outlined,
+        title: 'Không làm phiền',
+        subtitle: 'Ẩn thông báo khi học',
+        granted: _dndGranted,
+        onTap: () => _requestDevicePermission(() async {
+          DndService.instance.openPermissionSettings();
+        }),
+      ),
+      (
+        icon: Icons.alarm_on_outlined,
+        title: 'Báo thức chính xác',
+        subtitle: 'Báo đúng giờ hết phiên',
+        granted: _exactAlarmGranted,
+        onTap: () => _requestDevicePermission(
+          AlarmService.instance.requestExactAlarmPermission,
+        ),
+      ),
+      (
+        icon: Icons.phonelink_lock_outlined,
+        title: 'Màn hình khóa',
+        subtitle: 'Hiện đếm giờ màn khóa',
+        granted: _fullScreenGranted,
+        onTap: () => _requestDevicePermission(
+          AlarmService.instance.requestFullScreenIntentPermission,
+        ),
+      ),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const MelbelSectionHeader(
+          'Quyền thiết bị',
+          icon: Icons.verified_user_outlined,
+          padding: EdgeInsets.fromLTRB(2, 0, 2, 8),
+        ),
+        MelbelCard(
+          color: palette.surface,
+          flatSpecShadow: true,
+          borderRadius: MelbelMetrics.cardRadius,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: kIsWeb || !_isAndroid
+              ? Row(
+                  children: [
+                    Icon(
+                      Icons.phone_android_rounded,
+                      size: 18,
+                      color: palette.accentInk,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Chỉ dùng trên ứng dụng Android.',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: palette.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              : Column(
+                  children: [
+                    for (var i = 0; i < rows.length; i++) ...[
+                      if (i > 0) const MelbelFlatDivider(indent: 32),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Row(
+                          children: [
+                            Icon(
+                              rows[i].icon,
+                              size: 20,
+                              color: palette.accentInk,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    rows[i].title,
+                                    style: textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                      color: palette.onSurface,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    rows[i].subtitle,
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: palette.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            MelbelStatusPill(
+                              label: rows[i].granted == true
+                                  ? 'Đã bật'
+                                  : 'Chưa bật',
+                              tone: rows[i].granted == true
+                                  ? MelbelCardTone.sage
+                                  : MelbelCardTone.amber,
+                            ),
+                            if (rows[i].granted != true) ...[
+                              const SizedBox(width: 6),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  minimumSize: const Size(48, 38),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                ),
+                                onPressed: rows[i].onTap,
+                                child: const Text('Bật'),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+        ),
       ],
     );
   }

@@ -15,6 +15,7 @@ import '../core/theme.dart';
 import '../services/auth_service.dart';
 import '../services/calendar_api.dart';
 import '../widgets/melbel_ui.dart';
+import '../widgets/melbel_context_scene.dart';
 import '../widgets/shimmer_loading.dart';
 
 class CalendarConnectScreen extends StatefulWidget {
@@ -106,7 +107,8 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
       if (!mounted) return;
       final writeId = connection?.writeCalendarId;
       final dedicatedIds = calendars
-          .where((c) => isDedicatedFocusWriteCalendar(c, writeCalendarId: writeId))
+          .where(
+              (c) => isDedicatedFocusWriteCalendar(c, writeCalendarId: writeId))
           .map((c) => c.id)
           .toSet();
       setState(() {
@@ -168,7 +170,8 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
     try {
       final writeId = _pickWriteCalendarId();
       final dedicatedIds = _calendars
-          .where((c) => isDedicatedFocusWriteCalendar(c, writeCalendarId: writeId))
+          .where(
+              (c) => isDedicatedFocusWriteCalendar(c, writeCalendarId: writeId))
           .map((c) => c.id)
           .toSet();
       final filteredReadIds =
@@ -251,9 +254,8 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
     if (current != null) return current;
     final writable = _calendars.where((c) => c.canWrite).toList();
     if (writable.isEmpty) return null;
-    final dedicated = writable
-        .where((c) => isDedicatedFocusWriteCalendar(c))
-        .firstOrNull;
+    final dedicated =
+        writable.where((c) => isDedicatedFocusWriteCalendar(c)).firstOrNull;
     if (dedicated != null) return dedicated.id;
     return writable
         .firstWhere((c) => c.primary, orElse: () => writable.first)
@@ -322,18 +324,28 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         ),
         body: _loading
             ? Padding(
-                padding: MelbelLayout.pageInsets(context, top: 16, bottom: 24),
+                padding: MelbelLayout.pageInsets(context,
+                    top: MelbelMetrics.pageTop, bottom: 24),
                 child: const MelbelLoadingSkeleton(
                   cardCount: 2,
                   caption: 'Đang kiểm tra kết nối Google Calendar...',
                 ),
               )
             : ListView(
-                padding: MelbelLayout.pageInsets(context, top: 16, bottom: 28),
+                padding: MelbelLayout.pageInsets(context,
+                    top: MelbelMetrics.pageTop, bottom: 28),
                 children: [
+                  if (_connection != null) ...[
+                    const Center(
+                        child: MelbelContextScene(
+                            art: MelbelContextArt.calendar,
+                            width: 180,
+                            height: 112)),
+                    const SizedBox(height: 12),
+                  ],
                   if (_error != null) ...[
                     MelbelCard(
-                      borderRadius: 22,
+                      borderRadius: MelbelMetrics.cardRadius,
                       tone: MelbelCardTone.amber,
                       child: Row(
                         children: [
@@ -382,33 +394,56 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
   }
 
   List<Widget> _buildNotConnected(BuildContext context) {
+    final palette = context.melbel;
     return [
-      MelbelEntrance(
-        child: MelbelCard(
-          tone: MelbelCardTone.muted,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const MelbelStatusPill(
-                label: 'Đọc giờ bận tự động',
-                icon: Icons.event_available_outlined,
-                tone: MelbelCardTone.sage,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                'Tránh xếp trùng lịch bận · chỉ ghi phiên sau khi bạn duyệt.',
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-            ],
-          ),
-        ),
+      const Center(
+          child: MelbelStatusPill(
+              label: 'Chưa kết nối',
+              icon: Icons.radio_button_unchecked_rounded)),
+      const SizedBox(height: 16),
+      const Center(
+          child: MelbelContextScene(
+              art: MelbelContextArt.calendar,
+              width: MelbelMetrics.sceneWidth,
+              height: MelbelMetrics.sceneHeight)),
+      const SizedBox(height: 16),
+      Text('Lịch của bạn, cùng một nơi',
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.headlineSmall),
+      const SizedBox(height: 8),
+      Text('Xem giờ bận và đồng bộ phiên đã chốt.',
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodyMedium),
+      const SizedBox(height: MelbelMetrics.sectionGap),
+      MelbelCard(
+        color: palette.surface,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        child: const Column(children: [
+          MelbelFlatRow(
+              icon: Icons.calendar_today_outlined,
+              title: 'Xem thời gian bận',
+              showChevron: false),
+          MelbelFlatDivider(indent: 36),
+          MelbelFlatRow(
+              icon: Icons.sync_rounded,
+              title: 'Đồng bộ phiên đã chốt',
+              showChevron: false),
+          MelbelFlatDivider(indent: 36),
+          MelbelFlatRow(
+              icon: Icons.link_off_rounded,
+              title: 'Chủ động ngắt kết nối',
+              showChevron: false),
+        ]),
       ),
-      const SizedBox(height: 20),
+      const SizedBox(height: MelbelMetrics.sectionGap),
       PrimaryCta(
-        label: 'Kết nối Google Calendar',
-        icon: Icons.link_rounded,
+        label: 'Liên kết Google Calendar',
         onPressed: _working ? null : _connect,
       ),
+      const SizedBox(height: 8),
+      TextButton(
+          onPressed: _working ? null : _refresh,
+          child: const Text('Tải lại kết nối')),
     ];
   }
 
@@ -445,7 +480,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
             ],
           ),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: MelbelMetrics.sectionGap),
         PrimaryCta(
           label: 'Kết nối lại Google Calendar',
           icon: Icons.refresh_rounded,
@@ -477,8 +512,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         tone: MelbelCardTone.sage,
         child: Row(
           children: [
-            Icon(Icons.check_circle_outline_rounded,
-                color: palette.accentInk),
+            Icon(Icons.check_circle_outline_rounded, color: palette.accentInk),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
@@ -491,64 +525,35 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
           ],
         ),
       ),
-      const SizedBox(height: 16),
-      Text('Đọc giờ bận từ lịch nào?', style: textTheme.titleSmall),
-      const SizedBox(height: 8),
-      MelbelCard(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        child: Column(
-          children: [
-            for (final calendar in readCalendars)
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: _selectedReadIds.contains(calendar.id),
-                title: Text(calendar.summary),
-                subtitle: calendar.primary ? const Text('Lịch chính') : null,
-                onChanged: _working
-                    ? null
-                    : (checked) => setState(() {
-                          checked == true
-                              ? _selectedReadIds.add(calendar.id)
-                              : _selectedReadIds.remove(calendar.id);
-                        }),
-              ),
-          ],
+      const MelbelFlatDivider(),
+      const MelbelSectionHeader('Đọc giờ bận từ lịch nào?'),
+      for (final calendar in readCalendars) ...[
+        CheckboxListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+          value: _selectedReadIds.contains(calendar.id),
+          title: Text(calendar.summary),
+          subtitle: calendar.primary ? const Text('Lịch chính') : null,
+          onChanged: _working
+              ? null
+              : (checked) => setState(() {
+                    checked == true
+                        ? _selectedReadIds.add(calendar.id)
+                        : _selectedReadIds.remove(calendar.id);
+                  }),
         ),
-      ),
+        const MelbelFlatDivider(),
+      ],
       if (writeCalendars.isNotEmpty) ...[
         const SizedBox(height: 10),
-        MelbelCard(
-          tone: MelbelCardTone.muted,
-          borderRadius: 18,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(
-            children: [
-              Icon(Icons.event_available_outlined,
-                  size: 20, color: palette.accentInk),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Lịch ghi phiên: ${writeCalendars.map((c) => c.summary).join(', ')}',
-                      style: textTheme.labelLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Lịch này tự động lưu các phiên ProPlan VA nên không tính là giờ bận.',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: palette.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
+        MelbelFlatRow(
+          icon: Icons.event_available_outlined,
+          title:
+              'Lịch ghi phiên: ${writeCalendars.map((c) => c.summary).join(', ')}',
+          subtitle:
+              'Lịch này tự động lưu các phiên ProPlan VA nên không tính là giờ bận.',
+          showChevron: false,
         ),
+        const MelbelFlatDivider(),
       ],
       const SizedBox(height: 14),
       PrimaryCta(
@@ -556,7 +561,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         icon: Icons.check_rounded,
         onPressed: _working ? null : _saveSelection,
       ),
-      const SizedBox(height: 24),
+      const SizedBox(height: MelbelMetrics.sectionGap),
       Text('Giờ bận 7 ngày tới', style: textTheme.titleSmall),
       const SizedBox(height: 8),
       if (connection.readCalendarIds.isEmpty)
@@ -573,7 +578,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         )
       else
         for (final event in _busyEvents) _BusyEventRow(event: event),
-      const SizedBox(height: 20),
+      const SizedBox(height: MelbelMetrics.sectionGap),
       Center(
         child: TextButton.icon(
           onPressed: _working ? null : _disconnect,

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/theme.dart';
+import '../core/responsive_layout.dart';
 import '../core/api_client.dart';
 import '../providers/theme_provider.dart';
 import '../services/alarm_service.dart';
@@ -46,9 +47,10 @@ class _LoginScreenState extends State<LoginScreen> {
                     children: [
                       const Spacer(),
                       MelbelEntrance(
-                        child: MelbelCushionAvatar(
+                        child: MelbelMascot(
                           width: 108,
                           height: 96,
+                          showBackdrop: false,
                           onPetted: (whisper) =>
                               setState(() => _whisper = whisper),
                         ),
@@ -70,7 +72,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       Text(
                         'ProPlan VA',
                         style: textTheme.headlineMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w700,
                           letterSpacing: -0.5,
                           color: palette.onSurface,
                         ),
@@ -79,14 +81,33 @@ class _LoginScreenState extends State<LoginScreen> {
                       const GoogleLoginButton(),
                       if (auth.error != null) ...[
                         const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          child: Text(
-                            auth.error!,
-                            textAlign: TextAlign.start,
-                            style: textTheme.bodySmall?.copyWith(
-                              color: palette.amberInk,
-                            ),
+                        MelbelCard(
+                          tone: MelbelCardTone.amber,
+                          elevated: false,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.info_outline_rounded,
+                                size: 18,
+                                color: palette.amberInk,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  auth.error!,
+                                  textAlign: TextAlign.start,
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: palette.amberInk,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
@@ -117,7 +138,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
   int _focusMinutes = 25;
   int _breakMinutes = 5;
   String _reminderFrequency = 'Vừa';
-  String _reminderStyle = 'Hỏi tiến độ';
+  String _reminderStyle = 'Nhẹ nhàng';
   bool _microTask = true;
   bool _voiceReadout = true;
   bool _breakReminder = true;
@@ -155,6 +176,18 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
     if (_step == 4) _handlePermission(checkDndOnly: true);
   }
 
+  /// Báo thức chính xác là bắt buộc để qua bước; quyền hiện toàn màn hình khi
+  /// máy khóa (Android 14+) là phụ — thiếu thì chuông vẫn kêu dạng heads-up.
+  Future<bool> _requestAlarmPermissions() async {
+    final exactOk = await AlarmService.instance.requestExactAlarmPermission();
+    if (exactOk) {
+      try {
+        await AlarmService.instance.requestFullScreenIntentPermission();
+      } catch (_) {}
+    }
+    return exactOk;
+  }
+
   Future<void> _handlePermission({bool checkDndOnly = false}) async {
     final step = _step;
     if (step == 3 && !_isAndroid) {
@@ -171,7 +204,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
     try {
       final granted = switch (step) {
         4 => await DndService.instance.hasPermission,
-        5 => await AlarmService.instance.requestExactAlarmPermission(),
+        5 => await _requestAlarmPermissions(),
         _ => await AlarmService.instance.requestNotificationPermission(),
       };
       if (!mounted || _step != step) return;
@@ -239,11 +272,11 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
         final microTask = preferences['micro_task_seconds'];
         if (microTask is num) _microTask = microTask > 0;
         if (preferences['reminder_style'] == 'encouraging') {
-          _reminderStyle = 'Nhắc khích lệ';
+          _reminderStyle = 'Khích lệ';
         } else if (preferences['reminder_style'] == 'upbeat') {
           _reminderStyle = 'Tươi vui';
         } else if (preferences['reminder_style'] == 'gentle') {
-          _reminderStyle = 'Hỏi tiến độ';
+          _reminderStyle = 'Nhẹ nhàng';
         }
       }
       _preferencesLoaded = true;
@@ -269,7 +302,12 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
         _reminderFrequency = savedProgress['reminder_frequency'] as String;
       }
       if (savedProgress['reminder_style'] is String) {
-        _reminderStyle = savedProgress['reminder_style'] as String;
+        final rawStyle = savedProgress['reminder_style'] as String;
+        _reminderStyle = switch (rawStyle) {
+          'Khích lệ' || 'Nhắc khích lệ' || 'encouraging' => 'Khích lệ',
+          'Tươi vui' || 'upbeat' => 'Tươi vui',
+          _ => 'Nhẹ nhàng',
+        };
       }
       _microTask = savedProgress['micro_task'] as bool? ?? _microTask;
       _voiceReadout = savedProgress['voice_readout'] as bool? ?? _voiceReadout;
@@ -350,8 +388,8 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
         return;
       }
       final preferences = _serverPreferences!;
-      final revision = preferences['effective_revision'] ??
-          preferences['revision'];
+      final revision =
+          preferences['effective_revision'] ?? preferences['revision'];
       final offsets = switch (_reminderFrequency) {
         'Ít' => [300],
         'Nhiều' => [900, 600, 300],
@@ -369,7 +407,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
         preferenceChanges['reminder_offsets'] = offsets;
       }
       final desiredStyle = switch (_reminderStyle) {
-        'Nhắc khích lệ' => 'encouraging',
+        'Khích lệ' || 'Nhắc khích lệ' => 'encouraging',
         'Tươi vui' => 'upbeat',
         _ => 'gentle',
       };
@@ -384,8 +422,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
         await _api.postData(
           '/settings/change-requests',
           data: payload,
-          idempotencyKey:
-              ApiClient.newIdempotencyKey('onboarding_preferences'),
+          idempotencyKey: ApiClient.newIdempotencyKey('onboarding_preferences'),
         );
       }
       await auth?.completeOnboarding();
@@ -448,8 +485,17 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
         appBar: MelbelAppBar(
           title: _title,
           showBack: true,
-          showTitleRays: true,
+          showGlobalActions: false,
+          showTitleRays: false,
           onBack: _requestingPermission ? () {} : _back,
+          trailingAction: _step < 4
+              ? TextButton(
+                  onPressed: _savingPreferences || _loadingPreferences
+                      ? null
+                      : _openHome,
+                  child: const Text('Dùng mặc định'),
+                )
+              : null,
         ),
         body: Column(
           children: [
@@ -465,7 +511,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
               Padding(
                 padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
                 child: MelbelCard(
-                  borderRadius: 20,
+                  borderRadius: MelbelMetrics.cardRadius,
                   tone: MelbelCardTone.amber,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
@@ -502,8 +548,17 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
                       vertical: 5,
                     ),
                     decoration: BoxDecoration(
-                      color: palette.sageSoft,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF4C3566)
+                          : const Color(0xFFE3D0FA),
                       borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: palette.sage.withValues(
+                          alpha: Theme.of(context).brightness == Brightness.dark
+                              ? 0.45
+                              : 0.24,
+                        ),
+                      ),
                     ),
                     child: Text(
                       _step < 4
@@ -511,7 +566,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
                           : 'Quyền Android · Bước ${_step - 3}/3',
                       style: theme.textTheme.labelLarge?.copyWith(
                         fontWeight: FontWeight.w700,
-                        color: palette.onSageSoft,
+                        color: palette.accentInk,
                       ),
                     ),
                   ),
@@ -527,9 +582,9 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
               child: AnimatedSwitcher(
                 duration: reducedMotion
                     ? Duration.zero
-                    : const Duration(milliseconds: 240),
+                    : const Duration(milliseconds: 140),
                 switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
+                switchOutCurve: Curves.easeInExpo,
                 layoutBuilder: (currentChild, previousChildren) => Stack(
                   alignment: Alignment.topCenter,
                   children: [
@@ -583,6 +638,15 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
                         ? null
                         : () => _handlePermission(),
                   ),
+                  if (_step == 0) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'Bạn có thể đổi sau.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: palette.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                   if ((_step == 3 && _isAndroid) || _step >= 4)
                     TextButton(
                       onPressed: _requestingPermission || _savingPreferences
@@ -594,9 +658,8 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
                     ),
                   if (_saveFailedOnce && (_step == 3 || _step >= 6))
                     TextButton(
-                      onPressed: _savingPreferences
-                          ? null
-                          : _skipSaveAndEnterHome,
+                      onPressed:
+                          _savingPreferences ? null : _skipSaveAndEnterHome,
                       child: const Text('Vào trang chủ không cần lưu'),
                     ),
                 ],
@@ -608,45 +671,172 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
     );
   }
 
-  Widget _appearanceStep(BuildContext context) => Column(
-        children: [
-          const MelbelCushionAvatar(width: 96, height: 84),
-          const SizedBox(height: 18),
-          Text('Chọn giao diện',
-              style: Theme.of(context).textTheme.headlineSmall),
-          const SizedBox(height: 6),
-          const SizedBox(height: 28),
-          _ChoiceCard(
-            icon: Icons.light_mode_outlined,
-            title: 'Sáng',
-            selected: _appearance == 'light',
-            onTap: () => _selectAppearance('light'),
-          ),
-          _ChoiceCard(
-            icon: Icons.dark_mode_outlined,
-            title: 'Tối',
-            selected: _appearance == 'dark',
-            onTap: () => _selectAppearance('dark'),
-          ),
-          _ChoiceCard(
-            icon: Icons.brightness_auto_outlined,
-            title: 'Tự động theo giờ địa phương',
-            selected: _appearance == 'system',
-            onTap: () => _selectAppearance('system'),
-          ),
-          const SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            child: Text(
-              'Tối từ 18:00–06:00.',
-              textAlign: TextAlign.start,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: context.melbel.onSurfaceVariant,
-                  ),
+  Widget _appearanceStep(BuildContext context) {
+    final palette = context.melbel;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
+
+    Widget buildOptionRow({
+      required IconData icon,
+      required String title,
+      String? subtitle,
+      required bool selected,
+      required VoidCallback onTap,
+    }) =>
+        Semantics(
+          checked: selected,
+          inMutuallyExclusiveGroup: true,
+          child: Material(
+            color: selected
+                ? (isDark ? palette.selectedSurface : palette.sageSoft)
+                : Colors.transparent,
+            child: InkWell(
+              onTap: onTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 14,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      icon,
+                      size: 21,
+                      color: selected
+                          ? palette.accentInk
+                          : palette.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: palette.onSurface,
+                            ),
+                          ),
+                          if (subtitle != null) ...[
+                            const SizedBox(height: 1),
+                            Text(
+                              subtitle,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: palette.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color:
+                              selected ? palette.sage : palette.controlOutline,
+                          width: selected ? 2 : 1.5,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: selected
+                          ? Container(
+                              width: 11,
+                              height: 11,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: palette.sage,
+                              ),
+                            )
+                          : null,
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
-        ],
-      );
+        );
+
+    return Column(
+      children: [
+        RepaintBoundary(
+          child: AspectRatio(
+            aspectRatio: 630 / 333,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final mascotWidth =
+                    (constraints.maxWidth * 0.40).clamp(112.0, 160.0);
+                return Center(
+                  child: MelbelCushionAvatar(
+                    width: mascotWidth,
+                    height: mascotWidth * 0.90,
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Text(
+          'Chọn không gian của bạn',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.headlineSmall?.copyWith(
+            fontSize: 22,
+            fontWeight: FontWeight.w700,
+            color: palette.onSurface,
+          ),
+        ),
+        const SizedBox(height: 16),
+        MelbelCard(
+          flatSpecShadow: true,
+          color: MelbelFinchColors.surface(isDark),
+          borderRadius: MelbelMetrics.cardRadius,
+          padding: EdgeInsets.zero,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(20),
+            child: Container(
+              decoration: BoxDecoration(
+                border: highContrast
+                    ? Border.all(color: palette.controlOutline, width: 1.5)
+                    : null,
+              ),
+              child: Column(
+                children: [
+                  buildOptionRow(
+                    icon: Icons.light_mode_outlined,
+                    title: 'Sáng',
+                    selected: _appearance == 'light',
+                    onTap: () => _selectAppearance('light'),
+                  ),
+                  const MelbelFlatDivider(indent: 48),
+                  buildOptionRow(
+                    icon: Icons.dark_mode_outlined,
+                    title: 'Tối',
+                    selected: _appearance == 'dark',
+                    onTap: () => _selectAppearance('dark'),
+                  ),
+                  const MelbelFlatDivider(indent: 48),
+                  buildOptionRow(
+                    icon: Icons.schedule_outlined,
+                    title: 'Tự động',
+                    subtitle: 'Chuyển tối từ 18:00 đến 06:00.',
+                    selected: _appearance == 'system',
+                    onTap: () => _selectAppearance('system'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   Widget _durationStep(BuildContext context) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -737,7 +927,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
                       style: Theme.of(context).textTheme.titleMedium)),
               Wrap(
                 spacing: 8,
-                children: ['Hỏi tiến độ', 'Tươi vui', 'Nhắc khích lệ']
+                children: ['Nhẹ nhàng', 'Tươi vui', 'Khích lệ']
                     .map((style) => ChoiceChip(
                           label: Text(style),
                           selected: _reminderStyle == style,
@@ -846,85 +1036,12 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
               ? 'Quyền này dùng trên ứng dụng Android.'
               : switch (index) {
                   0 => 'Bật quyền cho ProPlan VA trong màn hình hệ thống.',
-                  1 => 'Android có thể yêu cầu cho phép đặt báo thức.',
+                  1 =>
+                    'Android có thể yêu cầu cho phép đặt báo thức và hiện chuông trên màn khóa.',
                   _ => 'Cho phép ProPlan VA gửi lời nhắc.',
                 },
         ),
       ],
-    );
-  }
-}
-
-class _ChoiceCard extends StatelessWidget {
-  const _ChoiceCard({
-    required this.icon,
-    required this.title,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.melbel;
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Semantics(
-        checked: selected,
-        inMutuallyExclusiveGroup: true,
-        child: MelbelCard(
-          borderRadius: 24,
-          tone: selected ? MelbelCardTone.sage : MelbelCardTone.neutral,
-          borderColor: selected
-              ? palette.sage.withValues(alpha: 0.72)
-              : (isDark ? palette.hairline : Colors.transparent),
-          borderWidth: selected ? 1.5 : (isDark ? 1.0 : 0.0),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          onTap: onTap,
-          child: Row(
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: selected
-                      ? palette.sage.withValues(alpha: 0.18)
-                      : palette.sageSoft,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Icon(
-                  icon,
-                  size: 20,
-                  color: selected ? palette.sage : palette.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Text(
-                  title,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: selected ? palette.onSageSoft : palette.onSurface,
-                  ),
-                ),
-              ),
-              Icon(
-                selected
-                    ? Icons.radio_button_checked_rounded
-                    : Icons.radio_button_off_rounded,
-                color: selected ? palette.sage : palette.controlOutline,
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }
@@ -945,55 +1062,51 @@ class _GuideTile extends StatelessWidget {
     final palette = context.melbel;
     final theme = Theme.of(context);
     final useHoney = number == '2';
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: MelbelCard(
-        borderRadius: 24,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: useHoney ? palette.amberSoft : palette.sageSoft,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                number,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w800,
-                  color: useHoney ? palette.amber : palette.onSageSoft,
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 28,
+                child: Text(
+                  number,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: useHoney ? palette.amberInk : palette.accentInk,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    detail,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: palette.onSurfaceVariant,
-                      height: 1.35,
+                    const SizedBox(height: 2),
+                    Text(
+                      detail,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: palette.onSurfaceVariant,
+                        height: 1.35,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
+        const MelbelFlatDivider(indent: 40),
+      ],
     );
   }
 }

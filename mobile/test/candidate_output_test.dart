@@ -72,7 +72,13 @@ void main() {
       value: task,
       child: const MaterialApp(home: CandidateReviewScreen()),
     ));
-    await tester.ensureVisible(find.byTooltip('Chỉnh bước'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byTooltip('Chỉnh bước'),
+      160,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Chỉnh bước'));
     await tester.pumpAndSettle();
     await tester.enterText(

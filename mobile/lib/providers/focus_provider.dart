@@ -843,6 +843,7 @@ class FocusProvider extends ChangeNotifier {
   Future<void> startSession(
     FocusSessionInfo session, {
     bool continueImmediately = false,
+    bool skipReminder = false,
   }) async {
     if (isActiveRun || hasUnfinishedServerRun || _runCommandBusy) return;
     _handoffFromRunId = continueImmediately ? _focusOwnerId : null;
@@ -864,8 +865,9 @@ class FocusProvider extends ChangeNotifier {
         .toList(growable: false);
     _segmentIndex = 0;
     _actualWorkSeconds = 0;
-    _stage = FocusStage.reminder;
-    _resumeStage = FocusStage.reminder;
+    final initialStage = skipReminder ? FocusStage.ready : FocusStage.reminder;
+    _stage = initialStage;
+    _resumeStage = initialStage;
     _recordingAttempts = 0;
     recorder.resetFailures();
     _lastError = null;

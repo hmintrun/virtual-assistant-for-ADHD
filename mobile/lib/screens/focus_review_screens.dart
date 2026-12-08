@@ -14,6 +14,7 @@ import '../services/adaptation_api.dart';
 import '../services/pre_session_reminder_sync.dart';
 import '../services/schedule_service.dart';
 import '../services/voice_service.dart';
+import '../widgets/countdown_timer_widget.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/streak_widgets.dart';
 import 'main_shell_screen.dart';
@@ -33,17 +34,45 @@ class ReviewHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cleanSubtitle = subtitle?.trim();
+    final palette = context.melbel;
+    final textTheme = Theme.of(context).textTheme;
     return MelbelEntrance(
-      child: MelbelChatBlock(
-        avatarOnRight: true,
-        expression: expression,
-        tone: MelbelCardTone.sage,
-        senderLabel: 'Melbel',
-        title: title,
-        titleIsHeader: true,
-        message: (cleanSubtitle?.isNotEmpty ?? false) ? cleanSubtitle : null,
-        mascotWidth: 60,
-        mascotHeight: 54,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(
+                    title,
+                    style: textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: palette.onSurface,
+                    ),
+                  ),
+                ),
+                if (cleanSubtitle != null && cleanSubtitle.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    cleanSubtitle,
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: palette.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          MelbelMascot(
+            expression: expression,
+            width: 56,
+            height: 50,
+          ),
+        ],
       ),
     );
   }
@@ -89,28 +118,21 @@ class ReviewSessionCard extends StatelessWidget {
                     ?.copyWith(color: palette.onSurfaceVariant)),
           ],
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              if (showSchedule)
-                MelbelStatusPill(
-                  label:
-                      '${labels.formatCompactDate(session.scheduledStart.toLocal())} '
-                      '${labels.formatTimeOfDay(TimeOfDay.fromDateTime(session.scheduledStart.toLocal()), alwaysUse24HourFormat: true)}'
-                      ' – '
-                      '${labels.formatCompactDate(session.scheduledEnd.toLocal())} '
-                      '${labels.formatTimeOfDay(TimeOfDay.fromDateTime(session.scheduledEnd.toLocal()), alwaysUse24HourFormat: true)}',
-                  icon: Icons.schedule_rounded,
-                  tone: MelbelCardTone.sage,
-                ),
-              MelbelStatusPill(
-                label: 'Hạn chót: $deadlineText',
-                icon: Icons.flag_outlined,
-                tone: MelbelCardTone.muted,
-              ),
-            ],
-          ),
+          if (showSchedule) ...[
+            Text(
+                'Bắt đầu · ${labels.formatCompactDate(session.scheduledStart.toLocal())} '
+                '${labels.formatTimeOfDay(TimeOfDay.fromDateTime(session.scheduledStart.toLocal()), alwaysUse24HourFormat: true)}',
+                style: textTheme.bodyMedium),
+            const SizedBox(height: 4),
+            Text(
+                'Kết thúc · ${labels.formatCompactDate(session.scheduledEnd.toLocal())} '
+                '${labels.formatTimeOfDay(TimeOfDay.fromDateTime(session.scheduledEnd.toLocal()), alwaysUse24HourFormat: true)}',
+                style: textTheme.bodyMedium),
+            const SizedBox(height: 8),
+          ],
+          Text('Hạn chót · $deadlineText',
+              style: textTheme.bodySmall
+                  ?.copyWith(color: palette.onSurfaceVariant)),
           if (actualSeconds case final actual?) ...[
             const SizedBox(height: 12),
             Text(
@@ -156,20 +178,21 @@ class FocusReviewPage extends StatelessWidget {
           appBar: MelbelAppBar(
             title: title,
             showBack: true,
-            showTitleRays: true,
+            showAccountAction: false,
+            showTitleRays: false,
           ),
           bottomNavigationBar: bottomBar,
           body: SafeArea(
             child: ListView(
               padding: MelbelLayout.pageInsets(
                 context,
-                top: 12,
+                top: 8,
                 bottom: bottomBar != null ? 20 : 28,
               ),
               children: [
                 for (final child in children)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.only(bottom: 9),
                     child: child,
                   ),
               ],
@@ -364,70 +387,136 @@ class _NextFocusActionScreenState extends State<NextFocusActionScreen> {
   @override
   Widget build(BuildContext context) => FutureBuilder<FocusSessionInfo?>(
         future: _nextSession,
-        builder: (context, snapshot) => FocusReviewPage(
-          title: 'Tiếp theo',
-          children: [
-            const ReviewHeader(
-                'Đã ghi nhận phiên', null,
-                expression: CatExpression.happy),
-            ReviewSessionCard(session: widget.session),
-            if (snapshot.hasData && snapshot.data != null)
+        builder: (context, snapshot) {
+          final next = snapshot.data;
+          final canStartNextNow = next != null &&
+              next.scheduledStart.difference(DateTime.now()).inMinutes <= 15;
+          return FocusReviewPage(
+            title: 'Tiếp theo',
+            children: [
+              const ReviewHeader('Đã ghi nhận phiên', null,
+                  expression: CatExpression.happy),
+              ReviewSessionCard(session: widget.session),
               PrimaryCta(
-                label: 'Làm tiếp ngay phiên kế',
-                icon: Icons.play_arrow_rounded,
-                onPressed: _starting ? null : () => _continue(snapshot.data!),
+                label: 'Nghỉ giải lao · 5p',
+                icon: Icons.coffee_outlined,
+                onPressed: _starting
+                    ? null
+                    : () async {
+                        await context.read<FocusProvider>().restAfterCheckIn();
+                        if (!context.mounted) return;
+                        Navigator.of(context).pushReplacement(
+                          MaterialPageRoute<void>(
+                              builder: (_) => const FocusRestScreen()),
+                        );
+                      },
               ),
-            if (snapshot.hasError)
-              TextButton(
-                onPressed: () => setState(() {
-                  _nextSession = _loadNextSession();
-                }),
-                child: const Text('Chưa tải được phiên kế · Thử lại'),
+              if (canStartNextNow)
+                SecondaryCta(
+                  label: 'Làm tiếp ngay phiên kế',
+                  icon: Icons.play_arrow_rounded,
+                  onPressed: _starting ? null : () => _continue(next),
+                ),
+              if (snapshot.hasError)
+                TextButton(
+                  onPressed: () => setState(() {
+                    _nextSession = _loadNextSession();
+                  }),
+                  child: const Text('Chưa tải được phiên kế · Thử lại'),
+                ),
+              SecondaryCta(
+                label: 'Xem lịch',
+                icon: Icons.calendar_month_outlined,
+                onPressed: _starting
+                    ? null
+                    : () async {
+                        await context.read<FocusProvider>().restAfterCheckIn();
+                        if (!context.mounted) return;
+                        MainShellScreen.returnHome(context, tabIndex: 1);
+                      },
               ),
-            PrimaryCta(
-              label: 'Nghỉ giải lao',
-              icon: Icons.coffee_outlined,
-              onPressed: _starting
-                  ? null
-                  : () async {
-                      await context.read<FocusProvider>().restAfterCheckIn();
-                      if (!mounted) return;
-                      Navigator.of(context).pushReplacement(
-                        MaterialPageRoute<void>(
-                            builder: (_) => const FocusRestScreen()),
-                      );
-                    },
-            ),
-            SecondaryCta(
-              label: 'Xem lịch',
-              onPressed: _starting
-                  ? null
-                  : () async {
-                      await context.read<FocusProvider>().restAfterCheckIn();
-                      if (!mounted) return;
-                      Navigator.of(context).pushReplacementNamed('/calendar');
-                    },
-            ),
-          ],
-        ),
+            ],
+          );
+        },
       );
 }
 
-class FocusRestScreen extends StatelessWidget {
+class FocusRestScreen extends StatefulWidget {
   const FocusRestScreen({super.key});
 
   @override
-  Widget build(BuildContext context) => FocusReviewPage(
-        title: 'Nghỉ giải lao',
-        children: [
-          const ReviewHeader(
-              'Nghỉ một chút', 'Thả lỏng mắt hoặc uống nước.',
-              expression: CatExpression.sleepy),
-          PrimaryCta(
-              label: 'Về trang chủ',
-              onPressed: () => MainShellScreen.returnHome(context)),
-        ],
-      );
+  State<FocusRestScreen> createState() => _FocusRestScreenState();
+}
+
+class _FocusRestScreenState extends State<FocusRestScreen> {
+  static const int _initialRestSeconds = 300;
+  int _totalSeconds = _initialRestSeconds;
+  int _remainingSeconds = _initialRestSeconds;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      if (_remainingSeconds <= 1) {
+        _timer?.cancel();
+        setState(() => _remainingSeconds = 0);
+        return;
+      }
+      setState(() => _remainingSeconds--);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  String _formatClock(int sec) {
+    final m = (sec ~/ 60).toString().padLeft(2, '0');
+    final s = (sec % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final progress =
+        _totalSeconds > 0 ? _remainingSeconds / _totalSeconds : 0.0;
+    return FocusReviewPage(
+      title: 'Nghỉ giải lao',
+      children: [
+        const ReviewHeader(
+          'Nghỉ một chút',
+          'Thả lỏng mắt hoặc uống nước.',
+          expression: CatExpression.sleepy,
+        ),
+        Center(
+          child: MelbelFocusTimerRing(
+            timeText: _formatClock(_remainingSeconds),
+            progress: progress.clamp(0.0, 1.0),
+            subtitle: _remainingSeconds > 0 ? 'Đang nghỉ' : 'Hết giờ nghỉ',
+            isBreak: true,
+            size: 176,
+          ),
+        ),
+        if (_remainingSeconds > 0)
+          SecondaryCta(
+            label: '+1 phút nghỉ',
+            icon: Icons.add_rounded,
+            onPressed: () => setState(() {
+              _totalSeconds += 60;
+              _remainingSeconds += 60;
+            }),
+          ),
+        PrimaryCta(
+          label: 'Về trang chủ',
+          onPressed: () => MainShellScreen.returnHome(context),
+        ),
+      ],
+    );
+  }
 }
 
 class ScheduleChangeReasonScreen extends StatefulWidget {
@@ -451,7 +540,10 @@ class _ScheduleChangeReasonScreenState
     'checkin_busy' => 'Bận việc khác',
     'checkin_skipped' => 'Hoãn phiên',
     'early_completion_pull_forward' => 'Xong sớm · làm phiên tiếp',
-    'missed_start' => 'Bắt đầu trễ',
+    'missed_start' => widget.session != null &&
+            DateTime.now().isBefore(widget.session!.scheduledStart)
+        ? 'Bắt đầu sớm'
+        : 'Bắt đầu trễ',
     'expand_next_horizon' => 'Mở rộng lịch tiếp',
     _ => null,
   };
@@ -468,55 +560,26 @@ class _ScheduleChangeReasonScreenState
             const ReviewHeader('Vì sao cần đổi lịch?', null),
           if (widget.session case final session?)
             ReviewSessionCard(session: session),
-          if (_checkInReason == null)
-            for (final (reason, icon) in const [
-              ('Chưa xong', Icons.edit_note_outlined),
-              ('Bận việc khác', Icons.schedule_outlined),
-              ('Hoãn phiên', Icons.update_outlined),
-            ])
-              MelbelCard(
-                borderRadius: 24,
-                padding: EdgeInsets.zero,
-                tone: _reason == reason
-                    ? MelbelCardTone.sage
-                    : MelbelCardTone.neutral,
-                child: ListTile(
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                  selected: _reason == reason,
-                  leading: Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(
-                      color: _reason == reason
-                          ? context.melbel.sage.withValues(alpha: 0.18)
-                          : context.melbel.sageSoft,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Icon(
-                      icon,
-                      color: _reason == reason
-                          ? context.melbel.sage
-                          : context.melbel.onSurfaceVariant,
-                    ),
-                  ),
-                  title: Text(
-                    reason,
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                  ),
-                  trailing: Icon(
-                    _reason == reason
-                        ? Icons.radio_button_checked
-                        : Icons.radio_button_unchecked,
-                    color: _reason == reason
-                        ? context.melbel.sage
-                        : context.melbel.onSurfaceVariant,
-                  ),
-                  onTap: () => setState(() => _selectedReason = reason),
-                ),
+          if (_checkInReason == null) ...[
+            const MelbelFlatDivider(),
+            for (var i = 0; i < 3; i++) ...[
+              if (i > 0) const MelbelFlatDivider(indent: 52),
+              _buildReasonRow(
+                context,
+                reason: const [
+                  'Chưa xong',
+                  'Bận việc khác',
+                  'Hoãn phiên',
+                ][i],
+                icon: const [
+                  Icons.edit_note_outlined,
+                  Icons.schedule_outlined,
+                  Icons.update_outlined,
+                ][i],
               ),
+            ],
+            const MelbelFlatDivider(),
+          ],
           PrimaryCta(
               label: 'Xem thay đổi',
               onPressed: _reason == null
@@ -540,6 +603,67 @@ class _ScheduleChangeReasonScreenState
               label: 'Để sau', onPressed: () => Navigator.pop(context)),
         ],
       );
+
+  Widget _buildReasonRow(
+    BuildContext context, {
+    required String reason,
+    required IconData icon,
+  }) {
+    final palette = context.melbel;
+    final selected = _reason == reason;
+    return Material(
+      color: selected
+          ? palette.sageSoft.withValues(alpha: 0.45)
+          : Colors.transparent,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => setState(() => _selectedReason = reason),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 58),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? palette.sage.withValues(alpha: 0.18)
+                        : palette.sageSoft,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    icon,
+                    size: 20,
+                    color: selected ? palette.sage : palette.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    reason,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color:
+                              selected ? palette.onSageSoft : palette.onSurface,
+                        ),
+                  ),
+                ),
+                Icon(
+                  selected
+                      ? Icons.radio_button_checked_rounded
+                      : Icons.radio_button_off_rounded,
+                  color: selected ? palette.sage : palette.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class ScheduleComparisonScreen extends StatefulWidget {
@@ -723,9 +847,8 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
             ? null
             : (_proposal?['proposal_id'] as String? ?? widget.proposalId);
         final run = id == null && !forceCurrent ? widget.runId : null;
-        final taskId = id == null && run == null && !forceCurrent
-            ? widget.taskId
-            : null;
+        final taskId =
+            id == null && run == null && !forceCurrent ? widget.taskId : null;
         final current = id != null
             ? await _api.proposal(id)
             : run != null
@@ -785,7 +908,8 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
   Future<void> _openAvailabilityEditor() async {
     final taskId = _proposal?['target_task_id'] as String?;
     if (taskId == null) {
-      setState(() => _error = 'Phương án chưa chỉ rõ công việc cần điều chỉnh.');
+      setState(
+          () => _error = 'Phương án chưa chỉ rõ công việc cần điều chỉnh.');
       return;
     }
     final proposalId = await Navigator.of(context).push<String>(
@@ -804,19 +928,26 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
   }
 
   void _explainDeadlineEditRequirement() {
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-      duration: Duration(seconds: 6),
-      content: Text(
-        'Chọn "Mở thêm giờ rảnh" hoặc sửa hạn trong bản nháp.',
-      ),
-    ));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        duration: const Duration(seconds: 6),
+        content: const Text(
+          'Công việc đã chốt lịch chưa hỗ trợ đổi hạn trực tiếp. Hãy mở thêm giờ rảnh để xếp lại ngay.',
+        ),
+        action: SnackBarAction(
+          label: 'Mở giờ rảnh',
+          onPressed: _openAvailabilityEditor,
+        ),
+      ));
   }
 
   DateTime? _parseLocal(Object? value) =>
       value is String ? DateTime.tryParse(value)?.toLocal() : null;
 
   String _clockOnly(DateTime date) => MaterialLocalizations.of(context)
-      .formatTimeOfDay(TimeOfDay.fromDateTime(date), alwaysUse24HourFormat: true);
+      .formatTimeOfDay(TimeOfDay.fromDateTime(date),
+          alwaysUse24HourFormat: true);
 
   String _shortDay(DateTime date) =>
       '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}';
@@ -923,8 +1054,8 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
       }
     }
 
-    for (final item
-        in (changes['sessions_to_move'] as List? ?? const []).whereType<Map>()) {
+    for (final item in (changes['sessions_to_move'] as List? ?? const [])
+        .whereType<Map>()) {
       final b = item['before'] as Map?;
       final a = item['after'] as Map?;
       inspect(b?['start'] ?? item['from_start']);
@@ -956,9 +1087,8 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
 
     final sharedDay = _detectSharedDay(changes);
     final diffEntries = _buildDiffEntries(changes, sharedDay: sharedDay);
-    final visibleCount = _showAllChanges
-        ? diffEntries.length
-        : math.min(diffEntries.length, 3);
+    final visibleCount =
+        _showAllChanges ? diffEntries.length : math.min(diffEntries.length, 3);
     final explanation = (proposal?['explanation'] as String?)?.trim();
     final hasExplanation = explanation != null && explanation.isNotEmpty;
     final explanationExpanded =
@@ -1144,13 +1274,13 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
           ),
         if (_error != null)
           MelbelCard(
-            borderRadius: 22,
+            borderRadius: MelbelMetrics.cardRadius,
             tone: MelbelCardTone.amber,
             child: Text(_error!, textAlign: TextAlign.start),
           ),
         if (_notice != null && _error == null)
           MelbelCard(
-            borderRadius: 22,
+            borderRadius: MelbelMetrics.cardRadius,
             tone: MelbelCardTone.amber,
             child: Text(_notice!, textAlign: TextAlign.start),
           ),
@@ -1181,8 +1311,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
             if (pending && needsAdjustment && _error == null)
               IconButton(
                 tooltip: 'Tính lại phương án',
-                constraints:
-                    const BoxConstraints(minWidth: 48, minHeight: 48),
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                 onPressed: _busy ? null : () => _act('rebuild'),
                 icon: Icon(
                   Icons.refresh_rounded,
@@ -1194,7 +1323,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
         ),
         if (proposal == null && !_busy && _error == null)
           MelbelCard(
-            borderRadius: 22,
+            borderRadius: MelbelMetrics.cardRadius,
             child: Row(
               children: [
                 Icon(
@@ -1214,7 +1343,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
           ),
         if (proposal != null && diffEntries.isNotEmpty)
           MelbelCard(
-            borderRadius: 22,
+            borderRadius: MelbelMetrics.cardRadius,
             padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1309,7 +1438,7 @@ class _ScheduleStatusBanner extends StatelessWidget {
 
     return MelbelCard(
       tone: tone,
-      borderRadius: 24,
+      borderRadius: MelbelMetrics.cardRadius,
       padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1330,7 +1459,7 @@ class _ScheduleStatusBanner extends StatelessWidget {
                       headline,
                       textAlign: TextAlign.start,
                       style: textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w700,
                         color: headlineColor,
                       ),
                     ),
@@ -1459,7 +1588,7 @@ class _DiffEntryRow extends StatelessWidget {
                   maxLines: 1,
                   style: textTheme.labelMedium?.copyWith(
                     color: palette.onSageSoft,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w700,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
@@ -1505,7 +1634,8 @@ class AvailabilityAdjustmentScreen extends StatefulWidget {
 class _AvailabilityAdjustmentScreenState
     extends State<AvailabilityAdjustmentScreen> {
   final _api = ApiClient();
-  DateTime _date = DateUtils.dateOnly(DateTime.now().add(const Duration(days: 1)));
+  DateTime _date =
+      DateUtils.dateOnly(DateTime.now().add(const Duration(days: 1)));
   TimeOfDay _start = const TimeOfDay(hour: 18, minute: 0);
   TimeOfDay _end = const TimeOfDay(hour: 19, minute: 0);
   bool _busy = false;
@@ -1566,9 +1696,8 @@ class _AvailabilityAdjustmentScreenState
           item['end_local'] == addedInterval['end_local'])) {
         throw const ApiException('Khung giờ này đã có trong lịch rảnh.');
       }
-      final mergedIntervals = [...baseIntervals, addedInterval]
-        ..sort((a, b) => (a['start_local'] as String)
-            .compareTo(b['start_local'] as String));
+      final mergedIntervals = [...baseIntervals, addedInterval]..sort((a, b) =>
+          (a['start_local'] as String).compareTo(b['start_local'] as String));
       final override = {'date': dateKey, 'intervals': mergedIntervals};
       if (existingIndex >= 0) {
         overrides[existingIndex] = override;
@@ -1585,7 +1714,7 @@ class _AvailabilityAdjustmentScreenState
         'expected_task_revision': task['revision'],
         'changes': {'availability': updatedAvailability},
       };
-      final path = '/settings/change-requests';
+      const path = '/settings/change-requests';
       final result = await _api.postData(
         path,
         data: payload,
@@ -1649,6 +1778,12 @@ class _AvailabilityAdjustmentScreenState
     setState(() {
       if (start) {
         _start = value;
+        final startMin = value.hour * 60 + value.minute;
+        final endMin = _end.hour * 60 + _end.minute;
+        if (startMin >= endMin) {
+          final bumped = (startMin + 120).clamp(0, 23 * 60 + 55);
+          _end = TimeOfDay(hour: bumped ~/ 60, minute: bumped % 60);
+        }
       } else {
         _end = value;
       }
@@ -1667,18 +1802,23 @@ class _AvailabilityAdjustmentScreenState
           TextButton.icon(
             onPressed: _busy ? null : _pickDate,
             icon: const Icon(Icons.calendar_today_outlined),
-            label: Text(MaterialLocalizations.of(context).formatMediumDate(_date)),
+            label:
+                Text(MaterialLocalizations.of(context).formatMediumDate(_date)),
           ),
           Wrap(
             spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              OutlinedButton(
+              OutlinedButton.icon(
                 onPressed: _busy ? null : () => _pickTime(start: true),
-                child: Text('Từ ${_clock(_start)}'),
+                icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                label: Text('Bắt đầu: ${_clock(_start)}'),
               ),
-              OutlinedButton(
+              const Icon(Icons.arrow_forward_rounded, size: 18),
+              OutlinedButton.icon(
                 onPressed: _busy ? null : () => _pickTime(start: false),
-                child: Text('Đến ${_clock(_end)}'),
+                icon: const Icon(Icons.stop_rounded, size: 18),
+                label: Text('Kết thúc: ${_clock(_end)}'),
               ),
             ],
           ),

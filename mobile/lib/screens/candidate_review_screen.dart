@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../core/api_client.dart';
 import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../providers/task_provider.dart';
 import '../services/pre_session_reminder_sync.dart';
+import '../widgets/calendar_fallback.dart';
 import '../widgets/melbel_ui.dart';
 import 'task_summary_screen.dart';
 import 'uf2_screens.dart'
@@ -16,7 +18,8 @@ import 'uf2_screens.dart'
         FeasibilityScreen,
         PlanLockedScreen,
         UnconfirmedPlanScreen,
-        VoiceAssistantModal;
+        VoiceAssistantModal,
+        showMelbelExtendDeadlineSheet;
 
 class CandidateReviewScreen extends StatelessWidget {
   const CandidateReviewScreen({super.key});
@@ -26,10 +29,27 @@ class CandidateReviewScreen extends StatelessWidget {
     final task = context.watch<TaskProvider>();
     final candidate = task.candidate;
     if (candidate == null) {
-      return Scaffold(
-        appBar: const MelbelAppBar(title: 'Kế hoạch', showBack: true),
-        body: Center(
-            child: Text(task.apiError ?? 'Chưa có phương án từ máy chủ.')),
+      return MelbelPageBackdrop(
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          appBar: const MelbelAppBar(title: 'Kế hoạch', showBack: true),
+          body: SafeArea(
+              child: ListView(
+            padding: MelbelLayout.pageInsets(context,
+                top: MelbelMetrics.pageTop, bottom: 28),
+            children: [
+              const Center(
+                  child: MelbelMascot(expression: CatExpression.sleepy)),
+              const SizedBox(height: MelbelMetrics.sectionGap),
+              Text(task.apiError ?? 'Chưa có phương án cho công việc này.',
+                  textAlign: TextAlign.center),
+              const SizedBox(height: MelbelMetrics.sectionGap),
+              SecondaryCta(
+                  label: 'Quay lại bản nháp',
+                  onPressed: () => Navigator.maybePop(context)),
+            ],
+          )),
+        ),
       );
     }
     final feasibility = candidate.feasibility;
@@ -57,11 +77,6 @@ class CandidateReviewScreen extends StatelessWidget {
     final canConfirm =
         candidate.isFeasible && !hasPastSession && !task.isApiBusy;
     final title = task.title.isEmpty ? 'Công việc' : task.title;
-    final horizon = candidate.raw['planning_horizon'] as Map?;
-    final windowStart =
-        DateTime.tryParse(horizon?['start_at'] as String? ?? '');
-    final windowEnd = DateTime.tryParse(horizon?['end_at'] as String? ?? '');
-    final dates = MaterialLocalizations.of(context);
 
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
@@ -80,365 +95,430 @@ class CandidateReviewScreen extends StatelessWidget {
         appBar: const MelbelAppBar(
           title: 'Kế hoạch đề xuất',
           showBack: true,
-          showTitleRays: true,
+          showAccountAction: false,
+          showTitleRays: false,
         ),
         body: SafeArea(
           child: ListView(
-          padding: MelbelLayout.pageInsets(context, top: 12, bottom: 28),
-          children: [
-            const PlanningStageHeader(step: 3, label: 'Xem phương án'),
-            const SizedBox(height: 16),
-            MelbelEntrance(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: textTheme.headlineSmall?.copyWith(
-                      color: palette.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      MelbelStatusPill(
-                        label:
-                            'Hạn chót: ${task.formatDeadline(task.deadline)}',
-                        icon: Icons.flag_outlined,
-                        tone: MelbelCardTone.muted,
-                      ),
-                      if (windowStart != null && windowEnd != null)
-                        MelbelStatusPill(
-                          label:
-                              'Khoảng lập lịch: ${dates.formatShortDate(windowStart.toLocal())} – ${dates.formatShortDate(windowEnd.toLocal())}',
-                          icon: Icons.date_range_outlined,
-                          tone: MelbelCardTone.muted,
-                        ),
-                    ],
-                  ),
-                ],
+            padding: MelbelLayout.pageInsets(context,
+                top: MelbelMetrics.pageTop, bottom: 24),
+            children: [
+              const PlanningStageHeader(
+                step: 3,
+                label: 'Xem phương án',
+                showMascot: true,
               ),
-            ),
-            const SizedBox(height: 14),
-            MelbelCard(
-              tone: candidate.isFeasible && !candidate.stale && !hasPastSession
-                  ? MelbelCardTone.sage
-                  : MelbelCardTone.amber,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        candidate.isFeasible
-                            ? Icons.check_circle_outline_rounded
-                            : Icons.info_outline_rounded,
-                        color:
-                            candidate.isFeasible ? palette.sage : palette.amber,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          candidate.isFeasible && hasRemainder
-                              ? 'Phần có lịch đã xếp được'
-                              : _feasibilityLabel(candidate.feasibilityStatus),
-                          style: textTheme.titleSmall?.copyWith(
-                            color: candidate.isFeasible
-                                ? palette.onSageSoft
-                                : palette.onAmberSoft,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Phiên bản ${candidate.reviewRevision}',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: candidate.isFeasible
-                          ? palette.onSageSoft.withValues(alpha: 0.8)
-                          : palette.onAmberSoft.withValues(alpha: 0.8),
-                    ),
-                  ),
-                  if (!candidate.isFeasible &&
-                      deficitSeconds != null &&
-                      deficitSeconds > 0) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      'Thiếu tối thiểu ${_minutes(deficitSeconds)} phút trước hạn chót.',
-                      style: textTheme.bodyMedium?.copyWith(
-                        color: palette.onAmberSoft,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                  if (!candidate.isFeasible &&
-                      (deficitSeconds ?? 0) <= 0 &&
-                      unscheduledSeconds > 0) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      'Còn ${_minutes(unscheduledSeconds)} phút chưa xếp vào giờ rảnh.',
-                      style: textTheme.bodyMedium?.copyWith(
-                        color: palette.onAmberSoft,
-                      ),
-                    ),
-                  ],
-                  if (candidate.stale) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      'Nguồn dữ liệu đã thay đổi. Hãy tạo lại phương án trước khi xác nhận.',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: palette.onAmberSoft,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                  if (hasPastSession) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      'Có phiên đã qua hoặc chưa có giờ bắt đầu. Hãy chỉnh lại lịch.',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: palette.onAmberSoft,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-            if (firstMicroTask != null) ...[
-              MelbelCard(
-                tone: MelbelCardTone.amber,
-                borderRadius: 26,
-                padding: const EdgeInsets.all(18),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: palette.amber.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      alignment: Alignment.center,
-                      child: Icon(
-                        Icons.rocket_launch_outlined,
-                        size: 22,
-                        color: palette.amberInk,
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Eyebrow(
-                            'KHỞI ĐỘNG 2 PHÚT ĐẦU TIÊN',
-                            color: palette.onAmberSoft,
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            firstMicroTask,
-                            style: textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: palette.onAmberSoft,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-            ],
-            if (hasRemainder) ...[
-              MelbelCard(
-                tone: MelbelCardTone.amber,
+              const SizedBox(height: 10),
+              MelbelEntrance(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Phần chưa có lịch',
-                      style: textTheme.titleSmall?.copyWith(
-                        color: palette.onAmberSoft,
+                      title,
+                      style: textTheme.headlineSmall?.copyWith(
+                        color: palette.onSurface,
                       ),
                     ),
                     const SizedBox(height: 6),
-                    if (unexpandedScope.isNotEmpty)
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        MelbelStatusPill(
+                          label:
+                              'Hạn chót: ${task.formatDeadline(task.deadline)}',
+                          icon: Icons.flag_outlined,
+                          tone: MelbelCardTone.muted,
+                        ),
+                        if (candidate.sessions.isNotEmpty)
+                          MelbelStatusPill(
+                            label: '${candidate.sessions.length} phiên',
+                            icon: Icons.schedule_rounded,
+                            tone: MelbelCardTone.sage,
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              MelbelCard(
+                padding: const EdgeInsets.all(12),
+                tone:
+                    candidate.isFeasible && !candidate.stale && !hasPastSession
+                        ? MelbelCardTone.sage
+                        : MelbelCardTone.amber,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Icon(
+                          candidate.isFeasible
+                              ? Icons.check_circle_outline_rounded
+                              : Icons.info_outline_rounded,
+                          color: candidate.isFeasible
+                              ? palette.sage
+                              : palette.amber,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                candidate.isFeasible && hasRemainder
+                                    ? 'Phần có lịch đã xếp được'
+                                    : _feasibilityLabel(
+                                        candidate.feasibilityStatus),
+                                style: textTheme.titleSmall?.copyWith(
+                                  color: candidate.isFeasible
+                                      ? palette.onSageSoft
+                                      : palette.onAmberSoft,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 2,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    'Phiên bản ${candidate.reviewRevision}',
+                                    style: textTheme.bodySmall,
+                                  ),
+                                  if (candidate.reviewRevision > 1)
+                                    Text(
+                                      'Đã tính lại theo thay đổi mới nhất',
+                                      style: textTheme.bodySmall?.copyWith(
+                                        color: palette.onSurfaceVariant,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        MelbelMascot(
+                          width: 52,
+                          height: 46,
+                          showBackdrop: false,
+                          expression: candidate.isFeasible
+                              ? CatExpression.happy
+                              : CatExpression.neutral,
+                        ),
+                      ],
+                    ),
+                    if (!candidate.isFeasible &&
+                        deficitSeconds != null &&
+                        deficitSeconds > 0) ...[
+                      const SizedBox(height: 6),
                       Text(
-                        'Chưa chia thành bước: $unexpandedScope',
+                        'Thiếu ${_minutes(deficitSeconds)} phút trước hạn.',
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: palette.onAmberSoft,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    if (!candidate.isFeasible &&
+                        unscheduledSeconds > 0 &&
+                        unscheduledSeconds != (deficitSeconds ?? 0)) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Còn ${_minutes(unscheduledSeconds)} phút chưa xếp giờ.',
                         style: textTheme.bodyMedium?.copyWith(
                           color: palette.onAmberSoft,
                         ),
                       ),
-                    if (stepsWithoutFullSchedule.isNotEmpty)
+                    ],
+                    if (candidate.stale) ...[
+                      const SizedBox(height: 6),
                       Text(
-                        'Bước chưa xếp đủ: ${stepsWithoutFullSchedule.join(', ')}',
-                        style: textTheme.bodyMedium?.copyWith(
+                        'Dữ liệu đã đổi · Hãy tạo lại.',
+                        style: textTheme.bodySmall?.copyWith(
                           color: palette.onAmberSoft,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    if (hasPastSession) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Có phiên đã qua giờ · Hãy chỉnh lại.',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: palette.onAmberSoft,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    if (!candidate.isFeasible) ...[
+                      const SizedBox(height: 8),
+                      ActionChip(
+                        avatar: Icon(
+                          Icons.tune_rounded,
+                          size: 16,
+                          color: palette.amberInk,
+                        ),
+                        label: const Text('Điều chỉnh'),
+                        backgroundColor: palette.surface,
+                        onPressed: task.isApiBusy
+                            ? null
+                            : () => _openFeasibility(context, deficitSeconds),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              if (firstMicroTask != null && candidate.steps.isEmpty) ...[
+                MelbelCard(
+                  tone: MelbelCardTone.sage,
+                  borderRadius: MelbelMetrics.cardRadius,
+                  padding: const EdgeInsets.all(MelbelMetrics.cardPadding),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: palette.sage.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          Icons.rocket_launch_outlined,
+                          size: 20,
+                          color: palette.accentInk,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Eyebrow(
+                              'KHỞI ĐỘNG 2 PHÚT ĐẦU TIÊN',
+                              color: palette.onSageSoft,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              firstMicroTask,
+                              style: textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: palette.onSageSoft,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+              if (hasRemainder) ...[
+                MelbelCard(
+                  padding: const EdgeInsets.all(14),
+                  tone: MelbelCardTone.amber,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Phần chưa có lịch',
+                        style: textTheme.titleSmall?.copyWith(
+                          color: palette.onAmberSoft,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      if (unexpandedScope.isNotEmpty)
+                        Text(
+                          'Chưa chia thành bước: $unexpandedScope',
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: palette.onAmberSoft,
+                          ),
+                        ),
+                      if (stepsWithoutFullSchedule.isNotEmpty)
+                        Text(
+                          'Bước chưa xếp đủ: ${stepsWithoutFullSchedule.join(', ')}',
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: palette.onAmberSoft,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  if (candidate.steps.isNotEmpty)
+                    const Eyebrow('Bước đầu tiên')
+                  else
+                    const SizedBox.shrink(),
+                  ActionChip(
+                    avatar: Icon(Icons.tune_rounded,
+                        size: 18, color: palette.accentInk),
+                    label: const Text('Tùy chỉnh kế hoạch'),
+                    backgroundColor: palette.surface,
+                    onPressed: task.isApiBusy
+                        ? null
+                        : () => _openCustomizeSheet(
+                              context,
+                              hasSteps: candidate.steps.isNotEmpty,
+                            ),
+                  ),
+                ],
+              ),
+              if (candidate.steps.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                _stepCard(
+                    context,
+                    candidate.steps.first,
+                    0,
+                    candidate.sessions.where((session) =>
+                        session['client_step_key'] ==
+                        candidate.steps.first['client_step_key'])),
+              ],
+              if (candidate.steps.length > 1)
+                MelbelDisclosure(
+                  boxed: false,
+                  icon: Icons.format_list_numbered_rounded,
+                  title: 'Xem ${candidate.steps.length - 1} bước còn lại',
+                  children: [
+                    for (var i = 1; i < candidate.steps.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: _stepCard(
+                            context,
+                            candidate.steps[i],
+                            i,
+                            candidate.sessions.where((session) =>
+                                session['client_step_key'] ==
+                                candidate.steps[i]['client_step_key'])),
+                      ),
+                  ],
+                ),
+              if (candidate.sessions.isNotEmpty)
+                MelbelDisclosure(
+                  boxed: false,
+                  icon: Icons.calendar_today_outlined,
+                  title: 'Xem lịch ${candidate.sessions.length} phiên',
+                  children: [
+                    for (final session in candidate.sessions)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: _sessionCard(
+                          context,
+                          session,
+                          hasBuffer: _stepHasBuffer(
+                            candidate.steps,
+                            session['client_step_key'],
+                            session['work_seconds'] as int? ?? 0,
+                          ),
                         ),
                       ),
                   ],
                 ),
-              ),
-              const SizedBox(height: 14),
-            ],
-            Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              children: [
-                ActionChip(
-                  avatar: Icon(Icons.tune_rounded,
-                      size: 18, color: palette.accentInk),
-                  label: const Text('Tùy chỉnh theo ý tôi'),
-                  backgroundColor: palette.surface,
+              if (candidate.isPartiallyDecomposed) ...[
+                const SizedBox(height: 4),
+                MelbelCard(
+                  tone: MelbelCardTone.muted,
+                  child: Text(
+                    'Phần dư sẽ chia tiếp sau.',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: palette.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              if (!candidate.isFeasible) ...[
+                SecondaryCta(
+                  label:
+                      task.isApiBusy ? 'Đang tính lại…' : 'Xem cách điều chỉnh',
+                  icon: Icons.edit_calendar_outlined,
                   onPressed: task.isApiBusy
                       ? null
-                      : () => Navigator.push(
-                            context,
-                            MaterialPageRoute<void>(
-                              builder: (_) => const DecompositionChoiceScreen(
-                                returnToReview: true,
-                              ),
-                            ),
-                          ),
+                      : () => _openFeasibility(context, deficitSeconds),
                 ),
-                if (candidate.steps.isNotEmpty)
-                  ActionChip(
-                    avatar: Icon(Icons.mic_none_rounded,
-                        size: 18, color: palette.accentInk),
-                    label: const Text('Tùy chỉnh bằng giọng nói'),
-                    backgroundColor: palette.surface,
-                    onPressed:
-                        task.isApiBusy ? null : () => _adjustByVoice(context),
-                  ),
+                const SizedBox(height: 8),
               ],
-            ),
-            if (candidate.steps.isNotEmpty) ...[
+              PrimaryCta(
+                label: task.isApiBusy
+                    ? 'Đang xác nhận…'
+                    : hasRemainder
+                        ? 'Chốt phần đã xếp lịch'
+                        : 'Chốt kế hoạch',
+                icon: task.isApiBusy
+                    ? Icons.hourglass_top_rounded
+                    : Icons.check_circle_rounded,
+                onPressed: canConfirm ? () => _confirm(context) : null,
+              ),
               const SizedBox(height: 8),
-              const Eyebrow('Bước đầu tiên'),
-              const SizedBox(height: 8),
-              _stepCard(
-                  context,
-                  candidate.steps.first,
-                  0,
-                  candidate.sessions.where((session) =>
-                      session['client_step_key'] ==
-                      candidate.steps.first['client_step_key'])),
-            ],
-            if (candidate.steps.length > 1)
-              ExpansionTile(
-                key: const PageStorageKey('proposal-other-steps'),
-                title: Text('Xem ${candidate.steps.length - 1} bước còn lại'),
-                children: [
-                  for (var i = 1; i < candidate.steps.length; i++)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: _stepCard(
-                          context,
-                          candidate.steps[i],
-                          i,
-                          candidate.sessions.where((session) =>
-                              session['client_step_key'] ==
-                              candidate.steps[i]['client_step_key'])),
-                    ),
-                ],
-              ),
-            if (candidate.sessions.isNotEmpty)
-              ExpansionTile(
-                key: const PageStorageKey('proposal-sessions'),
-                title: Text('Xem lịch ${candidate.sessions.length} phiên'),
-                children: [
-                  for (final session in candidate.sessions)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: _sessionCard(context, session),
-                    ),
-                ],
-              ),
-            if (candidate.isPartiallyDecomposed) ...[
-              const SizedBox(height: 4),
-              MelbelCard(
-                tone: MelbelCardTone.muted,
-                child: Text(
-                  'Phần còn lại sẽ chia tiếp khi cập nhật.',
-                  style: textTheme.bodySmall?.copyWith(
-                    color: palette.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ],
-            const SizedBox(height: 16),
-            if (!candidate.isFeasible) ...[
               SecondaryCta(
-                label:
-                    task.isApiBusy ? 'Đang tính lại…' : 'Xem cách điều chỉnh',
-                icon: Icons.edit_calendar_outlined,
+                label: 'Lưu chưa chốt',
+                height: 44,
                 onPressed: task.isApiBusy
                     ? null
-                    : () => _openFeasibility(context, deficitSeconds),
+                    : () {
+                        task.savePlanForLater();
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute<void>(
+                            builder: (_) => const UnconfirmedPlanScreen(),
+                          ),
+                        );
+                      },
               ),
-              const SizedBox(height: 10),
-            ],
-            PrimaryCta(
-              label: task.isApiBusy
-                  ? 'Đang xác nhận…'
-                  : hasRemainder
-                      ? 'Chốt phần đã xếp lịch'
-                      : 'Chốt kế hoạch',
-              icon: task.isApiBusy
-                  ? Icons.hourglass_top_rounded
-                  : Icons.lock_outline_rounded,
-              onPressed: canConfirm ? () => _confirm(context) : null,
-            ),
-            const SizedBox(height: 10),
-            SecondaryCta(
-              label: 'Lưu phương án chưa chốt',
-              onPressed: task.isApiBusy
-                  ? null
-                  : () {
-                      task.savePlanForLater();
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute<void>(
-                          builder: (_) => const UnconfirmedPlanScreen(),
-                        ),
-                      );
-                    },
-            ),
-            if (task.apiError != null) ...[
-              const SizedBox(height: 12),
-              MelbelCard(
-                tone: MelbelCardTone.amber,
-                padding: const EdgeInsets.all(12),
-                child: Text(
-                  task.apiError!,
-                  style: textTheme.bodySmall?.copyWith(
-                    color: palette.onAmberSoft,
+              if (task.apiError != null) ...[
+                const SizedBox(height: 12),
+                MelbelCard(
+                  tone: MelbelCardTone.amber,
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    task.apiError!,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: palette.onAmberSoft,
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
-    ),
     );
   }
 
   static String _feasibilityLabel(String status) => switch (status) {
-        'feasible' => 'Đủ thời gian trước hạn chót',
-        'infeasible' => 'Chưa đủ thời gian trước hạn chót',
-        'search_inconclusive' => 'Chưa thể kết luận khả năng xếp lịch',
+        'feasible' => 'Đủ giờ trước hạn',
+        'infeasible' => 'Thiếu giờ trước hạn',
+        'search_inconclusive' => 'Chưa rõ khả năng xếp',
         _ => 'Cần kiểm tra lại khả năng xếp lịch.',
       };
 
   static int _minutes(int seconds) => (seconds / 60).ceil();
+
+  static bool _stepHasBuffer(
+    List<Map<String, dynamic>> steps,
+    Object? stepKey,
+    int workSeconds,
+  ) {
+    final match =
+        steps.where((s) => s['client_step_key'] == stepKey).firstOrNull;
+    if (match == null) return false;
+    final multiplier = (match['buffer_multiplier'] as num?)?.toDouble() ?? 1.0;
+    final baseSeconds = match['estimated_base_seconds'] as int? ?? 0;
+    return multiplier > 1.0 || (baseSeconds > 0 && workSeconds > baseSeconds);
+  }
 
   Widget _stepCard(
     BuildContext context,
@@ -449,11 +529,20 @@ class CandidateReviewScreen extends StatelessWidget {
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
     final seconds = step['estimated_base_seconds'] as int? ?? 0;
+    final bufferMultiplier =
+        (step['buffer_multiplier'] as num?)?.toDouble() ?? 1.0;
+    final scheduledWorkSeconds = sessions.fold<int>(
+      0,
+      (sum, s) => sum + ((s['work_seconds'] as int?) ?? 0),
+    );
+    final hasBuffer = bufferMultiplier > 1.0 ||
+        (seconds > 0 && scheduledWorkSeconds > seconds);
     final output = step['expected_output'] as String?;
     final firstSession = sessions.firstOrNull;
     final microTask = firstSession?['micro_task_text'] as String?;
 
     return MelbelCard(
+      padding: const EdgeInsets.all(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -490,19 +579,33 @@ class CandidateReviewScreen extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 6),
-          const Eyebrow('Đầu ra'),
-          const SizedBox(height: 4),
-          Text(
-            output == null || output.trim().isEmpty
-                ? 'Chưa có kết quả đầu ra'
-                : output,
-            style: textTheme.bodyMedium,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(
+                  Icons.flag_outlined,
+                  size: 15,
+                  color: palette.accentInk,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  output == null || output.trim().isEmpty
+                      ? 'Chưa có kết quả đầu ra'
+                      : output,
+                  style: textTheme.bodyMedium,
+                ),
+              ),
+            ],
           ),
           if (microTask != null && microTask.trim().isNotEmpty) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
                 color: palette.sageSoft,
                 borderRadius: BorderRadius.circular(12),
@@ -524,7 +627,7 @@ class CandidateReviewScreen extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 6,
@@ -535,10 +638,16 @@ class CandidateReviewScreen extends StatelessWidget {
                   tone: MelbelCardTone.sage,
                 ),
               MelbelStatusPill(
-                label:
-                    '${_minutes(seconds)} phút · đệm ×${step['buffer_multiplier'] ?? '—'}',
+                label: '${_minutes(seconds)} phút',
                 tone: MelbelCardTone.muted,
               ),
+              if (hasBuffer)
+                MelbelStatusPill(
+                  label: scheduledWorkSeconds > 0
+                      ? 'Xếp ${_minutes(scheduledWorkSeconds)} phút · đã gồm đệm'
+                      : 'đã gồm đệm',
+                  tone: MelbelCardTone.muted,
+                ),
             ],
           ),
         ],
@@ -546,7 +655,11 @@ class CandidateReviewScreen extends StatelessWidget {
     );
   }
 
-  Widget _sessionCard(BuildContext context, Map<String, dynamic> session) {
+  Widget _sessionCard(
+    BuildContext context,
+    Map<String, dynamic> session, {
+    bool hasBuffer = false,
+  }) {
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
     final start =
@@ -561,23 +674,14 @@ class CandidateReviewScreen extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              MelbelStatusPill(
-                label: '${time(start)} – ${time(end)}',
-                icon: Icons.schedule_rounded,
-                tone: MelbelCardTone.sage,
-              ),
-              MelbelStatusPill(
-                label:
-                    'Làm ${_minutes(session['work_seconds'] as int? ?? 0)}p · nghỉ ${_minutes(session['rest_seconds'] as int? ?? 0)}p',
-                tone: MelbelCardTone.muted,
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
+          Text('${time(start)} – ${time(end)}', style: textTheme.titleSmall),
+          const SizedBox(height: 4),
+          Text(
+              '${_minutes(session['work_seconds'] as int? ?? 0)}p'
+              '${hasBuffer ? ' (gồm đệm)' : ''} · '
+              'nghỉ ${_minutes(session['rest_seconds'] as int? ?? 0)}p',
+              style: textTheme.bodySmall),
+          const SizedBox(height: 6),
           Text(
             'Khởi động 2 phút: ${session['micro_task_text'] ?? 'Chưa có gợi ý'}',
             style: textTheme.bodySmall?.copyWith(
@@ -599,77 +703,121 @@ class CandidateReviewScreen extends StatelessWidget {
     var minutes = ((step['estimated_base_seconds'] as int? ?? 1500) / 60)
         .round()
         .toString();
+    final minutesController = TextEditingController(text: minutes);
     final form = GlobalKey<FormState>();
-    final save = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            8,
-            20,
-            MediaQuery.viewInsetsOf(sheetContext).bottom + 20,
-          ),
-          child: Form(
-            key: form,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Chỉnh bước kế hoạch',
-                    style: Theme.of(sheetContext).textTheme.titleLarge),
-                const SizedBox(height: 14),
-                TextFormField(
-                  initialValue: title,
-                  decoration: const InputDecoration(labelText: 'Tên bước'),
-                  onChanged: (value) => title = value,
-                  validator: (value) =>
-                      (value ?? '').trim().isEmpty ? 'Nhập tên bước.' : null,
+    bool? save;
+    try {
+      save = await showModalBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (sheetContext) => SafeArea(
+          child: StatefulBuilder(
+            builder: (sheetContext, setSheetState) {
+              final selectedMin = int.tryParse(minutes.trim());
+              return SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  8,
+                  20,
+                  MediaQuery.viewInsetsOf(sheetContext).bottom + 20,
                 ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  initialValue: output,
-                  decoration:
-                      const InputDecoration(labelText: 'Kết quả mong muốn'),
-                  maxLines: null,
-                  onChanged: (value) => output = value,
-                  validator: (value) => (value ?? '').trim().isEmpty
-                      ? 'Nhập kết quả bạn muốn đạt.'
-                      : null,
+                child: Form(
+                  key: form,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Chỉnh bước kế hoạch',
+                          style: Theme.of(sheetContext).textTheme.titleLarge),
+                      const SizedBox(height: 14),
+                      TextFormField(
+                        initialValue: title,
+                        minLines: 1,
+                        maxLines: 3,
+                        decoration: const InputDecoration(
+                          labelText: 'Tên bước',
+                        ),
+                        onChanged: (value) => title = value,
+                        validator: (value) => (value ?? '').trim().isEmpty
+                            ? 'Nhập tên bước.'
+                            : null,
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        initialValue: output,
+                        minLines: 1,
+                        maxLines: null,
+                        decoration: const InputDecoration(
+                          labelText: 'Kết quả mong muốn',
+                        ),
+                        onChanged: (value) => output = value,
+                        validator: (value) => (value ?? '').trim().isEmpty
+                            ? 'Nhập kết quả bạn muốn đạt.'
+                            : null,
+                      ),
+                      const SizedBox(height: 12),
+                      const MelbelFieldLabel('Thời lượng ước tính (phút)'),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final preset in const [15, 25, 30, 45, 60])
+                            ChoiceChip(
+                              label: Text('${preset}p'),
+                              selected: selectedMin == preset,
+                              onSelected: (_) {
+                                minutes = '$preset';
+                                minutesController.text = minutes;
+                                minutesController.selection =
+                                    TextSelection.collapsed(
+                                        offset: minutes.length);
+                                setSheetState(() {});
+                              },
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      TextFormField(
+                        controller: minutesController,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          hintText: 'Thời lượng ước tính (phút)',
+                          floatingLabelBehavior: FloatingLabelBehavior.never,
+                        ),
+                        onChanged: (value) {
+                          minutes = value;
+                          setSheetState(() {});
+                        },
+                        validator: (value) =>
+                            (int.tryParse(value?.trim() ?? '') ?? 0) < 1
+                                ? 'Nhập số phút từ 1 trở lên.'
+                                : null,
+                      ),
+                      const SizedBox(height: 16),
+                      PrimaryCta(
+                        label: 'Gửi thay đổi',
+                        onPressed: () {
+                          if (form.currentState!.validate())
+                            Navigator.pop(sheetContext, true);
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      SecondaryCta(
+                        label: 'Để sau',
+                        onPressed: () => Navigator.pop(sheetContext, false),
+                      ),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  initialValue: minutes,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                      labelText: 'Thời lượng ước tính (phút)'),
-                  onChanged: (value) => minutes = value,
-                  validator: (value) =>
-                      (int.tryParse(value?.trim() ?? '') ?? 0) < 1
-                          ? 'Nhập số phút từ 1 trở lên.'
-                          : null,
-                ),
-                const SizedBox(height: 16),
-                PrimaryCta(
-                  label: 'Gửi thay đổi',
-                  onPressed: () {
-                    if (form.currentState!.validate())
-                      Navigator.pop(sheetContext, true);
-                  },
-                ),
-                const SizedBox(height: 8),
-                SecondaryCta(
-                  label: 'Để sau',
-                  onPressed: () => Navigator.pop(sheetContext, false),
-                ),
-              ],
-            ),
+              );
+            },
           ),
         ),
-      ),
-    );
+      );
+    } finally {
+      minutesController.dispose();
+    }
     if (save != true || !context.mounted) return;
     try {
       await task.editCandidateStep(
@@ -684,6 +832,86 @@ class CandidateReviewScreen extends StatelessWidget {
           SnackBar(content: Text('Chưa sửa được phương án: $error')),
         );
       }
+    }
+  }
+
+  Future<void> _openCustomizeSheet(
+    BuildContext context, {
+    required bool hasSteps,
+  }) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final palette = sheetContext.melbel;
+        final textTheme = Theme.of(sheetContext).textTheme;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Text(
+                    'Tùy chỉnh kế hoạch',
+                    style: textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: palette.onSurface,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                ListTile(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  leading: Icon(Icons.tune_rounded, color: palette.accentInk),
+                  title: const Text('Tùy chỉnh theo ý tôi'),
+                  subtitle: Text(
+                    'Chọn cách chia bước hoặc thời lượng phiên',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: palette.onSurfaceVariant,
+                    ),
+                  ),
+                  onTap: () => Navigator.pop(sheetContext, 'manual'),
+                ),
+                if (hasSteps)
+                  ListTile(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    leading: Icon(Icons.mic_none_rounded,
+                        color: palette.accentInk),
+                    title: const Text('Tùy chỉnh bằng giọng nói'),
+                    subtitle: Text(
+                      'Nói yêu cầu để AI xếp lại nhanh',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: palette.onSurfaceVariant,
+                      ),
+                    ),
+                    onTap: () => Navigator.pop(sheetContext, 'voice'),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (choice == null || !context.mounted) return;
+    if (choice == 'manual') {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => const DecompositionChoiceScreen(
+            returnToReview: true,
+          ),
+        ),
+      );
+    } else if (choice == 'voice') {
+      await _adjustByVoice(context);
     }
   }
 
@@ -735,6 +963,14 @@ class CandidateReviewScreen extends StatelessWidget {
       ),
     );
     if (choice == null || !context.mounted) return;
+    if (choice == FeasibilityAdjustment.keepCurrent) {
+      context.read<TaskProvider>().savePlanForLater();
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(builder: (_) => const UnconfirmedPlanScreen()),
+      );
+      return;
+    }
     if (choice == FeasibilityAdjustment.deadline) {
       await _reviseDeadline(context);
       return;
@@ -749,32 +985,69 @@ class CandidateReviewScreen extends StatelessWidget {
 
   Future<void> _reviseDeadline(BuildContext context) async {
     final task = context.read<TaskProvider>();
-    final current = task.deadline;
-    final initial = current != null && current.isAfter(DateTime.now())
-        ? current
-        : DateTime.now().add(const Duration(days: 1));
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: initial,
-      firstDate: DateTime.now(),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
-      helpText: 'Chọn ngày hạn mới',
+    final revised = await showMelbelExtendDeadlineSheet(
+      context,
+      currentDeadline: task.deadline,
+      formatDeadline: task.formatDeadline,
     );
-    if (picked == null || !context.mounted) return;
-    final revised = DateTime(
-      picked.year,
-      picked.month,
-      picked.day,
-      current?.hour ?? 18,
-      current?.minute ?? 0,
-    );
+    if (revised == null || !context.mounted) return;
     try {
       await task.reviseDeadlineAndRegenerate(revised);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(
+            content: Text('Đã nới hạn chót đến ${task.formatDeadline(revised)}'),
+          ));
+      }
+    } on ApiException catch (error) {
+      if (!context.mounted) return;
+      if (error.code == 'NEEDS_SUMMARY_REVIEW') {
+        await Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => const TaskSummaryScreen(returnToReview: true),
+          ),
+        );
+        return;
+      }
+      if (isCalendarUnavailable(error)) {
+        showCalendarFallbackSnackBar(
+          context,
+          onUseManualAvailability: () =>
+              unawaited(_regenerateManual(context, task)),
+        );
+        return;
+      }
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('Chưa tính lại được: ${error.message}')),
+        );
     } catch (error) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Chưa tính lại được: $error')),
-        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(content: Text('Chưa tính lại được: $error')),
+          );
+      }
+    }
+  }
+
+  Future<void> _regenerateManual(
+    BuildContext context,
+    TaskProvider task,
+  ) async {
+    try {
+      await task.generateCandidateOnBackend(useManualAvailability: true);
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(content: Text('Chưa tạo được phương án: $error')),
+          );
       }
     }
   }
