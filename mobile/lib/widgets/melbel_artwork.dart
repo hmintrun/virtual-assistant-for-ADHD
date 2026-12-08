@@ -305,9 +305,6 @@ class MelbelArtworkState extends State<MelbelArtwork>
                       decoration: BoxDecoration(
                         color: palette.amberSoft,
                         borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: palette.amber.withValues(alpha: 0.45),
-                        ),
                       ),
                       child: Text(
                         'meo~',

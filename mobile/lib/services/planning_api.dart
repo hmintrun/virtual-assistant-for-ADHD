@@ -366,18 +366,20 @@ class PlanningApi {
   Future<JsonMap> confirmCandidate({
     required PlanCandidateModel candidate,
     required PlanningDraftModel draft,
+    bool allowPartial = false,
   }) =>
       _client.postData(
         '/candidates/${Uri.encodeComponent(candidate.candidateId)}/confirm',
         idempotencyKey: ApiClient.stableIdempotencyKey(
           'confirm_candidate_${candidate.candidateId}',
-          '${candidate.reviewRevision}_${draft.summaryRevision}_${draft.planningInputRevision}',
+          '${candidate.reviewRevision}_${draft.summaryRevision}_${draft.planningInputRevision}${allowPartial ? '_partial' : ''}',
         ),
         data: {
           'expected_review_revision': candidate.reviewRevision,
           'expected_summary_revision': draft.summaryRevision,
           'expected_planning_input_revision': draft.planningInputRevision,
           'expected_source_revisions': candidate.sourceRevisions,
+          if (allowPartial) 'allow_partial': true,
         },
       );
 

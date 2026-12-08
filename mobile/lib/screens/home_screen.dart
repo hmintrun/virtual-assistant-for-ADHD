@@ -371,7 +371,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final theme = Theme.of(context);
     final palette = context.melbel;
     final isDark = theme.brightness == Brightness.dark;
-    final highContrast = MediaQuery.highContrastOf(context);
     final streak = StreakProvider.maybeOf(context);
     _maybeShowStreakCelebration(streak);
 
@@ -523,34 +522,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       IconButton(
                         tooltip: 'Trợ giúp & Hướng dẫn',
                         constraints: const BoxConstraints(
-                          minWidth: 44,
+                          minWidth: 48,
                           minHeight: 48,
                         ),
                         padding: EdgeInsets.zero,
                         onPressed: () =>
                             Navigator.of(context).pushNamed('/help'),
-                        icon: Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            color: palette.surface,
-                            shape: BoxShape.circle,
-                            border: highContrast
-                                ? Border.all(
-                                    color: palette.controlOutline,
-                                    width: 1.5,
-                                  )
-                                : null,
-                            boxShadow: MelbelFinchColors.specShadow(
-                              highContrast: highContrast,
-                            ),
-                          ),
-                          alignment: Alignment.center,
-                          child: Icon(
-                            Icons.help_outline_rounded,
-                            size: 20,
-                            color: palette.onSurface,
-                          ),
+                        icon: const Icon(
+                          Icons.help_outline_rounded,
+                          size: 23,
+                          color: MelbelColors.kOnBrandLavender,
                         ),
                       ),
                     ],
@@ -823,13 +804,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             },
                             onOpenThoughts: () =>
                                 Navigator.of(context).pushNamed('/thoughts'),
-                            onOpenJournal: () {
-                              if (widget.onSwitchTab != null) {
-                                widget.onSwitchTab!(3);
-                              } else {
-                                unawaited(_onTabSelected(3));
-                              }
-                            },
                           );
                         },
                       ),
@@ -1739,7 +1713,6 @@ class _HomeQuickDockCard extends StatelessWidget {
     required this.isDark,
     required this.onOpenCalendar,
     required this.onOpenThoughts,
-    required this.onOpenJournal,
     this.compact = false,
   });
 
@@ -1748,11 +1721,10 @@ class _HomeQuickDockCard extends StatelessWidget {
   final bool compact;
   final VoidCallback onOpenCalendar;
   final VoidCallback onOpenThoughts;
-  final VoidCallback onOpenJournal;
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
+    final highContrast = MediaQuery.highContrastOf(context);
     Widget tile({
       required MelbelAssetSpec asset,
       required IconData compactIcon,
@@ -1762,110 +1734,72 @@ class _HomeQuickDockCard extends StatelessWidget {
       required VoidCallback onTap,
     }) =>
         Expanded(
-          child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: () {
-              HapticFeedback.selectionClick();
-              onTap();
-            },
-            child: Container(
-              constraints: compact ? const BoxConstraints(minHeight: 42) : null,
-              padding: EdgeInsets.symmetric(
-                horizontal: 6,
-                vertical: compact ? 8 : 10,
-              ),
-              decoration: BoxDecoration(
-                color: bg,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: palette.hairline),
-              ),
-              child: compact
-                  ? Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(compactIcon, size: 17, color: iconColor),
-                        const SizedBox(width: 5),
-                        Flexible(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              label,
-                              maxLines: 1,
-                              softWrap: false,
-                              style: textTheme.labelMedium?.copyWith(
-                                fontSize: 13.5,
-                                color: palette.onSurface,
-                                fontWeight: FontWeight.w700,
-                              ),
+          child: Semantics(
+            label: label,
+            button: true,
+            child: Tooltip(
+              message: label,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(16),
+                  border: highContrast
+                      ? Border.all(color: palette.controlOutline, width: 1.5)
+                      : null,
+                  boxShadow:
+                      MelbelFinchColors.specShadow(highContrast: highContrast),
+                ),
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      onTap();
+                    },
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: compact ? 10 : 12,
+                      ),
+                      alignment: Alignment.center,
+                      child: compact
+                          ? Icon(compactIcon, size: 22, color: iconColor)
+                          : MelbelArtwork(
+                              asset: asset,
+                              width: 46,
+                              height: 38,
+                              semanticLabel: label,
                             ),
-                          ),
-                        ),
-                      ],
-                    )
-                  : Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        MelbelArtwork(
-                          asset: asset,
-                          width: 44,
-                          height: 36,
-                          semanticLabel: label,
-                        ),
-                        const SizedBox(height: 5),
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            label,
-                            maxLines: 1,
-                            softWrap: false,
-                            style: textTheme.labelMedium?.copyWith(
-                              fontSize: 13.5,
-                              color: palette.onSurface,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
                     ),
+                  ),
+                ),
+              ),
             ),
           ),
         );
 
-    return MelbelCard(
-      flatSpecShadow: true,
-      color: palette.surface,
-      borderRadius: MelbelMetrics.cardRadius,
-      padding: EdgeInsets.fromLTRB(10, compact ? 8 : 12, 10, compact ? 8 : 12),
-      child: Row(
-        children: [
-          tile(
-            asset: MelbelAssets.sharedCalendar,
-            compactIcon: Icons.calendar_today_outlined,
-            label: 'Lịch tuần',
-            bg: palette.sageSoft.withValues(alpha: isDark ? 0.52 : 0.68),
-            iconColor: palette.accentInk,
-            onTap: onOpenCalendar,
-          ),
-          const SizedBox(width: 8),
-          tile(
-            asset: MelbelAssets.summaryTargetChecklist,
-            compactIcon: Icons.lightbulb_outline_rounded,
-            label: 'Suy nghĩ',
-            bg: palette.amberSoft.withValues(alpha: isDark ? 0.72 : 0.85),
-            iconColor: palette.amberInk,
-            onTap: onOpenThoughts,
-          ),
-          const SizedBox(width: 8),
-          tile(
-            asset: MelbelAssets.diaryCatPodium,
-            compactIcon: Icons.auto_stories_outlined,
-            label: 'Sổ nhịp',
-            bg: palette.heroSurface.withValues(alpha: isDark ? 0.55 : 0.65),
-            iconColor: palette.accentInk,
-            onTap: onOpenJournal,
-          ),
-        ],
-      ),
+    return Row(
+      children: [
+        tile(
+          asset: MelbelAssets.sharedCalendar,
+          compactIcon: Icons.calendar_today_outlined,
+          label: 'Lịch tuần',
+          bg: palette.sageSoft.withValues(alpha: isDark ? 0.52 : 0.68),
+          iconColor: palette.accentInk,
+          onTap: onOpenCalendar,
+        ),
+        const SizedBox(width: 8),
+        tile(
+          asset: MelbelAssets.summaryTargetChecklist,
+          compactIcon: Icons.lightbulb_outline_rounded,
+          label: 'Suy nghĩ',
+          bg: palette.amberSoft.withValues(alpha: isDark ? 0.72 : 0.85),
+          iconColor: palette.amberInk,
+          onTap: onOpenThoughts,
+        ),
+      ],
     );
   }
 }

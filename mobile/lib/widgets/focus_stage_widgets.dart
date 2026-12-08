@@ -181,9 +181,12 @@ class FocusSessionSummaryCard extends StatelessWidget {
                         decoration: BoxDecoration(
                           color: palette.sageSoft,
                           borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: palette.sage.withValues(alpha: 0.28),
-                          ),
+                          border: MediaQuery.highContrastOf(context)
+                              ? Border.all(
+                                  color: palette.controlOutline,
+                                  width: 1.5,
+                                )
+                              : null,
                         ),
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -459,14 +462,18 @@ class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
                                 ? palette.amber
                                 : palette.surface,
                             shape: BoxShape.circle,
-                            border: Border.all(
-                              color: _showFocus
-                                  ? palette.onSurface
-                                  : isRecording
-                                      ? palette.amber
-                                      : palette.hairline,
-                              width: _showFocus ? 2.5 : 1.2,
-                            ),
+                            border: (_showFocus ||
+                                    isRecording ||
+                                    MediaQuery.highContrastOf(context))
+                                ? Border.all(
+                                    color: _showFocus
+                                        ? palette.onSurface
+                                        : isRecording
+                                            ? palette.amber
+                                            : palette.controlOutline,
+                                    width: _showFocus ? 2.5 : 1.5,
+                                  )
+                                : null,
                           ),
                           child: Icon(
                             isRecording
@@ -502,14 +509,18 @@ class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
                                   ? palette.amber
                                   : palette.sageSoft,
                               shape: BoxShape.circle,
-                              border: Border.all(
-                                color: _showFocus
-                                    ? palette.onSurface
-                                    : isRecording
-                                        ? palette.amber
-                                        : palette.sage.withValues(alpha: 0.45),
-                                width: _showFocus ? 3 : 2,
-                              ),
+                              border: (_showFocus ||
+                                      isRecording ||
+                                      MediaQuery.highContrastOf(context))
+                                  ? Border.all(
+                                      color: _showFocus
+                                          ? palette.onSurface
+                                          : isRecording
+                                              ? palette.amber
+                                              : palette.controlOutline,
+                                      width: _showFocus ? 3 : 2,
+                                    )
+                                  : null,
                             ),
                             child: Icon(
                               isRecording
@@ -710,9 +721,12 @@ class FocusThoughtTile extends StatelessWidget {
                             Material(
                               color: badgeBg,
                               shape: StadiumBorder(
-                                side: BorderSide(
-                                  color: badgeFg.withValues(alpha: 0.18),
-                                ),
+                                side: MediaQuery.highContrastOf(context)
+                                    ? BorderSide(
+                                        color: context.melbel.controlOutline,
+                                        width: 1.5,
+                                      )
+                                    : BorderSide.none,
                               ),
                               clipBehavior: Clip.antiAlias,
                               child: InkWell(
@@ -1459,9 +1473,6 @@ class FocusLockScreenPreviewCard extends StatelessWidget {
                       decoration: BoxDecoration(
                         color: Colors.white.withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(22),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.22),
-                        ),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1544,9 +1555,6 @@ class FocusLockScreenPreviewCard extends StatelessWidget {
                               decoration: BoxDecoration(
                                 color: const Color(0x2AF5B942),
                                 borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: const Color(0x44F5B942),
-                                ),
                               ),
                               child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,

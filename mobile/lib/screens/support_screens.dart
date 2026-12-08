@@ -19,12 +19,10 @@ import 'package:provider/provider.dart';
 
 import '../core/responsive_layout.dart';
 import '../core/theme.dart';
-import '../providers/theme_provider.dart';
 import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/shimmer_loading.dart';
 import '../widgets/streak_widgets.dart';
-import 'onboarding_screens.dart';
 
 /// Supporting Help flow attached to the global help icon.
 class HelpScreen extends StatefulWidget {
@@ -496,6 +494,13 @@ class _AccountScreenState extends State<AccountScreen> {
                               onTap: () =>
                                   Navigator.of(context).pushNamed('/settings'),
                             ),
+                            MelbelListRow(
+                              stickerIndex: 1,
+                              icon: Icons.help_outline_rounded,
+                              title: 'Trợ giúp & Hướng dẫn',
+                              onTap: () =>
+                                  Navigator.of(context).pushNamed('/help'),
+                            ),
                           ],
                         ),
                       ),
@@ -514,26 +519,20 @@ class _AccountScreenState extends State<AccountScreen> {
                       ),
                     ],
                   ),
-                  const MelbelSectionHeader(
-                    'Giao diện',
-                    icon: Icons.contrast_rounded,
-                    padding: EdgeInsets.fromLTRB(2, 8, 2, 4),
-                  ),
-                  const _AppearanceSettingsPanel(),
-                  const SizedBox(height: 8),
                   if (auth?.needsSignIn ?? false) ...[
+                    const SizedBox(height: 12),
                     const Text(
                       'Hãy đăng nhập lại bằng tài khoản hiện tại để đồng bộ.',
                     ),
                     const SizedBox(height: 8),
                     const GoogleLoginButton(),
-                    const SizedBox(height: 12),
                   ],
                   if (auth?.error != null) ...[
-                    Text(auth!.error!),
                     const SizedBox(height: 10),
+                    Text(auth!.error!),
                   ],
                   if (!AuthService.isDev) ...[
+                    const SizedBox(height: 16),
                     SecondaryCta(
                       label: 'Đăng xuất',
                       icon: Icons.logout_rounded,
@@ -547,162 +546,13 @@ class _AccountScreenState extends State<AccountScreen> {
                         'Hãy kết thúc phiên hoặc đợi thao tác hiện tại hoàn tất trước khi đăng xuất.',
                       ),
                     ],
-                    const SizedBox(height: 12),
                   ],
-                  MelbelGroupedListCard(
-                    children: [
-                      MelbelListRow(
-                        stickerIndex: 0,
-                        icon: Icons.tune_rounded,
-                        title: 'Thiết lập ban đầu',
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const SetupFlowScreen(),
-                          ),
-                        ),
-                      ),
-                      MelbelListRow(
-                        stickerIndex: 1,
-                        icon: Icons.help_outline_rounded,
-                        title: 'Trợ giúp & Hướng dẫn',
-                        onTap: () => Navigator.of(context).pushNamed('/help'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  MelbelCard(
-                    flatSpecShadow: true,
-                    color: palette.surface,
-                    borderRadius: MelbelMetrics.cardRadius,
-                    padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
-                    child: Row(
-                      children: [
-                        const MelbelArtwork(
-                          asset: MelbelAssets.diaryCatPodium,
-                          width: 54,
-                          height: 42,
-                          semanticLabel: 'Melbel đồng hành mỗi ngày',
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  const MelbelPackIcon('paw_done', size: 15),
-                                  const SizedBox(width: 4),
-                                  Expanded(
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      alignment: Alignment.centerLeft,
-                                      child: Text(
-                                        'Nhịp đồng hành',
-                                        maxLines: 1,
-                                        softWrap: false,
-                                        style: theme.textTheme.titleSmall
-                                            ?.copyWith(
-                                          fontSize: 15.5,
-                                          color: palette.onSurface,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                streak != null
-                                    ? '${streak.effectiveDisplayStreak} ngày · ${streak.freezeCount}/${StreakProvider.maxFreeze} khiên'
-                                    : '2p/ngày',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  fontSize: 13.5,
-                                  color: palette.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        FilledButton.tonal(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: palette.amberSoft,
-                            foregroundColor: palette.onAmberSoft,
-                            minimumSize: const Size(48, 44),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          onPressed: () {
-                            if (streak != null) {
-                              showMelbelStreakSheet(context, streak);
-                            } else {
-                              Navigator.of(context).pushNamed('/thoughts');
-                            }
-                          },
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  streak != null ? 'Xem nhịp' : 'Ghi chú',
-                                  maxLines: 1,
-                                  softWrap: false,
-                                  style: theme.textTheme.labelMedium?.copyWith(
-                                    color: palette.onAmberSoft,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                                MelbelPackIcon(
-                                  'chevron',
-                                  size: 14,
-                                  color: palette.amberInk,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
                 ],
               ),
             ),
           ],
         ),
       ),
-    );
-  }
-}
-
-class _AppearanceSettingsPanel extends StatelessWidget {
-  const _AppearanceSettingsPanel();
-
-  @override
-  Widget build(BuildContext context) {
-    final themeProvider = context.watch<ThemeProvider>();
-    final mode = themeProvider.appearance;
-    final selected = (mode == 'light' || mode == 'dark') ? mode : 'system';
-
-    return MelbelMorphSegmentedControl<String>(
-      options: const [
-        (value: 'light', label: 'Sáng', icon: Icons.light_mode_rounded),
-        (value: 'dark', label: 'Tối', icon: Icons.dark_mode_rounded),
-        (
-          value: 'system',
-          label: 'Tự động',
-          icon: Icons.brightness_auto_rounded,
-        ),
-      ],
-      selected: selected,
-      onChanged: themeProvider.setAppearance,
     );
   }
 }

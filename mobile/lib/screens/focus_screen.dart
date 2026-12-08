@@ -854,18 +854,14 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           const SizedBox(height: 12),
           Container(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Color(0xFF281C44), Color(0xFF432D72)],
-              ),
-              borderRadius: BorderRadius.circular(28),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.16),
-                width: 1.5,
-              ),
-              boxShadow: [
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xFF281C44), Color(0xFF432D72)],
+                ),
+                borderRadius: BorderRadius.circular(28),
+                boxShadow: [
                 BoxShadow(
                   color: const Color(0xFF1A1030).withValues(alpha: 0.28),
                   blurRadius: 18,
@@ -911,9 +907,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                   decoration: BoxDecoration(
                     color: Colors.white.withValues(alpha: 0.16),
                     borderRadius: BorderRadius.circular(18),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.24),
-                    ),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1366,7 +1359,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
 
     Widget actionTile({
       required IconData icon,
-      required String label,
       required String tooltip,
       required VoidCallback onPressed,
       Color? tint,
@@ -1375,64 +1367,50 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     }) {
       final fg = tint ?? palette.onSurfaceVariant;
       return Expanded(
-        child: Tooltip(
-          message: tooltip,
-          child: Material(
-            color: fill ?? Colors.transparent,
-            borderRadius: BorderRadius.circular(18),
-            child: InkWell(
+        child: Semantics(
+          label: tooltip,
+          button: true,
+          child: Tooltip(
+            message: tooltip,
+            child: Material(
+              color: fill ?? Colors.transparent,
               borderRadius: BorderRadius.circular(18),
-              onTap: onPressed,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 48),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(icon, size: 20, color: fg),
-                          if (badgeCount > 0) ...[
-                            const SizedBox(width: 4),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: palette.sage,
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                '$badgeCount',
-                                style: text.labelSmall?.copyWith(
-                                  fontSize: 10.5,
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w800,
-                                ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: onPressed,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(icon, size: 22, color: fg),
+                        if (badgeCount > 0) ...[
+                          const SizedBox(width: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.sage,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '$badgeCount',
+                              style: text.labelSmall?.copyWith(
+                                fontSize: 10.5,
+                                color: Colors.white,
+                                fontWeight: FontWeight.w800,
                               ),
                             ),
-                          ],
+                          ),
                         ],
-                      ),
-                      const SizedBox(height: 1),
-                      Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: text.labelSmall?.copyWith(
-                          fontSize: 11.5,
-                          color: fg,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1452,12 +1430,12 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             decoration: BoxDecoration(
               color: palette.surface.withValues(alpha: isDark ? 0.78 : 0.88),
               borderRadius: BorderRadius.circular(22),
-              border: Border.all(
-                color: highContrast
-                    ? palette.controlOutline
-                    : palette.hairline.withValues(alpha: 0.7),
-                width: highContrast ? 1.5 : 1,
-              ),
+              border: highContrast
+                  ? Border.all(
+                      color: palette.controlOutline,
+                      width: 1.5,
+                    )
+                  : null,
             ),
             child: Padding(
               padding: const EdgeInsets.all(3),
@@ -1465,15 +1443,13 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                 children: [
                   actionTile(
                     icon: Icons.home_outlined,
-                    label: 'Trang chủ',
                     tooltip: 'Về trang chủ',
                     onPressed: goHome,
                   ),
                   const SizedBox(width: 4),
                   actionTile(
                     icon: Icons.inbox_outlined,
-                    label: isBreak ? 'Hộp suy nghĩ' : 'Suy nghĩ',
-                    tooltip: 'Mở hộp suy nghĩ',
+                    tooltip: isBreak ? 'Hộp suy nghĩ' : 'Mở hộp suy nghĩ',
                     tint: palette.onSageSoft,
                     fill: palette.sageSoft.withValues(alpha: 0.7),
                     badgeCount: focus.thoughts.length,
@@ -1483,7 +1459,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                     const SizedBox(width: 4),
                     actionTile(
                       icon: Icons.stop_circle_outlined,
-                      label: 'Kết thúc',
                       tooltip: 'Kết thúc phiên sớm',
                       tint: palette.amberInk,
                       onPressed: () => _endEarly(context, focus),
@@ -2758,12 +2733,12 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
                             ? MelbelFinchColors.wall(true)
                             : palette.mutedSurface,
                         borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: highContrast
-                              ? palette.controlOutline
-                              : palette.hairline,
-                          width: highContrast ? 1.5 : 1,
-                        ),
+                        border: highContrast
+                            ? Border.all(
+                                color: palette.controlOutline,
+                                width: 1.5,
+                              )
+                            : null,
                       ),
                       child: Row(
                         children: [
@@ -3379,9 +3354,12 @@ class _ThoughtDraftEntryState extends State<_ThoughtDraftEntry> {
                               ActionChip(
                                 label: Text(chip.$1),
                                 backgroundColor: palette.sageSoft,
-                                side: BorderSide(
-                                  color: palette.sage.withValues(alpha: 0.28),
-                                ),
+                                side: MediaQuery.highContrastOf(context)
+                                    ? BorderSide(
+                                        color: palette.controlOutline,
+                                        width: 1.5,
+                                      )
+                                    : BorderSide.none,
                                 labelStyle: textTheme.labelMedium?.copyWith(
                                   color: palette.onSageSoft,
                                   fontWeight: FontWeight.w700,
@@ -3472,26 +3450,23 @@ class _FocusToolbarPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.melbel;
     final text = Theme.of(context).textTheme;
-    final (bg, fg, borderColor) = switch (tone) {
+    final highContrast = MediaQuery.highContrastOf(context);
+    final (bg, fg) = switch (tone) {
       MelbelCardTone.sage => (
           palette.sageSoft,
           palette.onSageSoft,
-          palette.sage.withValues(alpha: 0.28),
         ),
       MelbelCardTone.amber => (
           palette.amberSoft,
           palette.onAmberSoft,
-          palette.amber.withValues(alpha: 0.34),
         ),
       MelbelCardTone.neutral => (
           palette.surface,
           palette.onSurface,
-          palette.hairline,
         ),
       _ => (
           palette.mutedSurface,
           palette.onSurface,
-          palette.hairline,
         ),
     };
     final effectiveFg = onPressed == null ? palette.onSurfaceVariant : fg;
@@ -3500,7 +3475,11 @@ class _FocusToolbarPill extends StatelessWidget {
       message: tooltip,
       child: Material(
         color: bg,
-        shape: StadiumBorder(side: BorderSide(color: borderColor)),
+        shape: StadiumBorder(
+          side: highContrast
+              ? BorderSide(color: palette.controlOutline, width: 1.5)
+              : BorderSide.none,
+        ),
         child: InkWell(
           customBorder: const StadiumBorder(),
           onTap: onPressed,

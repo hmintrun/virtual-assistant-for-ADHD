@@ -406,12 +406,10 @@ void main() {
   });
 
   testWidgets(
-      'showMelbelStreakSheet switch restores hidden Home Streak card and persists',
+      'showMelbelStreakSheet omits decluttered home-pin & weekly cards and toggles tiers',
       (tester) async {
     final streak = StreakProvider(ownerId: 'restore_intro_sheet');
     await streak.restore();
-    await streak.dismissIntro();
-    expect(streak.introDismissed, isTrue);
 
     await tester.pumpWidget(MaterialApp(
       theme: MelbelTheme.themeFor(isDark: false),
@@ -431,31 +429,20 @@ void main() {
     await tester.tap(find.text('Mở sheet'));
     await tester.pumpAndSettle();
 
-    final toggleFinder = find.text('Hiện thẻ ở Trang chủ');
+    expect(find.text('Nhịp tuần này'), findsNothing);
+    expect(find.text('Hiện thẻ ở Trang chủ'), findsNothing);
+
+    final tiersFinder = find.text('Các chặng tiến hoá cùng Melbel');
     await tester.scrollUntilVisible(
-      toggleFinder,
+      tiersFinder,
       200,
       scrollable: find.byType(Scrollable).last,
     );
     await tester.pumpAndSettle();
 
-    var tile = tester.widget<SwitchListTile>(
-      find.ancestor(of: toggleFinder, matching: find.byType(SwitchListTile)),
-    );
-    expect(tile.value, isFalse);
-
-    await tester.tap(toggleFinder);
+    await tester.tap(tiersFinder);
     await tester.pumpAndSettle();
-
-    expect(streak.introDismissed, isFalse);
-    tile = tester.widget<SwitchListTile>(
-      find.ancestor(of: toggleFinder, matching: find.byType(SwitchListTile)),
-    );
-    expect(tile.value, isTrue);
-
-    final reloaded = StreakProvider(ownerId: 'restore_intro_sheet');
-    await reloaded.restore();
-    expect(reloaded.introDismissed, isFalse);
+    expect(find.text('Lv.1 · Mở chuỗi · Vào guồng'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -499,7 +486,7 @@ void main() {
 
       expect(find.text('Chuỗi tập trung'), findsOneWidget);
       expect(find.byKey(const ValueKey('black_neutral')), findsWidgets);
-      expect(find.byType(MelbelCard), findsAtLeastNWidgets(4));
+      expect(find.byType(MelbelCard), findsNWidgets(2));
 
       await tester.scrollUntilVisible(
         find.text('Khiên'),

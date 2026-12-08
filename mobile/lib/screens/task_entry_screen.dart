@@ -11,7 +11,6 @@ import '../providers/task_provider.dart';
 import '../services/audio_recorder_service.dart';
 import '../services/voice_service.dart';
 import '../services/voice_two_tier_service.dart';
-import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
 import 'drafts_screen.dart';
 import 'task_summary_screen.dart';
@@ -237,39 +236,6 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
       return;
     }
     _offerOnDevice();
-  }
-
-  void _onQuickDeadline(DateTime deadline) {
-    context.read<TaskProvider>().setDeadline(deadline);
-  }
-
-  Future<void> _pickDeadline() async {
-    final task = context.read<TaskProvider>();
-    final now = DateTime.now();
-    final current = task.deadline;
-    final initial = current != null && current.isAfter(now)
-        ? current.toLocal()
-        : now.add(const Duration(days: 1));
-    final day = await showDatePicker(
-        context: context,
-        initialDate: initial,
-        firstDate: DateTime(now.year, now.month, now.day),
-        lastDate: DateTime(9999, 12, 31),
-        helpText: 'Chọn ngày hạn chót');
-    if (day == null || !mounted) return;
-    final time = await showMelbelTimePicker(
-        context: context,
-        helpText: 'Giờ hạn chót',
-        initialTime: TimeOfDay.fromDateTime(initial));
-    if (time == null || !mounted) return;
-    final deadline =
-        DateTime(day.year, day.month, day.day, time.hour, time.minute);
-    if (!deadline.isAfter(DateTime.now())) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Hãy chọn hạn chót trong tương lai.')));
-      return;
-    }
-    task.setDeadline(deadline);
   }
 
   Future<void> _continue() async {
@@ -593,11 +559,6 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
         !_isListening &&
         !_startingSpeech &&
         _titleController.text.trim().isNotEmpty;
-    final now = DateTime.now();
-    final today18 = DateTime(now.year, now.month, now.day, 18);
-    final tomorrow18 = today18.add(const Duration(days: 1));
-    final weekend = now.add(Duration(days: (7 - now.weekday) % 7));
-    final weekend18 = DateTime(weekend.year, weekend.month, weekend.day, 18);
 
     final palette = context.melbel;
     final theme = Theme.of(context);
@@ -667,19 +628,21 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
                                         : _toggleListening,
                                   ),
                                   const SizedBox(height: 14),
-                                  ConstrainedBox(
+                                  IconButton(
+                                    tooltip: 'Nhập bằng bàn phím',
                                     constraints: const BoxConstraints(
-                                      minWidth: 104,
+                                      minWidth: 48,
+                                      minHeight: 48,
                                     ),
-                                    child: MelbelIconObjectButton(
-                                      icon: Icons.keyboard_alt_outlined,
-                                      label: 'Gõ phím',
-                                      tooltip: 'Nhập bằng bàn phím',
-                                      tone: MelbelCardTone.neutral,
-                                      onPressed: busy
-                                          ? null
-                                          : () => setState(
-                                              () => _showEditor = true),
+                                    padding: EdgeInsets.zero,
+                                    onPressed: busy
+                                        ? null
+                                        : () =>
+                                            setState(() => _showEditor = true),
+                                    icon: Icon(
+                                      Icons.keyboard_alt_outlined,
+                                      size: 24,
+                                      color: palette.onSurfaceVariant,
                                     ),
                                   ),
                                 ],
@@ -799,10 +762,10 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
                                     color: palette.amberSoft,
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(16),
-                                      side: isDark
+                                      side: MediaQuery.highContrastOf(context)
                                           ? BorderSide(
-                                              color: palette.amber
-                                                  .withValues(alpha: 0.35),
+                                              color: palette.controlOutline,
+                                              width: 1.5,
                                             )
                                           : BorderSide.none,
                                     ),
@@ -882,182 +845,76 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
                 ),
               ),
               if (!_showEditor) ...[
-                const SizedBox(height: 10),
-                MelbelCard(
-                  flatSpecShadow: true,
-                  color: palette.surface,
-                  borderRadius: MelbelMetrics.cardRadius,
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          const MelbelArtwork(
-                            asset: MelbelAssets.summaryColorSwatches,
-                            width: 32,
-                            height: 32,
-                            semanticLabel: 'Gợi ý nhanh',
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Chọn nhanh',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: textTheme.titleSmall?.copyWith(
-                                color: palette.onSurface,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      for (var i = 0; i < _quickPresets.length; i++) ...[
-                        if (i > 0) const MelbelFlatDivider(indent: 44),
-                        () {
-                          final preset = _quickPresets[i];
-                          final (stickerBg, stickerFg) =
-                              MelbelFinchColors.stickerPair(i, isDark: isDark);
-                          return InkWell(
-                            borderRadius: BorderRadius.circular(12),
-                            onTap: busy
-                                ? null
-                                : () => _applySample(task, preset.$1),
+                const SizedBox(height: 14),
+                Text(
+                  'Chọn nhanh',
+                  textAlign: TextAlign.center,
+                  style: textTheme.labelMedium?.copyWith(
+                    color: palette.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final preset in _quickPresets)
+                      Material(
+                        color: palette.surface,
+                        shape: StadiumBorder(
+                          side: MediaQuery.highContrastOf(context)
+                              ? BorderSide(
+                                  color: palette.controlOutline,
+                                  width: 1.5,
+                                )
+                              : BorderSide.none,
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          customBorder: const StadiumBorder(),
+                          onTap: busy
+                              ? null
+                              : () => _applySample(task, preset.$1),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 40),
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 6),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
                               child: Row(
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  MelbelStickerBadge(
-                                    icon: preset.$4,
-                                    backgroundColor: stickerBg,
-                                    iconColor: stickerFg,
-                                    size: 34,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Wrap(
-                                      spacing: 6,
-                                      runSpacing: 4,
-                                      crossAxisAlignment:
-                                          WrapCrossAlignment.center,
-                                      alignment: WrapAlignment.spaceBetween,
-                                      children: [
-                                        Text(
-                                          preset.$2,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: textTheme.bodyMedium?.copyWith(
-                                            color: palette.onSurface,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 3,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: palette.sageSoft,
-                                            borderRadius:
-                                                BorderRadius.circular(999),
-                                          ),
-                                          child: Text(
-                                            preset.$3,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: textTheme.labelSmall?.copyWith(
-                                              color: palette.accentInk,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
+                                  Icon(
+                                    preset.$4,
+                                    size: 16,
+                                    color: palette.accentInk,
                                   ),
                                   const SizedBox(width: 6),
-                                  Icon(
-                                    Icons.north_west_rounded,
-                                    size: 16,
-                                    color: palette.onSurfaceVariant,
+                                  Flexible(
+                                    child: Text(
+                                      preset.$2,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: textTheme.labelLarge?.copyWith(
+                                        fontSize: 13.5,
+                                        color: palette.onSurface,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
                                   ),
                                 ],
                               ),
                             ),
-                          );
-                        }(),
-                      ],
-                    ],
-                  ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ],
               if (_showEditor) ...[
-                const SizedBox(height: 12),
-                MelbelCard(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                  child: Theme(
-                    data: Theme.of(context).copyWith(
-                      dividerColor: Colors.transparent,
-                    ),
-                    child: ExpansionTile(
-                      tilePadding: EdgeInsets.zero,
-                      childrenPadding: const EdgeInsets.only(bottom: 10),
-                      leading: Icon(
-                        Icons.event_available_outlined,
-                        color: task.deadline != null
-                            ? palette.sage
-                            : palette.onSurfaceVariant,
-                      ),
-                      title: Text(
-                        'Hạn chót',
-                        style: textTheme.titleSmall,
-                      ),
-                      subtitle: task.deadline == null
-                          ? null
-                          : Text(
-                              task.formatDeadline(task.deadline),
-                              style: textTheme.bodySmall?.copyWith(
-                                color: palette.sage,
-                              ),
-                            ),
-                      children: [
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            children: [
-                              for (final option in [
-                                ('18:00 hôm nay', today18),
-                                ('18:00 ngày mai', tomorrow18),
-                                ('Cuối tuần', weekend18),
-                              ])
-                                if (option.$2.isAfter(now))
-                                  ChoiceChip(
-                                    label: Text(option.$1),
-                                    selected: task.deadline == option.$2,
-                                    onSelected: busy
-                                        ? null
-                                        : (_) => _onQuickDeadline(option.$2),
-                                  ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
-                            onPressed: busy ? null : _pickDeadline,
-                            icon: const Icon(Icons.edit_calendar_outlined),
-                            label: const Text('Chọn ngày giờ'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
                 const SizedBox(height: 16),
                 Row(
                   children: [
@@ -1281,8 +1138,8 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
             ),
           ),
         ),
-        SizedBox(height: widget.compact ? 8 : 12),
-        if (recording)
+        if (recording) ...[
+          SizedBox(height: widget.compact ? 8 : 12),
           Semantics(
             liveRegion: true,
             child: MelbelStatusPill(
@@ -1292,16 +1149,8 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
               icon: Icons.graphic_eq_rounded,
               tone: MelbelCardTone.amber,
             ),
-          )
-        else
-          Text(
-            'Chạm để nói',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontSize: 19,
-                  color: palette.onSurface,
-                  fontWeight: FontWeight.w700,
-                ),
           ),
+        ],
       ],
     );
   }
@@ -1578,10 +1427,12 @@ class _BreathingCircleState extends State<_BreathingCircle>
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       color: palette.sageSoft,
-                      border: Border.all(
-                        color: palette.sage.withValues(alpha: 0.25),
-                        width: 1.5,
-                      ),
+                      border: MediaQuery.highContrastOf(context)
+                          ? Border.all(
+                              color: palette.controlOutline,
+                              width: 1.5,
+                            )
+                          : null,
                     ),
                   ),
                 ),

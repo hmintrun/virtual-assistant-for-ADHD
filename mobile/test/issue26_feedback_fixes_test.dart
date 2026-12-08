@@ -428,9 +428,9 @@ void main() {
     });
   });
 
-  group('Issue #26 Item 3: Box "Cần bổ sung" fix & 1-tap default skip', () {
+  group('Issue #26 Item 3: Decluttered TaskSummaryScreen & 1-tap default skip', () {
     testWidgets(
-        'mixed clarification text (deadline + availability) updates draft and unlocks canPlan without false error',
+        'TaskSummaryScreen hides Cần bổ sung card and unlocks canPlan via direct deadline/availability edits',
         (tester) async {
       tester.view.physicalSize = const Size(900, 1800);
       tester.view.devicePixelRatio = 1;
@@ -469,27 +469,31 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      expect(find.text('Cần bổ sung'), findsOneWidget);
+      expect(find.text('Cần bổ sung'), findsNothing);
+      expect(find.text('Nhập thông tin còn thiếu'), findsNothing);
 
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Nhập thông tin còn thiếu'),
-        'Hạn 23:00 ngày mai, sáng mai 09:00–11:00',
-      );
+      final tomorrow = DateTime.now().add(const Duration(days: 2));
+      mock.task.setDeadline(tomorrow);
+      mock.task.addAvailabilitySlot(AvailabilitySlot(
+        start: tomorrow.subtract(const Duration(hours: 6)),
+        end: tomorrow.subtract(const Duration(hours: 4)),
+      ));
+      await tester.pumpAndSettle();
+
       await tester.ensureVisible(
-        find.widgetWithText(PrimaryCta, 'Bổ sung thông tin'),
+        find.widgetWithText(PrimaryCta, 'Tạo phương án'),
       );
-      await tester.tap(find.widgetWithText(PrimaryCta, 'Bổ sung thông tin'));
+      await tester.tap(find.widgetWithText(PrimaryCta, 'Tạo phương án'));
       await tester.pumpAndSettle();
 
       expect(mock.task.canPlan, isTrue);
       expect(find.textContaining('Chưa đủ thông tin bắt buộc'), findsNothing);
-      expect(find.widgetWithText(PrimaryCta, 'Tạo phương án'), findsOneWidget);
       expect(mock.requests.where((r) => r.method == 'PATCH'), hasLength(1));
       expect(tester.takeException(), isNull);
     });
 
     testWidgets(
-        '1-tap "Bỏ qua · Dùng mặc định" applies missing fields and unlocks Tạo phương án',
+        '1-tap "Mặc định" applies missing fields and unlocks Tạo phương án',
         (tester) async {
       tester.view.physicalSize = const Size(900, 1800);
       tester.view.devicePixelRatio = 1;
@@ -534,7 +538,7 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      final skipBtn = find.text('Bỏ qua · Dùng mặc định');
+      final skipBtn = find.text('Mặc định');
       expect(skipBtn, findsOneWidget);
       await tester.ensureVisible(skipBtn);
       await tester.tap(skipBtn);
@@ -549,9 +553,10 @@ void main() {
     });
   });
 
-  group('Issue #26 Item 2: "Nới hạn chót" flow on CandidateReviewScreen', () {
+  group('Issue #26 Item 2: Feasibility adjustment flow on CandidateReviewScreen',
+      () {
     testWidgets(
-        'Feasibility -> Nới hạn chót opens unified extend deadline sheet and regenerates feasible candidate',
+        'Feasibility hides Nới hạn chót and opens TaskSummaryScreen for Thêm giờ rảnh trước hạn',
         (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
@@ -600,26 +605,16 @@ void main() {
       await tester.tap(find.text('Điều chỉnh'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Nới hạn chót'), findsOneWidget);
-      await tester.tap(find.text('Chọn hạn chót mới'));
+      expect(find.text('Nới hạn chót'), findsNothing);
+      expect(find.text('Chọn hạn chót mới'), findsNothing);
+      expect(find.text('Bổ sung giờ rảnh'), findsOneWidget);
+      await tester.tap(find.text('Thêm giờ rảnh trước hạn'));
       await tester.pumpAndSettle();
 
-      // Unified bottom sheet options appear cleanly.
-      expect(find.text('Thêm 2 giờ'), findsOneWidget);
-      expect(find.text('Thêm 1 ngày'), findsOneWidget);
-      expect(find.text('Thêm 3 ngày'), findsOneWidget);
-      expect(find.text('Chọn ngày & giờ khác'), findsOneWidget);
-
-      await tester.tap(find.text('Thêm 1 ngày'));
-      await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 150)),
-      );
-      await tester.pumpAndSettle();
-
-      expect(mock.task.candidate?.isFeasible, isTrue);
-      expect(find.textContaining('Đã nới hạn chót'), findsOneWidget);
+      expect(find.text('Tóm tắt công việc'), findsOneWidget);
       expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 200));
     });
   });
 
@@ -675,9 +670,12 @@ void main() {
         );
         await tester.pump();
 
-        expect(find.text('Trang chủ'), findsOneWidget);
-        expect(find.text('Suy nghĩ'), findsOneWidget);
-        expect(find.text('Kết thúc'), findsOneWidget);
+        expect(find.text('Trang chủ'), findsNothing);
+        expect(find.text('Suy nghĩ'), findsNothing);
+        expect(find.text('Kết thúc'), findsNothing);
+        expect(find.byTooltip('Về trang chủ'), findsOneWidget);
+        expect(find.byTooltip('Mở hộp suy nghĩ'), findsOneWidget);
+        expect(find.byTooltip('Kết thúc phiên sớm'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
         final breakFocus = _FixedStageFocusProvider(
@@ -705,8 +703,10 @@ void main() {
         );
         await tester.pump();
 
-        expect(find.text('Trang chủ'), findsOneWidget);
-        expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+        expect(find.text('Trang chủ'), findsNothing);
+        expect(find.text('Hộp suy nghĩ'), findsNothing);
+        expect(find.byTooltip('Về trang chủ'), findsOneWidget);
+        expect(find.byTooltip('Hộp suy nghĩ'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
         await tester.pumpWidget(const SizedBox.shrink());
@@ -724,7 +724,7 @@ void main() {
   group('Issue #26 Items 5, 6, 7: 5-tab Nav, Nhật ký toggle -> Home, Account',
       () {
     testWidgets(
-        '5-tab MainShellScreen opens Nhật ký tab and toggles Home Streak card via introDismissed',
+        '5-tab MainShellScreen uses icon-only nav bar, declutters Nhật ký, and streamlines Account',
         (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
@@ -762,53 +762,40 @@ void main() {
 
         // Initially Home shows streak banner and hides redundant inline Thêm việc CTA.
         expect(find.text('Mở chuỗi tập trung'), findsOneWidget);
-        expect(find.byTooltip('Thêm việc'), findsNothing);
-        // Center bottom nav CTA 'Thêm việc' is present.
-        expect(find.text('Thêm việc'), findsOneWidget);
-        expect(find.text('Nhật ký'), findsOneWidget);
+        expect(find.byTooltip('Thêm việc'), findsOneWidget);
+        // Bottom navigation bar renders icons only (no visible text labels).
+        for (final label
+            in const ['Hôm nay', 'Lịch', 'Thêm việc', 'Nhật ký', 'Tài khoản']) {
+          expect(
+            find.descendant(
+              of: find.byType(MelbelFloatingNavBar),
+              matching: find.text(label),
+            ),
+            findsNothing,
+          );
+          expect(find.byTooltip(label), findsOneWidget);
+        }
 
-        // Navigate to Nhật ký tab and toggle 'Hiện thẻ ở Trang chủ' off.
-        await tester.tap(find.text('Nhật ký'));
+        // Navigate to Nhật ký tab and confirm redundant cards are removed.
+        await tester.tap(find.byTooltip('Nhật ký'));
         await tester.pumpAndSettle();
+        expect(find.text('Nhịp tuần này'), findsNothing);
+        expect(find.text('Hiện thẻ ở Trang chủ'), findsNothing);
+        expect(find.text('Tủ đồ của Melbel'), findsOneWidget);
 
-        final toggleFinder = find.text('Hiện thẻ ở Trang chủ');
-        await tester.scrollUntilVisible(
-          toggleFinder,
-          200,
-          scrollable: find.byType(Scrollable).first,
-        );
-        await tester.pumpAndSettle();
-
-        expect(streak.introDismissed, isFalse);
-        await tester.tap(toggleFinder);
-        await tester.pumpAndSettle();
-        expect(streak.introDismissed, isTrue);
-
-        // Switch back to Hôm nay and verify Home streak footer is hidden!
-        await tester.tap(find.text('Hôm nay'));
-        await tester.pumpAndSettle();
-        expect(find.text('Mở chuỗi tập trung'), findsNothing);
-
-        // Turn it back on from Nhật ký and confirm it reappears on Home.
-        await tester.tap(find.text('Nhật ký'));
-        await tester.pumpAndSettle();
-        await tester.scrollUntilVisible(
-          toggleFinder,
-          200,
-          scrollable: find.byType(Scrollable).first,
-        );
-        await tester.tap(toggleFinder);
-        await tester.pumpAndSettle();
-        expect(streak.introDismissed, isFalse);
-
-        await tester.tap(find.text('Hôm nay'));
+        // Switch back to Hôm nay cleanly.
+        await tester.tap(find.byTooltip('Hôm nay'));
         await tester.pumpAndSettle();
         expect(find.text('Mở chuỗi tập trung'), findsOneWidget);
 
-        // Open Tài khoản tab and confirm streamlined view without Chuỗi ngày or health check.
-        await tester.tap(find.text('Tài khoản'));
+        // Open Tài khoản tab and confirm streamlined view without repeated items.
+        await tester.tap(find.byTooltip('Tài khoản'));
         await tester.pumpAndSettle();
         expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+        expect(find.text('Trợ giúp & Hướng dẫn'), findsOneWidget);
+        expect(find.text('Thiết lập ban đầu'), findsNothing);
+        expect(find.text('Giao diện'), findsNothing);
+        expect(find.text('Nhịp đồng hành'), findsNothing);
         expect(find.text('Chuỗi ngày'), findsNothing);
         expect(find.text('Trạng thái kết nối'), findsNothing);
         expect(tester.takeException(), isNull);
@@ -861,8 +848,10 @@ void main() {
           expect(find.text('Hộp suy nghĩ'), findsOneWidget);
           expect(find.text('Google Calendar'), findsOneWidget);
           expect(find.text('Cài đặt trợ lý'), findsOneWidget);
-          expect(find.text('Thiết lập ban đầu'), findsOneWidget);
           expect(find.text('Trợ giúp & Hướng dẫn'), findsOneWidget);
+          expect(find.text('Thiết lập ban đầu'), findsNothing);
+          expect(find.text('Giao diện'), findsNothing);
+          expect(find.text('Nhịp đồng hành'), findsNothing);
           expect(find.text('Chuỗi ngày'), findsNothing);
           expect(find.text('Trạng thái kết nối'), findsNothing);
           expect(tester.takeException(), isNull);
@@ -876,5 +865,211 @@ void main() {
         }
       });
     }
+
+    testWidgets(
+        'FeasibilityScreen Giữ giờ rảnh hiện tại confirms partial plan directly without forcing availability/deadline edits',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final requests =
+          <({String method, String path, Map<String, dynamic>? body})>[];
+      final start = DateTime.now().add(const Duration(hours: 2));
+      final end = start.add(const Duration(minutes: 25));
+      final deadline = DateTime.now().add(const Duration(days: 1));
+      final dio = Dio(BaseOptions(baseUrl: 'http://backend.test'))
+        ..interceptors.add(InterceptorsWrapper(
+          onRequest: (request, handler) {
+            final body = request.data is Map
+                ? Map<String, dynamic>.from(request.data as Map)
+                : null;
+            requests.add((
+              method: request.method,
+              path: request.path,
+              body: body,
+            ));
+            if (request.method == 'GET' &&
+                request.path == '/calendar/connections') {
+              handler.resolve(Response(
+                requestOptions: request,
+                statusCode: 200,
+                data: const {'data': <dynamic>[]},
+              ));
+              return;
+            }
+            if (request.method == 'POST' &&
+                request.path == '/drafts/draft-partial/candidates') {
+              handler.resolve(Response(
+                requestOptions: request,
+                statusCode: 201,
+                data: {
+                  'data': {
+                    'candidate_id': 'cand-partial',
+                    'draft_id': 'draft-partial',
+                    'review_revision': 1,
+                    'source_summary_revision': 1,
+                    'source_planning_input_revision': 1,
+                    'stale': false,
+                    'feasibility': const {
+                      'status': 'infeasible',
+                      'fully_scheduled': false,
+                      'deficit_seconds': 1800,
+                    },
+                    'steps': const [
+                      {
+                        'client_step_key': 's1',
+                        'title': 'Soạn dàn ý',
+                        'expected_output': 'Dàn ý chi tiết',
+                        'estimated_base_seconds': 1500,
+                      },
+                      {
+                        'client_step_key': 's2',
+                        'title': 'Viết nội dung',
+                        'expected_output': 'Bản nháp 3 trang',
+                        'estimated_base_seconds': 1800,
+                      },
+                    ],
+                    'sessions': [
+                      {
+                        'session_id': 'sess-1',
+                        'client_step_key': 's1',
+                        'step_title': 'Soạn dàn ý',
+                        'scheduled_start': _vnIso(start),
+                        'scheduled_end': _vnIso(end),
+                        'work_seconds': 1500,
+                        'rest_seconds': 300,
+                      },
+                    ],
+                    'source_revisions': const <String, dynamic>{},
+                  },
+                },
+              ));
+              return;
+            }
+            if (request.method == 'POST' &&
+                request.path == '/candidates/cand-partial/confirm') {
+              handler.resolve(Response(
+                requestOptions: request,
+                statusCode: 201,
+                data: {
+                  'data': {
+                    'app_save_state': 'saved',
+                    'calendar_sync_summary': 'pending',
+                    'schedule_version': {'version_number': 2},
+                    'task': {
+                      'task_id': 'task-partial-1',
+                      'title': 'Viết báo cáo',
+                      'scope': '3 trang',
+                      'status': 'pending',
+                      'decomposition_state': 'partial',
+                      'steps': [
+                        {
+                          'step_id': 'step-1',
+                          'order_index': 0,
+                          'title': 'Soạn dàn ý',
+                          'expected_output': 'Dàn ý chi tiết',
+                        },
+                      ],
+                      'sessions': [
+                        {
+                          'session_id': 'sess-1',
+                          'step_id': 'step-1',
+                          'schedule_revision': 2,
+                          'status': 'scheduled',
+                          'scheduled_start': _vnIso(start),
+                          'scheduled_end': _vnIso(end),
+                          'work_seconds': 1500,
+                          'rest_seconds': 300,
+                        },
+                      ],
+                    },
+                  },
+                },
+              ));
+              return;
+            }
+            handler.resolve(Response(
+              requestOptions: request,
+              statusCode: 200,
+              data: const {'data': null},
+            ));
+          },
+        ));
+      final apiClient = ApiClient(dio: dio, bindSession: false);
+      final task = TaskProvider(
+        planningApi: PlanningApi(client: apiClient, ownerId: 'i26_partial'),
+        calendarApi: CalendarApi(client: apiClient),
+        ownerId: 'i26_partial',
+      );
+      addTearDown(task.dispose);
+
+      await tester.runAsync(() async {
+        await task.openServerDraft(PlanningDraftModel.fromJson({
+          'draft_id': 'draft-partial',
+          'client_draft_id': 'client-partial',
+          'stage': 'summary_confirmed',
+          'summary_revision': 1,
+          'summary_confirmed_revision': 1,
+          'planning_input_revision': 1,
+          'can_plan': true,
+          'raw_input': 'Viết báo cáo',
+          'input_source': 'text',
+          'summary': {
+            'title': 'Viết báo cáo',
+            'scope': '3 trang',
+            'can_plan': true,
+            'time_constraint': {
+              'kind': 'deadline',
+              'deadline_at': _vnIso(deadline),
+            },
+          },
+        }));
+        await task.generateCandidateOnBackend();
+      });
+
+      await tester.pumpWidget(ChangeNotifierProvider<TaskProvider>.value(
+        value: task,
+        child: MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: const CandidateReviewScreen(),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Điều chỉnh'));
+      await tester.pumpAndSettle();
+
+      await tester.dragUntilVisible(
+        find.text('Giữ giờ rảnh hiện tại'),
+        find.byType(ListView),
+        const Offset(0, -150),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Giữ giờ rảnh hiện tại'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(PrimaryCta, 'Giữ giờ rảnh hiện tại'));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+      }
+      await tester.pump();
+
+      final confirmReq = requests.firstWhere(
+        (r) =>
+            r.method == 'POST' &&
+            r.path == '/candidates/cand-partial/confirm',
+      );
+      expect(confirmReq.body?['allow_partial'], isTrue);
+      expect(task.confirmedTask?.taskId, 'task-partial-1');
+      expect(find.text('Kế hoạch đã sẵn sàng'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 200));
+    });
   });
 }

@@ -198,7 +198,17 @@ async def confirm_candidate(
                 "Giờ bắt đầu đã qua. Hãy tạo lại phương án và xem lịch mới trước khi xác nhận.",
                 action="regenerate_candidate",
             )
-        if (
+        if payload.allow_partial:
+            blocking_issues = [
+                issue for issue in issues if issue.code != "UNSCHEDULED_WORK"
+            ]
+            if not candidate.sessions or blocking_issues:
+                raise _error(
+                    "PLAN_NOT_CONFIRMABLE",
+                    "Chưa có lịch cụ thể thỏa giờ rảnh, thứ tự bước, thời hạn và khoảng nghỉ 15 phút.",
+                    action="review_feasibility",
+                )
+        elif (
             candidate.feasibility.status != "feasible"
             or not candidate.feasibility.fully_scheduled
             or issues
@@ -220,10 +230,18 @@ async def confirm_candidate(
             raise _error("PLAN_NOT_CONFIRMABLE", "Thiếu ràng buộc thời gian.")
         owner, task_id = draft_service.resolve_user_uuid(user_id), uuid4()
         next_version = source.revisions.schedule + 1
+        effective_decomposition_state = (
+            "partial"
+            if (
+                candidate.decomposition_state == "partial"
+                or not candidate.feasibility.fully_scheduled
+            )
+            else candidate.decomposition_state
+        )
         extension_candidate_at = candidate.feasibility.extension_candidate_at
         if (
             extension_candidate_at is None
-            and candidate.decomposition_state == "partial"
+            and effective_decomposition_state == "partial"
             and candidate.sessions
         ):
             extension_candidate_at = max(item.scheduled_end for item in candidate.sessions)
@@ -248,7 +266,7 @@ async def confirm_candidate(
                 source_summary=draft.summary.model_dump(mode="json"),
                 source_summary_revision=draft.summary_revision,
                 source_planning_input_revision=draft.planning_input_revision,
-                decomposition_state=candidate.decomposition_state,
+                decomposition_state=effective_decomposition_state,
                 unexpanded_scope=candidate.unexpanded_scope,
                 extension_candidate_at=extension_candidate_at,
             )

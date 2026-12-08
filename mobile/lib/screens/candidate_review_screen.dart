@@ -74,8 +74,13 @@ class CandidateReviewScreen extends StatelessWidget {
           DateTime.tryParse(session['scheduled_start'] as String? ?? '');
       return value == null || !value.isAfter(DateTime.now());
     });
-    final canConfirm =
-        candidate.isFeasible && !hasPastSession && !task.isApiBusy;
+    final canConfirmPartial = !candidate.isFeasible &&
+        candidate.sessions.isNotEmpty &&
+        !hasPastSession &&
+        !task.isApiBusy;
+    final canConfirm = (candidate.isFeasible || canConfirmPartial) &&
+        !hasPastSession &&
+        !task.isApiBusy;
     final title = task.title.isEmpty ? 'Công việc' : task.title;
 
     final palette = context.melbel;
@@ -454,13 +459,18 @@ class CandidateReviewScreen extends StatelessWidget {
               PrimaryCta(
                 label: task.isApiBusy
                     ? 'Đang xác nhận…'
-                    : hasRemainder
+                    : hasRemainder || canConfirmPartial
                         ? 'Chốt phần đã xếp lịch'
                         : 'Chốt kế hoạch',
                 icon: task.isApiBusy
                     ? Icons.hourglass_top_rounded
                     : Icons.check_circle_rounded,
-                onPressed: canConfirm ? () => _confirm(context) : null,
+                onPressed: canConfirm
+                    ? () => _confirm(
+                          context,
+                          allowPartial: !candidate.isFeasible,
+                        )
+                    : null,
               ),
               const SizedBox(height: 8),
               SecondaryCta(
@@ -936,10 +946,13 @@ class CandidateReviewScreen extends StatelessWidget {
     }
   }
 
-  Future<void> _confirm(BuildContext context) async {
+  Future<void> _confirm(
+    BuildContext context, {
+    bool allowPartial = false,
+  }) async {
     final task = context.read<TaskProvider>();
     try {
-      await task.confirmCandidateOnBackend();
+      await task.confirmCandidateOnBackend(allowPartial: allowPartial);
       unawaited(PreSessionReminderSync.instance.sync());
       if (!context.mounted) return;
       await Navigator.push(context,
@@ -964,7 +977,24 @@ class CandidateReviewScreen extends StatelessWidget {
     );
     if (choice == null || !context.mounted) return;
     if (choice == FeasibilityAdjustment.keepCurrent) {
-      context.read<TaskProvider>().savePlanForLater();
+      final task = context.read<TaskProvider>();
+      final currentCandidate = task.candidate;
+      final hasPastSession = currentCandidate != null &&
+          currentCandidate.sessions.any((session) {
+            final value =
+                DateTime.tryParse(session['scheduled_start'] as String? ?? '');
+            return value == null || !value.isAfter(DateTime.now());
+          });
+      if (currentCandidate != null &&
+          currentCandidate.sessions.isNotEmpty &&
+          !hasPastSession) {
+        await _confirm(
+          context,
+          allowPartial: !currentCandidate.isFeasible,
+        );
+        return;
+      }
+      task.savePlanForLater();
       await Navigator.push<void>(
         context,
         MaterialPageRoute(builder: (_) => const UnconfirmedPlanScreen()),

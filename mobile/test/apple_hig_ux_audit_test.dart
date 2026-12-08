@@ -436,7 +436,7 @@ void main() {
       ),
     ));
 
-    await tester.tap(find.text('Thêm việc'));
+    await tester.tap(find.byTooltip('Thêm việc'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 260));
     expect(selected, 2);

@@ -860,17 +860,22 @@ class TaskProvider extends ChangeNotifier {
     });
   }
 
-  Future<void> confirmCandidateOnBackend() async {
+  Future<void> confirmCandidateOnBackend({bool allowPartial = false}) async {
     final candidate = _candidate, draft = _draft;
     if (candidate == null || draft == null)
       throw const ApiException('Chưa có phương án từ máy chủ để xác nhận.');
-    if (!candidate.isFeasible)
+    final canAcceptPartial = allowPartial && candidate.sessions.isNotEmpty;
+    if (!candidate.isFeasible && !canAcceptPartial)
       throw const ApiException(
         'Phương án chưa khả thi hoặc đã cũ. Hãy tính lại.',
       );
     await _runApi((revision) async {
       final receipt = await _accept(
-        _planningApi.confirmCandidate(candidate: candidate, draft: draft),
+        _planningApi.confirmCandidate(
+          candidate: candidate,
+          draft: draft,
+          allowPartial: canAcceptPartial,
+        ),
         revision,
       );
       final saved = TaskModel.fromJson(receipt['task'] as Map<String, dynamic>);
