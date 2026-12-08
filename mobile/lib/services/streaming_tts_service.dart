@@ -157,6 +157,8 @@ class StreamingTtsPlayer {
     PcmSink Function()? sinkFactory,
     this.firstChunkTimeout = const Duration(seconds: 6),
     this.maxCachedTexts = 8,
+    this.prebuffer = const Duration(milliseconds: 400),
+    this.minFeedBlock = const Duration(milliseconds: 200),
   })  : _source = source ?? BackendPcmStreamSource(),
         _sinkFactory = sinkFactory ?? FlutterPcmSink.new;
 
@@ -164,6 +166,12 @@ class StreamingTtsPlayer {
   final PcmSink Function() _sinkFactory;
   final Duration firstChunkTimeout;
   final int maxCachedTexts;
+
+  /// Âm thanh gom sẵn trước khi bắt đầu phát (đổi ~0,4s trễ lấy tiếng không rè).
+  final Duration prebuffer;
+
+  /// Khối nhỏ nhất mỗi lần feed xuống loa.
+  final Duration minFeedBlock;
 
   /// Câu → buffer (đang tải hoặc đã đủ). Câu đã đủ nghe lại không gọi Backend.
   final LinkedHashMap<String, _PcmBuffer> _buffers = LinkedHashMap();
@@ -238,13 +246,39 @@ class StreamingTtsPlayer {
     _sink = sink;
     try {
       await sink.setup(sampleRate);
+      // Chống rè: mạng (hotspot/4G) đưa mẩu tới không đều → nếu feed từng mẩu
+      // ~80ms ngay khi tới, loa hay cạn dữ liệu (underrun) và lách tách. Gom đủ
+      // [prebuffer] mới bắt đầu, sau đó feed theo khối ≥ [minFeedBlock].
+      final bytesPerSecond = sampleRate * 2;
+      final prebufferBytes =
+          (bytesPerSecond * prebuffer.inMilliseconds / 1000).round();
+      final minFeedBytes =
+          (bytesPerSecond * minFeedBlock.inMilliseconds / 1000).round();
       var fed = 0;
+      var started = false;
       StreamSubscription<void>? sub;
       final caughtUp = Completer<void>();
+      int pendingBytes() {
+        var total = 0;
+        for (var i = fed; i < buffer.chunks.length; i++) {
+          total += buffer.chunks[i].length;
+        }
+        return total;
+      }
+
       Future<void> pump() async {
         while (fed < buffer.chunks.length) {
           if (turn != _turn) return;
-          await sink.feed(buffer.chunks[fed++]);
+          final pending = pendingBytes();
+          final threshold = started ? minFeedBytes : prebufferBytes;
+          if (!buffer.done && pending < threshold) return; // chờ thêm dữ liệu
+          final block = BytesBuilder(copy: false);
+          while (fed < buffer.chunks.length &&
+              (block.length < threshold || buffer.done)) {
+            block.add(buffer.chunks[fed++]);
+          }
+          started = true;
+          await sink.feed(block.takeBytes());
         }
         if (buffer.done && !caughtUp.isCompleted) caughtUp.complete();
       }

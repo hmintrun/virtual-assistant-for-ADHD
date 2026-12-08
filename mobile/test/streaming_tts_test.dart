@@ -155,4 +155,59 @@ void main() {
     player.prefetch('Chào');
     await pumpEventQueue();
   });
+
+  test('chống rè: chưa đủ 0,4s thì chưa phát; sau đó feed theo khối lớn',
+      () async {
+    final source = _FakeSource();
+    final sink = _FakeSink();
+    final feeds = <int>[];
+    final player = StreamingTtsPlayer(
+      source: source,
+      sinkFactory: () => _CountingSink(sink, feeds),
+    );
+    final playing = player.play('Câu dài');
+    await pumpEventQueue();
+    // 24 kHz × 2 byte = 48000 B/s → 0,4s = 19200 B; mẩu 4800 B = 0,1s.
+    for (var i = 0; i < 3; i++) {
+      source.last!.add(Uint8List(4800));
+      await pumpEventQueue();
+    }
+    expect(feeds, isEmpty, reason: 'mới 0,3s → còn gom');
+    source.last!.add(Uint8List(4800));
+    await pumpEventQueue();
+    expect(feeds, [19200], reason: 'đủ 0,4s → feed 1 khối');
+    source.last!.add(Uint8List(4800));
+    await pumpEventQueue();
+    expect(feeds, [19200], reason: 'khối sau phải >= 0,2s');
+    source.last!.add(Uint8List(4800));
+    await pumpEventQueue();
+    expect(feeds, [19200, 9600]);
+    await source.last!.close();
+    expect(await playing, isTrue);
+  });
+}
+
+class _CountingSink implements PcmSink {
+  _CountingSink(this._inner, this.feeds);
+
+  final _FakeSink _inner;
+  final List<int> feeds;
+
+  @override
+  Future<void> setup(int sampleRate) => _inner.setup(sampleRate);
+
+  @override
+  Future<void> feed(Uint8List pcm16le) async {
+    feeds.add(pcm16le.length);
+    await _inner.feed(pcm16le);
+  }
+
+  @override
+  void markEnd() => _inner.markEnd();
+
+  @override
+  Future<void> drained() => _inner.drained();
+
+  @override
+  Future<void> release() => _inner.release();
 }
