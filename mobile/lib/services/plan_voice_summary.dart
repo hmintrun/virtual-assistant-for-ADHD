@@ -111,16 +111,65 @@ class PlanVoiceSummary {
     return parts.join(' ');
   }
 
+  /// Màn "Tóm tắt công việc" (UF1): Melbel đọc lại những gì đã ghi nhận,
+  /// nói rõ còn thiếu gì, và nhắc có thể sửa tay hoặc nói.
+  static String draftRecap({
+    required String title,
+    required String scope,
+    DateTime? deadline,
+    List<({DateTime start, DateTime end})> slots = const [],
+    String? reviewQuestion,
+    DateTime? now,
+  }) {
+    final clock = now ?? DateTime.now();
+    final parts = <String>['Mình ghi nhận được như này nè.'];
+    final cleanTitle = title.trim();
+    if (cleanTitle.isNotEmpty) parts.add('Việc $cleanTitle.');
+    final cleanScope = scope.trim();
+    if (cleanScope.isNotEmpty) parts.add('Phạm vi, $cleanScope.');
+    if (deadline != null) parts.add('Hạn chót ${spokenMoment(deadline, clock)}.');
+    if (slots.isNotEmpty) {
+      const maxSlots = 3;
+      final spoken = [
+        for (final slot in slots.take(maxSlots))
+          '${spokenTime(slot.start)} đến ${spokenTime(slot.end)} ${spokenDay(slot.start, clock)}',
+      ];
+      final more = slots.length > maxSlots
+          ? ', và ${slots.length - maxSlots} khung nữa'
+          : '';
+      parts.add('Giờ rảnh ${spoken.join(', ')}$more.');
+    }
+    final missing = [
+      if (cleanScope.isEmpty) 'phạm vi',
+      if (slots.isEmpty) 'giờ rảnh',
+      if (deadline == null) 'hạn chót',
+    ];
+    if (missing.isNotEmpty) {
+      final list = missing.length == 1
+          ? missing.single
+          : '${missing.sublist(0, missing.length - 1).join(', ')} và ${missing.last}';
+      parts.add('Bạn còn thiếu $list.');
+    }
+    final question = reviewQuestion?.trim() ?? '';
+    if (question.isNotEmpty) parts.add(question);
+    parts.add(missing.isEmpty && question.isEmpty
+        ? 'Đủ rồi nè. Bạn bấm Tạo phương án, hoặc chạm Chỉnh sửa rồi nói thêm với mình nhé.'
+        : 'Bạn sửa tay ở trên, hoặc chạm Chỉnh sửa rồi nói với mình nhé.');
+    return parts.join(' ');
+  }
+
+  static const String draftNeedsDetailPrompt =
+      'Bạn muốn sửa thông tin nào? Ví dụ, hạn chót là 9 giờ tối thứ bảy.';
+
   /// Câu không bao giờ đổi → Backend/app cache được, không tốn thêm lượt Gemini.
   static const String unclearPrompt =
       'Mình chưa nghe rõ, bạn chạm mic nói lại nhé.';
   static const String needsDetailPrompt =
       'Bạn muốn sửa chỗ nào? Ví dụ, dời bước hai sang tối mai.';
-  static const String confirmingPrompt = 'Ok, mình chốt kế hoạch nhé.';
-  static const String confirmUndonePrompt =
-      'Ok, mình chưa chốt. Bạn muốn sửa gì cứ nói nhé.';
   static const String adjustFailedPrompt =
       'Mình chưa sửa được theo ý này. Bạn nói cách khác, hoặc chạm bút chì để sửa bước nhé.';
+  static const String noDraftChangePrompt =
+      'Muốn làm sớm hơn thì bạn cho mình thêm giờ rảnh sớm hơn nhé. Ví dụ, thêm giờ rảnh 7 giờ đến 9 giờ sáng mai.';
   static const String cannotConfirmPrompt =
       'Lịch này chưa chốt được. Bạn chạm nút ở dưới để nới hạn hoặc thêm giờ rảnh nhé.';
 
@@ -133,10 +182,15 @@ class PlanVoiceSummary {
         after,
     required bool feasible,
     int? deficitMinutes,
+    DateTime? deadline,
+    DateTime? previousDeadline,
     DateTime? now,
   }) {
     final clock = now ?? DateTime.now();
     final old = {for (final step in before) step.key: step};
+    // Xếp lại sau khi đổi hạn/giờ rảnh → bước có key mới nhưng cùng tên.
+    String norm(String title) => title.trim().toLowerCase();
+    final oldByTitle = {for (final step in before) norm(step.title): step};
     final changed = <String>[];
     for (var i = 0; i < after.length; i++) {
       final step = after[i];
@@ -146,7 +200,7 @@ class PlanVoiceSummary {
       final at = step.start == null
           ? ''
           : ', lúc ${spokenMoment(step.start!, clock)}';
-      final previous = old[step.key];
+      final previous = old[step.key] ?? oldByTitle[norm(step.title)];
       if (previous == null) {
         changed.add('Thêm bước $label, $title$at.');
         continue;
@@ -161,12 +215,20 @@ class PlanVoiceSummary {
       detail.write('.');
       changed.add(detail.toString());
     }
-    final removed =
-        before.where((s) => !after.any((n) => n.key == s.key)).length;
-    if (changed.isEmpty && removed == 0) {
+    final removed = before
+        .where((s) => !after.any(
+            (n) => n.key == s.key || norm(n.title) == norm(s.title)))
+        .length;
+    final deadlineMoved = deadline != null &&
+        previousDeadline != null &&
+        !deadline.isAtSameMomentAs(previousDeadline);
+    if (changed.isEmpty && removed == 0 && !deadlineMoved) {
       return 'Mình chưa thấy kế hoạch thay đổi. $needsDetailPrompt';
     }
     final parts = <String>['Mình sửa xong rồi nè.'];
+    if (deadlineMoved) {
+      parts.add('Hạn mới là ${spokenMoment(deadline, clock)}.');
+    }
     if (removed > 0) parts.add('Đã bỏ $removed bước.');
     if (before.length != after.length) {
       parts.add('Giờ kế hoạch có ${after.length} bước.');

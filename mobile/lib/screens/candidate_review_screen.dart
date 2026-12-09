@@ -220,10 +220,14 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   bool _applyingVoice = false;
   String _heard = '';
   VoidCallback? _finishListening;
-  Timer? _pendingConfirm;
+  /// Hành động của nút chính hiện tại — nói "ok/chốt" = bấm nút này.
+  VoidCallback? _primaryAction;
 
   /// Đang sửa bằng giọng → không đọc lại cả kế hoạch, chỉ đọc phần thay đổi.
   bool _suppressAnnouncement = false;
+
+  /// Hạn chót trước lần sửa bằng giọng → báo "đã nới hạn sang …".
+  DateTime? _deadlineBefore;
 
   PlanCommandListener get _listener => _commandListener ??=
       widget.listener ?? OnDevicePlanCommandListener();
@@ -235,12 +239,12 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _deadlineBefore = context.read<TaskProvider>().deadline;
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _pendingConfirm?.cancel();
     final speaker = _speaker;
     if (speaker != null) unawaited(speaker.stop().catchError((_) {}));
     final listener = _commandListener;
@@ -294,7 +298,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
 
   Future<void> _toggleListening() async {
     if (_listening) return _stopListening();
-    if (_applyingVoice || _pendingConfirm != null) return;
+    if (_applyingVoice) return;
     // Mic và loa không chạy chồng: Melbel im trước khi nghe.
     await _stopSpeaking();
     if (!mounted) return;
@@ -364,14 +368,14 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     if (candidate == null) return;
     switch (PlanVoiceIntentParser.classify(transcript)) {
       case PlanVoiceIntent.confirm:
-        final canConfirm = candidate.isFeasible &&
-            !CandidateReviewScreen.hasPastSession(candidate, DateTime.now()) &&
-            !task.isApiBusy;
-        if (!canConfirm) {
+        // Như tự bấm nút chính ("Ổn rồi, chốt kế hoạch" / "Nới hạn…"),
+        // không hiện thông báo hay đếm ngược.
+        final action = _primaryAction;
+        if (action == null) {
           await _speak(PlanVoiceSummary.cannotConfirmPrompt);
-          return;
+        } else {
+          action();
         }
-        _confirmByVoice();
       case PlanVoiceIntent.later:
         _saveForLater(task);
       case PlanVoiceIntent.adjust:
@@ -383,40 +387,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     }
   }
 
-  /// Chốt bằng giọng: không hỏi lại (COGA) mà cho 5 giây Hoàn tác rồi mới gửi.
-  void _confirmByVoice() {
-    _pendingConfirm?.cancel();
-    setState(() {
-      _pendingConfirm = Timer(const Duration(seconds: 5), () {
-        _pendingConfirm = null;
-        if (!mounted) return;
-        setState(() {});
-        unawaited(_stopSpeaking());
-        unawaited(_confirm(context));
-      });
-    });
-    unawaited(_speak(PlanVoiceSummary.confirmingPrompt));
-    showMelbelUndoSnackBar(
-      context,
-      message: 'Đang chốt kế hoạch…',
-      onUndo: () {
-        _pendingConfirm?.cancel();
-        if (!mounted) return;
-        setState(() => _pendingConfirm = null);
-        unawaited(_speak(PlanVoiceSummary.confirmUndonePrompt));
-      },
-    );
-  }
-
-  void _cancelPendingConfirm() {
-    if (_pendingConfirm == null) return;
-    _pendingConfirm!.cancel();
-    _pendingConfirm = null;
-    clearMelbelSnackBars(context, force: true);
-  }
-
   void _saveForLater(TaskProvider task) {
-    _cancelPendingConfirm();
     unawaited(_stopSpeaking());
     task.savePlanForLater();
     Navigator.push(
@@ -449,36 +420,57 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
               ),
           ];
 
-  /// Gửi nguyên câu cho AI sửa (`user_instruction`) rồi đọc phần thay đổi.
-  /// Phương án đã cũ / có phiên qua giờ → tạo lại phương án theo câu nói.
+  /// Sửa bằng giọng rồi CHỈ đọc phần thay đổi (không hiện thông báo — muốn
+  /// đổi nữa thì nói tiếp).
+  /// - Đổi hạn chót / giờ rảnh / làm sớm-muộn hơn → sửa bản tóm tắt UF1 rồi
+  ///   xếp lại, giữ nguyên các bước.
+  /// - Sửa bước (tách, gộp, đổi thời lượng…) → AI sửa phương án
+  ///   (`user_instruction`); Backend báo cần sửa tóm tắt → chuyển nhánh trên.
+  /// - Phương án đã cũ / có phiên qua giờ → tạo lại theo câu nói.
   Future<void> _adjustByVoiceCommand(String instruction) async {
     final task = context.read<TaskProvider>();
     final before = task.candidate;
     if (before == null || task.isApiBusy) return;
-    final regenerate = before.stale ||
-        CandidateReviewScreen.hasPastSession(before, DateTime.now());
     setState(() => _applyingVoice = true);
     _suppressAnnouncement = true;
+    String? reply;
     try {
-      if (regenerate) {
+      final regenerate = before.stale ||
+          CandidateReviewScreen.hasPastSession(before, DateTime.now());
+      if (PlanVoiceIntentParser.touchesDraft(instruction)) {
+        reply = await task.reviseDraftByInstruction(instruction);
+      } else if (regenerate) {
         await task.generateCandidateOnBackend(stepProposal: instruction);
       } else {
-        await task.adjustCandidateByInstruction(instruction);
+        try {
+          await task.adjustCandidateByInstruction(instruction);
+        } on ApiException catch (error) {
+          if (error.code != 'DRAFT_UPDATE_REQUIRED') rethrow;
+          reply = await task.reviseDraftByInstruction(instruction);
+        }
       }
+    } on ApiException catch (error) {
+      reply = const {
+        'ADJUSTMENT_REQUIRES_CLARIFICATION',
+        'UNSUPPORTED_CANDIDATE_CHANGE',
+      }.contains(error.code) && error.message.trim().isNotEmpty
+          ? error.message.trim()
+          : PlanVoiceSummary.adjustFailedPrompt;
     } catch (_) {
-      _suppressAnnouncement = false;
-      if (mounted) {
-        setState(() => _applyingVoice = false);
-        unawaited(_speak(PlanVoiceSummary.adjustFailedPrompt));
-      }
-      return;
+      reply = PlanVoiceSummary.adjustFailedPrompt;
     }
     _suppressAnnouncement = false;
     if (!mounted) return;
     setState(() => _applyingVoice = false);
     final after = task.candidate;
-    if (after == null) return;
-    task.takeCandidateAnnouncement(after); // đã đọc phần thay đổi bên dưới
+    if (after != null) task.takeCandidateAnnouncement(after);
+    if (reply == 'no_change') {
+      reply = PlanVoiceSummary.noDraftChangePrompt;
+    }
+    if (reply != null || after == null) {
+      unawaited(_speak(reply ?? PlanVoiceSummary.adjustFailedPrompt));
+      return;
+    }
     final now = DateTime.now();
     final deficitSeconds = after.feasibility['deficit_seconds'] as int?;
     final summary = PlanVoiceSummary.changes(
@@ -488,23 +480,12 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
           !CandidateReviewScreen.hasPastSession(after, now),
       deficitMinutes:
           deficitSeconds == null ? null : (deficitSeconds / 60).ceil(),
+      deadline: task.deadline,
+      previousDeadline: _deadlineBefore,
       now: now,
     );
+    _deadlineBefore = task.deadline;
     unawaited(_speak(summary));
-    if (!regenerate) {
-      showMelbelUndoSnackBar(
-        context,
-        message: 'Đã sửa theo lời bạn',
-        onUndo: () {
-          unawaited(_stopSpeaking());
-          unawaited(task.undoCandidateEdit().catchError((_) {
-            if (mounted) {
-              showMelbelSnackBar(context, 'Chưa hoàn tác được, thử lại nhé.');
-            }
-          }));
-        },
-      );
-    }
   }
 
   static DateTime? _start(Map<String, dynamic> session) =>
@@ -943,13 +924,14 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
               : 'Ổn rồi, chốt kế hoạch';
       primaryIcon =
           busy ? Icons.hourglass_top_rounded : Icons.check_circle_rounded;
-      primaryAction = canConfirm && _pendingConfirm == null
+      primaryAction = canConfirm
           ? () {
               unawaited(_stopSpeaking());
               _confirm(context);
             }
           : null;
     }
+    _primaryAction = primaryAction;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -998,10 +980,10 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                     child: SecondaryCta(
                       key: const ValueKey('plan-voice-command'),
                       label: _listening
-                          ? 'Đang nghe · chạm để dừng'
+                          ? 'Đang nghe…'
                           : _applyingVoice
                               ? 'Đang xếp lại…'
-                              : 'Nói để sửa hoặc chốt',
+                              : 'Chỉnh sửa',
                       icon: _listening
                           ? Icons.graphic_eq_rounded
                           : Icons.mic_none_rounded,

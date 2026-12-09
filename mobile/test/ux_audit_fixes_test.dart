@@ -786,7 +786,7 @@ void main() {
           findsOneWidget,
         );
         // Sửa/chốt bằng giọng ngay trên thanh đáy (đã bỏ nút sửa tay).
-        expect(find.text('Nói để sửa hoặc chốt'), findsOneWidget);
+        expect(find.text('Chỉnh sửa'), findsOneWidget);
         expect(find.byKey(const ValueKey('plan-customize')), findsNothing);
         expect(tester.takeException(), isNull);
       },

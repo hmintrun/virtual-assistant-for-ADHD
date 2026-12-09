@@ -384,21 +384,6 @@ class PlanningApi {
     return PlanCandidateModel.fromJson(json);
   }
 
-  /// Hoàn tác 1 lần chỉnh sửa gần nhất (trước khi chốt).
-  Future<PlanCandidateModel> undoCandidateEdit({
-    required PlanCandidateModel candidate,
-  }) async {
-    final json = await _client.postData(
-      '/candidates/${Uri.encodeComponent(candidate.candidateId)}/undo',
-      idempotencyKey: ApiClient.stableIdempotencyKey(
-        'undo_candidate_${candidate.candidateId}',
-        '${candidate.reviewRevision}',
-      ),
-      data: {'expected_review_revision': candidate.reviewRevision},
-    );
-    return PlanCandidateModel.fromJson(json);
-  }
-
   Future<JsonMap> confirmCandidate({
     required PlanCandidateModel candidate,
     required PlanningDraftModel draft,

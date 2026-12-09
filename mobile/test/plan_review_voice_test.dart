@@ -17,20 +17,36 @@ class _FreshTask extends TaskProvider {
   bool fresh;
 
   final List<String> instructions = [];
+  final List<String> draftInstructions = [];
   PlanCandidateModel? nextCandidate;
+  Object? adjustError;
+  String? draftReply;
+  DateTime? nextDeadline;
+
+  DateTime? currentDeadline;
+
+  @override
+  DateTime? get deadline => currentDeadline;
+
+  @override
+  Future<String?> reviseDraftByInstruction(String instruction) async {
+    draftInstructions.add(instruction);
+    if (nextDeadline != null) currentDeadline = nextDeadline;
+    if (draftReply == null && nextCandidate != null) candidate = nextCandidate!;
+    fresh = true;
+    notifyListeners();
+    return draftReply;
+  }
   int confirms = 0;
-  int undos = 0;
 
   @override
   Future<void> adjustCandidateByInstruction(String instruction) async {
     instructions.add(instruction);
+    if (adjustError != null) throw adjustError!;
     if (nextCandidate != null) candidate = nextCandidate!;
     fresh = true;
     notifyListeners();
   }
-
-  @override
-  Future<void> undoCandidateEdit() async => undos++;
 
   @override
   Future<void> confirmCandidateOnBackend({bool allowPartial = false}) async {
@@ -184,6 +200,40 @@ void main() {
       for (final text in ['không ổn', 'chưa được', 'không']) {
         expectIntent(text, PlanVoiceIntent.needsDetail);
       }
+    });
+
+    test('đổi hạn / giờ rảnh / sớm hơn → sửa tóm tắt UF1', () {
+      for (final text in [
+        'nới hạn thêm 1 ngày',
+        'gia hạn tới thứ bảy',
+        'đôn lịch lên sớm hơn',
+        'thêm giờ rảnh 7 giờ sáng mai',
+        'làm muộn hơn chút',
+      ]) {
+        expect(PlanVoiceIntentParser.touchesDraft(text), isTrue, reason: text);
+      }
+      for (final text in [
+        'tách bước 2 thành hai phần',
+        'bước 1 làm 40 phút',
+        'thêm bước dọn bàn',
+      ]) {
+        expect(PlanVoiceIntentParser.touchesDraft(text), isFalse, reason: text);
+      }
+    });
+
+    test('đọc phạm vi ngay trên máy (AI lỗi vẫn ghi được)', () {
+      expect(PlanVoiceIntentParser.scopeFrom('Phạm vi là chương 1 và 2'),
+          'chương 1 và 2');
+      expect(
+          PlanVoiceIntentParser.scopeFrom(
+              'phạm vi 5 trang Word, hạn chót tối thứ bảy'),
+          '5 trang Word');
+      expect(PlanVoiceIntentParser.scopeFrom('hạn chót 9 giờ tối'), isNull);
+    });
+
+    test('"tạo phương án đi" → đi tiếp', () {
+      expectIntent('tạo phương án đi', PlanVoiceIntent.confirm);
+      expectIntent('tiếp tục', PlanVoiceIntent.confirm);
     });
 
     test('rỗng / quá ngắn → chưa rõ', () {
@@ -352,7 +402,7 @@ void main() {
       }
       // Bước 2 chưa có phiên → nhãn nói rõ chỉ chốt phần đã xếp.
       expect(find.text('Ổn rồi, chốt phần đã xếp lịch'), findsOneWidget);
-      expect(find.text('Nói để sửa hoặc chốt'), findsOneWidget);
+      expect(find.text('Chỉnh sửa'), findsOneWidget);
       expect(find.text('Để sau'), findsOneWidget);
       // Đã bỏ nút sửa tay; sửa từng bước vẫn qua bút chì.
       expect(find.byKey(const ValueKey('plan-customize')), findsNothing);
@@ -375,10 +425,10 @@ void main() {
       await tester.pump();
       expect(speaker.stops, greaterThan(stopsBefore));
       expect(listener.starts, 1);
-      expect(find.text('Đang nghe · chạm để dừng'), findsOneWidget);
+      expect(find.text('Đang nghe…'), findsOneWidget);
     });
 
-    testWidgets('nói "ổn rồi chốt đi" → chốt sau 5s, có Hoàn tác, không hỏi lại',
+    testWidgets('nói "ổn rồi chốt đi" → chốt ngay như bấm nút, không thông báo',
         (tester) async {
       final task = _FreshTask(_candidate(), fresh: false);
       addTearDown(task.dispose);
@@ -392,40 +442,13 @@ void main() {
       listener.say('Ổn rồi, chốt đi');
       await tester.pump();
       expect(find.text('Bạn nói: “Ổn rồi, chốt đi”'), findsOneWidget);
-      expect(speaker.spoken.last, PlanVoiceSummary.confirmingPrompt);
-      expect(find.text('Đang chốt kế hoạch…'), findsOneWidget);
+      expect(task.confirms, 1, reason: 'chốt ngay, không đếm ngược');
+      expect(find.text('Đang chốt kế hoạch…'), findsNothing);
       expect(find.byType(AlertDialog), findsNothing);
-      expect(task.confirms, 0, reason: 'chờ 5 giây Hoàn tác');
-
-      await tester.pump(const Duration(seconds: 5));
-      await tester.pump();
-      expect(task.confirms, 1);
       await tester.pumpAndSettle();
     });
 
-    testWidgets('chốt bằng giọng rồi bấm Hoàn tác → không chốt', (tester) async {
-      final task = _FreshTask(_candidate(), fresh: false);
-      addTearDown(task.dispose);
-      final speaker = _FakeSpeaker();
-      final listener = _FakeListener();
-      await _pump(tester, task, speaker, listener: listener);
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.byKey(const ValueKey('plan-voice-command')));
-      await tester.pump();
-      listener.say('ok');
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-      await tester.tap(find.text('Hoàn tác'));
-      await tester.pump();
-      expect(speaker.spoken.last, PlanVoiceSummary.confirmUndonePrompt);
-
-      await tester.pump(const Duration(seconds: 6));
-      expect(task.confirms, 0);
-      await tester.pumpAndSettle();
-    });
-
-    testWidgets('nói câu sửa → gửi AI, chỉ đọc phần thay đổi, có Hoàn tác',
+    testWidgets('nói câu sửa → gửi AI, chỉ đọc phần thay đổi, không hiện thông báo',
         (tester) async {
       final task = _FreshTask(_candidate(), fresh: false);
       addTearDown(task.dispose);
@@ -468,12 +491,83 @@ void main() {
       expect(said, isNot(contains('Chào')), reason: 'không đọc lại cả kế hoạch');
       expect(speaker.spoken.where((t) => t.startsWith('Chào')), isEmpty);
 
-      expect(find.text('Đã sửa theo lời bạn'), findsOneWidget);
-      await tester.pump(const Duration(seconds: 1));
-      await tester.tap(find.text('Hoàn tác'));
-      await tester.pump();
-      expect(task.undos, 1);
       await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('nói "nới hạn thêm 1 ngày" → sửa tóm tắt, đọc hạn mới',
+        (tester) async {
+      final task = _FreshTask(_candidate(), fresh: false);
+      addTearDown(task.dispose);
+      task.currentDeadline = DateTime.now().add(const Duration(days: 2));
+      task.nextDeadline = DateTime.now().add(const Duration(days: 3));
+      final speaker = _FakeSpeaker();
+      final listener = _FakeListener();
+      await _pump(tester, task, speaker, listener: listener);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('plan-voice-command')));
+      await tester.pump();
+      listener.say('nới hạn thêm 1 ngày');
+      await tester.pumpAndSettle();
+      expect(task.draftInstructions, ['nới hạn thêm 1 ngày']);
+      expect(task.instructions, isEmpty, reason: 'không gửi lệnh sửa bước');
+      expect(speaker.spoken.last, contains('Hạn mới là'));
+    });
+
+    testWidgets('nói "đôn lịch lên" mà không có giờ rảnh sớm hơn → Melbel hướng dẫn',
+        (tester) async {
+      final task = _FreshTask(_candidate(), fresh: false);
+      addTearDown(task.dispose);
+      task.draftReply = 'no_change';
+      final speaker = _FakeSpeaker();
+      final listener = _FakeListener();
+      await _pump(tester, task, speaker, listener: listener);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('plan-voice-command')));
+      await tester.pump();
+      listener.say('đôn lịch lên sớm hơn');
+      await tester.pumpAndSettle();
+      expect(task.draftInstructions, hasLength(1));
+      expect(speaker.spoken.last, PlanVoiceSummary.noDraftChangePrompt);
+    });
+
+    testWidgets('Backend báo cần sửa tóm tắt → tự chuyển sang sửa tóm tắt',
+        (tester) async {
+      final task = _FreshTask(_candidate(), fresh: false);
+      addTearDown(task.dispose);
+      task.adjustError =
+          const ApiException('cần sửa tóm tắt', code: 'DRAFT_UPDATE_REQUIRED');
+      final speaker = _FakeSpeaker();
+      final listener = _FakeListener();
+      await _pump(tester, task, speaker, listener: listener);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('plan-voice-command')));
+      await tester.pump();
+      listener.say('cho bước 2 làm vào cuối tuần');
+      await tester.pumpAndSettle();
+      expect(task.instructions, hasLength(1));
+      expect(task.draftInstructions, hasLength(1));
+    });
+
+    testWidgets('AI cần hỏi lại → Melbel đọc đúng câu hỏi của Backend',
+        (tester) async {
+      final task = _FreshTask(_candidate(), fresh: false);
+      addTearDown(task.dispose);
+      task.adjustError = const ApiException('Bạn muốn tách bước nào?',
+          code: 'ADJUSTMENT_REQUIRES_CLARIFICATION');
+      final speaker = _FakeSpeaker();
+      final listener = _FakeListener();
+      await _pump(tester, task, speaker, listener: listener);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('plan-voice-command')));
+      await tester.pump();
+      listener.say('tách ra giúp mình');
+      await tester.pumpAndSettle();
+      expect(speaker.spoken.last, 'Bạn muốn tách bước nào?');
     });
 
     testWidgets('chê mà chưa nói sửa gì → Melbel hỏi cụ thể, không gọi AI',

@@ -30,6 +30,7 @@ abstract final class PlanVoiceIntentParser {
     if (has(_later)) return PlanVoiceIntent.later;
 
     final negated = has(_negations);
+    if (!negated && has(_proceed)) return PlanVoiceIntent.confirm;
     final wantsChange = has(_changeWords) || RegExp(r'\d').hasMatch(text);
     if (wantsChange && words.length >= 2) return PlanVoiceIntent.adjust;
     if (negated) return PlanVoiceIntent.needsDetail;
@@ -38,6 +39,59 @@ abstract final class PlanVoiceIntentParser {
     if (words.length >= 3) return PlanVoiceIntent.adjust;
     return PlanVoiceIntent.unclear;
   }
+
+  /// "Phạm vi là chương 1 và 2, hạn chót…" → "chương 1 và 2". Đọc ngay trên
+  /// máy để phạm vi vẫn được ghi khi AI phân tích câu đang lỗi/quá tải.
+  static String? scopeFrom(String transcript) {
+    final match = RegExp(
+      r'(?:phạm vi|pham vi)\s*(?:là|la|gồm|gom|:)?\s*(.+)',
+      caseSensitive: false,
+    ).firstMatch(transcript);
+    if (match == null) return null;
+    var value = match.group(1)!;
+    final stop = RegExp(
+      r'[,.;]?\s*(?:hạn chót|han chot|hạn|deadline|giờ rảnh|gio ranh|rảnh|ranh)\b',
+      caseSensitive: false,
+    ).firstMatch(value);
+    if (stop != null) value = value.substring(0, stop.start);
+    value = value.replaceAll(RegExp(r'[\s,.;]+$'), '').trim();
+    return value.isEmpty ? null : value;
+  }
+
+  /// Câu đổi hạn chót / giờ rảnh / làm sớm-muộn hơn: thuộc bản tóm tắt UF1
+  /// (không sửa được bằng lệnh sửa bước UF2) → sửa tóm tắt rồi xếp lại.
+  static bool touchesDraft(String transcript) {
+    final padded = ' ${_fold(transcript)} ';
+    return _draftWords.any((phrase) => padded.contains(' $phrase '));
+  }
+
+  static const _draftWords = [
+    'han',
+    'han chot',
+    'deadline',
+    'gia han',
+    'ranh',
+    'gio ranh',
+    'them gio',
+    'don lich',
+    'don len',
+    'don som',
+    'lui lich',
+    'som hon',
+    'muon hon',
+    'tre hon',
+    'bat dau tu',
+    'bat dau luc',
+  ];
+
+  /// Đi tiếp (màn tóm tắt: "tạo phương án đi").
+  static const _proceed = [
+    'tao phuong an',
+    'tiep tuc',
+    'xep lich di',
+    'chia viec di',
+    'lam tiep',
+  ];
 
   static const _later = [
     'de sau',
