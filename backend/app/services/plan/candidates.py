@@ -62,7 +62,6 @@ from app.services.plan.helpers import (
     _receipt,
     _record,
     _require_draft,
-    _schedule_revision,
     _update_draft,
     _uuid,
 )
@@ -1255,6 +1254,9 @@ async def _refine_recovery_with_extended_calendar(
     if feas.earliest_feasible_end_at.astimezone(UTC) <= ctx_end:
         return candidate
 
+    unverified_candidate = candidate.model_copy(
+        update={"feasibility": feas.model_copy(update={"earliest_feasible_end_at": None})}
+    )
     ext_end = min(
         horizon_start + timedelta(days=90),
         max(
@@ -1263,7 +1265,7 @@ async def _refine_recovery_with_extended_calendar(
         ),
     )
     if ext_end <= ctx_end:
-        return candidate
+        return unverified_candidate
 
     try:
         ext_res = await ingest_calendar_sources(
@@ -1277,12 +1279,12 @@ async def _refine_recovery_with_extended_calendar(
             user_tz_name=source.availability.timezone,
         )
     except Exception:
-        return candidate
+        return unverified_candidate
     finally:
         await db.rollback()
 
     if ext_res.coverage_state not in {"complete", "manual_fallback"}:
-        return candidate
+        return unverified_candidate
 
     merged_ctx = source.context.model_copy(
         update={
@@ -1314,6 +1316,8 @@ async def _refine_recovery_with_extended_calendar(
         first_horizon_days=settings.DEFAULT_PLANNING_HORIZON_DAYS,
         require_all_within_first_horizon=(not allow_horizon_slice),
     )
+    if refined_end is not None and refined_end > ext_end:
+        refined_end = None
     return candidate.model_copy(
         update={
             "feasibility": feas.model_copy(
@@ -1599,16 +1603,6 @@ async def apply_candidate_deadline(
             )
         raise _error("DEADLINE_INFEASIBLE", msg, 409, "review_feasibility")
 
-    tentative = await _refine_recovery_with_extended_calendar(
-        db=db,
-        user_id=user_id,
-        candidate=tentative,
-        source=plan_sources,
-        selected=selected,
-        full_end=new_full_end,
-        extra_requirements=updated_draft.summary.extra_requirements,
-        allow_horizon_slice=allow_slice_flag,
-    )
     tentative = await _enrich_candidate_sessions(tentative, draft_title_text)
 
     owner_uuid = draft_service.resolve_user_uuid(user_id)
@@ -1620,6 +1614,8 @@ async def apply_candidate_deadline(
         if saved is not None:
             return PlanCandidate.model_validate(_candidate_payload(saved))
         live_cand_row, live_draft, live_candidate = await _read_candidate(db, user_id, candidate_id)
+        if live_candidate.stale:
+            raise _error("SOURCE_CHANGED", "Phương án cũ cần tạo lại theo hợp đồng mới.")
         _require_draft(
             live_draft,
             live_candidate.source_summary_revision,
@@ -1632,8 +1628,17 @@ async def apply_candidate_deadline(
             or live_draft.planning_input_revision != draft.planning_input_revision
         ):
             raise _error("SOURCE_CHANGED", "Nguồn đổi trong lúc tính lại lịch; cần thử lại.")
-        if await _schedule_revision(db, owner_uuid) != initial_source.revisions.schedule:
+        live_source = await get_sources_fn()(
+            db,
+            user_id,
+            live_draft,
+            live_candidate.planning_horizon,
+            context_ref=initial_source.revisions.calendar_context,
+        )
+        if live_source.revisions.schedule != initial_source.revisions.schedule:
             raise _error("SOURCE_CHANGED", "Lịch chính thức đã thay đổi; cần tạo lại phương án.")
+        if live_source.revisions != initial_source.revisions:
+            raise _error("SOURCE_CHANGED", "Nguồn lập lịch đã đổi; cần tạo lại phương án.")
 
         final_ctx_ref = plan_source_revs.calendar_context
         if refreshed_ctx_model is not None:

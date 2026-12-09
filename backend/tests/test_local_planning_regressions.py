@@ -15,6 +15,7 @@ from app.api.v1.router import api_router
 from app.core.database import get_db, make_engine, session_factory
 from app.core.errors import register_exception_handlers
 from app.models import Base, Session, Task
+from app.models.calendar import PlanningContext
 from app.models.planning import PlanCandidate as CandidateRow
 from app.models.settings import Availability
 from app.models.user import User, UserPreference
@@ -28,6 +29,7 @@ from app.schemas.task import (
 from app.schemas.user import CurrentUser
 from app.services import draft_service, plan_service
 from app.services.ai_service import ai_service
+from app.services.plan import candidates as candidate_service
 
 
 @pytest.fixture
@@ -232,6 +234,85 @@ async def test_apply_deadline_with_saved_availability_extends_context_and_confir
         },
     )
     assert confirmed.status_code == 201, confirmed.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("changed_source", "expected_code"),
+    [
+        ("preferences", "SOURCE_CHANGED"),
+        ("availability", "SOURCE_CHANGED"),
+        ("stale_candidate", "SOURCE_CHANGED"),
+        ("calendar_revision", "CALENDAR_CONTEXT_UNAVAILABLE"),
+        ("calendar_superseded", "CALENDAR_CONTEXT_UNAVAILABLE"),
+    ],
+)
+async def test_apply_deadline_rechecks_sources_before_save(
+    env, payload, monkeypatch, changed_source, expected_code
+):
+    summary = payload["summary"]
+    async with env["db"].begin() as db:
+        availability = Availability(
+            user_id=env["owner"],
+            source="user_confirmed",
+            confirmed_at=datetime.now(UTC),
+            **summary.pop("availability"),
+        )
+        db.add(availability)
+        await db.flush()
+        availability_id = availability.id
+        summary["availability_ref"] = {
+            "availability_id": str(availability_id),
+            "revision": availability.revision,
+        }
+
+    draft = await ready(env, payload)
+    candidate = await generate(env, draft)
+    assert candidate["feasibility"]["fully_scheduled"] is True
+    context_id = UUID(candidate["source_revisions"]["calendar_context"]["context_id"])
+    client = env["client"]
+    draft_url = f"/api/v1/drafts/{draft['draft_id']}"
+    before = (await client.get(draft_url)).json()["data"]
+    start = datetime.fromisoformat(summary["time_constraint"]["start_at"])
+
+    async def change_source_before_save(tentative, _title):
+        assert tentative.source_revisions.calendar_context.context_id == str(context_id)
+        async with env["db"].begin() as db:
+            if changed_source == "preferences":
+                preference = await db.scalar(
+                    select(UserPreference).where(UserPreference.user_id == env["owner"])
+                )
+                preference.effective_revision += 1
+            elif changed_source == "availability":
+                availability = await db.get(Availability, availability_id)
+                availability.revision += 1
+            elif changed_source == "stale_candidate":
+                original = await db.get(CandidateRow, UUID(candidate["candidate_id"]))
+                original.schema_version = 1
+            else:
+                context = await db.get(PlanningContext, context_id)
+                if changed_source == "calendar_revision":
+                    context.revision += 1
+                else:
+                    context.sync_state = "superseded"
+        return tentative
+
+    monkeypatch.setattr(candidate_service, "_enrich_candidate_sessions", change_source_before_save)
+    response = await client.post(
+        f"/api/v1/candidates/{candidate['candidate_id']}/apply-deadline",
+        headers=headers(),
+        json={
+            "expected_review_revision": candidate["review_revision"],
+            "deadline_at": (start + timedelta(hours=6)).isoformat(),
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == expected_code
+    assert (await client.get(draft_url)).json()["data"] == before
+    async with env["db"]() as db:
+        assert await db.scalar(select(func.count()).select_from(CandidateRow)) == 1
+        assert await db.scalar(select(func.count()).select_from(PlanningContext)) == 1
 
 
 @pytest.mark.asyncio
