@@ -977,15 +977,38 @@ def _review_feasibility(candidate: PlanCandidate, source: PlanningSources) -> Pl
     global_reasons = [
         item for item in candidate.feasibility.blocking_reasons if item.code in global_codes
     ]
+    def _clean_summary_lines(lines: list[str], old_msgs: set[str]) -> list[str]:
+        return [
+            line
+            for line in lines
+            if line not in old_msgs
+            and not line.startswith("Còn thiếu ít nhất")
+            and not line.startswith("Tổng quỹ rảnh lý thuyết đủ")
+            and not line.startswith("Quỹ giờ rảnh hiện tại đáp ứng đủ")
+            and not line.startswith("Khối lượng cần xếp")
+            and not line.startswith("Phương án hiện chưa thỏa mãn")
+        ]
+
     if not reasons:
         has_global_deficit = (candidate.feasibility.deficit_seconds or 0) > 0
         has_global_unscheduled = (candidate.feasibility.unscheduled_seconds or 0) > 0 or bool(
             candidate.feasibility.unscheduled_step_keys
         )
+        old_blocking_msgs = {r.message for r in candidate.feasibility.blocking_reasons}
         if (source is None or not all_steps_in_scope) and (
             has_global_deficit or has_global_unscheduled
         ):
             preserved_status = "infeasible" if has_global_deficit else "search_inconclusive"
+            reviewed_breakdown = candidate.feasibility.breakdown
+            if reviewed_breakdown is not None:
+                base_lines = _clean_summary_lines(
+                    reviewed_breakdown.summary_lines, old_blocking_msgs
+                )
+                if global_reasons and global_reasons[0].message not in base_lines:
+                    base_lines.append(global_reasons[0].message)
+                reviewed_breakdown = reviewed_breakdown.model_copy(
+                    update={"summary_lines": base_lines}
+                )
             return candidate.model_copy(
                 update={
                     "feasibility": candidate.feasibility.model_copy(
@@ -997,24 +1020,15 @@ def _review_feasibility(candidate: PlanCandidate, source: PlanningSources) -> Pl
                             or sum(item.duration_seconds for item in candidate.sessions),
                             "deficit_seconds": candidate.feasibility.deficit_seconds or 0,
                             "unscheduled_seconds": candidate.feasibility.unscheduled_seconds or 0,
+                            "breakdown": reviewed_breakdown,
                         }
                     )
                 }
             )
 
         reviewed_breakdown = candidate.feasibility.breakdown
-        old_blocking_msgs = {r.message for r in candidate.feasibility.blocking_reasons}
         if reviewed_breakdown is not None and candidate.feasibility.status != "feasible":
-            base_lines = [
-                line
-                for line in reviewed_breakdown.summary_lines
-                if line not in old_blocking_msgs
-                and not line.startswith("Còn thiếu ít nhất")
-                and not line.startswith("Tổng quỹ rảnh lý thuyết đủ")
-                and not line.startswith("Quỹ giờ rảnh hiện tại đáp ứng đủ")
-                and not line.startswith("Khối lượng cần xếp")
-                and not line.startswith("Phương án hiện chưa thỏa mãn")
-            ]
+            base_lines = _clean_summary_lines(reviewed_breakdown.summary_lines, old_blocking_msgs)
             base_lines.append("Quỹ giờ rảnh hiện tại đáp ứng đủ toàn bộ các phiên dự kiến.")
             reviewed_breakdown = reviewed_breakdown.model_copy(
                 update={"summary_lines": base_lines}
@@ -1040,9 +1054,12 @@ def _review_feasibility(candidate: PlanCandidate, source: PlanningSources) -> Pl
             }
         )
 
+    has_global_unscheduled = (candidate.feasibility.unscheduled_seconds or 0) > 0 or bool(
+        candidate.feasibility.unscheduled_step_keys
+    )
     carry_global = any(item.code == "UNSCHEDULED_WORK" for item in reasons) or (
         (source is None or not all_steps_in_scope)
-        and (candidate.feasibility.deficit_seconds or 0) > 0
+        and ((candidate.feasibility.deficit_seconds or 0) > 0 or has_global_unscheduled)
     )
     merged_reasons = list(global_reasons) if carry_global else []
     seen_codes = {reason.code for reason in merged_reasons}
@@ -1075,16 +1092,7 @@ def _review_feasibility(candidate: PlanCandidate, source: PlanningSources) -> Pl
     reviewed_breakdown = candidate.feasibility.breakdown
     old_blocking_msgs = {r.message for r in candidate.feasibility.blocking_reasons}
     if reviewed_breakdown is not None:
-        base_lines = [
-            line
-            for line in reviewed_breakdown.summary_lines
-            if line not in old_blocking_msgs
-            and not line.startswith("Còn thiếu ít nhất")
-            and not line.startswith("Tổng quỹ rảnh lý thuyết đủ")
-            and not line.startswith("Quỹ giờ rảnh hiện tại đáp ứng đủ")
-            and not line.startswith("Khối lượng cần xếp")
-            and not line.startswith("Phương án hiện chưa thỏa mãn")
-        ]
+        base_lines = _clean_summary_lines(reviewed_breakdown.summary_lines, old_blocking_msgs)
         primary_msg = merged_reasons[0].message if merged_reasons else (
             "Phương án hiện chưa thỏa mãn toàn bộ ràng buộc lịch biểu."
         )

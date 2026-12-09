@@ -1094,6 +1094,8 @@ async def _build_normal_proposal_plan(
     seen_blocking_codes: set[str] = set()
     extra_summary_notes: list[str] = []
     deficit_seconds = 0
+    unplaced_work_items: list[tuple[UUID, UUID | None, int, int, str, str]] = []
+    extra_horizon_busy_pairs: list[tuple[datetime, datetime]] = []
 
     def _add_blocking_reason(code: str, message: str) -> None:
         if code not in seen_blocking_codes:
@@ -1428,6 +1430,14 @@ async def _build_normal_proposal_plan(
                     )
                 mv_start = _ensure_aware(mv_req.target_start).astimezone(UTC)
                 mv_end = mv_start + timedelta(seconds=s_obj.duration_seconds)
+                if s_obj.status != "scheduled" or s_obj.id in active_run_session_ids:
+                    _add_blocking_reason(
+                        "SESSION_RUNNING_OR_PAUSED",
+                        "Phiên đang chạy, tạm dừng hoặc không ở trạng thái scheduled nên không thể dời.",
+                    )
+                    if s_tid and s_tid not in affected_tasks:
+                        affected_tasks.append(s_tid)
+                    continue
                 explicit_moves[s_obj.id] = (s_obj, mv_start, mv_end)
                 if s_tid and s_tid not in affected_tasks:
                     affected_tasks.append(s_tid)
@@ -1892,6 +1902,20 @@ async def _build_normal_proposal_plan(
             )
 
             if rem_work > 0:
+                delta_w = target_work - scheduled_work
+                if delta_w > 0:
+                    unplaced_work_items.append(
+                        (
+                            step_id,
+                            t_uuid,
+                            step_row.order_index if step_row is not None else 0,
+                            delta_w,
+                            step_row.title if step_row is not None else "Bước",
+                            (step_row.expected_output or step_row.title)
+                            if step_row is not None
+                            else "Hoàn thành bước",
+                        )
+                    )
                 _record_blocking(t_deadline, task_cursor, rem_work, task_free)
                 if s_task_id and s_task_id not in affected_tasks:
                     affected_tasks.append(s_task_id)
@@ -2096,6 +2120,27 @@ async def _build_normal_proposal_plan(
                     local_tz=local_tz,
                 )
                 if slot is None:
+                    st_ord_p = step_row.order_index if step_row is not None else 0
+                    st_title_p = (
+                        step_row.title
+                        if step_row is not None
+                        else (orig_sess.title or "Bước")
+                    )
+                    st_out_p = (
+                        (step_row.expected_output or step_row.title)
+                        if step_row is not None
+                        else (orig_sess.expected_output or orig_sess.title or "Hoàn thành bước")
+                    )
+                    unplaced_work_items.append(
+                        (
+                            orig_sess.step_id,
+                            t_uuid,
+                            st_ord_p,
+                            int(orig_sess.work_seconds),
+                            st_title_p,
+                            st_out_p,
+                        )
+                    )
                     _record_blocking(t_deadline, candidate_earliest, dur, task_free)
                     if s_task_id and s_task_id not in affected_tasks:
                         affected_tasks.append(s_task_id)
@@ -2476,6 +2521,7 @@ async def _build_normal_proposal_plan(
                 extra_busy, _, _ = await _load_google_busy_items(db, owner, horizon_end, w_end)
                 for b in extra_busy:
                     fixed_intervals.append((b.start, b.end, f"busy:{b.event_id}"))
+                    extra_horizon_busy_pairs.append((b.start, b.end))
             w_free, deadline_dt = _task_free_windows(
                 target_obj,
                 window_start_override=w_start,
@@ -2490,7 +2536,7 @@ async def _build_normal_proposal_plan(
             horizon_from_dt = next_start
             horizon_to_dt = next_end
             step_cursor = next_start
-            for st_row in pending_unscheduled_steps:
+            for idx_p, st_row in enumerate(pending_unscheduled_steps):
                 eff_st_buf = (
                     float(st_row.buffer_multiplier)
                     if st_row.buffer_multiplier and st_row.buffer_multiplier > 0
@@ -2521,6 +2567,36 @@ async def _build_normal_proposal_plan(
                 if rem_work > 0:
                     if (t_deadline is None or window_limit < t_deadline) and expanded_steps_count > 0:
                         break
+                    unplaced_work_items.append(
+                        (
+                            st_row.id,
+                            target_row_id,
+                            st_row.order_index,
+                            target_work,
+                            st_row.title,
+                            st_row.expected_output or st_row.title,
+                        )
+                    )
+                    if t_deadline is not None and window_limit >= t_deadline:
+                        for st_rem in pending_unscheduled_steps[idx_p + 1 :]:
+                            rem_st_buf = (
+                                float(st_rem.buffer_multiplier)
+                                if st_rem.buffer_multiplier and st_rem.buffer_multiplier > 0
+                                else new_buffer
+                            )
+                            rem_target_work = calculate_buffered_work(
+                                st_rem.remaining_base_seconds, rem_st_buf
+                            )
+                            unplaced_work_items.append(
+                                (
+                                    st_rem.id,
+                                    target_row_id,
+                                    st_rem.order_index,
+                                    rem_target_work,
+                                    st_rem.title,
+                                    st_rem.expected_output or st_rem.title,
+                                )
+                            )
                     _record_blocking(t_deadline, step_end_cursor, rem_work, task_free)
                     break
                 expanded_steps_count += 1
@@ -2645,7 +2721,7 @@ async def _build_normal_proposal_plan(
 
             scheduled_horizon_steps: list[ProposedStepItem] = []
             step_cursor = next_start
-            for st_item in steps_to_add:
+            for idx_s, st_item in enumerate(steps_to_add):
                 target_work = calculate_buffered_work(
                     st_item.estimated_base_seconds, new_buffer
                 )
@@ -2672,6 +2748,31 @@ async def _build_normal_proposal_plan(
                         remaining_unexpanded_scope = "; ".join(unscheduled_tail) or None
                         steps_to_add = scheduled_horizon_steps
                         break
+                    unplaced_work_items.append(
+                        (
+                            UUID(st_item.step_id),
+                            target_row_id,
+                            st_item.order_index,
+                            target_work,
+                            st_item.title,
+                            st_item.expected_output or st_item.title,
+                        )
+                    )
+                    if t_deadline is not None and window_limit >= t_deadline:
+                        for st_next in steps_to_add[idx_s + 1 :]:
+                            next_work = calculate_buffered_work(
+                                st_next.estimated_base_seconds, new_buffer
+                            )
+                            unplaced_work_items.append(
+                                (
+                                    UUID(st_next.step_id),
+                                    target_row_id,
+                                    st_next.order_index,
+                                    next_work,
+                                    st_next.title,
+                                    st_next.expected_output or st_next.title,
+                                )
+                            )
                     _record_blocking(t_deadline, step_end_cursor, rem_work, task_free)
                     break
                 expanded_steps_count += 1
@@ -2858,11 +2959,13 @@ async def _build_normal_proposal_plan(
         "resegmented_by_settings_change",
         "postpone_session_replacement",
     )
-    if (
+    is_horizon_window = (
         trigger_reason == "expand_next_horizon"
         and horizon_from_dt is not None
         and horizon_to_dt is not None
-    ):
+    )
+    if is_horizon_window:
+        assert horizon_from_dt is not None and horizon_to_dt is not None
         b_start = horizon_from_dt
         b_end = horizon_to_dt
     else:
@@ -2885,11 +2988,15 @@ async def _build_normal_proposal_plan(
         )
     else:
         raw_i0 = [(b_start, b_end)]
-    ext_busy_pairs = [(b.start, b.end) for b in ext_google_busy] + [
-        (b.start, b.end) for b in manual_busy_items
-    ]
-    scope_buffered_secs = sum(item[3] for item in movable_work_snap) + sum(
-        int(a.after.work_seconds) for a in adds if a.reason in _work_add_reasons
+    ext_busy_pairs = (
+        [(b.start, b.end) for b in ext_google_busy]
+        + extra_horizon_busy_pairs
+        + [(b.start, b.end) for b in manual_busy_items]
+    )
+    scope_buffered_secs = (
+        (0 if is_horizon_window else sum(item[3] for item in movable_work_snap))
+        + sum(int(a.after.work_seconds) for a in adds if a.reason in _work_add_reasons)
+        + sum(item[3] for item in unplaced_work_items)
     )
     eff_buf_val = max(1.0, float(new_buffer))
     scope_base_secs = (
@@ -2937,18 +3044,32 @@ async def _build_normal_proposal_plan(
         try:
             # Ước lượng mốc hoàn thành khả thi sớm nhất dựa trên khối lượng cần xếp và quỹ giờ rảnh
             step_work_map: dict[UUID, tuple[int, int, str, str]] = {}
-            for st_id_s, t_id_s, st_ord_s, w_s, st_title_s, st_out_s in movable_work_snap:
-                if rep_task_uuid_snap is None or t_id_s == rep_task_uuid_snap:
-                    prev_entry = step_work_map.get(st_id_s)
-                    if prev_entry is None:
-                        step_work_map[st_id_s] = (st_ord_s, w_s, st_title_s, st_out_s)
-                    else:
-                        step_work_map[st_id_s] = (
-                            prev_entry[0],
-                            prev_entry[1] + w_s,
-                            prev_entry[2],
-                            prev_entry[3],
-                        )
+            def _merge_step_work(
+                st_id_s: UUID,
+                t_id_s: UUID | None,
+                st_ord_s: int,
+                w_s: int,
+                st_title_s: str,
+                st_out_s: str,
+            ) -> None:
+                if rep_task_uuid_snap is not None and t_id_s != rep_task_uuid_snap:
+                    return
+                prev_entry = step_work_map.get(st_id_s)
+                if prev_entry is None:
+                    step_work_map[st_id_s] = (st_ord_s, w_s, st_title_s, st_out_s)
+                else:
+                    step_work_map[st_id_s] = (
+                        prev_entry[0],
+                        prev_entry[1] + w_s,
+                        prev_entry[2],
+                        prev_entry[3],
+                    )
+
+            if not is_horizon_window:
+                for st_id_s, t_id_s, st_ord_s, w_s, st_title_s, st_out_s in movable_work_snap:
+                    _merge_step_work(st_id_s, t_id_s, st_ord_s, w_s, st_title_s, st_out_s)
+            for st_id_u, t_id_u, st_ord_u, w_u, st_title_u, st_out_u in unplaced_work_items:
+                _merge_step_work(st_id_u, t_id_u, st_ord_u, w_u, st_title_u, st_out_u)
             add_step_meta_by_id = {st_a.step_id: st_a for st_a in steps_to_add}
             for a_item in adds:
                 if a_item.reason not in _work_add_reasons:

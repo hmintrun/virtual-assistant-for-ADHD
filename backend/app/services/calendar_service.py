@@ -445,10 +445,18 @@ async def migrate_primary_alias_link_in_place(
             al.revision += 1
             await db.flush()
             dup_row.is_current = True
-            if dup_row.synced_schedule_revision is None and al.synced_schedule_revision is not None:
+            dup_row.sync_state = al.sync_state
+            dup_row.desired_schedule_revision = max(
+                dup_row.desired_schedule_revision or 0,
+                al.desired_schedule_revision or 0,
+            )
+            if al.synced_schedule_revision is not None and (
+                dup_row.synced_schedule_revision is None
+                or al.synced_schedule_revision >= dup_row.synced_schedule_revision
+            ):
                 dup_row.synced_schedule_revision = al.synced_schedule_revision
-                dup_row.google_etag = dup_row.google_etag or al.google_etag
-                dup_row.last_synced_at = dup_row.last_synced_at or al.last_synced_at
+                dup_row.google_etag = al.google_etag or dup_row.google_etag
+                dup_row.last_synced_at = al.last_synced_at or dup_row.last_synced_at
             dup_row.updated_at = now_utc
             dup_row.revision += 1
             await db.flush()
@@ -499,11 +507,7 @@ class CalendarService:
 
         if isinstance(account_ref, str):
             acct = account_ref.strip()
-            if acct and acct.lower() not in (
-                "google_calendar_user",
-                "unknown@gmail.com",
-                "unknown@google.com",
-            ):
+            if acct and acct.lower() not in _PLACEHOLDER_ACCOUNT_REFS:
                 primary_ids.add(acct)
 
         if raw_calendars:
@@ -528,6 +532,8 @@ class CalendarService:
             ):
                 excluded_ids.add(write_id_clean)
 
+        # Giữ nguyên literal "primary" trong read_calendar_ids để tương thích ngược
+        # với hợp đồng lưu trữ (khử trùng fetch thực hiện tại calendar_ingestion.py).
         sanitized: list[str] = []
         seen: set[str] = set()
         for raw_id in read_calendar_ids or []:
@@ -1863,6 +1869,9 @@ class CalendarService:
                         session_id=sess.id,
                         now_utc=now_utc,
                     )
+                    for prev_lk in current_links:
+                        if not prev_lk.is_current and prev_lk not in non_alias_current_links:
+                            await _cancel_failed_conflict_jobs_for_link(prev_lk.id)
                     if same_cal_link is not None:
                         if (
                             same_cal_link.sync_state == "synced"

@@ -502,13 +502,14 @@ async def _load_external_and_manual_busy_items(
                     )
                 )
             # Nạp bổ sung manual intervals nếu chỉ nằm trong busy_intervals (chưa có ở manual_busy_intervals)
-            for idx, item in enumerate(raw_busy):
-                if not isinstance(item, dict):
-                    continue
-                raw_src = item.get("source")
-                src: dict[str, Any] = raw_src if isinstance(raw_src, dict) else {}
-                if src.get("kind") == "manual":
-                    _append_manual(item, idx, fallback_id=src.get("client_interval_id"))
+            if not raw_manual:
+                for idx, item in enumerate(raw_busy):
+                    if not isinstance(item, dict):
+                        continue
+                    raw_src = item.get("source")
+                    src: dict[str, Any] = raw_src if isinstance(raw_src, dict) else {}
+                    if src.get("kind") == "manual":
+                        _append_manual(item, idx, fallback_id=src.get("client_interval_id"))
         else:
             # Fallback sang busy_intervals khi event_snapshots rỗng (legacy/test context)
             for idx, item in enumerate(raw_busy):

@@ -667,7 +667,9 @@ def _run_schedule_pass(
                 fixed_session_intervals=fixed_session_intervals,
                 local_tz=local_tz,
                 from_preferred_window=from_preferred_window,
-                capped_by_daily_limit=(capped_daily and work < pref.work_interval_seconds),
+                capped_by_daily_limit=(
+                    capped_daily and work == target_work and work < pref.work_interval_seconds
+                ),
             )
             scheduled.append(
                 CandidateSession(

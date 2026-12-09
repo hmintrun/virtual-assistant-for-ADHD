@@ -229,7 +229,7 @@ async def _evaluate_proposal_staleness(
         if isinstance(proposal.feasibility, dict)
         else None
     )
-    is_proposal_infeasible = feas_status == "infeasible"
+    is_proposal_infeasible = feas_status != "feasible"
     terminal_statuses = _TERMINAL_OR_ARCHIVED_STATUSES
     eff_target_tid: UUID | None = proposal.target_task_id
     eff_target_tid_valid = eff_target_tid is not None
