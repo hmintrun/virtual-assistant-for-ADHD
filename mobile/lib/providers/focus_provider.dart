@@ -1916,11 +1916,12 @@ class FocusProvider extends ChangeNotifier {
     _notify();
   }
 
+  /// Tắt màn hình / đổi app rồi mở lại khi phiên đang chạy → vào thẳng màn
+  /// tập trung, không chèn màn "Đã khôi phục phiên" (feedback Kai 10/12).
+  /// Đồng hồ chạy theo mốc kết thúc nên không cần khôi phục gì thêm; màn
+  /// khôi phục chỉ còn dùng khi app bị tắt hẳn rồi mở lại ([restore]).
   Future<void> handleAppResume() async {
     if (!isActiveRun || _stage == FocusStage.recovery) return;
-    _resumeStage = _stage;
-    _stage = FocusStage.recovery;
-    await _persistRun();
     _notify();
   }
 
