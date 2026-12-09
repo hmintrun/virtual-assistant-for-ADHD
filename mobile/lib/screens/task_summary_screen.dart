@@ -39,11 +39,17 @@ class TaskSummaryScreen extends StatefulWidget {
   @visibleForTesting
   static void debugResetRecap() => _lastRecapKey = null;
 
+  /// Số màn Tóm tắt đang nằm trong ngăn xếp: màn Kế hoạch dùng để biết nên
+  /// quay lại (pop) hay mở mới khi cần người dùng duyệt lại tóm tắt.
+  static int _openCount = 0;
+  static bool get isOpenBelow => _openCount > 0;
+
   @override
   State<TaskSummaryScreen> createState() => _TaskSummaryScreenState();
 }
 
-class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
+class _TaskSummaryScreenState extends State<TaskSummaryScreen>
+    with WidgetsBindingObserver {
   late final TextEditingController _scopeController;
   late final TextEditingController _clarificationController;
   late final FocusNode _scopeFocusNode;
@@ -62,6 +68,33 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   VoidCallback? _finishListening;
   VoidCallback? _primaryVoiceAction;
   String _recap = '';
+
+  /// Tăng khi mở mic / rời màn / app vào nền → kết quả STT tới muộn bị bỏ.
+  int _voiceToken = 0;
+
+  bool get _isCurrentRoute => ModalRoute.of(context)?.isCurrent ?? true;
+
+  void _invalidateVoice() {
+    _voiceToken++;
+    final wasListening = _listening || _finishListening != null;
+    _finishListening = null;
+    if (!wasListening) return;
+    unawaited(_listener.stop().catchError((_) {}));
+    if (mounted) {
+      setState(() {
+        _listening = false;
+        _heard = '';
+      });
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      unawaited(_hush());
+      _invalidateVoice();
+    }
+  }
 
   PlanSpeaker get _speaker => _speakerInstance ??=
       widget.speaker ?? CandidateReviewScreen.defaultSpeaker;
@@ -107,18 +140,19 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     if (_voiceBusy) return;
     await _hush();
     if (!mounted) return;
+    final token = ++_voiceToken;
     setState(() {
       _listening = true;
       _heard = '';
     });
     var finished = false;
+    bool stale() => token != _voiceToken || !mounted;
     void finish({bool process = true}) {
-      if (finished) return;
+      if (finished || stale()) return;
       finished = true;
       _finishListening = null;
-      if (!mounted) return;
       setState(() => _listening = false);
-      if (process) unawaited(_handleVoice(_heard));
+      if (process) unawaited(_handleVoice(_heard, token: token));
     }
 
     _finishListening = finish;
@@ -126,12 +160,16 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     try {
       started = await _listener.start(
         onWords: (words, isFinal) {
-          if (!mounted || finished) return;
+          if (finished || stale()) return;
+          if (!_isCurrentRoute) {
+            _invalidateVoice();
+            return;
+          }
           setState(() => _heard = words);
           if (isFinal) finish();
         },
         onError: (_) {
-          if (finished) return;
+          if (finished || stale()) return;
           finish(process: false);
           unawaited(_say(PlanVoiceSummary.unclearPrompt));
         },
@@ -140,7 +178,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     } catch (_) {
       started = false;
     }
-    if (!started && !finished) {
+    if (!started && !finished && !stale()) {
       finish(process: false);
       if (mounted) showMelbelSnackBar(context, 'Chưa bật được mic trên máy này.');
     }
@@ -148,8 +186,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
 
   /// "ok / tạo phương án" → đi tiếp; "để sau" → lưu nháp; câu khác → gửi AI
   /// sửa bản tóm tắt (Python tính ngày giờ) rồi Melbel đọc lại bản mới.
-  Future<void> _handleVoice(String transcript) async {
+  Future<void> _handleVoice(String transcript, {int? token}) async {
     if (!mounted) return;
+    if (token != null && token != _voiceToken) return;
+    if (!_isCurrentRoute) return;
     final task = context.read<TaskProvider>();
     switch (PlanVoiceIntentParser.classify(transcript)) {
       case PlanVoiceIntent.confirm:
@@ -193,6 +233,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   @override
   void initState() {
     super.initState();
+    TaskSummaryScreen._openCount++;
+    WidgetsBinding.instance.addObserver(this);
     _initialDeadline = context.read<TaskProvider>().deadline;
     _scopeController =
         TextEditingController(text: context.read<TaskProvider>().scope);
@@ -202,6 +244,9 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
 
   @override
   void dispose() {
+    TaskSummaryScreen._openCount--;
+    WidgetsBinding.instance.removeObserver(this);
+    _voiceToken++;
     unawaited(_hush());
     final listener = _listenerInstance;
     if (listener != null) unawaited(listener.dispose().catchError((_) {}));
@@ -414,6 +459,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   }
 
   Future<void> _continue({bool createCandidate = true}) async {
+    _invalidateVoice();
     unawaited(_hush());
     if (_isSubmitting) return;
     final task = context.read<TaskProvider>();
@@ -623,6 +669,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   Future<void> _saveDraft() async {
     final task = context.read<TaskProvider>();
     if (_isSubmitting || task.isApiBusy) return;
+    _invalidateVoice();
     unawaited(_hush());
     setState(() => _isSubmitting = true);
     task.setScope(_scopeController.text.trim());
@@ -744,14 +791,12 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     final editableSlots = task.editableAvailabilitySlots;
     final canUseQuickDefaults = !task.canPlan &&
         (scopeText.isEmpty || task.deadline == null || !task.hasAvailability);
-    String? reviewQuestion;
-    for (final issue in blockers) {
-      final text = (issue['question'] ?? issue['message'])?.toString().trim();
-      if (text != null && text.isNotEmpty) {
-        reviewQuestion = text;
-        break;
-      }
-    }
+    final spokenQuestions = [
+      for (final issue in blockers)
+        if ((issue['question'] ?? issue['message'])?.toString().trim()
+            case final String text when text.isNotEmpty)
+          text,
+    ];
     _recapIfFresh(
       task,
       PlanVoiceSummary.draftRecap(
@@ -761,7 +806,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
         slots: [
           for (final slot in editableSlots) (start: slot.start, end: slot.end),
         ],
-        reviewQuestion: reviewQuestion,
+        hasAvailability: task.hasAvailability,
+        reviewQuestions: spokenQuestions,
       ),
     );
 

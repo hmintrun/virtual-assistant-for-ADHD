@@ -26,12 +26,24 @@ abstract final class PlanVoiceIntentParser {
     final padded = ' ${words.join(' ')} ';
     bool has(Iterable<String> phrases) =>
         phrases.any((phrase) => padded.contains(' $phrase '));
-
-    if (has(_later)) return PlanVoiceIntent.later;
-
-    final negated = has(_negations);
-    if (!negated && has(_proceed)) return PlanVoiceIntent.confirm;
     final wantsChange = has(_changeWords) || RegExp(r'\d').hasMatch(text);
+
+    // Câu hỏi ("có chốt được à", "ổn không") → không bao giờ tự chốt/để sau.
+    if (_isQuestion(transcript, words)) {
+      return wantsChange && words.length >= 3
+          ? PlanVoiceIntent.adjust
+          : PlanVoiceIntent.unclear;
+    }
+    // Có vế điều kiện/ngoại lệ ("xếp lịch đi nhưng đổi hạn") → là yêu cầu sửa.
+    if (has(_contrast)) {
+      return words.length >= 3 ? PlanVoiceIntent.adjust : PlanVoiceIntent.unclear;
+    }
+
+    final negated = has(_negations) || _negatedAction.hasMatch(padded);
+    if (has(_later) && !_negatedAction.hasMatch(padded)) {
+      return PlanVoiceIntent.later;
+    }
+    if (!negated && has(_proceed)) return PlanVoiceIntent.confirm;
     if (wantsChange && words.length >= 2) return PlanVoiceIntent.adjust;
     if (negated) return PlanVoiceIntent.needsDetail;
     // Câu đồng ý thường rất ngắn; câu dài mà có "ok" dễ là yêu cầu kèm theo.
@@ -39,6 +51,48 @@ abstract final class PlanVoiceIntentParser {
     if (words.length >= 3) return PlanVoiceIntent.adjust;
     return PlanVoiceIntent.unclear;
   }
+
+  static bool _isQuestion(String raw, List<String> words) {
+    if (raw.contains('?')) return true;
+    // "không" / "chưa" đứng một mình là chê, không phải câu hỏi.
+    if (words.length < 2) return false;
+    if (_questionTail.contains(words.last)) return true;
+    // "có … được không/à", "phải không".
+    return _questionTail.contains('${words[words.length - 2]} ${words.last}');
+  }
+
+  /// Từ cuối câu biến câu thành câu hỏi (đã bỏ dấu): à, hả, nhỉ, sao, không, chưa…
+  static const _questionTail = {
+    'a',
+    'ha',
+    'nhi',
+    'sao',
+    'chu',
+    'khong',
+    'ko',
+    'chua',
+    'phai khong',
+    'duoc khong',
+    'khong vay',
+    'the nao',
+  };
+
+  /// Vế đối lập → câu có yêu cầu kèm theo, không phải đồng ý trọn.
+  static const _contrast = [
+    'nhung',
+    'nhung ma',
+    'tru',
+    'ngoai tru',
+    'chi tru',
+    'rieng',
+    'chi co dieu',
+  ];
+
+  /// "đừng/không/chưa" đứng ngay trước hành động: "đừng để sau", "đừng chốt".
+  /// (Không gộp "dung" vào [_negations] vì "đúng rồi" cũng bỏ dấu thành "dung".)
+  static final RegExp _negatedAction = RegExp(
+    r' (dung|khong|ko|chua|khoan) (de sau|de mai|xem sau|tinh sau|lat nua|chot|xac nhan|duyet|luu|tao phuong an) ',
+  );
 
   /// "Phạm vi là chương 1 và 2, hạn chót…" → "chương 1 và 2". Đọc ngay trên
   /// máy để phạm vi vẫn được ghi khi AI phân tích câu đang lỗi/quá tải.

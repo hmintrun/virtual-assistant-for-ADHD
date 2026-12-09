@@ -791,7 +791,9 @@ class TaskProvider extends ChangeNotifier {
           current.summaryConfirmedRevision != current.summaryRevision) {
         current = await _confirmDraftSummaryInApi(current, revision);
       }
-      final proposal = stepProposal?.trim();
+      final proposal =
+          (stepProposal ?? _takeCarriedStepProposal(current.draftId))?.trim();
+      if (stepProposal == null) _carriedStepProposal = null;
       if (proposal != null && proposal.isNotEmpty) {
         current = await _accept(
           _planningApi.updateStepProposal(draft: current, proposal: proposal),
@@ -904,11 +906,13 @@ class TaskProvider extends ChangeNotifier {
 
   /// UF2 bằng giọng: câu đổi HẠN CHÓT / GIỜ RẢNH ("nới hạn thêm 1 ngày",
   /// "thêm giờ rảnh 7 giờ sáng mai") thuộc bản tóm tắt UF1 → gửi cho AI sửa
-  /// tóm tắt (Python tính ngày giờ), rồi xếp lại lịch GIỮ NGUYÊN các bước cũ.
+  /// tóm tắt (Python tính ngày giờ). KHÔNG tự xác nhận tóm tắt hay tạo lại
+  /// phương án (Project.md §7.1): màn UF2 đưa người dùng về Tóm tắt để duyệt.
   ///
-  /// Trả null khi đã có phương án mới; ngược lại trả câu để Melbel nói (AI cần
-  /// hỏi thêm / câu nói không đổi được gì).
-  Future<String?> reviseDraftByInstruction(String instruction) async {
+  /// `changed`: tóm tắt đã đổi → về màn Tóm tắt. Không đổi → giữ phương án cũ,
+  /// `question` là câu AI cần hỏi thêm (nếu có).
+  Future<({bool changed, String? question})> reviseDraftByInstruction(
+      String instruction) async {
     final before = _draft;
     final previous = _candidate;
     if (before == null) throw const ApiException('Chưa có bản nháp để sửa.');
@@ -934,29 +938,49 @@ class TaskProvider extends ChangeNotifier {
       }
     }
     final changed = fingerprint(after) != beforeKey;
-    if (!changed || !canPlan) {
-      // Không đổi gì → vẫn phải xếp lại vì bản tóm tắt đã sang revision mới.
-      if (canPlan) await _regenerateKeepingSteps(previous);
-      if (!canPlan) _restoreCandidate(previous);
-      return question ?? (changed ? null : 'no_change');
+    if (!changed) {
+      _restoreCandidate(previous);
+      return (changed: false, question: question);
     }
-    await _regenerateKeepingSteps(previous);
-    return null;
+    // Giữ các bước (kèm thời lượng) người dùng đã duyệt cho lần tạo phương án
+    // kế tiếp từ màn Tóm tắt, để sửa hạn không làm mất chỉnh sửa bước.
+    final proposal = stepProposalFrom(previous);
+    if (proposal != null && after != null) {
+      _carriedStepProposal = (draftId: after.draftId, text: proposal);
+    }
+    return (changed: true, question: question);
   }
 
-  Future<void> _regenerateKeepingSteps(PlanCandidateModel? previous) async {
-    final titles = (previous?.steps ?? const [])
-        .map((step) => (step['title'] as String? ?? '').trim())
-        .where((title) => title.isNotEmpty)
-        .toList();
-    await generateCandidateOnBackend(
-      stepProposal: titles.isEmpty
-          ? null
-          : [
-              for (var i = 0; i < titles.length; i++)
-                'Bước ${i + 1}: ${titles[i]}',
-            ].join('\n'),
-    );
+  /// Bước của phương án trước, chờ dùng lại khi tạo phương án mới cho đúng
+  /// bản nháp này (sau khi sửa hạn/giờ rảnh bằng giọng ở UF2).
+  ({String draftId, String text})? _carriedStepProposal;
+
+  @visibleForTesting
+  String? get carriedStepProposal => _carriedStepProposal?.text;
+
+  String? _takeCarriedStepProposal(String draftId) {
+    final carried = _carriedStepProposal;
+    if (carried == null || carried.draftId != draftId) return null;
+    return carried.text;
+  }
+
+  /// "Bước 1: Đọc chương 1 (khoảng 50 phút)" — gửi kèm thời lượng để AI giữ
+  /// đúng thời lượng/thứ tự người dùng đã sửa.
+  static String? stepProposalFrom(PlanCandidateModel? candidate) {
+    if (candidate == null) return null;
+    final lines = <String>[];
+    for (final step in candidate.steps) {
+      final title = (step['title'] as String? ?? '').trim();
+      if (title.isEmpty) continue;
+      final key = step['client_step_key'];
+      final seconds = candidate.sessions
+          .where((s) => s['client_step_key'] == key)
+          .fold<int>(0, (sum, s) => sum + ((s['work_seconds'] as num?)?.toInt() ?? 0));
+      final minutes = (seconds / 60).round();
+      lines.add('Bước ${lines.length + 1}: $title'
+          '${minutes > 0 ? ' (khoảng $minutes phút)' : ''}');
+    }
+    return lines.isEmpty ? null : lines.join('\n');
   }
 
   void _restoreCandidate(PlanCandidateModel? previous) {
