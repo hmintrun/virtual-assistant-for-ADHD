@@ -195,15 +195,28 @@ async def confirm_candidate(
     payload: ConfirmCandidateRequest,
     db: AsyncSession,
 ) -> ConfirmCandidateResult:
-    digest_payload = payload.model_dump(
-        mode="json",
-        exclude={"allow_partial"} if not payload.allow_partial else None,
+    canonical_digest = _hash(
+        "confirm_candidate",
+        candidate_id,
+        payload.model_dump(mode="json"),
     )
-    digest = _hash("confirm_candidate", candidate_id, digest_payload)
+    if not payload.allow_partial:
+        legacy_digest = _hash(
+            "confirm_candidate",
+            candidate_id,
+            payload.model_dump(mode="json", exclude={"allow_partial"}),
+        )
+        digest = legacy_digest
+        accepted_digests: tuple[str, ...] = (legacy_digest, canonical_digest)
+    else:
+        digest = canonical_digest
+        accepted_digests = (canonical_digest,)
     await db.rollback()
     async with db.begin():
         await _lock_user(db, user_id)
-        saved = await _receipt(db, user_id, idempotency_key, digest)
+        saved = await _receipt(
+            db, user_id, idempotency_key, digest, accepted_digests=accepted_digests
+        )
         if saved is not None:
             return ConfirmCandidateResult.model_validate(_confirmed_payload(saved))
         _, draft, candidate = await _read_candidate(db, user_id, candidate_id)
