@@ -529,7 +529,7 @@ async def synthesize_speech(
     response_class=StreamingResponse,
     responses={
         200: {
-            "content": {"audio/L16": {}},
+            "content": {f"audio/pcm;rate={GEMINI_TTS_SAMPLE_RATE};channels=1": {}},
             "description": "Thân là PCM s16le mono; tần số trong header X-Audio-Sample-Rate.",
         },
         401: {"model": ErrorEnvelope, "description": "Chưa đăng nhập hoặc thiếu Bearer Token"},
@@ -553,7 +553,7 @@ async def stream_speech(
         raise _tts_error_to_app_error(exc) from exc
     return StreamingResponse(
         chunks,
-        media_type=f"audio/L16;rate={GEMINI_TTS_SAMPLE_RATE};channels=1",
+        media_type=f"audio/pcm;rate={GEMINI_TTS_SAMPLE_RATE};channels=1",
         headers={
             "X-Audio-Format": "pcm_s16le",
             "X-Audio-Sample-Rate": str(GEMINI_TTS_SAMPLE_RATE),
