@@ -162,8 +162,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ))
         .whenComplete(() {
       _openingRecoveredCheckIn = false;
-      if (mounted) _refreshSchedule();
+      if (mounted) {
+        _refreshAdaptation();
+        _refreshSchedule();
+      }
     }));
+  }
+
+  Future<bool> _hasPendingProposal() async {
+    try {
+      return await _adaptation.currentProposal() != null;
+    } on ApiException {
+      final cached = await _adaptation.cachedProposal();
+      return cached?['status'] == 'pending';
+    }
   }
 
   Future<bool> _hasCurrent(
@@ -178,7 +190,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _refreshAdaptation() async {
     final current = await Future.wait([
-      _hasCurrent(_adaptation.currentProposal),
+      _hasPendingProposal(),
       _hasCurrent(_adaptation.suggestion),
     ]);
     if (!mounted) return;
@@ -351,6 +363,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       context,
       MaterialPageRoute<void>(builder: (_) => const FocusScreen()),
     );
+    _refreshAdaptation();
     _refreshSchedule();
   }
 
@@ -367,6 +380,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       context,
       MaterialPageRoute<void>(builder: (_) => const FocusScreen()),
     );
+    _refreshAdaptation();
     _refreshSchedule();
   }
 

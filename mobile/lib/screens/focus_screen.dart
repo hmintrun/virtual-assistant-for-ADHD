@@ -14,6 +14,7 @@ import '../models/planning_models.dart';
 import '../providers/focus_provider.dart';
 import '../providers/streak_provider.dart';
 import '../providers/task_provider.dart';
+import '../services/adaptation_api.dart';
 import '../services/alarm_service.dart';
 import '../services/audio_recorder_service.dart';
 import '../services/focus_native_controller.dart';
@@ -62,7 +63,10 @@ String? parseCheckInVoiceOutcome(String transcript) {
 /// UF3–UF4 flow for an already scheduled Session. The session comes from the
 /// confirmed plan; this screen does not create or complete Tasks/Steps.
 class FocusScreen extends StatefulWidget {
-  const FocusScreen({super.key});
+  const FocusScreen({super.key, this.adaptationApi});
+
+  /// Tùy chọn cho test tiêm fake [AdaptationApi] (luồng Đột xuất UF5 → UF6).
+  final AdaptationApi? adaptationApi;
 
   static int _openCount = 0;
 
@@ -81,6 +85,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   bool _isPinned = false;
   bool _confirmingEndEarly = false;
   Timer? _endEarlyResetTimer;
+  bool _awaitingStepCompletionConfirm = false;
   String? _spokenCheckInRunId;
   bool _speakingCheckIn = false;
   Uf1VoiceRecorderService? _checkInRecorder;
@@ -536,6 +541,9 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     final pinnedFocusStage =
         focus.stage == FocusStage.active || focus.stage == FocusStage.breakTime;
     final lockedWork = _isLockedWorkStage(focus);
+    if (focus.stage != FocusStage.ended) {
+      _awaitingStepCompletionConfirm = false;
+    }
     _syncFocusPinning(focus, lockedWork);
 
     return PopScope(
@@ -2300,7 +2308,58 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             ),
             const SizedBox(height: 10),
           ],
-          if (showVoiceDock) ...[
+          if (showVoiceDock &&
+              _awaitingStepCompletionConfirm &&
+              session.isLastSessionOfStep) ...[
+            MelbelCard(
+              key: const ValueKey('focus-inline-step-completion'),
+              tone: MelbelCardTone.sage,
+              elevated: false,
+              flatSpecShadow: false,
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    "Xong luôn bước '${session.stepTitle}' chưa?",
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          color: palette.onSurface,
+                          fontWeight: FontWeight.w800,
+                        ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Ghi nhận riêng kết quả của bước.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: palette.onSurfaceVariant,
+                        ),
+                  ),
+                  const SizedBox(height: 12),
+                  PrimaryCta(
+                    label: 'Đã xong bước',
+                    onPressed: focus.runCommandBusy
+                        ? null
+                        : () => _submitCompletedOutcome(
+                              focus,
+                              session,
+                              stepCompleted: true,
+                            ),
+                  ),
+                  const SizedBox(height: 8),
+                  SecondaryCta(
+                    label: 'Bước chưa xong',
+                    onPressed: focus.runCommandBusy
+                        ? null
+                        : () => _submitCompletedOutcome(
+                              focus,
+                              session,
+                              stepCompleted: false,
+                            ),
+                  ),
+                ],
+              ),
+            ),
+          ] else if (showVoiceDock) ...[
             Row(
               children: [
                 Expanded(
@@ -2558,8 +2617,40 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   ) async {
     await focus.stopVoicePlayback();
     if (!mounted) return;
+    if (outcome == 'completed') {
+      if (session.isLastSessionOfStep) {
+        setState(() => _awaitingStepCompletionConfirm = true);
+        return;
+      }
+      await _submitCompletedOutcome(focus, session, stepCompleted: null);
+      return;
+    }
+    if (outcome == 'busy') {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      final runId = focus.serverRunId;
+      await focus.answerCheckIn('busy', preserveFocusMode: false);
+      if (!mounted || focus.canAnswerCheckIn || focus.runError != null) return;
+      final effectiveRunId = focus.serverRunId ?? runId;
+      final adaptation = widget.adaptationApi ?? AdaptationApi(ApiClient());
+      unawaited(
+        _createBusyProposalInBackground(
+          adaptation,
+          runId: effectiveRunId,
+          taskId: session.taskId,
+        ),
+      );
+      if (MainShellScreen.hasActiveShell) {
+        MainShellScreen.returnHome(context, tabIndex: 0);
+      } else {
+        Navigator.of(context).maybePop();
+      }
+      showMelbelSnackBarWithMessenger(
+        messenger,
+        'Đã ghi bận đột xuất. Lúc bạn quay lại, Melbel đề xuất lịch mới nhé.',
+      );
+      return;
+    }
     String? note;
-    bool? stepCompleted;
     if (outcome == 'incomplete') {
       note = await Navigator.of(context).push<String>(
         MaterialPageRoute(
@@ -2568,50 +2659,67 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       );
       if (!mounted || note == null) return;
     }
-    if (outcome == 'completed' && session.isLastSessionOfStep) {
-      stepCompleted = await Navigator.of(context).push<bool>(
-        MaterialPageRoute(
-          builder: (context) => FocusReviewPage(
-            title: 'Phiên cuối của bước',
-            children: [
-              const ReviewHeader(
-                'Bước này đã xong chưa?',
-                'Ghi nhận riêng kết quả của bước.',
-              ),
-              ReviewSessionCard(session: session),
-              PrimaryCta(
-                label: 'Đã xong bước',
-                onPressed: () => Navigator.pop(context, true),
-              ),
-              SecondaryCta(
-                label: 'Bước chưa xong',
-                onPressed: () => Navigator.pop(context, false),
-              ),
-            ],
-          ),
-        ),
-      );
-      if (!mounted || stepCompleted == null) return;
-    }
     await focus.answerCheckIn(
       outcome,
       remainingNote: note,
-      stepCompleted: stepCompleted,
-      preserveFocusMode: outcome == 'completed',
+      preserveFocusMode: false,
     );
     if (!mounted || focus.canAnswerCheckIn || focus.runError != null) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => outcome == 'completed'
-            ? NextFocusActionScreen(session: session)
-            : ScheduleChangeReasonScreen(
-                session: session,
-                runId: focus.serverRunId,
-                initialReason:
-                    outcome == 'busy' ? 'checkin_busy' : 'checkin_incomplete',
-              ),
+        builder: (_) => ScheduleChangeReasonScreen(
+          session: session,
+          runId: focus.serverRunId,
+          initialReason: 'checkin_incomplete',
+        ),
       ),
     );
+  }
+
+  Future<void> _submitCompletedOutcome(
+    FocusProvider focus,
+    FocusSessionInfo session, {
+    required bool? stepCompleted,
+  }) async {
+    if (_awaitingStepCompletionConfirm && mounted) {
+      setState(() => _awaitingStepCompletionConfirm = false);
+    } else {
+      _awaitingStepCompletionConfirm = false;
+    }
+    await focus.answerCheckIn(
+      'completed',
+      stepCompleted: stepCompleted,
+      preserveFocusMode: true,
+    );
+    if (!mounted || focus.canAnswerCheckIn || focus.runError != null) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => NextFocusActionScreen(session: session),
+      ),
+    );
+  }
+
+  Future<void> _createBusyProposalInBackground(
+    AdaptationApi adaptation, {
+    required String? runId,
+    required String? taskId,
+  }) async {
+    try {
+      Map<String, dynamic>? proposal;
+      if (runId != null && runId.isNotEmpty) {
+        proposal = await adaptation.createProposal(runId, 'checkin_busy');
+      } else if (taskId != null && taskId.isNotEmpty) {
+        proposal = await adaptation.createProposalForTask(
+          taskId: taskId,
+          reason: 'checkin_busy',
+        );
+      }
+      if (proposal != null && proposal['status'] == 'pending') {
+        await adaptation.cacheProposal(proposal);
+      }
+    } catch (_) {
+      // Người dùng đang có việc gấp → không chặn thoát ra vì lỗi mạng khi tạo đề xuất.
+    }
   }
 
   Future<void> _leave(BuildContext context, FocusProvider focus) async {

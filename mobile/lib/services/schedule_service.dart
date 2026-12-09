@@ -49,6 +49,7 @@ class ScheduleService {
 
     final steps = <String, Map<String, dynamic>>{};
     final lastSessionIds = <Object?>{};
+    const activeStatuses = {'scheduled', 'in_progress'};
     try {
       for (final task in await _loadPages('/tasks', const {})) {
         for (final step in (task['steps'] as List? ?? const [])
@@ -56,15 +57,26 @@ class ScheduleService {
           final stepId = step['step_id'] as String?;
           if (stepId == null) continue;
           final time = task['time_constraint'] as Map?;
-          final remaining = (task['sessions'] as List? ?? const [])
+          final hasUnscheduledWork = step['has_unscheduled_work'] == true;
+          final rawTaskSessions = (task['sessions'] as List? ?? const [])
               .whereType<Map<String, dynamic>>()
               .where((session) =>
                   session['step_id'] == stepId &&
-                  session['status'] == 'scheduled')
+                  activeStatuses.contains(session['status']))
               .toList()
             ..sort((a, b) => DateTime.parse(a['scheduled_start'] as String)
                 .compareTo(DateTime.parse(b['scheduled_start'] as String)));
-          if (remaining.isNotEmpty) {
+          final remaining = rawTaskSessions.isNotEmpty
+              ? rawTaskSessions
+              : (sessions
+                      .where((session) =>
+                          session['step_id'] == stepId &&
+                          activeStatuses.contains(session['status']))
+                      .toList()
+                    ..sort((a, b) =>
+                        DateTime.parse(a['scheduled_start'] as String).compareTo(
+                            DateTime.parse(b['scheduled_start'] as String))));
+          if (remaining.isNotEmpty && !hasUnscheduledWork) {
             lastSessionIds.add(remaining.last['session_id']);
           }
           steps[stepId] = {
@@ -87,8 +99,9 @@ class ScheduleService {
         {
           ...?steps[session['step_id']],
           ...session,
-          'is_last_session_of_step':
-              lastSessionIds.contains(session['session_id']),
+          'is_last_session_of_step': session['is_last_session_of_step'] is bool
+              ? session['is_last_session_of_step']
+              : lastSessionIds.contains(session['session_id']),
         },
     ];
   }
@@ -115,4 +128,101 @@ class ScheduleService {
     } while (cursor != null);
     return items;
   }
+}
+
+/// Thông tin một phiên đã chốt bị trùng với khung giờ rảnh vừa chọn (Issue #62).
+class ScheduledSlotConflict {
+  const ScheduledSlotConflict({
+    required this.sessionId,
+    required this.sessionTitle,
+    required this.start,
+    required this.end,
+  });
+
+  final String sessionId;
+  final String sessionTitle;
+  final DateTime start;
+  final DateTime end;
+}
+
+String _hhmmConflict(DateTime dt) {
+  final local = dt.toLocal();
+  final h = local.hour.toString().padLeft(2, '0');
+  final m = local.minute.toString().padLeft(2, '0');
+  return '$h:$m';
+}
+
+/// Tìm các phiên đã chốt đang trùng khoảng thời gian [slotStart, slotEnd].
+List<ScheduledSlotConflict> findOverlappingScheduledSessions(
+  DateTime slotStart,
+  DateTime slotEnd,
+  Iterable<Map<String, dynamic>> sessions, {
+  Set<String> excludeSessionIds = const {},
+  String? excludeTaskId,
+}) {
+  final sStart = slotStart.toLocal();
+  final sEnd = slotEnd.toLocal();
+  if (!sEnd.isAfter(sStart)) return const [];
+  const activeStatuses = {'scheduled', 'active', 'in_progress'};
+  final seen = <String>{};
+  final conflicts = <ScheduledSlotConflict>[];
+  for (final row in sessions) {
+    final status = (row['status'] as String? ?? 'scheduled').toLowerCase();
+    if (!activeStatuses.contains(status)) continue;
+    final taskId = row['task_id']?.toString();
+    if (excludeTaskId != null && taskId == excludeTaskId) continue;
+    final sessionId = row['session_id']?.toString() ?? '';
+    if (sessionId.isNotEmpty && excludeSessionIds.contains(sessionId)) continue;
+    final start =
+        DateTime.tryParse(row['scheduled_start'] as String? ?? '')?.toLocal();
+    final end =
+        DateTime.tryParse(row['scheduled_end'] as String? ?? '')?.toLocal();
+    if (start == null || end == null || !end.isAfter(start)) continue;
+    if (!(start.isBefore(sEnd) && end.isAfter(sStart))) continue;
+    final rawTitle = (row['step_title'] ?? row['task_title'])?.toString().trim();
+    final title = (rawTitle != null && rawTitle.isNotEmpty)
+        ? rawTitle
+        : 'Phiên đã chốt';
+    final dedupeKey = sessionId.isNotEmpty
+        ? sessionId
+        : '$title|${start.toIso8601String()}|${end.toIso8601String()}';
+    if (!seen.add(dedupeKey)) continue;
+    conflicts.add(
+      ScheduledSlotConflict(
+        sessionId: dedupeKey,
+        sessionTitle: title,
+        start: start,
+        end: end,
+      ),
+    );
+  }
+  conflicts.sort((a, b) => a.start.compareTo(b.start));
+  return conflicts;
+}
+
+/// Dòng cảnh báo nhỏ gọn dưới khung giờ rảnh bị trùng (không pop-up).
+String formatScheduledConflictNotice(List<ScheduledSlotConflict> conflicts) {
+  if (conflicts.isEmpty) return '';
+  final first = conflicts.first;
+  final range = '${_hhmmConflict(first.start)}–${_hhmmConflict(first.end)}';
+  if (conflicts.length == 1) {
+    return "Khung này trùng phiên '${first.sessionTitle}' $range — Melbel chỉ xếp vào phần còn trống.";
+  }
+  return "Khung này trùng ${conflicts.length} phiên (vd. '${first.sessionTitle}' $range) — Melbel chỉ xếp vào phần còn trống.";
+}
+
+/// Giải thích ở card "Phần chưa có lịch" khi bước chưa xếp đủ do trùng phiên cũ.
+String formatCandidateConflictReason(List<ScheduledSlotConflict> conflicts) {
+  if (conflicts.isEmpty) return '';
+  final seen = <String>{};
+  final unique = <ScheduledSlotConflict>[];
+  for (final c in conflicts) {
+    if (seen.add(c.sessionId)) unique.add(c);
+  }
+  final preview = unique
+      .take(2)
+      .map((c) => "'${c.sessionTitle}' (${_hhmmConflict(c.start)}–${_hhmmConflict(c.end)})")
+      .join(', ');
+  final extra = unique.length > 2 ? ' và ${unique.length - 2} phiên khác' : '';
+  return 'Lý do: khung giờ rảnh trùng phiên $preview$extra đã chốt — Melbel giữ nguyên việc cũ và chỉ xếp vào phần trống.';
 }

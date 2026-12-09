@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/api_client.dart';
+import '../core/api_session.dart';
 import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../models/planning_models.dart';
@@ -13,6 +14,7 @@ import '../services/auth_service.dart';
 import '../services/plan_voice_intent.dart';
 import '../services/plan_voice_summary.dart';
 import '../services/pre_session_reminder_sync.dart';
+import '../services/schedule_service.dart';
 import '../services/voice_playback_service.dart';
 import '../services/voice_service.dart' show OnDeviceSpeechService;
 import '../widgets/calendar_fallback.dart';
@@ -96,13 +98,21 @@ class OnDevicePlanCommandListener implements PlanCommandListener {
 }
 
 class CandidateReviewScreen extends StatefulWidget {
-  const CandidateReviewScreen({super.key, this.speaker, this.listener});
+  const CandidateReviewScreen({
+    super.key,
+    this.speaker,
+    this.listener,
+    this.scheduledSessions,
+  });
 
   /// null → [defaultSpeaker] (giọng Melbel dùng chung).
   final PlanSpeaker? speaker;
 
   /// null → nghe bằng nhận diện giọng nói trên máy.
   final PlanCommandListener? listener;
+
+  /// Phiên đã chốt truyền sẵn cho test/màn gọi; null → tự tải ngầm nếu có session.
+  final List<Map<String, dynamic>>? scheduledSessions;
 
   /// Bộ đọc mặc định; test thay bằng bản giả để không phát tiếng / gọi mạng.
   @visibleForTesting
@@ -239,6 +249,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
 
   /// Hạn chót trước lần sửa bằng giọng → báo "đã nới hạn sang …".
   DateTime? _deadlineBefore;
+  List<Map<String, dynamic>> _scheduledSessions = const [];
 
   PlanCommandListener get _listener => _commandListener ??=
       widget.listener ?? OnDevicePlanCommandListener();
@@ -251,6 +262,27 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _deadlineBefore = context.read<TaskProvider>().deadline;
+    if (widget.scheduledSessions != null) {
+      _scheduledSessions = widget.scheduledSessions!;
+    } else if (ApiSession.current != null) {
+      unawaited(_loadScheduledSessions());
+    }
+  }
+
+  Future<void> _loadScheduledSessions() async {
+    try {
+      final now = DateTime.now();
+      final items = await ScheduleService(ApiClient()).loadSessions(
+        now.subtract(const Duration(hours: 12)),
+        now.add(const Duration(days: 30)),
+        includeTitles: true,
+      );
+      if (mounted) {
+        setState(() => _scheduledSessions = items);
+      }
+    } catch (_) {
+      // Lý do trùng giờ là bổ trợ; lỗi tải lịch không chặn màn kế hoạch.
+    }
   }
 
   @override
@@ -985,6 +1017,35 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                             color: palette.onAmberSoft,
                           ),
                         ),
+                      if (stepsWithoutFullSchedule.isNotEmpty)
+                        Builder(builder: (context) {
+                          final candidateIds = candidate.sessions
+                              .map((s) => s['session_id']?.toString())
+                              .whereType<String>()
+                              .toSet();
+                          final conflicts = <ScheduledSlotConflict>[
+                            for (final slot in task.editableAvailabilitySlots)
+                              ...findOverlappingScheduledSessions(
+                                slot.start,
+                                slot.end,
+                                _scheduledSessions,
+                                excludeSessionIds: candidateIds,
+                                excludeTaskId: task.confirmedTask?.taskId,
+                              ),
+                          ];
+                          if (conflicts.isEmpty) return const SizedBox.shrink();
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              formatCandidateConflictReason(conflicts),
+                              key: const ValueKey('candidate-conflict-reason'),
+                              style: textTheme.bodySmall?.copyWith(
+                                color: palette.onAmberSoft,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          );
+                        }),
                     ],
                   ),
                 ),

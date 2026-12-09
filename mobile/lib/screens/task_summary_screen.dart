@@ -4,12 +4,14 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/api_client.dart';
+import '../core/api_session.dart';
 import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../models/planning_models.dart';
 import '../providers/task_provider.dart';
 import '../services/plan_voice_intent.dart';
 import '../services/plan_voice_summary.dart';
+import '../services/schedule_service.dart';
 import '../widgets/calendar_fallback.dart';
 import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
@@ -23,6 +25,7 @@ class TaskSummaryScreen extends StatefulWidget {
     this.returnToReview = false,
     this.speaker,
     this.listener,
+    this.scheduledSessions,
   });
 
   final bool returnToReview;
@@ -32,6 +35,9 @@ class TaskSummaryScreen extends StatefulWidget {
 
   /// null → nhận diện giọng nói trên máy.
   final PlanCommandListener? listener;
+
+  /// Phiên đã chốt truyền sẵn cho test/màn gọi; null → tự tải ngầm nếu có session.
+  final List<Map<String, dynamic>>? scheduledSessions;
 
   /// Bản tóm tắt đã đọc gần nhất: mở lại màn không đọc lặp.
   static String? _lastRecapKey;
@@ -60,6 +66,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   late final FocusNode _scopeFocusNode;
   TaskProvider? _taskProvider;
   final List<AvailabilitySlot> _pendingRemovedSlots = [];
+  List<Map<String, dynamic>> _scheduledSessions = const [];
   bool _isSubmitting = false;
   bool _editingTitle = false;
   String? _clarificationError;
@@ -282,6 +289,27 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
           '',
     );
     _scopeFocusNode = FocusNode();
+    if (widget.scheduledSessions != null) {
+      _scheduledSessions = widget.scheduledSessions!;
+    } else if (ApiSession.current != null) {
+      unawaited(_loadScheduledSessions());
+    }
+  }
+
+  Future<void> _loadScheduledSessions() async {
+    try {
+      final now = DateTime.now();
+      final items = await ScheduleService(ApiClient()).loadSessions(
+        now.subtract(const Duration(hours: 12)),
+        now.add(const Duration(days: 30)),
+        includeTitles: true,
+      );
+      if (mounted) {
+        setState(() => _scheduledSessions = items);
+      }
+    } catch (_) {
+      // Cảnh báo trùng giờ là gợi ý nhẹ; lỗi mạng không chặn tạo việc.
+    }
   }
 
   @override
@@ -1245,6 +1273,42 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                   ),
                               ],
                             ),
+                            for (var i = 0; i < editableSlots.length; i++)
+                              if (findOverlappingScheduledSessions(
+                                editableSlots[i].start,
+                                editableSlots[i].end,
+                                _scheduledSessions,
+                              )
+                                  case final conflicts
+                                  when conflicts.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Row(
+                                  key: ValueKey('availability-conflict-$i'),
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 2),
+                                      child: Icon(
+                                        Icons.info_outline_rounded,
+                                        size: 15,
+                                        color: palette.amberInk,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        formatScheduledConflictNotice(
+                                          conflicts,
+                                        ),
+                                        style: textTheme.bodySmall?.copyWith(
+                                          color: palette.amberInk,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                           ],
                           const SizedBox(height: 8),
                           OutlinedButton.icon(
