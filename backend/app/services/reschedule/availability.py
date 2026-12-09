@@ -379,7 +379,8 @@ async def _load_external_and_manual_busy_items(
             for idx, item in enumerate(raw_busy_dc):
                 if not isinstance(item, dict):
                     continue
-                src = item.get("source") if isinstance(item.get("source"), dict) else {}
+                raw_src = item.get("source")
+                src: dict[str, Any] = raw_src if isinstance(raw_src, dict) else {}
                 if src.get("kind") == "manual":
                     _append_manual_dc(item, idx, fallback_id=src.get("client_interval_id"))
         return [], manual_only, "ok", None
@@ -503,7 +504,8 @@ async def _load_external_and_manual_busy_items(
             for idx, item in enumerate(raw_busy):
                 if not isinstance(item, dict):
                     continue
-                src = item.get("source") if isinstance(item.get("source"), dict) else {}
+                raw_src = item.get("source")
+                src: dict[str, Any] = raw_src if isinstance(raw_src, dict) else {}
                 if src.get("kind") == "manual":
                     _append_manual(item, idx, fallback_id=src.get("client_interval_id"))
         else:
@@ -511,7 +513,8 @@ async def _load_external_and_manual_busy_items(
             for idx, item in enumerate(raw_busy):
                 if not isinstance(item, dict):
                     continue
-                src = item.get("source") if isinstance(item.get("source"), dict) else {}
+                raw_src = item.get("source")
+                src: dict[str, Any] = raw_src if isinstance(raw_src, dict) else {}
                 src_kind = src.get("kind")
                 if src_kind == "manual":
                     _append_manual(item, idx, fallback_id=src.get("client_interval_id"))
