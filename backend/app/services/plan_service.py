@@ -21,6 +21,9 @@ from app.services.plan.candidates import (
     _review_feasibility as _review_feasibility,
 )
 from app.services.plan.candidates import (
+    apply_candidate_deadline as apply_candidate_deadline,
+)
+from app.services.plan.candidates import (
     create_candidate as create_candidate,
 )
 from app.services.plan.candidates import (
