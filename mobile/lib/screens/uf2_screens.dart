@@ -8,6 +8,7 @@ import '../models/focus_session_model.dart';
 import '../providers/focus_provider.dart';
 import '../providers/task_provider.dart';
 import '../widgets/calendar_fallback.dart';
+import '../widgets/melbel_budget_breakdown.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/melbel_context_scene.dart';
 import 'candidate_review_screen.dart';
@@ -36,10 +37,12 @@ class DecompositionChoiceScreen extends StatefulWidget {
 
 class _DecompositionChoiceScreenState extends State<DecompositionChoiceScreen> {
   final _intentController = TextEditingController();
+  final _intentFocusNode = FocusNode();
   bool _isGenerating = false;
 
   @override
   void dispose() {
+    _intentFocusNode.dispose();
     _intentController.dispose();
     super.dispose();
   }
@@ -102,9 +105,7 @@ class _DecompositionChoiceScreenState extends State<DecompositionChoiceScreen> {
           ),
         );
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Chưa tạo được phương án: $error')),
-        );
+        showMelbelSnackBar(context, 'Chưa tạo được phương án: $error');
       }
     } finally {
       if (mounted) setState(() => _isGenerating = false);
@@ -115,6 +116,7 @@ class _DecompositionChoiceScreenState extends State<DecompositionChoiceScreen> {
     return [
       TextField(
         controller: _intentController,
+        focusNode: _intentFocusNode,
         enabled: !busy,
         minLines: 1,
         maxLines: 4,
@@ -139,14 +141,40 @@ class _DecompositionChoiceScreenState extends State<DecompositionChoiceScreen> {
             ),
         ],
       ),
-      const SizedBox(height: 4),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton.icon(
-          icon: const Icon(Icons.mic_none),
-          label: const Text('Nói yêu cầu'),
-          onPressed: busy ? null : _dictateRequest,
-        ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          TextButton.icon(
+            icon: const Icon(Icons.mic_none),
+            label: const Text('Nói yêu cầu'),
+            onPressed: busy ? null : _dictateRequest,
+          ),
+          Tooltip(
+            message: 'Nhập bằng bàn phím',
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                backgroundColor: MelbelCalmSurface.warmCard(
+                  Theme.of(context).brightness == Brightness.dark,
+                ),
+                elevation: 0,
+                minimumSize: const Size(48, 44),
+                shape: const StadiumBorder(),
+                side: MediaQuery.highContrastOf(context)
+                    ? BorderSide(
+                        color: context.melbel.controlOutline,
+                        width: 1.5,
+                      )
+                    : BorderSide.none,
+              ),
+              onPressed: busy ? null : () => _intentFocusNode.requestFocus(),
+              icon: const Icon(Icons.keyboard_alt_outlined, size: 20),
+              label: const Text('Nhập tay'),
+            ),
+          ),
+        ],
       ),
     ];
   }
@@ -159,13 +187,13 @@ class _DecompositionChoiceScreenState extends State<DecompositionChoiceScreen> {
     final text = Theme.of(context).textTheme;
     return MelbelPageBackdrop(
       showTopCloud: false,
-      showBottomClouds: true,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
           title: 'Chia nhỏ công việc',
           showBack: true,
-          showTitleRays: true,
+          showTitleRays: false,
         ),
         body: SafeArea(
           top: false,
@@ -269,18 +297,20 @@ class PlanOverviewScreen extends StatelessWidget {
       return const CandidateReviewScreen();
     return const MelbelPageBackdrop(
       showTopCloud: false,
-      showBottomClouds: true,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: MelbelAppBar(
           title: 'Kế hoạch',
           showBack: true,
-          showTitleRays: true,
+          showTitleRays: false,
         ),
         body: Center(
           child: Padding(
             padding: EdgeInsets.all(24),
             child: MelbelCard(
+              elevated: false,
+              flatSpecShadow: false,
               borderRadius: MelbelMetrics.cardRadius,
               child: Text(
                 'Chưa có phương án từ máy chủ. Hãy quay lại bản nháp để tạo kế hoạch.',
@@ -308,6 +338,7 @@ class VoiceAssistantModal extends StatefulWidget {
 
 class _VoiceAssistantModalState extends State<VoiceAssistantModal> {
   final _controller = TextEditingController();
+  final _inputFocusNode = FocusNode();
   final _speech = OnDeviceSpeechService();
   bool _listening = false;
   bool _starting = false;
@@ -325,6 +356,7 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal> {
   @override
   void dispose() {
     _speech.dispose();
+    _inputFocusNode.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -393,11 +425,46 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal> {
             children: [
               Text('Tùy chỉnh phương án',
                   style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 4),
+              Text(
+                'Nhập bằng bàn phím bên dưới hoặc chạm mic để nói',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
               const SizedBox(height: 12),
-              IconButton.filled(
-                tooltip: _listening ? 'Dừng nói' : 'Bắt đầu nói',
-                onPressed: _starting ? null : _toggleMic,
-                icon: Icon(_listening ? Icons.graphic_eq : Icons.mic_none),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  IconButton.filled(
+                    tooltip: _listening ? 'Dừng nói' : 'Bắt đầu nói',
+                    onPressed: _starting ? null : _toggleMic,
+                    icon: Icon(_listening ? Icons.graphic_eq : Icons.mic_none),
+                  ),
+                  Tooltip(
+                    message: 'Nhập bằng bàn phím',
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: MelbelCalmSurface.warmCard(
+                          Theme.of(context).brightness == Brightness.dark,
+                        ),
+                        elevation: 0,
+                        minimumSize: const Size(48, 44),
+                        shape: const StadiumBorder(),
+                        side: MediaQuery.highContrastOf(context)
+                            ? BorderSide(
+                                color: context.melbel.controlOutline,
+                                width: 1.5,
+                              )
+                            : BorderSide.none,
+                      ),
+                      onPressed: () => _inputFocusNode.requestFocus(),
+                      icon: const Icon(Icons.keyboard_alt_outlined, size: 20),
+                      label: const Text('Nhập bằng bàn phím'),
+                    ),
+                  ),
+                ],
               ),
               if (_listening) ...[
                 const Text('Đang nghe · tự dừng khi bạn nói xong'),
@@ -438,10 +505,10 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal> {
               const SizedBox(height: 12),
               TextField(
                 controller: _controller,
+                focusNode: _inputFocusNode,
                 decoration: const InputDecoration(
                   labelText: 'Yêu cầu chỉnh các bước',
                   hintText: 'Ví dụ: Tách bước viết thành hai phần.',
-                  border: OutlineInputBorder(),
                 ),
                 onChanged: (_) => setState(() {}),
               ),
@@ -569,20 +636,35 @@ Future<DateTime?> showMelbelExtendDeadlineSheet(
   if (time == null || !context.mounted) return null;
   final revised = DateTime(day.year, day.month, day.day, time.hour, time.minute);
   if (!revised.isAfter(DateTime.now())) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(content: Text('Hãy chọn hạn chót trong tương lai.')),
-      );
+    showMelbelSnackBar(context, 'Hãy chọn hạn chót trong tương lai.');
     return null;
   }
   return revised;
 }
 
 class FeasibilityScreen extends StatefulWidget {
-  const FeasibilityScreen({super.key, this.deficitMinutes});
+  const FeasibilityScreen({
+    super.key,
+    this.deficitMinutes,
+    this.requiredMinutes,
+    this.availableMinutes,
+    this.unscheduledStepTitles = const [],
+    this.deadlineLabel,
+    this.breakdown,
+    this.breakdownSummaryLines = const [],
+    this.earliestFeasibleEndAt,
+    this.suggestedExtraFreeMinutesPerDay,
+  });
 
   final int? deficitMinutes;
+  final int? requiredMinutes;
+  final int? availableMinutes;
+  final List<String> unscheduledStepTitles;
+  final String? deadlineLabel;
+  final Map<String, dynamic>? breakdown;
+  final List<String> breakdownSummaryLines;
+  final DateTime? earliestFeasibleEndAt;
+  final int? suggestedExtraFreeMinutesPerDay;
 
   @override
   State<FeasibilityScreen> createState() => _FeasibilityScreenState();
@@ -625,9 +707,17 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
       ),
     ];
 
+    final hasDetails = widget.requiredMinutes != null ||
+        widget.availableMinutes != null ||
+        widget.unscheduledStepTitles.isNotEmpty ||
+        widget.breakdown != null ||
+        widget.breakdownSummaryLines.isNotEmpty ||
+        widget.earliestFeasibleEndAt != null ||
+        (widget.suggestedExtraFreeMinutesPerDay ?? 0) > 0;
+
     return MelbelPageBackdrop(
       showTopCloud: false,
-      showBottomClouds: true,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
@@ -682,7 +772,12 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              if (hasDetails) ...[
+                const SizedBox(height: 10),
+                _buildRationaleCard(context),
+                const SizedBox(height: 10),
+              ] else
+                const SizedBox(height: 16),
               const MelbelSectionHeader('Chọn cách điều chỉnh'),
               for (var i = 0; i < options.length; i++) ...[
                 if (i > 0) const MelbelFlatDivider(indent: 52),
@@ -695,9 +790,58 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
                 ),
               ],
               const MelbelFlatDivider(),
+              if (!hasDetails) ...[
+                const SizedBox(height: 12),
+                _buildRationaleCard(context),
+              ],
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildRationaleCard(BuildContext context) {
+    final palette = context.melbel;
+    final textTheme = Theme.of(context).textTheme;
+    return MelbelCard(
+      key: const ValueKey('feasibility-rationale-card'),
+      tone: MelbelCardTone.amber,
+      elevated: false,
+      borderRadius: MelbelMetrics.miniCardRadius,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Vì sao cần điều chỉnh?',
+            style: textTheme.titleSmall?.copyWith(
+              color: palette.onAmberSoft,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 6),
+          MelbelBudgetBreakdownView(
+            breakdown: widget.breakdown,
+            summaryLines: widget.breakdownSummaryLines,
+            requiredMinutes: widget.requiredMinutes,
+            availableMinutes: widget.availableMinutes,
+            deadlineLabel: widget.deadlineLabel,
+            earliestFeasibleEndAt: widget.earliestFeasibleEndAt,
+            suggestedExtraFreeMinutesPerDay:
+                widget.suggestedExtraFreeMinutesPerDay,
+          ),
+          if (widget.unscheduledStepTitles.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Bước chưa đủ chỗ: ${widget.unscheduledStepTitles.join(', ')}',
+              style: textTheme.bodySmall?.copyWith(
+                color: palette.onAmberSoft,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -717,6 +861,7 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
           ? palette.sageSoft.withValues(alpha: 0.45)
           : Colors.transparent,
       borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: () => setState(() => _choice = option),
@@ -806,9 +951,15 @@ class _ExtendTimeScreenState extends State<ExtendTimeScreen> {
       ('Thêm 1 ngày', origin.add(const Duration(days: 1))),
     ];
     return MelbelPageBackdrop(
+      showTopCloud: false,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        appBar: const MelbelAppBar(title: 'Thêm thời gian', showBack: true),
+        appBar: const MelbelAppBar(
+          title: 'Thêm thời gian',
+          showBack: true,
+          showTitleRays: false,
+        ),
         body: SafeArea(
           top: false,
           child: ListView(
@@ -829,6 +980,11 @@ class _ExtendTimeScreenState extends State<ExtendTimeScreen> {
               const SizedBox(height: MelbelMetrics.sectionGap),
               const MelbelSectionHeader('Chọn thêm thời gian'),
               MelbelCard(
+                  color: MelbelCalmSurface.warmCard(
+                    Theme.of(context).brightness == Brightness.dark,
+                  ),
+                  elevated: false,
+                  flatSpecShadow: false,
                   padding: EdgeInsets.zero,
                   child: Column(children: [
                     for (var i = 0; i < options.length; i++) ...[
@@ -893,7 +1049,7 @@ class UnconfirmedPlanScreen extends StatelessWidget {
 
     return MelbelPageBackdrop(
       showTopCloud: false,
-      showBottomClouds: true,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
@@ -934,6 +1090,8 @@ class UnconfirmedPlanScreen extends StatelessWidget {
             children: [
               MelbelCard(
                 tone: MelbelCardTone.sage,
+                elevated: false,
+                flatSpecShadow: false,
                 borderRadius: MelbelMetrics.cardRadius,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -1013,9 +1171,7 @@ class PlanLockedScreen extends StatelessWidget {
     final taskProvider = context.read<TaskProvider>();
     final task = taskProvider.confirmedTask;
     if (task == null || task.sessions.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Chưa có phiên đầu tiên trong lịch.')),
-      );
+      showMelbelSnackBar(context, 'Chưa có phiên đầu tiên trong lịch.');
       return;
     }
     final session = task.sessions.first;
@@ -1102,7 +1258,7 @@ class PlanLockedScreen extends StatelessWidget {
 
     return MelbelPageBackdrop(
       showTopCloud: false,
-      showBottomClouds: true,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
@@ -1207,6 +1363,9 @@ class PlanLockedScreen extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               MelbelCard(
+                color: MelbelCalmSurface.warmCard(isDark),
+                elevated: false,
+                flatSpecShadow: false,
                 borderRadius: MelbelMetrics.cardRadius,
                 padding: const EdgeInsets.all(MelbelMetrics.cardPadding),
                 child: Column(
@@ -1327,10 +1486,9 @@ class PlanLockedScreen extends StatelessWidget {
                                 await task.refreshCalendarSync();
                               } catch (_) {
                                 if (!context.mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                      content: Text(
-                                          'Chưa cập nhật được trạng thái lịch.')),
+                                showMelbelSnackBar(
+                                  context,
+                                  'Chưa cập nhật được trạng thái lịch.',
                                 );
                               }
                             },
@@ -1393,10 +1551,9 @@ class AiFallbackScreen extends StatelessWidget {
       );
     } catch (error) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Chưa tạo được phương án dự phòng: $error'),
-          ),
+        showMelbelSnackBar(
+          context,
+          'Chưa tạo được phương án dự phòng: $error',
         );
       }
     }
@@ -1407,10 +1564,17 @@ class AiFallbackScreen extends StatelessWidget {
     final task = context.watch<TaskProvider>();
     final palette = context.melbel;
     final text = Theme.of(context).textTheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return MelbelPageBackdrop(
+      showTopCloud: false,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        appBar: const MelbelAppBar(title: 'Phương án dự phòng', showBack: true),
+        appBar: const MelbelAppBar(
+          title: 'Phương án dự phòng',
+          showBack: true,
+          showTitleRays: false,
+        ),
         body: SafeArea(
           top: false,
           child: ListView(
@@ -1431,6 +1595,9 @@ class AiFallbackScreen extends StatelessWidget {
                   textAlign: TextAlign.center, style: text.bodyMedium),
               const SizedBox(height: 28),
               MelbelCard(
+                  color: MelbelCalmSurface.warmCard(isDark),
+                  elevated: false,
+                  flatSpecShadow: false,
                   child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1484,10 +1651,17 @@ class SessionReminderScreen extends StatelessWidget {
     String format(DateTime value) =>
         '${locale.formatShortDate(value.toLocal())} · '
         '${locale.formatTimeOfDay(TimeOfDay.fromDateTime(value.toLocal()), alwaysUse24HourFormat: true)}';
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return MelbelPageBackdrop(
+      showTopCloud: false,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        appBar: const MelbelAppBar(title: 'Chuẩn bị phiên', showBack: true),
+        appBar: const MelbelAppBar(
+          title: 'Chuẩn bị phiên',
+          showBack: true,
+          showTitleRays: false,
+        ),
         body: SafeArea(
           top: false,
           child: ListView(
@@ -1508,6 +1682,9 @@ class SessionReminderScreen extends StatelessWidget {
                   style: text.headlineSmall),
               const SizedBox(height: MelbelMetrics.sectionGap),
               MelbelCard(
+                  color: MelbelCalmSurface.warmCard(isDark),
+                  elevated: false,
+                  flatSpecShadow: false,
                   child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1552,10 +1729,10 @@ class SessionReminderScreen extends StatelessWidget {
                   TextButton.icon(
                       icon: const Icon(Icons.snooze_outlined),
                       label: const Text('Nghỉ thêm 5 phút'),
-                      onPressed: () => ScaffoldMessenger.of(context)
-                          .showSnackBar(const SnackBar(
-                              content: Text(
-                                  'Bạn có thể nghỉ thêm 5 phút rồi quay lại mở phiên. Lịch chưa thay đổi.')))),
+                      onPressed: () => showMelbelSnackBar(
+                            context,
+                            'Bạn có thể nghỉ thêm 5 phút rồi quay lại mở phiên. Lịch chưa thay đổi.',
+                          )),
                   TextButton.icon(
                       onPressed: () =>
                           _open(context, const LockScreenPreview()),
@@ -1586,9 +1763,7 @@ class _LockScreenPreviewState extends State<LockScreenPreview> {
   bool _flashlightOn = false;
 
   void _previewFeedback(String action) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Xem thử thao tác: $action')),
-    );
+    showMelbelSnackBar(context, 'Xem thử thao tác: $action');
   }
 
   @override
@@ -1602,11 +1777,14 @@ class _LockScreenPreviewState extends State<LockScreenPreview> {
     final workMinutes =
         session == null ? null : (session.workSeconds / 60).ceil();
     return MelbelPageBackdrop(
+      showTopCloud: false,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
             title: 'Xem thử thông báo',
             showBack: true,
+            showTitleRays: false,
             showGlobalActions: false),
         body: SafeArea(
           top: false,
@@ -1677,7 +1855,11 @@ class _LockScreenPreviewState extends State<LockScreenPreview> {
   }) {
     final palette = context.melbel;
     final text = Theme.of(context).textTheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return MelbelCard(
+        color: MelbelCalmSurface.warmCard(isDark),
+        elevated: false,
+        flatSpecShadow: false,
         child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

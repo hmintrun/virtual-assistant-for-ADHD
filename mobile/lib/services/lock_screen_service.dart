@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Hiện phiên tập trung trên màn khóa Android (UF3/UF5).
 ///
@@ -16,9 +17,29 @@ class LockScreenService {
   static final LockScreenService instance = LockScreenService._();
 
   static const MethodChannel _channel = MethodChannel('proplan/device_state');
+  static const String _pinningPrefKey = 'focus_screen_pinning_enabled';
 
   bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  Future<bool> isPinningEnabled() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_pinningPrefKey) ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<void> setPinningEnabled(bool enabled) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_pinningPrefKey, enabled);
+    } catch (_) {}
+    if (!enabled) {
+      await stopFocusPinning();
+    }
+  }
 
   /// [expiresAt]: sau mốc này native tự tắt cờ khi Activity hiện lại, phòng
   /// trường hợp app còn chạy ngầm lúc báo thức nền trả DND (không gọi được Dart UI).
@@ -46,6 +67,42 @@ class LockScreenService {
       return await _channel.invokeMethod<bool>('canUseFullScreenIntent');
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Ghim ứng dụng trong phiên tập trung (Android Screen Pinning / LockTask)
+  /// để người dùng không chuyển sang app gây xao nhãng cho đến khi dừng phiên.
+  Future<bool> startFocusPinning({DateTime? expiresAt}) async {
+    if (!_isAndroid) return false;
+    if (!await isPinningEnabled()) return false;
+    try {
+      return await _channel.invokeMethod<bool>('startFocusLockTask', {
+            if (expiresAt != null)
+              'expiresAtMs': expiresAt.millisecondsSinceEpoch,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Tắt ghim màn hình khi kết thúc phiên, nghỉ giải lao, hoặc khôi phục app.
+  Future<bool> stopFocusPinning() async {
+    if (!_isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('stopFocusLockTask') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isFocusPinningActive() async {
+    if (!_isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('isFocusLockTaskActive') ??
+          false;
+    } catch (_) {
+      return false;
     }
   }
 }

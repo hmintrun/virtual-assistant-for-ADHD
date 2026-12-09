@@ -266,12 +266,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Hero podium Melbel starts with open round eyes (neutral) before petting,
-    // switches to happy closed smiling eyes (^ ^) on tap, then relaxes cleanly.
+    // Hero podium Melbel in Streak journal stays static (animations live only on HomeScreen).
     final heroCat = find.byWidgetPredicate(
       (w) => w is MelbelMascot && w.pose == MelbelPose.proudScarf,
     );
     expect(heroCat, findsOneWidget);
+    expect(tester.widget<MelbelMascot>(heroCat).interactive, isFalse);
     expect(
       find.descendant(
         of: heroCat,
@@ -286,24 +286,17 @@ void main() {
     expect(
       find.descendant(
         of: heroCat,
-        matching: find.byKey(const ValueKey('black_happy')),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      MelbelMascot.companionWhispers
-          .any((w) => find.text(w).evaluate().isNotEmpty),
-      isTrue,
-    );
-    await tester.pump(const Duration(seconds: 2));
-    await tester.pumpAndSettle();
-    expect(
-      find.descendant(
-        of: heroCat,
         matching: find.byKey(const ValueKey('black_neutral')),
       ),
       findsOneWidget,
     );
+    expect(find.text('meo~'), findsNothing);
+    expect(
+      MelbelMascot.companionWhispers
+          .any((w) => find.text(w).evaluate().isNotEmpty),
+      isFalse,
+    );
+    await tester.pumpAndSettle();
 
     // Closet outfit slots animate cleanly for both unlocked and locked states.
     final unlockedSlot = find.text('Th1 · Khăn Len Khởi Đầu');

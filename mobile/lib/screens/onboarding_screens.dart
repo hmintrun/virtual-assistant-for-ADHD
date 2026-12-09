@@ -23,7 +23,7 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  String _whisper = 'Chia nhỏ công việc và bắt đầu từng bước.';
+  static const String _whisper = 'Chia nhỏ công việc và bắt đầu từng bước.';
 
   @override
   Widget build(BuildContext context) {
@@ -64,25 +64,22 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       ),
                       const Spacer(),
-                      MelbelEntrance(
+                      const MelbelEntrance(
                         child: MelbelMascot(
                           width: 108,
                           height: 96,
                           showBackdrop: false,
-                          onPetted: (whisper) =>
-                              setState(() => _whisper = whisper),
                         ),
                       ),
                       const SizedBox(height: 12),
                       ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 320),
-                        child: MelbelChatBubble(
+                        child: const MelbelChatBubble(
                           tail: MelbelBubbleTail.top,
                           centered: true,
                           senderLabel: 'Melbel',
                           badge: 'Trợ lý VA',
                           message: _whisper,
-                          footnote: 'Chạm hoặc vuốt nhẹ Melbel',
                           tone: MelbelCardTone.amber,
                         ),
                       ),
@@ -244,9 +241,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
   }
 
   void _showPermissionMessage(String message) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+    showMelbelSnackBar(context, message);
   }
 
   Future<void> _selectAppearance(String value) async {
@@ -497,7 +492,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
 
     return MelbelPageBackdrop(
       showTopCloud: false,
-      showBottomClouds: true,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: MelbelAppBar(
@@ -531,6 +526,8 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
                 child: MelbelCard(
                   borderRadius: MelbelMetrics.cardRadius,
                   tone: MelbelCardTone.amber,
+                  elevated: false,
+                  flatSpecShadow: false,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 4,
@@ -570,13 +567,12 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
                           ? const Color(0xFF4C3566)
                           : const Color(0xFFE3D0FA),
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: palette.sage.withValues(
-                          alpha: Theme.of(context).brightness == Brightness.dark
-                              ? 0.45
-                              : 0.24,
-                        ),
-                      ),
+                      border: MediaQuery.highContrastOf(context)
+                          ? Border.all(
+                              color: palette.controlOutline,
+                              width: 1.5,
+                            )
+                          : null,
                     ),
                     child: Text(
                       _step < 4
@@ -709,7 +705,10 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
             color: selected
                 ? (isDark ? palette.selectedSurface : palette.sageSoft)
                 : Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+            clipBehavior: Clip.antiAlias,
             child: InkWell(
+              borderRadius: BorderRadius.circular(14),
               onTap: onTap,
               child: Padding(
                 padding: const EdgeInsets.symmetric(
@@ -812,8 +811,9 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
         ),
         const SizedBox(height: 16),
         MelbelCard(
-          flatSpecShadow: true,
-          color: MelbelFinchColors.surface(isDark),
+          elevated: false,
+          flatSpecShadow: false,
+          color: MelbelCalmSurface.warmCard(isDark),
           borderRadius: MelbelMetrics.cardRadius,
           padding: EdgeInsets.zero,
           child: ClipRRect(
@@ -856,10 +856,15 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
     );
   }
 
-  Widget _durationStep(BuildContext context) => Column(
+  Widget _durationStep(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           MelbelCard(
+            color: MelbelCalmSurface.warmCard(isDark),
+            elevated: false,
+            flatSpecShadow: false,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -910,6 +915,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
           ),
         ],
       );
+  }
 
   Widget _reminderStep(BuildContext context) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1145,6 +1151,8 @@ class _NoticeCard extends StatelessWidget {
     final palette = context.melbel;
     return MelbelCard(
       tone: MelbelCardTone.amber,
+      elevated: false,
+      flatSpecShadow: false,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

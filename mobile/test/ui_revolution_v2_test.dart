@@ -17,6 +17,7 @@ import 'package:proplan_va/screens/focus_review_screens.dart';
 import 'package:proplan_va/screens/focus_screen.dart';
 import 'package:proplan_va/screens/task_entry_screen.dart';
 import 'package:proplan_va/screens/task_summary_screen.dart';
+import 'package:proplan_va/widgets/countdown_timer_widget.dart';
 import 'package:proplan_va/widgets/focus_stage_widgets.dart';
 import 'package:proplan_va/widgets/melbel_ui.dart';
 
@@ -423,7 +424,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('15:00'), findsOneWidget);
-    expect(find.byType(MelbelAnimatedProgressBar), findsOneWidget);
+    expect(find.byType(MelbelFocusTimerRing), findsOneWidget);
     expect(find.text('Tập trung chuyên sâu'), findsNothing);
     expect(find.text('Cất suy nghĩ'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -447,7 +448,7 @@ void main() {
     ));
     await tester.pump();
 
-    expect(find.byType(MelbelAnimatedProgressBar), findsOneWidget);
+    expect(find.byType(MelbelFocusTimerRing), findsOneWidget);
     expect(find.text('Nghỉ giữa phiên'), findsNothing);
     expect(find.text('Nghỉ một chút nhé'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -510,7 +511,7 @@ void main() {
       ),
     ));
 
-    expect(find.byIcon(Icons.lightbulb_outline_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.inbox_outlined), findsOneWidget);
     expect(find.byIcon(Icons.play_arrow_rounded), findsNothing);
     final convertBtn = find.text('Tạo công việc →');
     expect(convertBtn, findsOneWidget);

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../providers/streak_provider.dart';
 import 'melbel_ui.dart';
@@ -14,7 +15,8 @@ class MelbelHabitatBanner extends StatelessWidget {
     required this.greeting,
     required this.compactDate,
     required this.expression,
-    required this.onPetted,
+    this.interactive = true,
+    this.onPetted,
     this.whisper,
     this.streak,
     this.outfitMonth,
@@ -29,7 +31,8 @@ class MelbelHabitatBanner extends StatelessWidget {
   final String greeting;
   final String compactDate;
   final CatExpression expression;
-  final ValueChanged<String> onPetted;
+  final bool interactive;
+  final ValueChanged<String>? onPetted;
   final String? whisper;
   final StreakProvider? streak;
   final int? outfitMonth;
@@ -54,16 +57,15 @@ class MelbelHabitatBanner extends StatelessWidget {
 
     final wallHeader = topOverlay != null
         ? AnnotatedRegion<SystemUiOverlayStyle>(
-            value: SystemUiOverlayStyle.light,
+            value:
+                isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
             child: AnimatedContainer(
               duration: animDuration,
               curve: Curves.easeInOut,
-              color: isDark
-                  ? const Color(0xFF3E236E)
-                  : MelbelColors.kBrandLavender,
-              padding: EdgeInsets.fromLTRB(16, topInset, 16, 0),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 48),
+              color: MelbelCalmSurface.canvas(isDark),
+              padding: EdgeInsets.fromLTRB(16, topInset, 12, 0),
+              child: SizedBox(
+                height: MelbelMetrics.headerHeight,
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: topOverlay!,
@@ -85,6 +87,7 @@ class MelbelHabitatBanner extends StatelessWidget {
       isDark: isDark,
       reducedMotion: reducedMotion,
       expression: expression,
+      interactive: interactive,
       outfitMonth: outfitMonth,
       whisper: whisper,
       compact: compact,
@@ -140,7 +143,8 @@ class _RoomSceneView extends StatefulWidget {
     required this.isDark,
     required this.reducedMotion,
     required this.expression,
-    required this.onPetted,
+    this.interactive = true,
+    this.onPetted,
     this.outfitMonth,
     this.whisper,
     this.compact = false,
@@ -150,10 +154,11 @@ class _RoomSceneView extends StatefulWidget {
   final bool isDark;
   final bool reducedMotion;
   final CatExpression expression;
+  final bool interactive;
   final int? outfitMonth;
   final String? whisper;
   final bool compact;
-  final ValueChanged<String> onPetted;
+  final ValueChanged<String>? onPetted;
 
   @override
   State<_RoomSceneView> createState() => _RoomSceneViewState();
@@ -247,6 +252,7 @@ class _RoomSceneViewState extends State<_RoomSceneView> {
                       width: mascotW,
                       height: mascotH,
                       showBackdrop: false,
+                      interactive: widget.interactive,
                       onPetted: widget.onPetted,
                     ),
                   ),
@@ -386,18 +392,165 @@ class _HabitatRhythmFooter extends StatelessWidget {
       ratioText = '$days / ${tier.nextTarget}';
     }
 
-    final fgColor = MelbelFinchColors.text(isDark);
-    final subColor = MelbelFinchColors.secondary(isDark);
-    final cardSurface = MelbelFinchColors.surface(isDark);
-    final gold = MelbelFinchColors.gold(isDark);
+    final fgColor =
+        isDark ? const Color(0xFFFAF5FF) : const Color(0xFF352044);
+    final subColor =
+        isDark ? const Color(0xFFC1AFD1) : const Color(0xFF857197);
+    final cardSurface =
+        isDark ? const Color(0xFF2B2139) : const Color(0xFFFEFAF7);
+    final gold = isDark ? const Color(0xFFF4D68E) : const Color(0xFFFFDF80);
+    final iconColor =
+        isDark ? const Color(0xFF382345) : const Color(0xFF806216);
     final trackColor = highContrast
         ? palette.controlOutline.withValues(alpha: 0.3)
-        : MelbelFinchColors.track(isDark);
+        : (isDark ? const Color(0xFF6B557C) : const Color(0xFFEDE2FB));
+    final hairlineColor =
+        isDark ? const Color(0xFF695672) : const Color(0xFFE4D7ED);
+
+    final rowContent = Material(
+      color: fullBleed ? Colors.transparent : MelbelFinchColors.surface(isDark),
+      shape: fullBleed
+          ? null
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: highContrast
+                  ? BorderSide(color: palette.controlOutline, width: 1.5)
+                  : BorderSide.none,
+            ),
+      clipBehavior: fullBleed ? Clip.none : Clip.antiAlias,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(fullBleed ? 16 : 20),
+        onTap: onTap == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                onTap!();
+              },
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: fullBleed ? 60 : 64),
+          child: Padding(
+            padding: fullBleed
+                ? const EdgeInsets.symmetric(horizontal: 16, vertical: 12)
+                : const EdgeInsets.fromLTRB(12, 12, 12, 12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: gold,
+                    shape: BoxShape.circle,
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    streak.todayDone
+                        ? Icons.check_circle_rounded
+                        : Icons.calendar_today_rounded,
+                    size: 19,
+                    color: iconColor,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.titleMedium?.copyWith(
+                                fontSize: 16.5,
+                                height: 22 / 16.5,
+                                color: fgColor,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            ratioText,
+                            style: textTheme.labelMedium?.copyWith(
+                              fontSize: 14.5,
+                              height: 18 / 14.5,
+                              color: subColor,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: subColor,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: SizedBox(
+                            height: 9,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                DecoratedBox(
+                                  decoration: BoxDecoration(color: trackColor),
+                                ),
+                                FractionallySizedBox(
+                                  alignment: Alignment.centerLeft,
+                                  widthFactor: progress,
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      color: gold,
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (fullBleed) {
+      return ColoredBox(
+        color: cardSurface,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 2),
+            rowContent,
+            Container(
+              height: 1,
+              margin: const EdgeInsets.symmetric(horizontal: 16),
+              color: hairlineColor,
+            ),
+          ],
+        ),
+      );
+    }
 
     return Padding(
-      padding: fullBleed
-          ? const EdgeInsets.fromLTRB(16, 13.857, 16, 0)
-          : const EdgeInsets.fromLTRB(12, 12, 12, 12),
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
       child: AnimatedContainer(
         duration: animDuration,
         curve: Curves.easeInOut,
@@ -405,129 +558,7 @@ class _HabitatRhythmFooter extends StatelessWidget {
           borderRadius: BorderRadius.circular(20),
           boxShadow: MelbelFinchColors.specShadow(highContrast: highContrast),
         ),
-        child: Material(
-          color: cardSurface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-            side: highContrast
-                ? BorderSide(color: palette.controlOutline, width: 1.5)
-                : BorderSide.none,
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(20),
-            onTap: onTap == null
-                ? null
-                : () {
-                    HapticFeedback.selectionClick();
-                    onTap!();
-                  },
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 64),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: gold,
-                        shape: BoxShape.circle,
-                      ),
-                      alignment: Alignment.center,
-                      child: Icon(
-                        streak.todayDone
-                            ? Icons.bolt_rounded
-                            : Icons.pets_rounded,
-                        size: 20,
-                        color: isDark
-                            ? MelbelFinchColors.onPrimary(true)
-                            : MelbelFinchColors.onGold(false),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: textTheme.titleMedium?.copyWith(
-                                    fontSize: 17.5,
-                                    height: 22 / 17.5,
-                                    color: fgColor,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                ratioText,
-                                style: textTheme.labelMedium?.copyWith(
-                                  fontSize: 13.5,
-                                  height: 18 / 13.5,
-                                  color: subColor,
-                                  fontWeight: FontWeight.w700,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              Icon(
-                                Icons.chevron_right_rounded,
-                                size: 16,
-                                color: subColor,
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(5),
-                              child: SizedBox(
-                                height: 10,
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    DecoratedBox(
-                                      decoration:
-                                          BoxDecoration(color: trackColor),
-                                    ),
-                                    FractionallySizedBox(
-                                      alignment: Alignment.centerLeft,
-                                      widthFactor: progress,
-                                      child: Container(
-                                        decoration: BoxDecoration(
-                                          color: gold,
-                                          borderRadius:
-                                              BorderRadius.circular(5),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
+        child: rowContent,
       ),
     );
   }

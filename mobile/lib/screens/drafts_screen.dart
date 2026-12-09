@@ -20,7 +20,7 @@ class DraftSavedScreen extends StatelessWidget {
     final saved = savedOnline || task.draftPersisted;
     return MelbelPageBackdrop(
       showTopCloud: false,
-      showBottomClouds: true,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
@@ -110,9 +110,7 @@ class DraftSavedScreen extends StatelessWidget {
                               MainShellScreen.returnHome(context);
                             } catch (error) {
                               if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('$error')),
-                              );
+                              showMelbelSnackBar(context, '$error');
                             }
                           },
                     icon: const Icon(Icons.delete_outline_rounded),

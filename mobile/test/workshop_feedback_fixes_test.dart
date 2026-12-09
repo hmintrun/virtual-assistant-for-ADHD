@@ -21,6 +21,7 @@ import 'package:proplan_va/screens/calendar_screen.dart';
 import 'package:proplan_va/screens/candidate_review_screen.dart';
 import 'package:proplan_va/screens/focus_review_screens.dart';
 import 'package:proplan_va/screens/focus_screen.dart';
+import 'package:proplan_va/screens/google_calendar_screen.dart';
 import 'package:proplan_va/screens/home_screen.dart';
 import 'package:proplan_va/screens/onboarding_screens.dart';
 import 'package:proplan_va/screens/settings_screen.dart';
@@ -31,9 +32,12 @@ import 'package:proplan_va/screens/uf2_screens.dart';
 import 'package:proplan_va/services/adaptation_api.dart';
 import 'package:proplan_va/services/auth_service.dart';
 import 'package:proplan_va/services/planning_api.dart';
+import 'package:proplan_va/widgets/countdown_timer_widget.dart';
 import 'package:proplan_va/widgets/focus_stage_widgets.dart';
+import 'package:proplan_va/widgets/melbel_artwork.dart';
 import 'package:proplan_va/widgets/melbel_habitat_banner.dart';
 import 'package:proplan_va/widgets/melbel_ui.dart';
+import 'package:proplan_va/widgets/streak_widgets.dart';
 
 ApiClient _mockApi() {
   final dio = Dio(BaseOptions(baseUrl: 'http://backend.test'))
@@ -1041,7 +1045,10 @@ void main() {
           expect(find.text('Làm bài tập chương bộ nhớ'), findsOneWidget);
           expect(find.text('Còn lại hôm nay'), findsOneWidget);
         }
-        expect(find.byType(MelbelStickerBadge), findsWidgets);
+        expect(find.byIcon(Icons.play_circle_outline_rounded), findsOneWidget);
+        if (sameDay2) {
+          expect(find.byIcon(Icons.schedule_rounded), findsWidgets);
+        }
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       } finally {
@@ -1055,7 +1062,7 @@ void main() {
   });
 
   testWidgets(
-      'AccountScreen renders MelbelCurvedHillHeader, grouped tiles, and hides Streak & health check rows',
+      'AccountScreen renders handoff Personal card with MelbelAvatarFrame, omits peeking cat, and preserves 4 utility rows',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -1087,7 +1094,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byType(MelbelCurvedHillHeader), findsOneWidget);
+      expect(find.byKey(const ValueKey('personal-reminder')), findsNothing);
+      expect(find.byKey(const ValueKey('account-card')), findsOneWidget);
+      expect(find.byType(MelbelAvatarFrame), findsOneWidget);
       expect(find.text('Hộp suy nghĩ'), findsOneWidget);
       expect(find.text('Google Calendar'), findsOneWidget);
       expect(find.text('Cài đặt trợ lý'), findsOneWidget);
@@ -1097,7 +1106,7 @@ void main() {
       expect(find.text('Trợ giúp & Hướng dẫn'), findsOneWidget);
       expect(find.byWidgetPredicate(
         (w) => w is MelbelMascot && w.pose == MelbelPose.peeking,
-      ), findsOneWidget);
+      ), findsNothing);
       expect(find.text('Chuỗi ngày'), findsNothing);
       expect(find.text('Trạng thái kết nối'), findsNothing);
       expect(find.text('Tự động đổi màu tối từ 18:00–06:00.'), findsNothing);
@@ -1381,7 +1390,7 @@ void main() {
       final roomRectLight = tester.getRect(roomFinder);
       expect(roomRectLight.width, 390.0);
       expect((roomRectLight.height - 206.143).abs(), lessThanOrEqualTo(1.0));
-      expect((roomRectLight.top - 92.0).abs(), lessThanOrEqualTo(1.0));
+      expect((roomRectLight.top - 100.0).abs(), lessThanOrEqualTo(1.0));
 
       expect(find.text('Chuỗi 5 ngày'), findsOneWidget);
       expect(find.text('5 / 7'), findsOneWidget);
@@ -1576,46 +1585,33 @@ void main() {
       final homeMascot = find.byType(MelbelMascot);
       expect(find.byKey(const ValueKey('melbel_room_scene')), findsOneWidget);
       expect(homeMascot, findsOneWidget);
-      expect(find.text('Chào bạn!'), findsOneWidget);
+      expect(find.text('Chưa có phiên đã chốt'), findsOneWidget);
       expect(outfitOneSvgInMascot(homeMascot), findsOneWidget);
 
       await tester.tap(homeMascot);
       await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('meo~'), findsOneWidget);
       expect(
         MelbelMascot.companionWhispers
             .any((w) => find.text(w).evaluate().isNotEmpty),
-        isTrue,
-      );
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
-
-      await tester.drag(homeMascot, const Offset(36, 0));
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(
-        MelbelMascot.companionWhispers
-            .any((w) => find.text(w).evaluate().isNotEmpty),
-        isTrue,
-      );
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
-
-      await tester.longPress(homeMascot);
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(
-        MelbelMascot.companionWhispers
-            .any((w) => find.text(w).evaluate().isNotEmpty),
-        isTrue,
+        isFalse,
       );
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
-      // 2. AccountScreen, HelpScreen, ThoughtInboxScreen, SettingsScreen, TaskSummaryScreen
+      // 2. AccountScreen renders MelbelAvatarFrame (no peeking MelbelMascot).
+      await tester.pumpWidget(
+        wrapProviders(AccountScreen(api: api, embeddedInShell: true)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(MelbelAvatarFrame), findsOneWidget);
+      expect(find.byType(MelbelMascot), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      // 3. HelpScreen, TaskSummaryScreen keep non-interactive MelbelMascot
       for (final screen in [
-        AccountScreen(api: api, embeddedInShell: true),
         const HelpScreen(),
-        const ThoughtInboxScreen(),
-        SettingsScreen(api: api),
         const TaskSummaryScreen(),
       ]) {
         await tester.pumpWidget(wrapProviders(screen));
@@ -1624,13 +1620,35 @@ void main() {
         final mascots = find.byType(MelbelMascot);
         expect(mascots, findsAtLeastNWidgets(1));
         expect(outfitOneSvgInMascot(mascots.first), findsOneWidget);
+        expect(tester.widget<MelbelMascot>(mascots.first).interactive, isFalse);
 
         await tester.ensureVisible(mascots.first);
         await tester.tap(mascots.first);
-        await tester.pump(const Duration(seconds: 2));
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('meo~'), findsNothing);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       }
+
+      Finder findBundledPng(String assetPath) => find.byWidgetPredicate((w) {
+            if (w is! Image) return false;
+            var provider = w.image;
+            if (provider is ResizeImage) {
+              provider = provider.imageProvider;
+            }
+            return provider is AssetImage && provider.assetName == assetPath;
+          });
+
+      // 3b. ThoughtInboxScreen uses handoff cat_in_box PNG; SettingsScreen uses clock_and_cat PNG
+      await tester.pumpWidget(wrapProviders(const ThoughtInboxScreen()));
+      await tester.pumpAndSettle();
+      expect(findBundledPng(MelbelAssets.catInBox), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(wrapProviders(SettingsScreen(api: api)));
+      await tester.pumpAndSettle();
+      expect(findBundledPng(MelbelAssets.clockAndCat), findsOneWidget);
+      expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 200));
@@ -1733,7 +1751,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Lưu ý tưởng'), findsOneWidget);
+        expect(find.text('Hộp suy nghĩ'), findsOneWidget);
         expect(find.text('Chuỗi ngày'), findsOneWidget);
         await tester.enterText(
           find.byWidgetPredicate(
@@ -1858,6 +1876,7 @@ void main() {
                 child: MelbelMascot(
                   pose: pose,
                   expression: CatExpression.neutral,
+                  interactive: true,
                   showBackdrop: false,
                   onPetted: (msg) => whisper = msg,
                 ),
@@ -2003,7 +2022,6 @@ void main() {
 
     try {
       final screens = <(String, Widget)>[
-        ('AccountScreen', AccountScreen(api: api, embeddedInShell: true)),
         ('SettingsScreen', SettingsScreen(api: api)),
       ];
 
@@ -2015,6 +2033,11 @@ void main() {
           (w) => w is MelbelMascot && w.pose == MelbelPose.peeking,
         );
         expect(peekingFinder, findsOneWidget, reason: '$label peeking finder');
+        expect(
+          tester.widget<MelbelMascot>(peekingFinder).interactive,
+          isFalse,
+          reason: '$label Melbel must stay static outside HomeScreen',
+        );
 
         final rect = tester.getRect(peekingFinder);
         await tester.tapAt(Offset(rect.center.dx, rect.top + 10));
@@ -2022,13 +2045,13 @@ void main() {
 
         expect(
           hasSvgAsset('assets/melbel_svg/cat_pose_peeking_happy.svg'),
-          isTrue,
-          reason: '$label upper head tap should trigger peeking happy pose',
+          isFalse,
+          reason: '$label tap should not switch Melbel to happy pose',
         );
-        expect(find.text('meo~'), findsOneWidget, reason: '$label meo~ badge');
+        expect(find.text('meo~'), findsNothing, reason: '$label no meo~ badge');
         expect(tester.takeException(), isNull, reason: '$label no exceptions');
 
-        await tester.pump(const Duration(milliseconds: 1800));
+        await tester.pump(const Duration(milliseconds: 200));
       }
 
       await tester.pumpWidget(
@@ -2037,13 +2060,13 @@ void main() {
       await tester.pumpAndSettle();
       final calendarCat = find.byType(MelbelMascot);
       expect(calendarCat, findsOneWidget);
+      expect(tester.widget<MelbelMascot>(calendarCat).interactive, isFalse);
       final calRect = tester.getRect(calendarCat);
       await tester.tapAt(Offset(calRect.center.dx, calRect.top + 10));
       await tester.pump(const Duration(milliseconds: 220));
-      expect(hasSvgAsset('assets/melbel_svg/cat_light_happy.svg'), isTrue);
-      expect(find.text('meo~'), findsOneWidget);
+      expect(hasSvgAsset('assets/melbel_svg/cat_light_happy.svg'), isFalse);
+      expect(find.text('meo~'), findsNothing);
       expect(tester.takeException(), isNull);
-      await tester.pump(const Duration(milliseconds: 1800));
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 200));
@@ -2166,6 +2189,693 @@ void main() {
       focus.dispose();
     }
   });
+
+  testWidgets(
+      'MelbelFloatingNavBar clips every tab InkWell strictly inside antiAlias Material >= 48dp',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: MelbelTheme.themeFor(isDark: false),
+        home: Scaffold(
+          bottomNavigationBar: MelbelFloatingNavBar(
+            selectedIndex: 0,
+            onSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final inkWells = find.descendant(
+      of: find.byType(MelbelFloatingNavBar),
+      matching: find.byType(InkWell),
+    );
+    expect(inkWells, findsNWidgets(5));
+
+    for (final inkWell in tester.widgetList<InkWell>(inkWells)) {
+      final wellFinder = find.byWidget(inkWell);
+      final size = tester.getSize(wellFinder);
+      expect(size.height, greaterThanOrEqualTo(48));
+
+      final parentMaterial = tester.widget<Material>(
+        find.ancestor(of: wellFinder, matching: find.byType(Material)).first,
+      );
+      expect(parentMaterial.clipBehavior, Clip.antiAlias);
+
+      final innerContainers = tester.widgetList<Container>(
+        find.descendant(of: wellFinder, matching: find.byType(Container)),
+      );
+      expect(innerContainers, isEmpty);
+    }
+  });
+
+  for (final isDark in [false, true]) {
+    testWidgets(
+        'AccountScreen (MelbelAvatarFrame) & MelbelJournalTab render cleanly in Light/Dark (dark=$isDark)',
+        (tester) async {
+      tester.view.physicalSize = const Size(402, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final api = _mockApi();
+      final auth = AuthService();
+      final theme = ThemeProvider();
+      final task = TaskProvider(
+        planningApi: PlanningApi(client: api, ownerId: 'jp_smoke_$isDark'),
+        ownerId: 'jp_smoke_$isDark',
+      );
+      final focus = FocusProvider(api: api, ownerId: 'jp_smoke_$isDark');
+      final streak = StreakProvider(ownerId: 'jp_smoke_$isDark');
+      await streak.restore();
+
+      try {
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<AuthService>.value(value: auth),
+              ChangeNotifierProvider<ThemeProvider>.value(value: theme),
+              ChangeNotifierProvider<TaskProvider>.value(value: task),
+              ChangeNotifierProvider<FocusProvider>.value(value: focus),
+              ChangeNotifierProvider<StreakProvider>.value(value: streak),
+            ],
+            child: MaterialApp(
+              theme: MelbelTheme.themeFor(isDark: isDark),
+              home: AccountScreen(api: api, embeddedInShell: true),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MelbelAvatarFrame), findsOneWidget);
+        expect(find.byKey(const ValueKey('personal-reminder')), findsNothing);
+        expect(find.byKey(const ValueKey('account-card')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<AuthService>.value(value: auth),
+              ChangeNotifierProvider<ThemeProvider>.value(value: theme),
+              ChangeNotifierProvider<TaskProvider>.value(value: task),
+              ChangeNotifierProvider<FocusProvider>.value(value: focus),
+              ChangeNotifierProvider<StreakProvider>.value(value: streak),
+            ],
+            child: MaterialApp(
+              theme: MelbelTheme.themeFor(isDark: isDark),
+              home: const MelbelJournalTab(embeddedInShell: true),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Kỷ lục'), findsOneWidget);
+        expect(find.text('Khiên'), findsOneWidget);
+        expect(find.text('Tháng này'), findsOneWidget);
+        expect(find.text('Các chặng tiến hoá cùng Melbel'), findsOneWidget);
+        expect(find.text('Huy chương'), findsOneWidget);
+        expect(find.text('Tủ đồ của Melbel'), findsOneWidget);
+        expect(find.text('Trang phục 12 tháng'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 200));
+        auth.dispose();
+        theme.dispose();
+        task.dispose();
+        focus.dispose();
+        streak.dispose();
+      }
+    });
+  }
+
+  testWidgets(
+    'ThoughtInbox, GoogleCalendar, and Settings handoff UI render cleanly in Light & Dark',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final dio = Dio(BaseOptions(baseUrl: 'http://localhost:8000/api/v1'))
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              if (options.path == '/preferences') {
+                handler.resolve(Response(
+                  requestOptions: options,
+                  statusCode: 200,
+                  data: const {
+                    'data': {
+                      'work_interval_seconds': 1500,
+                      'rest_interval_seconds': 300,
+                      'buffer_multiplier': 1.2,
+                      'reminder_offsets': [15, 5],
+                      'reminder_style': 'gentle',
+                      'revision': 1,
+                    },
+                  },
+                ));
+                return;
+              }
+              handler.resolve(Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: const {'data': null},
+              ));
+            },
+          ),
+        );
+      final api = ApiClient(dio: dio, bindSession: false);
+
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final auth = AuthService();
+      final theme = ThemeProvider();
+      final focus = FocusProvider();
+      final task = TaskProvider();
+      final streak = StreakProvider(ownerId: 'tcs_handoff_test');
+      await streak.restore();
+
+      Finder assetImageFinder(String assetPath) => find.byWidgetPredicate((w) {
+            if (w is! Image) return false;
+            var provider = w.image;
+            if (provider is ResizeImage) {
+              provider = provider.imageProvider;
+            }
+            return provider is AssetImage && provider.assetName == assetPath;
+          });
+
+      Widget wrapThemed(Widget child, {required bool isDark}) => MultiProvider(
+            providers: [
+              ChangeNotifierProvider<AuthService>.value(value: auth),
+              ChangeNotifierProvider<ThemeProvider>.value(value: theme),
+              ChangeNotifierProvider<FocusProvider>.value(value: focus),
+              ChangeNotifierProvider<TaskProvider>.value(value: task),
+              ChangeNotifierProvider<StreakProvider>.value(value: streak),
+            ],
+            child: MaterialApp(
+              theme: MelbelTheme.themeFor(isDark: isDark),
+              home: child,
+            ),
+          );
+
+      try {
+        for (final isDark in [false, true]) {
+          await theme.setAppearance(isDark ? 'dark' : 'light');
+
+          // 1. ThoughtInboxScreen
+          await tester.pumpWidget(
+            wrapThemed(const ThoughtInboxScreen(), isDark: isDark),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+          expect(find.text('Cất ý tưởng'), findsOneWidget);
+          expect(find.byTooltip('Cất suy nghĩ'), findsOneWidget);
+          expect(assetImageFinder(MelbelAssets.catInBox), findsOneWidget);
+          expect(tester.takeException(), isNull);
+
+          // 2. GoogleCalendarScreen hero + copy (plus standalone empty-state hero check)
+          await tester.pumpWidget(
+            wrapThemed(const GoogleCalendarScreen(), isDark: isDark),
+          );
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.text('Google Calendar'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+
+          await tester.pumpWidget(
+            wrapThemed(
+              const Scaffold(
+                body: Column(
+                  children: [
+                    MelbelWaveHeroBand(
+                      height: 173,
+                      child: Row(
+                        children: [
+                          Expanded(child: Text('Đồng bộ lịch\nGoogle')),
+                          MelbelCalendarHeroArt(
+                            width: 184,
+                            height: 142,
+                            assetPath: MelbelAssets.calendarCat,
+                          ),
+                        ],
+                      ),
+                    ),
+                    Text('ProPlan VA'),
+                  ],
+                ),
+              ),
+              isDark: isDark,
+            ),
+          );
+          await tester.pump();
+          expect(find.text('Đồng bộ lịch\nGoogle'), findsOneWidget);
+          expect(find.text('ProPlan VA'), findsOneWidget);
+          expect(assetImageFinder(MelbelAssets.calendarCat), findsOneWidget);
+          expect(tester.takeException(), isNull);
+
+          // 3. SettingsScreen
+          await tester.pumpWidget(
+            wrapThemed(SettingsScreen(api: api), isDark: isDark),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Cài đặt'), findsOneWidget);
+          expect(find.text('Nhịp làm việc'), findsOneWidget);
+          expect(find.text('Thẻ nhịp tập trung ở Trang chủ'), findsOneWidget);
+          expect(find.byTooltip('Tăng Tập trung'), findsOneWidget);
+          expect(find.byTooltip('Giảm Tập trung'), findsOneWidget);
+          expect(assetImageFinder(MelbelAssets.clockAndCat), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 200));
+        auth.dispose();
+        theme.dispose();
+        task.dispose();
+        focus.dispose();
+        streak.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'NavBar Dark shell removes outer card, nav pills stay 56x48, ThemeTogglePill aligns across all screens, and Calendar paws render unclipped',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final api = _mockApi();
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final auth = AuthService();
+      final theme = ThemeProvider();
+      await theme.setAppearance('dark');
+      final task = TaskProvider(
+        planningApi: PlanningApi(client: api, ownerId: 'nav_pill_polish'),
+        ownerId: 'nav_pill_polish',
+      );
+      final focus = FocusProvider(api: api, ownerId: 'nav_pill_polish');
+      final streak = StreakProvider(ownerId: 'nav_pill_polish');
+      await streak.restore();
+
+      Widget wrapScreen(Widget child, {required bool isDark}) => MultiProvider(
+            providers: [
+              ChangeNotifierProvider<AuthService>.value(value: auth),
+              ChangeNotifierProvider<ThemeProvider>.value(value: theme),
+              ChangeNotifierProvider<TaskProvider>.value(value: task),
+              ChangeNotifierProvider<FocusProvider>.value(value: focus),
+              ChangeNotifierProvider<StreakProvider>.value(value: streak),
+            ],
+            child: MaterialApp(
+              theme: MelbelTheme.themeFor(isDark: isDark),
+              home: child,
+            ),
+          );
+
+      try {
+        // 1. Dark Mode NavBar: transparent outer Material + uniform 56x48 InkWells
+        await tester.pumpWidget(
+          wrapScreen(
+            Scaffold(
+              bottomNavigationBar: MelbelFloatingNavBar(
+                selectedIndex: 0,
+                onSelected: (_) {},
+              ),
+              body: const SizedBox.shrink(),
+            ),
+            isDark: true,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final navMaterials = tester.widgetList<Material>(
+          find.descendant(
+            of: find.byType(MelbelFloatingNavBar),
+            matching: find.byType(Material),
+          ),
+        );
+        expect(navMaterials.first.type, MaterialType.transparency);
+
+        final navInkWells = find.descendant(
+          of: find.byType(MelbelFloatingNavBar),
+          matching: find.byType(InkWell),
+        );
+        expect(navInkWells, findsNWidgets(5));
+        for (final inkWell in tester.widgetList<InkWell>(navInkWells)) {
+          final size = tester.getSize(find.byWidget(inkWell));
+          expect(size.width, 56.0);
+          expect(size.height, 48.0);
+        }
+        expect(tester.takeException(), isNull);
+
+        // 2. ThemeTogglePill stays at exact same Rect across Home, Calendar, Journal, Account, TaskEntry, ThoughtInbox, GoogleCalendar, Settings
+        await theme.setAppearance('light');
+        Rect? baselineSlotRect;
+        Rect? baselineVisualRect;
+
+        final screens = <Widget>[
+          HomeScreen(api: api, embeddedInShell: true),
+          CalendarScreen(client: api, embeddedInShell: true),
+          const MelbelJournalTab(embeddedInShell: true),
+          AccountScreen(api: api, embeddedInShell: true),
+          const TaskEntryScreen(),
+          const ThoughtInboxScreen(),
+          const GoogleCalendarScreen(),
+          SettingsScreen(api: api),
+        ];
+
+        for (final screen in screens) {
+          await tester.pumpWidget(wrapScreen(screen, isDark: false));
+          await tester.pump(const Duration(milliseconds: 350));
+
+          final pillFinder = find.byType(MelbelThemeTogglePill);
+          expect(pillFinder, findsOneWidget);
+          final slotRect = tester.getRect(pillFinder);
+          final visualRect = tester.getRect(
+            find
+                .descendant(
+                  of: pillFinder,
+                  matching: find.byType(Material),
+                )
+                .first,
+          );
+          expect(visualRect.width, 88.0);
+          expect(visualRect.height, 40.0);
+
+          if (baselineSlotRect == null) {
+            baselineSlotRect = slotRect;
+            baselineVisualRect = visualRect;
+          } else {
+            expect((slotRect.left - baselineSlotRect.left).abs(),
+                lessThanOrEqualTo(0.5));
+            expect((slotRect.top - baselineSlotRect.top).abs(),
+                lessThanOrEqualTo(0.5));
+            expect((visualRect.left - baselineVisualRect!.left).abs(),
+                lessThanOrEqualTo(0.5));
+            expect((visualRect.top - baselineVisualRect.top).abs(),
+                lessThanOrEqualTo(0.5));
+          }
+          expect(tester.takeException(), isNull);
+        }
+
+        // 3. CalendarScreen renders paws cleanly in Light & Dark
+        for (final isDark in [false, true]) {
+          await theme.setAppearance(isDark ? 'dark' : 'light');
+          await tester.pumpWidget(
+            wrapScreen(
+              CalendarScreen(client: api, embeddedInShell: true),
+              isDark: isDark,
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            find.byWidgetPredicate(
+              (w) => w is CustomPaint && w.painter is MelbelPawPainter,
+            ),
+            findsAtLeastNWidgets(1),
+          );
+          expect(tester.takeException(), isNull);
+        }
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 200));
+        auth.dispose();
+        theme.dispose();
+        task.dispose();
+        focus.dispose();
+        streak.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'FocusScreen renders flat zero-gradient MelbelFocusTimerRing in active, breakTime, and recovery across Light & Dark',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final now = DateTime.now();
+      final session = FocusSessionInfo(
+        sessionId: 'sess-flat-ring',
+        taskId: 'task-flat-ring',
+        taskTitle: 'Ôn tập cuối kỳ môn Trí tuệ nhân tạo (CS106)',
+        stepTitle: 'Tóm tắt thuật toán A* và tìm kiếm đối kháng',
+        scheduledStart: now,
+        scheduledEnd: now.add(const Duration(minutes: 25)),
+        workSeconds: 1500,
+        restSeconds: 300,
+        microTaskText: 'Mở ghi chú chương 3',
+        segments: const [
+          SessionSegmentModel(
+            orderIndex: 0,
+            kind: 'work',
+            durationSeconds: 1500,
+          ),
+          SessionSegmentModel(
+            orderIndex: 1,
+            kind: 'rest',
+            durationSeconds: 300,
+          ),
+        ],
+      );
+
+      final task = TaskProvider();
+      final theme = ThemeProvider();
+      final streak = StreakProvider(ownerId: 'flat_ring_qa');
+      await streak.restore();
+
+      try {
+        for (final isDark in [false, true]) {
+          await theme.setAppearance(isDark ? 'dark' : 'light');
+          for (final stage in const [
+            FocusStage.active,
+            FocusStage.breakTime,
+            FocusStage.recovery,
+          ]) {
+            final focus = _WorkshopFocusProvider(
+              testStage: stage,
+              testSession: session,
+            );
+            await tester.pumpWidget(
+              MultiProvider(
+                providers: [
+                  ChangeNotifierProvider<ThemeProvider>.value(value: theme),
+                  ChangeNotifierProvider<TaskProvider>.value(value: task),
+                  ChangeNotifierProvider<FocusProvider>.value(value: focus),
+                  ChangeNotifierProvider<StreakProvider>.value(value: streak),
+                ],
+                child: MaterialApp(
+                  theme: MelbelTheme.themeFor(isDark: isDark),
+                  home: const FocusScreen(),
+                ),
+              ),
+            );
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(find.byType(MelbelFocusTimerRing), findsOneWidget);
+            if (stage == FocusStage.recovery) {
+              expect(find.text('Quay lại phiên đang làm'), findsOneWidget);
+              expect(find.text('Mở hộp suy nghĩ đã cất'), findsOneWidget);
+            }
+            expect(tester.takeException(), isNull);
+            await tester.pumpWidget(const SizedBox.shrink());
+            focus.dispose();
+          }
+        }
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 100));
+        theme.dispose();
+        task.dispose();
+        streak.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'Digital clock time picker, TaskEntryScreen, TaskSummaryScreen, and CandidateReviewScreen render cleanly in Light & Dark at 320x640 @ 1.3x without overflow or Melbel inside picker',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final api = _mockApi();
+      final theme = ThemeProvider();
+      final task = _WorkshopTaskProvider(
+        testCandidate: const PlanCandidateModel(
+          raw: {
+            'candidate_id': 'cand-rule-check',
+            'draft_id': 'draft-rule-check',
+            'review_revision': 1,
+            'source_summary_revision': 1,
+            'source_planning_input_revision': 1,
+            'stale': false,
+            'feasibility': {'status': 'feasible'},
+            'source_revisions': {'summary_revision': 1},
+            'steps': [
+              {
+                'client_step_key': 'step-1',
+                'title': 'Đọc tài liệu trọng tâm',
+                'estimated_base_seconds': 1500,
+                'buffered_work_seconds': 1800,
+              },
+              {
+                'client_step_key': 'step-2',
+                'title': 'Làm bài tập mẫu',
+                'estimated_base_seconds': 1500,
+                'buffered_work_seconds': 1800,
+              },
+            ],
+            'sessions': [
+              {
+                'client_step_key': 'step-1',
+                'work_seconds': 1800,
+                'rest_seconds': 300,
+                'scheduled_start': '2099-05-01T09:00:00Z',
+                'scheduled_end': '2099-05-01T09:30:00Z',
+              },
+              {
+                'client_step_key': 'step-2',
+                'work_seconds': 1800,
+                'rest_seconds': 300,
+                'scheduled_start': '2099-05-01T10:00:00Z',
+                'scheduled_end': '2099-05-01T10:30:00Z',
+              },
+            ],
+          },
+        ),
+      );
+      final focus = _WorkshopFocusProvider(
+        testStage: FocusStage.ready,
+        testSession: FocusSessionInfo(
+          sessionId: 'sess-rule-check',
+          taskId: 'task-rule-check',
+          taskTitle: 'Ôn thi Hệ điều hành',
+          stepTitle: 'Đọc tài liệu trọng tâm',
+          scheduledStart: DateTime(2099, 5, 1, 9, 0),
+          scheduledEnd: DateTime(2099, 5, 1, 9, 30),
+          workSeconds: 1500,
+          restSeconds: 300,
+          microTaskText: 'Mở slide bài 1',
+          segments: const [],
+        ),
+      );
+      final streak = StreakProvider(api: api, ownerId: 'rule_check_owner');
+
+      try {
+        for (final (isDark, size, scale) in const [
+          (false, Size(430, 932), 1.0),
+          (true, Size(320, 640), 1.3),
+        ]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1;
+          await theme.setAppearance(isDark ? 'dark' : 'light');
+
+          Widget wrap(Widget child) => MultiProvider(
+                providers: [
+                  ChangeNotifierProvider<ThemeProvider>.value(value: theme),
+                  ChangeNotifierProvider<TaskProvider>.value(value: task),
+                  ChangeNotifierProvider<FocusProvider>.value(value: focus),
+                  ChangeNotifierProvider<StreakProvider>.value(value: streak),
+                ],
+                child: MediaQuery(
+                  data: MediaQueryData(
+                    size: size,
+                    textScaler: TextScaler.linear(scale),
+                  ),
+                  child: MaterialApp(
+                    theme: MelbelTheme.themeFor(isDark: isDark),
+                    home: child,
+                  ),
+                ),
+              );
+
+          // 1. Digital clock time picker (no Melbel, 24h steppers & validation work)
+          await tester.pumpWidget(
+            wrap(
+              Builder(
+                builder: (context) => Scaffold(
+                  body: Center(
+                    child: ElevatedButton(
+                      onPressed: () => showMelbelTimePicker(
+                        context: context,
+                        helpText: 'Giờ bắt đầu',
+                        initialTime: const TimeOfDay(hour: 9, minute: 30),
+                      ),
+                      child: const Text('Open Picker'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.tap(find.text('Open Picker'));
+          await tester.pumpAndSettle();
+          expect(find.byType(MelbelMascot), findsNothing);
+          expect(find.text('09'), findsAtLeastNWidgets(1));
+          expect(find.text('30'), findsAtLeastNWidgets(1));
+          await tester.tap(find.text('OK'));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          // 2. TaskEntryScreen compact Chọn nhanh & flat 2D mic
+          await tester.pumpWidget(wrap(const TaskEntryScreen()));
+          await tester.pump(const Duration(milliseconds: 250));
+          expect(find.text('Chọn nhanh'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+
+          // 3. TaskSummaryScreen grouped sections
+          await tester.pumpWidget(wrap(const TaskSummaryScreen()));
+          await tester.pump(const Duration(milliseconds: 250));
+          expect(find.text('Tên công việc'), findsOneWidget);
+          expect(find.text('Phạm vi'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+
+          // 4. CandidateReviewScreen grouped step list
+          await tester.pumpWidget(
+            wrap(CandidateReviewScreen(speaker: _SilentPlanSpeaker())),
+          );
+          await tester.pump(const Duration(milliseconds: 250));
+          await tester.scrollUntilVisible(
+            find.byKey(const ValueKey('plan-step-1')),
+            160,
+            scrollable: find.byType(Scrollable).last,
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byKey(const ValueKey('plan-step-0')), findsOneWidget);
+          expect(find.byKey(const ValueKey('plan-step-1')), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 100));
+        theme.dispose();
+        task.dispose();
+        focus.dispose();
+        streak.dispose();
+      }
+    },
+  );
+}
+
+class _SilentPlanSpeaker implements PlanSpeaker {
+  @override
+  Future<void> prefetch(String text) async {}
+
+  @override
+  Future<void> speak(String text) async {}
+
+  @override
+  Future<void> stop() async {}
 }
 
 class _WorkshopTaskProvider extends TaskProvider {

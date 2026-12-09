@@ -792,7 +792,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Tùy chỉnh theo ý tôi'), findsOneWidget);
-        expect(find.text('Tùy chỉnh bằng giọng nói'), findsOneWidget);
+        expect(find.text('Gõ hoặc nói yêu cầu chỉnh'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );
@@ -968,7 +968,7 @@ void main() {
     );
 
     testWidgets(
-      'MelbelAppBar renders deep brand purple background with crisp light title in Light mode',
+      'MelbelAppBar renders warm calm background with crisp ink title in Light mode',
       (tester) async {
         await tester.pumpWidget(
           MaterialApp(
@@ -992,7 +992,7 @@ void main() {
               )
               .first,
         );
-        expect(box.color, MelbelColors.kBrandLavender);
+        expect(box.color, MelbelCalmSurface.canvas(false));
 
         final titleWidget = tester.widget<Text>(
           find.descendant(
@@ -1000,7 +1000,7 @@ void main() {
             matching: find.text('Việc mới'),
           ),
         );
-        expect(titleWidget.style?.color, MelbelColors.kOnBrandLavender);
+        expect(titleWidget.style?.color, MelbelCalmSurface.ink(false));
 
         bool circlePredicate(Widget w) =>
             w is Container &&

@@ -1,5 +1,120 @@
 import 'package:flutter/material.dart';
 
+/// Bảo vệ SnackBar Hoàn tác 5 giây đang hoạt động để không bị các toast thông
+/// thường hoặc `clearSnackBars()` vô tình xóa mất cơ chế Hoàn tác duy nhất.
+abstract final class MelbelSnackBarGuard {
+  static int _activeUndoToken = 0;
+  static DateTime? _activeUndoExpiresAt;
+
+  static bool get hasActiveUndo {
+    final expiresAt = _activeUndoExpiresAt;
+    if (expiresAt == null) return false;
+    if (!DateTime.now().isBefore(expiresAt)) {
+      _activeUndoExpiresAt = null;
+      return false;
+    }
+    return true;
+  }
+
+  static int markUndoStarted(Duration duration) {
+    _activeUndoToken++;
+    _activeUndoExpiresAt = DateTime.now().add(duration);
+    return _activeUndoToken;
+  }
+
+  static void clearUndo([int? token]) {
+    if (token == null || token == _activeUndoToken) {
+      _activeUndoExpiresAt = null;
+    }
+  }
+
+  @visibleForTesting
+  static void resetForTest() {
+    _activeUndoToken = 0;
+    _activeUndoExpiresAt = null;
+  }
+}
+
+/// Chặn spam phản hồi khi người dùng bấm liên tục vào thẻ bị khóa hoặc
+/// thao tác bị chặn; không áp dụng cho luồng Hoàn tác 5 giây.
+abstract final class MelbelTapDebounce {
+  static DateTime? _lastAt;
+  static const _window = Duration(milliseconds: 350);
+
+  static bool allow([DateTime? now]) {
+    final current = now ?? DateTime.now();
+    final last = _lastAt;
+    if (last != null && current.difference(last) < _window) {
+      return false;
+    }
+    _lastAt = current;
+    return true;
+  }
+
+  @visibleForTesting
+  static void resetForTest() => _lastAt = null;
+}
+
+/// Ẩn ngay mọi thông báo SnackBar đang hiển thị hoặc chờ trong hàng đợi
+/// để tránh dồn ứ khi người dùng chuyển thao tác nhanh (tôn trọng Undo 5s).
+void clearMelbelSnackBars(BuildContext context, {bool force = false}) {
+  if (!force && MelbelSnackBarGuard.hasActiveUndo) return;
+  ScaffoldMessenger.maybeOf(context)
+    ?..removeCurrentSnackBar()
+    ..clearSnackBars();
+}
+
+/// Hiển thị SnackBar trực tiếp qua [ScaffoldMessengerState] đã giữ trước khi
+/// pop route, bảo vệ Undo 5s đang chạy nếu [ignoreIfUndoActive] là true.
+void showMelbelSnackBarWithMessenger(
+  ScaffoldMessengerState? messenger,
+  String message, {
+  Duration duration = const Duration(milliseconds: 2200),
+  SnackBarAction? action,
+  SnackBarBehavior? behavior,
+  bool replaceCurrent = true,
+  bool ignoreIfUndoActive = true,
+}) {
+  if (messenger == null) return;
+  if (ignoreIfUndoActive && MelbelSnackBarGuard.hasActiveUndo) return;
+  if (replaceCurrent) {
+    messenger
+      ..removeCurrentSnackBar()
+      ..clearSnackBars();
+  }
+  messenger.showSnackBar(
+    SnackBar(
+      duration: duration,
+      behavior: behavior ?? SnackBarBehavior.floating,
+      showCloseIcon: true,
+      content: Text(message),
+      action: action,
+    ),
+  );
+}
+
+/// Hiển thị thông báo SnackBar ngắn gọn, tự xóa thông báo cũ trước khi hiện
+/// thông báo mới (không xếp hàng chồng chất) và luôn có nút đóng nhanh.
+void showMelbelSnackBar(
+  BuildContext context,
+  String message, {
+  Duration duration = const Duration(milliseconds: 2200),
+  SnackBarAction? action,
+  SnackBarBehavior? behavior,
+  bool replaceCurrent = true,
+  bool ignoreIfUndoActive = true,
+}) {
+  showMelbelSnackBarWithMessenger(
+    ScaffoldMessenger.maybeOf(context),
+    message,
+    duration: duration,
+    action: action,
+    behavior: behavior,
+    replaceCurrent: replaceCurrent,
+    ignoreIfUndoActive: ignoreIfUndoActive,
+  );
+}
+
 /// W3C COGA 5-second Undo SnackBar replacing cognitive-heavy confirm dialogs.
 void showMelbelUndoSnackBar(
   BuildContext context, {
@@ -10,17 +125,66 @@ void showMelbelUndoSnackBar(
 }) {
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger == null) return;
+  final token = MelbelSnackBarGuard.markUndoStarted(duration);
   messenger
-    ..clearSnackBars()
-    ..showSnackBar(
-      SnackBar(
-        duration: duration,
-        showCloseIcon: true,
-        content: Text(message),
-        action: SnackBarAction(
-          label: undoLabel,
-          onPressed: onUndo,
-        ),
+    ..removeCurrentSnackBar()
+    ..clearSnackBars();
+  final controller = messenger.showSnackBar(
+    SnackBar(
+      duration: duration,
+      behavior: SnackBarBehavior.floating,
+      showCloseIcon: true,
+      content: Text(message),
+      action: SnackBarAction(
+        label: undoLabel,
+        onPressed: () {
+          MelbelSnackBarGuard.clearUndo(token);
+          onUndo();
+        },
       ),
-    );
+    ),
+  );
+  controller.closed.whenComplete(() => MelbelSnackBarGuard.clearUndo(token));
+}
+
+/// Tự động ẩn thông báo SnackBar cũ ngay khi người dùng chuyển sang màn khác.
+class MelbelSnackBarDismissObserver extends NavigatorObserver {
+  MelbelSnackBarDismissObserver({this.scaffoldMessengerKey});
+
+  final GlobalKey<ScaffoldMessengerState>? scaffoldMessengerKey;
+
+  void _clear(Route<dynamic>? route) {
+    if (MelbelSnackBarGuard.hasActiveUndo) return;
+    final keyed = scaffoldMessengerKey?.currentState;
+    if (keyed != null) {
+      keyed
+        ..removeCurrentSnackBar()
+        ..clearSnackBars();
+      return;
+    }
+    final ctx = route?.navigator?.context;
+    if (ctx != null) {
+      ScaffoldMessenger.maybeOf(ctx)
+        ?..removeCurrentSnackBar()
+        ..clearSnackBars();
+    }
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPush(route, previousRoute);
+    _clear(route);
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPop(route, previousRoute);
+    _clear(previousRoute ?? route);
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+    _clear(newRoute ?? oldRoute);
+  }
 }

@@ -1,6 +1,7 @@
 package com.proplan.proplan_va
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.Intent
@@ -23,6 +24,8 @@ class MainActivity : FlutterActivity() {
         // Chuông mở app: tạm hiện trên màn khóa đủ cho 5 phút Check-in (+1 phút dư);
         // Dart (recoverOnAppStart / stop) sẽ đặt lại hạn chính xác ngay sau đó.
         private const val ALARM_LAUNCH_WINDOW_MS = 6 * 60 * 1000L
+        private const val LOCK_TASK_PREFS = "proplan_focus_pin_prefs"
+        private const val LOCK_TASK_EXPIRES_AT_KEY = "lock_task_expires_at_ms"
     }
 
     // Mốc (epoch ms) hết hạn cờ hiện-trên-màn-khóa; 0 = không có cờ.
@@ -34,6 +37,20 @@ class MainActivity : FlutterActivity() {
         super.onStart()
         if (lockScreenExpiresAtMs in 1..System.currentTimeMillis()) {
             setLockScreenFlags(visible = false, turnScreenOn = false)
+        }
+        checkExpiredLockTask()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        checkExpiredLockTask()
+    }
+
+    private fun checkExpiredLockTask() {
+        val expiresAt = getSharedPreferences(LOCK_TASK_PREFS, MODE_PRIVATE)
+            .getLong(LOCK_TASK_EXPIRES_AT_KEY, 0L)
+        if (expiresAt in 1..System.currentTimeMillis()) {
+            stopFocusLockTask()
         }
     }
 
@@ -81,6 +98,53 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun isLockTaskActive(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val state = getSystemService(ActivityManager::class.java)?.lockTaskModeState
+                    ?: ActivityManager.LOCK_TASK_MODE_NONE
+                state != ActivityManager.LOCK_TASK_MODE_NONE
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun startFocusLockTask(expiresAtMs: Long = 0L): Boolean {
+        return try {
+            val prefs = getSharedPreferences(LOCK_TASK_PREFS, MODE_PRIVATE).edit()
+            if (expiresAtMs > 0L) {
+                prefs.putLong(LOCK_TASK_EXPIRES_AT_KEY, expiresAtMs)
+            } else {
+                prefs.remove(LOCK_TASK_EXPIRES_AT_KEY)
+            }
+            prefs.apply()
+            if (!isLockTaskActive()) {
+                startLockTask()
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun stopFocusLockTask(): Boolean {
+        return try {
+            getSharedPreferences(LOCK_TASK_PREFS, MODE_PRIVATE)
+                .edit()
+                .remove(LOCK_TASK_EXPIRES_AT_KEY)
+                .apply()
+            if (isLockTaskActive()) {
+                stopLockTask()
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     // Phát giọng Gemini TTS dạng stream (thay plugin flutter_pcm_sound bị rè).
     private var pcmPlayer: PcmStreamPlayer? = null
 
@@ -110,6 +174,12 @@ class MainActivity : FlutterActivity() {
                         setLockScreenFlags(visible, turnScreenOn && visible, expiresAtMs)
                         result.success(true)
                     }
+                    "startFocusLockTask" -> {
+                        val expiresAtMs = call.argument<Number>("expiresAtMs")?.toLong() ?: 0L
+                        result.success(startFocusLockTask(expiresAtMs))
+                    }
+                    "stopFocusLockTask" -> result.success(stopFocusLockTask())
+                    "isFocusLockTaskActive" -> result.success(isLockTaskActive())
                     else -> result.notImplemented()
                 }
             }

@@ -1,9 +1,12 @@
 // Service điều khiển Không làm phiền (flutter_dnd) và kiểm tra quyền DND.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_dnd/flutter_dnd.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'lock_screen_service.dart';
 
 /// Bật DND khi vào phiên Focus (UF3), trả lại ĐÚNG trạng thái cũ khi kết thúc.
 ///
@@ -38,7 +41,10 @@ class DndService {
     }
   }
 
-  void openPermissionSettings() => FlutterDnd.gotoPolicySettings();
+  void openPermissionSettings() {
+    unawaited(LockScreenService.instance.stopFocusPinning());
+    FlutterDnd.gotoPolicySettings();
+  }
 
   /// Bật DND cho phiên `runId`. Trả về true nếu CHÍNH APP vừa bật (app là owner).
   ///

@@ -317,13 +317,26 @@ void main() {
       await tester.pumpAndSettle();
 
       final session = candidate.sessions.first;
-      String hm(String iso) {
-        final t = DateTime.parse(iso).toLocal();
-        return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+      final now = DateTime.now();
+      final startDt =
+          DateTime.parse(session['scheduled_start'] as String).toLocal();
+      final endDt =
+          DateTime.parse(session['scheduled_end'] as String).toLocal();
+      String hm(DateTime t) =>
+          '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+      String shortSlot(DateTime t) {
+        final sameDay =
+            t.year == now.year && t.month == now.month && t.day == now.day;
+        return sameDay
+            ? hm(t)
+            : '${t.day.toString().padLeft(2, '0')}/${t.month.toString().padLeft(2, '0')} ${hm(t)}';
       }
 
-      final range = '${hm(session['scheduled_start'] as String)} – '
-          '${hm(session['scheduled_end'] as String)}';
+      final sameEndDay = endDt.year == startDt.year &&
+          endDt.month == startDt.month &&
+          endDt.day == startDt.day;
+      final range =
+          '${shortSlot(startDt)} – ${sameEndDay ? hm(endDt) : shortSlot(endDt)}';
       await tester.dragUntilVisible(
           find.text(range), find.byType(ListView), const Offset(0, -200));
       expect(find.text(range), findsOneWidget);

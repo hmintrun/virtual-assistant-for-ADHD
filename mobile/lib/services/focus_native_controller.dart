@@ -186,6 +186,7 @@ class FocusNativeController {
       await _setWakelock(false);
       // Hết phiên → app không được dính màn khóa nữa.
       await _lockScreen.setVisible(false);
+      await _lockScreen.stopFocusPinning();
       await _clearActiveRun();
     }
     return FocusStopResult(
@@ -226,6 +227,7 @@ class FocusNativeController {
       final staleOwner = await _dnd.pendingOwnerRunId();
       if (staleOwner != null) await _dnd.restore(runId: staleOwner);
       await _lockScreen.setVisible(false);
+      await _lockScreen.stopFocusPinning();
       return const FocusRecovery(FocusRecoveryState.none);
     }
 

@@ -73,7 +73,8 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('tapping a calendar day pets peeking Melbel with meo~ reaction',
+  testWidgets(
+      'tapping a calendar day opens day sheet while keeping Calendar Melbel static',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
       theme: MelbelTheme.themeFor(isDark: false),
@@ -81,17 +82,9 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    AnimatedOpacity reactionOpacity() => tester.widget<AnimatedOpacity>(
-          find.ancestor(
-            of: find.descendant(
-              of: find.byType(MelbelMascot),
-              matching: find.text('meo~'),
-            ),
-            matching: find.byType(AnimatedOpacity),
-          ),
-        );
-
-    expect(reactionOpacity().opacity, 0.0);
+    expect(tester.widget<MelbelMascot>(find.byType(MelbelMascot)).interactive,
+        isFalse);
+    expect(find.text('meo~'), findsNothing);
 
     await tester.tap(
       find.descendant(
@@ -102,7 +95,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 220));
 
-    expect(reactionOpacity().opacity, 1.0);
+    expect(find.text('meo~'), findsNothing);
     expect(find.text('Thêm việc ngày này'), findsOneWidget);
 
     await tester.pumpAndSettle();

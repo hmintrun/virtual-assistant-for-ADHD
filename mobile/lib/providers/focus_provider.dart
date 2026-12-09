@@ -2053,6 +2053,17 @@ class FocusProvider extends ChangeNotifier {
           ),
         );
         _outboxWorker?.triggerReplay();
+      } else if (thought.serverThoughtId != null &&
+          thought.serverThoughtId!.isNotEmpty) {
+        final delEventId = ApiClient.stableIdempotencyKey(
+          'del_thought',
+          thought.clientThoughtId,
+        );
+        await _api.deleteData(
+          '/thoughts/${Uri.encodeComponent(thought.serverThoughtId!)}',
+          data: {'expected_thought_revision': thought.thoughtRevision},
+          idempotencyKey: delEventId,
+        );
       }
       if (thought.localAudioPath != null) {
         try {
@@ -2191,9 +2202,8 @@ class FocusProvider extends ChangeNotifier {
           rethrow;
         }
         final items = data['items'];
-        if (items is List) {
-          serverItems.addAll(items.whereType<Map<String, dynamic>>());
-        }
+        if (items is! List) return;
+        serverItems.addAll(items.whereType<Map<String, dynamic>>());
         final nextCursor = data['next_cursor'] as String?;
         if (nextCursor == null || nextCursor.isEmpty) {
           reachedEnd = true;
@@ -2415,6 +2425,80 @@ class FocusProvider extends ChangeNotifier {
     } finally {
       _isFlushingOutbox = false;
     }
+  }
+
+  /// Đẩy ngay các suy nghĩ text mới ghi trước khi Đăng xuất (không quá [timeout]),
+  /// không chạm vào các thao tác Check-in khác. Trả về số ghi chú vẫn chưa sync.
+  Future<int> flushThoughtsBeforeSignOut({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    if (_outboxWorker != null) {
+      return _outboxWorker.flushThoughtsBeforeSignOut(timeout: timeout);
+    }
+    if (_isOffline) {
+      return _thoughts
+          .where((t) =>
+              t.isPendingSync &&
+              t.inputType == 'text' &&
+              !_undoneThoughtIds.contains(t.clientThoughtId))
+          .length;
+    }
+    final deadline = DateTime.now().add(timeout);
+    final candidates = _thoughts
+        .where((t) =>
+            t.isPendingSync &&
+            t.inputType == 'text' &&
+            !_undoneThoughtIds.contains(t.clientThoughtId))
+        .toList();
+    for (final thought in candidates) {
+      if (DateTime.now().isAfter(deadline)) break;
+      try {
+        final payload = {
+          'client_thought_id': thought.clientThoughtId,
+          if (thought.serverRunId != null)
+            'source_run_id': thought.serverRunId,
+          'input_type': thought.inputType,
+          if (thought.textContent != null) 'text_content': thought.textContent,
+          'attempt_count': thought.attemptCount.clamp(1, 5),
+          'capture_state': thought.captureState,
+        };
+        final remainingBudget = deadline.difference(DateTime.now());
+        if (remainingBudget.isNegative) break;
+        final response = await _api
+            .postData(
+              '/thoughts',
+              data: payload,
+              idempotencyKey: thought.clientThoughtId,
+            )
+            .timeout(remainingBudget);
+        final serverId = response['thought_id'];
+        if (serverId is! String || serverId.isEmpty) continue;
+        final serverRev = (response['thought_revision'] as num?)?.toInt() ?? 1;
+        await _repository.markThoughtSynced(thought.clientThoughtId, serverId);
+        if (_thoughtRepository != null) {
+          await _thoughtRepository.markSynced(thought.clientThoughtId,
+              serverThoughtId: serverId);
+        }
+        final index = _thoughts
+            .indexWhere((t) => t.clientThoughtId == thought.clientThoughtId);
+        if (index >= 0) {
+          _thoughts[index] = _thoughts[index].copyWith(
+            isPendingSync: false,
+            serverThoughtId: serverId,
+            thoughtRevision: serverRev,
+          );
+        }
+      } catch (_) {
+        break;
+      }
+    }
+    _notify();
+    return _thoughts
+        .where((t) =>
+            t.isPendingSync &&
+            t.inputType == 'text' &&
+            !_undoneThoughtIds.contains(t.clientThoughtId))
+        .length;
   }
 
   Future<String> transcribeThought(

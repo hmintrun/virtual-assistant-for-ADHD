@@ -1270,6 +1270,8 @@ void main() {
         find.text('Nhắc nhở'),
         200,
       );
+      await tester.ensureVisible(find.text('Nhắc nhở'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Nhắc nhở'));
       await tester.pumpAndSettle();
 

@@ -115,6 +115,7 @@ void main() {
       home: Scaffold(
         body: Center(
           child: MelbelMascot(
+            interactive: true,
             onPetted: whispers.add,
           ),
         ),
@@ -164,6 +165,7 @@ void main() {
         appBar: MelbelAppBar(
           title: 'Kiểm tra chạm',
           showBack: true,
+          showAccountAction: true,
         ),
       ),
     ));
@@ -228,6 +230,7 @@ void main() {
       home: Scaffold(
         body: Center(
           child: MelbelMascot(
+            interactive: true,
             onPetted: whispers.add,
           ),
         ),
@@ -497,7 +500,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.text('Lưu ý tưởng'), findsOneWidget);
+      expect(find.text('Hộp suy nghĩ'), findsOneWidget);
       expect(find.text('Chuỗi ngày'), findsOneWidget);
       expect(find.text('Câu hỏi thường gặp'), findsOneWidget);
       expect(find.byTooltip('Quay lại'), findsOneWidget);
@@ -994,7 +997,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byTooltip('Lịch tuần'), findsOneWidget);
-      expect(find.byTooltip('Suy nghĩ'), findsOneWidget);
+      expect(find.byTooltip('Hộp suy nghĩ'), findsOneWidget);
       expect(find.byTooltip('Sổ nhịp'), findsNothing);
       expect(find.text('Sổ nhịp'), findsNothing);
       expect(tester.takeException(), isNull);

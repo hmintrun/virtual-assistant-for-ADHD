@@ -23,6 +23,7 @@ import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/shimmer_loading.dart';
 import '../widgets/streak_widgets.dart';
+import 'main_shell_screen.dart';
 
 /// Supporting Help flow attached to the global help icon.
 class HelpScreen extends StatefulWidget {
@@ -47,7 +48,7 @@ class _HelpScreenState extends State<HelpScreen> {
     ),
     (
       'Dữ liệu của tôi được lưu ở đâu?',
-      'Lưu cục bộ · Cá nhân → Hộp suy nghĩ.',
+      'Đồng bộ theo tài khoản · Cá nhân → Hộp suy nghĩ.',
     ),
     (
       'Tôi có thể bỏ qua quyền hệ thống không?',
@@ -70,20 +71,16 @@ class _HelpScreenState extends State<HelpScreen> {
 
     final tiles = [
       (
-        'Lưu ý tưởng',
-        Icons.lightbulb_outline_rounded,
+        'Hộp suy nghĩ',
+        Icons.inbox_outlined,
         true,
-        () => Navigator.of(context).pushNamed('/thoughts'),
+        () => _showThoughtInboxGuide(context),
       ),
       (
         'Tập trung',
         Icons.nightlight_outlined,
         false,
-        () => ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Chọn một phiên ở Hôm nay để bắt đầu tập trung.'),
-              ),
-            ),
+        () => MainShellScreen.returnHome(context, tabIndex: 0),
       ),
       (
         'Chuỗi ngày',
@@ -119,7 +116,7 @@ class _HelpScreenState extends State<HelpScreen> {
 
     return MelbelPageBackdrop(
       showTopCloud: false,
-      showBottomClouds: true,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
@@ -137,9 +134,10 @@ class _HelpScreenState extends State<HelpScreen> {
                 Padding(
                   padding: const EdgeInsets.only(top: 30),
                   child: MelbelCard(
-                    flatSpecShadow: true,
-                    color: palette.surface,
-                    borderRadius: MelbelMetrics.cardRadius,
+                    elevated: false,
+                    flatSpecShadow: false,
+                    color: MelbelCalmSurface.tintedPanel(isDark),
+                    borderRadius: 18,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 14,
                       vertical: 4,
@@ -189,11 +187,12 @@ class _HelpScreenState extends State<HelpScreen> {
                             decoration: BoxDecoration(
                               color: MelbelFinchColors.goldSoft(isDark),
                               shape: BoxShape.circle,
-                              border: Border.all(
-                                color: palette.amber.withValues(
-                                  alpha: isDark ? 0.55 : 0.42,
-                                ),
-                              ),
+                              border: MediaQuery.highContrastOf(context)
+                                  ? Border.all(
+                                      color: palette.controlOutline,
+                                      width: 1.5,
+                                    )
+                                  : null,
                             ),
                             alignment: Alignment.center,
                             child: Text(
@@ -271,8 +270,9 @@ class _HelpScreenState extends State<HelpScreen> {
             ),
             if (filteredFaqs.isEmpty)
               MelbelCard(
-                flatSpecShadow: true,
-                borderRadius: MelbelMetrics.cardRadius,
+                elevated: false,
+                flatSpecShadow: false,
+                borderRadius: MelbelMetrics.miniCardRadius,
                 padding: const EdgeInsets.all(MelbelMetrics.cardPadding),
                 child: Text(
                   'Chưa tìm thấy mục phù hợp với "$_query".',
@@ -282,28 +282,61 @@ class _HelpScreenState extends State<HelpScreen> {
                 ),
               )
             else ...[
-              MelbelCard(
-                flatSpecShadow: true,
-                color: palette.surface,
-                borderRadius: MelbelMetrics.cardRadius,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 4,
+              for (var i = 0; i < filteredFaqs.length; i++)
+                _Faq(
+                  question: filteredFaqs[i].$1,
+                  answer: filteredFaqs[i].$2,
+                  initiallyExpanded: false,
+                  showDivider: i + 1 < filteredFaqs.length,
                 ),
-                child: Column(
-                  children: [
-                    for (var i = 0; i < filteredFaqs.length; i++)
-                      _Faq(
-                        question: filteredFaqs[i].$1,
-                        answer: filteredFaqs[i].$2,
-                        initiallyExpanded: false,
-                        showDivider: i + 1 < filteredFaqs.length,
-                      ),
-                  ],
-                ),
-              ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+
+  void _showThoughtInboxGuide(BuildContext context) {
+    final palette = context.melbel;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.inbox_outlined, color: palette.accentInk),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Cách dùng Hộp suy nghĩ',
+                    style: Theme.of(sheetContext).textTheme.titleLarge,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Khi đang tập trung, hãy giữ nút nói hoặc bấm "Gõ nhanh suy nghĩ" để cất ý tưởng chợt nảy ra. Ghi chú sẽ được đồng bộ theo tài khoản để bạn chuyển thành công việc sau khi hết phiên.',
+                style: Theme.of(sheetContext).textTheme.bodyMedium?.copyWith(
+                      color: palette.onSurfaceVariant,
+                      height: 1.4,
+                    ),
+              ),
+              const SizedBox(height: 14),
+              SecondaryCta(
+                label: 'Mở Hộp suy nghĩ',
+                icon: Icons.inbox_outlined,
+                onPressed: () {
+                  Navigator.pop(sheetContext);
+                  Navigator.of(context).pushNamed('/thoughts');
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -329,6 +362,73 @@ class _AccountScreenState extends State<AccountScreen> {
   late final ApiClient _api = widget.api ?? ApiClient();
   late Future<List<Map<String, dynamic>>> _calendarConnections =
       GoogleCalendarApi(_api).connections();
+
+  Future<void> _handleSignOut(AuthService auth) async {
+    FocusProvider? focus;
+    try {
+      focus = context.read<FocusProvider>();
+    } on ProviderNotFoundException {
+      focus = null;
+    }
+    var pendingCount = focus != null
+        ? await focus.flushThoughtsBeforeSignOut(
+            timeout: const Duration(seconds: 3),
+          )
+        : 0;
+    while (pendingCount > 0) {
+      if (!mounted) return;
+      final decision = await showModalBottomSheet<String>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheetContext) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Còn $pendingCount ghi chú chưa đồng bộ lên máy chủ',
+                  style: Theme.of(sheetContext).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Dữ liệu vẫn được lưu cục bộ trên máy này theo tài khoản của bạn.',
+                  style: Theme.of(sheetContext).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 14),
+                PrimaryCta(
+                  label: 'Thử đồng bộ lại',
+                  icon: Icons.sync_rounded,
+                  onPressed: () => Navigator.pop(sheetContext, 'retry'),
+                ),
+                const SizedBox(height: 8),
+                SecondaryCta(
+                  label: 'Vẫn đăng xuất',
+                  icon: Icons.logout_rounded,
+                  onPressed: () => Navigator.pop(sheetContext, 'signout'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (decision == 'retry' && focus != null) {
+        pendingCount = await focus.flushThoughtsBeforeSignOut(
+          timeout: const Duration(seconds: 3),
+        );
+        continue;
+      }
+      if (decision == 'signout') {
+        break;
+      }
+      return;
+    }
+    if (!mounted) return;
+    await auth.signOut();
+  }
 
   Future<void> _openGoogleCalendar() async {
     await Navigator.pushNamed(context, '/google-calendar');
@@ -380,7 +480,6 @@ class _AccountScreenState extends State<AccountScreen> {
     final auth = _maybeWatch<AuthService>(context);
     final focus = _maybeWatch<FocusProvider>(context);
     final task = _maybeWatch<TaskProvider>(context);
-    final streak = StreakProvider.maybeOf(context);
     final canSignOut = !(focus?.isActiveRun ?? false) &&
         !(focus?.isRecording ?? false) &&
         !(focus?.runCommandBusy ?? false) &&
@@ -391,6 +490,16 @@ class _AccountScreenState extends State<AccountScreen> {
     final isDark = theme.brightness == Brightness.dark;
     final hPad =
         MelbelLayout.pageInsets(context, top: 0, bottom: 0).horizontal / 2;
+    final highContrast = MediaQuery.highContrastOf(context);
+
+    final accountCardBg =
+        isDark ? const Color(0xFF40334F) : const Color(0xFFF3E9FF);
+    final secondaryInk =
+        isDark ? const Color(0xFFCAB7D8) : const Color(0xFF87709B);
+    final badgeBg =
+        isDark ? const Color(0xFFCDA6EE) : const Color(0xFFE8D7FA);
+    final badgeFg =
+        isDark ? const Color(0xFF4B2B63) : const Color(0xFF8958CE);
 
     return MelbelPageBackdrop(
       showTopCloud: false,
@@ -405,151 +514,257 @@ class _AccountScreenState extends State<AccountScreen> {
           showTitleRays: false,
         ),
         body: ListView(
-          padding: const EdgeInsets.only(bottom: 20),
+          padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 24),
           children: [
-            MelbelCurvedHillHeader(
-              skyColors: MelbelFinchColors.accountSky(isDark),
-              hillHeight: 16,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 6),
-                child: Row(
-                  children: [
-                    MelbelCatEarAvatar(
-                      photoUrl: auth?.photoUrl,
-                      displayName: auth?.user?['display_name'] as String?,
-                      size: 56,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            auth?.user?['display_name'] as String? ??
-                                'Tài khoản của bạn',
-                            style: theme.textTheme.titleLarge?.copyWith(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.3,
-                              color: palette.onSurface,
-                            ),
-                          ),
-                          if (auth?.user?['email'] case final String email) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              email,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: palette.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                          if (AuthService.isDev && auth?.user == null) ...[
-                            const SizedBox(height: 6),
-                            const MelbelStatusPill(
-                              label: 'Tài khoản phát triển',
-                              icon: Icons.verified_user_outlined,
-                              tone: MelbelCardTone.amber,
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+            Container(
+              key: const ValueKey('account-card'),
+              padding: const EdgeInsets.fromLTRB(16, 14, 10, 14),
+              decoration: BoxDecoration(
+                color: accountCardBg,
+                borderRadius: BorderRadius.circular(18),
+                border: highContrast
+                    ? Border.all(
+                        color: palette.controlOutline,
+                        width: 1.5,
+                      )
+                    : null,
               ),
-            ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Stack(
-                    clipBehavior: Clip.none,
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 24),
-                        child: MelbelGroupedListCard(
-                          children: [
-                            MelbelListRow(
-                              stickerIndex: 2,
-                              icon: Icons.inbox_outlined,
-                              title: 'Hộp suy nghĩ',
-                              onTap: () =>
-                                  Navigator.of(context).pushNamed('/thoughts'),
-                            ),
-                            FutureBuilder<List<Map<String, dynamic>>>(
-                              future: _calendarConnections,
-                              builder: (context, snapshot) => MelbelListRow(
-                                stickerIndex: 0,
-                                icon: Icons.cloud_sync_outlined,
-                                title: 'Google Calendar',
-                                subtitle: _calendarStatus(snapshot),
-                                onTap: _openGoogleCalendar,
-                              ),
-                            ),
-                            MelbelListRow(
-                              stickerIndex: 3,
-                              icon: Icons.tune_rounded,
-                              title: 'Cài đặt trợ lý',
-                              onTap: () =>
-                                  Navigator.of(context).pushNamed('/settings'),
-                            ),
-                            MelbelListRow(
-                              stickerIndex: 1,
-                              icon: Icons.help_outline_rounded,
-                              title: 'Trợ giúp & Hướng dẫn',
-                              onTap: () =>
-                                  Navigator.of(context).pushNamed('/help'),
-                            ),
-                          ],
+                      Flexible(
+                        child: Text(
+                          'Hồ sơ cá nhân',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: secondaryInk,
+                          ),
                         ),
                       ),
-                      Positioned(
-                        top: 0,
-                        right: 16,
-                        child: MelbelMascot(
-                          pose: MelbelPose.peeking,
-                          width: 68,
-                          height: 48,
-                          showBackdrop: false,
-                          expression: streak?.todayDone == true
-                              ? CatExpression.happy
-                              : CatExpression.neutral,
+                      const SizedBox(width: 12),
+                      Flexible(
+                        child: Text(
+                          auth?.user?['email'] as String? ??
+                              (AuthService.isDev
+                                  ? 'Chế độ phát triển'
+                                  : 'Đồng bộ đám mây'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: secondaryInk,
+                            fontFeatures: const [
+                              FontFeature.tabularFigures(),
+                            ],
+                          ),
                         ),
                       ),
                     ],
                   ),
-                  if (auth?.needsSignIn ?? false) ...[
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Hãy đăng nhập lại bằng tài khoản hiện tại để đồng bộ.',
-                    ),
-                    const SizedBox(height: 8),
-                    const GoogleLoginButton(),
-                  ],
-                  if (auth?.error != null) ...[
-                    const SizedBox(height: 10),
-                    Text(auth!.error!),
-                  ],
-                  if (!AuthService.isDev) ...[
-                    const SizedBox(height: 16),
-                    SecondaryCta(
-                      label: 'Đăng xuất',
-                      icon: Icons.logout_rounded,
-                      onPressed: canSignOut && auth != null && !auth.busy
-                          ? auth.signOut
-                          : null,
-                    ),
-                    if (!canSignOut) ...[
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Hãy kết thúc phiên hoặc đợi thao tác hiện tại hoàn tất trước khi đăng xuất.',
+                  const SizedBox(height: 6),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              auth?.user?['display_name'] as String? ??
+                                  'Tài khoản của bạn',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.headlineSmall?.copyWith(
+                                fontSize: 21.5,
+                                height: 1.18,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.35,
+                                color: MelbelCalmSurface.ink(isDark),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            FutureBuilder<List<Map<String, dynamic>>>(
+                              future: _calendarConnections,
+                              builder: (context, snapshot) {
+                                final connected = (snapshot.data ?? const [])
+                                    .any((c) =>
+                                        c['connection_state'] == 'connected');
+                                final pillText = connected
+                                    ? 'Đã liên kết lịch cá nhân'
+                                    : (AuthService.isDev && auth?.user == null
+                                        ? 'Tài khoản phát triển'
+                                        : 'Lưu trữ theo tài khoản');
+                                return Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 11,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: badgeBg,
+                                      borderRadius: BorderRadius.circular(18),
+                                    ),
+                                    child: Text(
+                                      pillText,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style:
+                                          theme.textTheme.labelMedium?.copyWith(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: badgeFg,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      MelbelAvatarFrame(
+                        photoUrl: auth?.photoUrl,
+                        displayName: auth?.user?['display_name'] as String?,
+                        size: 114,
                       ),
                     ],
-                  ],
+                  ),
                 ],
               ),
             ),
+            const SizedBox(height: 18),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      'Tiện ích & Cài đặt',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w700,
+                        color: MelbelCalmSurface.ink(isDark),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '4',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontSize: 17.5,
+                      fontWeight: FontWeight.w600,
+                      color: secondaryInk,
+                      fontFeatures: const [
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            MelbelGroupedListCard(
+              flat: true,
+              dividerIndent: 0,
+              children: [
+                MelbelListRow(
+                  minimal: true,
+                  minimalIconSize: 24,
+                  minimalCircleChevron: false,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 14,
+                  ),
+                  icon: Icons.inbox_outlined,
+                  title: 'Hộp suy nghĩ',
+                  subtitle: (focus?.thoughts.isNotEmpty ?? false)
+                      ? '${focus!.thoughts.length} ghi chú đã cất · Đồng bộ tài khoản'
+                      : 'Cất nhanh ý tưởng chợt đến khi tập trung',
+                  onTap: () => Navigator.of(context).pushNamed('/thoughts'),
+                ),
+                FutureBuilder<List<Map<String, dynamic>>>(
+                  future: _calendarConnections,
+                  builder: (context, snapshot) => MelbelListRow(
+                    minimal: true,
+                    minimalIconSize: 24,
+                    minimalCircleChevron: false,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 14,
+                    ),
+                    icon: Icons.sync_rounded,
+                    title: 'Google Calendar',
+                    subtitle: _calendarStatus(snapshot),
+                    onTap: _openGoogleCalendar,
+                  ),
+                ),
+                MelbelListRow(
+                  minimal: true,
+                  minimalIconSize: 24,
+                  minimalCircleChevron: false,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 14,
+                  ),
+                  icon: Icons.tune_rounded,
+                  title: 'Cài đặt trợ lý',
+                  subtitle: 'Thời lượng phiên, đệm giờ và quyền thiết bị',
+                  onTap: () => Navigator.of(context).pushNamed('/settings'),
+                ),
+                MelbelListRow(
+                  minimal: true,
+                  minimalIconSize: 24,
+                  minimalCircleChevron: false,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 14,
+                  ),
+                  icon: Icons.help_outline_rounded,
+                  title: 'Trợ giúp & Hướng dẫn',
+                  subtitle: 'Cách dùng nhanh từng bước trong ứng dụng',
+                  onTap: () => Navigator.of(context).pushNamed('/help'),
+                ),
+              ],
+            ),
+            if (auth?.needsSignIn ?? false) ...[
+              const SizedBox(height: 12),
+              const Text(
+                'Hãy đăng nhập lại bằng tài khoản hiện tại để đồng bộ.',
+              ),
+              const SizedBox(height: 8),
+              const GoogleLoginButton(),
+            ],
+            if (auth?.error != null) ...[
+              const SizedBox(height: 10),
+              Text(auth!.error!),
+            ],
+            if (!AuthService.isDev) ...[
+              const SizedBox(height: 16),
+              SecondaryCta(
+                label: 'Đăng xuất',
+                icon: Icons.logout_rounded,
+                onPressed: canSignOut && auth != null && !auth.busy
+                    ? () => _handleSignOut(auth)
+                    : null,
+              ),
+              if (!canSignOut) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'Hãy kết thúc phiên hoặc đợi thao tác hiện tại hoàn tất trước khi đăng xuất.',
+                ),
+              ],
+            ],
           ],
         ),
       ),
@@ -858,21 +1073,24 @@ class _CalendarVoiceQuestionScreenState
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     return MelbelPageBackdrop(
-      showTopCloud: true,
-      showBottomClouds: true,
+      showTopCloud: false,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
           title: 'Hỏi về lịch',
           showBack: true,
           showGlobalActions: false,
-          showTitleRays: true,
+          showTitleRays: false,
         ),
         body: ListView(
           padding: MelbelLayout.pageInsets(context,
               top: MelbelMetrics.pageTop, bottom: 36),
           children: [
             MelbelCard(
+              color: MelbelCalmSurface.warmCard(isDark),
+              elevated: false,
+              flatSpecShadow: false,
               borderRadius: MelbelMetrics.cardRadius,
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
               child: Stack(
@@ -960,6 +1178,53 @@ class _CalendarVoiceQuestionScreenState
                         ),
                       ],
                       const SizedBox(height: 16),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          for (final quick in const [
+                            'Hôm nay',
+                            'Ngày mai',
+                            'Ngày kia',
+                          ])
+                            ActionChip(
+                              label: Text(quick),
+                              onPressed: _listening || _transcribing
+                                  ? null
+                                  : () {
+                                      _controller.text = quick;
+                                      _lookup();
+                                    },
+                            ),
+                          ActionChip(
+                            avatar: const Icon(
+                              Icons.calendar_today_outlined,
+                              size: 16,
+                            ),
+                            label: const Text('Chọn ngày'),
+                            onPressed: _listening || _transcribing
+                                ? null
+                                : () async {
+                                    final now = DateTime.now();
+                                    final picked = await showDatePicker(
+                                      context: context,
+                                      initialDate: _queriedDay ?? now,
+                                      firstDate: DateUtils.dateOnly(now)
+                                          .subtract(const Duration(days: 30)),
+                                      lastDate: now.add(
+                                        const Duration(days: 365),
+                                      ),
+                                    );
+                                    if (picked == null || !mounted) return;
+                                    _controller.text =
+                                        '${picked.day.toString().padLeft(2, '0')}/${picked.month.toString().padLeft(2, '0')}/${picked.year}';
+                                    _lookup();
+                                  },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
                       TextField(
                         controller: _controller,
                         decoration: const InputDecoration(
@@ -1010,6 +1275,8 @@ class _CalendarVoiceQuestionScreenState
               MelbelCard(
                 borderRadius: MelbelMetrics.cardRadius,
                 tone: MelbelCardTone.amber,
+                elevated: false,
+                flatSpecShadow: false,
                 padding: const EdgeInsets.all(14),
                 child: Semantics(
                   liveRegion: true,
@@ -1035,6 +1302,8 @@ class _CalendarVoiceQuestionScreenState
                     return const MelbelCard(
                       borderRadius: MelbelMetrics.cardRadius,
                       tone: MelbelCardTone.amber,
+                      elevated: false,
+                      flatSpecShadow: false,
                       child: Text('Chưa tải được lịch. Hãy thử lại.'),
                     );
                   }
@@ -1042,6 +1311,9 @@ class _CalendarVoiceQuestionScreenState
                   final queriedDay = _queriedDay;
                   if (sessions.isEmpty) {
                     return MelbelCard(
+                      color: MelbelCalmSurface.warmCard(isDark),
+                      elevated: false,
+                      flatSpecShadow: false,
                       borderRadius: MelbelMetrics.cardRadius,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1060,6 +1332,9 @@ class _CalendarVoiceQuestionScreenState
                     );
                   }
                   return MelbelCard(
+                    color: MelbelCalmSurface.warmCard(isDark),
+                    elevated: false,
+                    flatSpecShadow: false,
                     borderRadius: MelbelMetrics.cardRadius,
                     padding: const EdgeInsets.symmetric(vertical: 4),
                     child: Column(
@@ -1162,9 +1437,12 @@ class _HelpQuickCard extends StatelessWidget {
         : palette.accentInk;
 
     return MelbelCard(
-      flatSpecShadow: true,
-      color: palette.surface,
-      borderRadius: MelbelMetrics.cardRadius,
+      elevated: false,
+      flatSpecShadow: false,
+      color: useHoney
+          ? MelbelCalmSurface.goldWash(isDark)
+          : MelbelCalmSurface.tintedPanel(isDark),
+      borderRadius: 18,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
       onTap: onTap,
       child: Column(

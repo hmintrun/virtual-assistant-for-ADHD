@@ -11,6 +11,8 @@ import '../core/theme.dart';
 import '../services/auth_service.dart';
 import '../services/calendar_api.dart';
 import '../services/google_calendar_api.dart';
+import '../services/lock_screen_service.dart';
+import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
 
 class GoogleCalendarScreen extends StatefulWidget {
@@ -28,6 +30,7 @@ class _GoogleCalendarScreenState extends State<GoogleCalendarScreen>
   bool _pendingConsent = false;
   bool _needsReconnect = false;
   String? _error;
+  final Set<String> _autoProvisionedConnections = {};
 
   @override
   void initState() {
@@ -76,7 +79,22 @@ class _GoogleCalendarScreenState extends State<GoogleCalendarScreen>
   }
 
   Future<void> _readConnections() async {
-    final items = await _api.connections();
+    var items = await _api.connections();
+    var didAutoProvision = false;
+    for (final item in items) {
+      final id = item['connection_id'] as String?;
+      if (id != null &&
+          item['connection_state'] == 'connected' &&
+          item['write_calendar_id'] == null &&
+          _autoProvisionedConnections.add(id)) {
+        if (await _autoConfigureWriteCalendar(item)) {
+          didAutoProvision = true;
+        }
+      }
+    }
+    if (didAutoProvision) {
+      items = await _api.connections();
+    }
     if (!mounted) return;
     setState(() {
       _connections = items
@@ -88,9 +106,58 @@ class _GoogleCalendarScreenState extends State<GoogleCalendarScreen>
     });
   }
 
+  Future<bool> _autoConfigureWriteCalendar(
+    Map<String, dynamic> connection,
+  ) async {
+    final id = connection['connection_id'] as String?;
+    if (id == null || id.isEmpty) return false;
+    try {
+      final cals = await _api.calendars(id);
+      if (cals.isEmpty) return false;
+      final writable = cals
+          .where((c) =>
+              c['access_role'] == 'owner' || c['access_role'] == 'writer')
+          .toList(growable: false);
+      final dedicated = writable
+          .where((c) => isDedicatedFocusWriteCalendar(CalendarItem.fromJson(c)))
+          .firstOrNull;
+      final writeId = dedicated?['id'] as String?;
+      final dedicatedIds = {
+        for (final item in cals)
+          if (item['primary'] != true &&
+              isDedicatedFocusWriteCalendar(CalendarItem.fromJson(item)))
+            item['id'] as String,
+      };
+      var readIds = [
+        for (final rawId in (connection['read_calendar_ids'] as List? ?? []))
+          if (rawId is String && !dedicatedIds.contains(rawId)) rawId,
+      ];
+      if (readIds.isEmpty) {
+        readIds = [
+          for (final item in cals)
+            if (item['primary'] == true &&
+                item['id'] is String &&
+                !dedicatedIds.contains(item['id']))
+              item['id'] as String,
+        ];
+      }
+      final preview = await _api.previewWriteCalendar(
+        id,
+        readIds,
+        writeId,
+        createCalendar: writeId == null,
+      );
+      await _api.confirmPreview(preview);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _load() => _perform(_readConnections);
 
   Future<void> _connect() => _perform(() async {
+        unawaited(LockScreenService.instance.stopFocusPinning());
         final uri = await _api.authorize(
             returnTarget: kIsWeb
                 ? Uri.base
@@ -116,16 +183,35 @@ class _GoogleCalendarScreenState extends State<GoogleCalendarScreen>
     if (!mounted) return;
     await _load();
     if (disconnected == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        duration: const Duration(seconds: 5),
-        content: const Text(
-            'Đã ngắt Google Calendar. Hoàn tác sẽ mở Google để cấp lại quyền.'),
-        action: SnackBarAction(
-          label: 'Hoàn tác',
-          onPressed: () => unawaited(_connect()),
-        ),
-      ));
+      showMelbelUndoSnackBar(
+        context,
+        message: 'Đã ngắt Google Calendar. Hoàn tác sẽ mở Google để cấp lại quyền.',
+        onUndo: () => unawaited(_connect()),
+      );
     }
+  }
+
+  String _connectionSubtitle(Map<String, dynamic> connection) {
+    if (connection['connection_state'] != 'connected') {
+      return 'Cần cấp lại quyền';
+    }
+    final health = connection['sync_health'];
+    if (health is Map) {
+      final lastError = health['last_error_code'] as String?;
+      final failed = (health['failed_jobs'] as num?)?.toInt() ?? 0;
+      final queued = (health['queued_jobs'] as num?)?.toInt() ?? 0;
+      final synced = (health['synced_links'] as num?)?.toInt() ?? 0;
+      if ((lastError != null && lastError.isNotEmpty) || failed > 0) {
+        return 'Lỗi quyền đồng bộ — Kết nối lại';
+      }
+      if (queued > 0) {
+        return 'Đã đồng bộ $synced phiên · Còn $queued phiên chờ đẩy';
+      }
+      return 'Đã đồng bộ $synced phiên với Google Calendar';
+    }
+    return connection['write_calendar_id'] == null
+        ? 'Chưa bật lịch đẩy phiên'
+        : 'Tự đẩy phiên lên Google Calendar';
   }
 
   String? _safeEmail(BuildContext context) {
@@ -140,161 +226,314 @@ class _GoogleCalendarScreenState extends State<GoogleCalendarScreen>
   @override
   Widget build(BuildContext context) {
     final palette = context.melbel;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+    final bodyInsets = MelbelLayout.pageInsets(
+      context,
+      top: 18,
+      bottom: 28,
+    );
+    final ink = MelbelCalmSurface.ink(isDark);
+    final purpleIcon =
+        isDark ? palette.accentInk : const Color(0xFF8754C6);
+    final goldIcon =
+        isDark ? palette.amberInk : const Color(0xFF8A650A);
+
     return MelbelPageBackdrop(
       showTopCloud: false,
-      showBottomClouds: true,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
           title: 'Google Calendar',
           showBack: true,
-          showTitleRays: true,
+          showAccountAction: false,
+          showTitleRays: false,
         ),
-        body: SafeArea(
-          child: ListView(
-            padding: MelbelLayout.pageInsets(context,
-                top: MelbelMetrics.pageTop, bottom: 28),
-            children: [
-              if (_loading)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(999),
-                    child: const LinearProgressIndicator(minHeight: 6),
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: IgnorePointer(
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    painter: MelbelBottomWavePainter(isDark: isDark),
                   ),
                 ),
-              if (_error != null) ...[
-                MelbelCard(
-                  borderRadius: MelbelMetrics.cardRadius,
-                  tone: MelbelCardTone.amber,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.cloud_off_outlined,
-                            color: palette.amberInk,
+              ),
+            ),
+            SafeArea(
+              child: ListView(
+                padding: EdgeInsets.zero,
+                children: [
+                  if (!_loading && _error == null && _connections.isEmpty)
+                    MelbelWaveHeroBand(
+                      height: (173 * (dpr > 0 ? 1.0 : 1.0)),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(22, 16, 8, 8),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Đồng bộ lịch\nGoogle',
+                                style: theme.textTheme.headlineMedium?.copyWith(
+                                  fontSize: 28,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.15,
+                                  color: ink,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            const MelbelCalendarHeroArt(
+                              width: 184,
+                              height: 142,
+                              assetPath: MelbelAssets.calendarCat,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  Padding(
+                    padding: bodyInsets,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (_loading)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(999),
+                              child: const LinearProgressIndicator(minHeight: 6),
+                            ),
                           ),
-                          const SizedBox(width: 10),
-                          Expanded(child: Text(_error!)),
+                        if (_error != null) ...[
+                          MelbelCard(
+                            borderRadius: MelbelMetrics.cardRadius,
+                            tone: MelbelCardTone.amber,
+                            elevated: false,
+                            flatSpecShadow: false,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.cloud_off_outlined,
+                                      color: palette.amberInk,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(child: Text(_error!)),
+                                  ],
+                                ),
+                                if (_needsReconnect) ...[
+                                  const SizedBox(height: 8),
+                                  TextButton.icon(
+                                    onPressed: _loading ? null : _connect,
+                                    icon: const Icon(Icons.link_rounded),
+                                    label: const Text(
+                                        'Kết nối lại Google Calendar'),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 12),
                         ],
-                      ),
-                      if (_needsReconnect) ...[
-                        const SizedBox(height: 8),
-                        TextButton.icon(
-                          onPressed: _loading ? null : _connect,
-                          icon: const Icon(Icons.link_rounded),
-                          label: const Text('Kết nối lại Google Calendar'),
-                        ),
+                        if (_pendingConsent) ...[
+                          const MelbelCard(
+                            borderRadius: MelbelMetrics.cardRadius,
+                            tone: MelbelCardTone.sage,
+                            elevated: false,
+                            flatSpecShadow: false,
+                            child: Text(
+                              'Sau khi cấp quyền trên Google, quay lại và tải lại kết nối.',
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        if (!_loading &&
+                            _error == null &&
+                            _connections.isEmpty) ...[
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 3),
+                                  child: Icon(
+                                    Icons.event_available_rounded,
+                                    size: 24,
+                                    color: purpleIcon,
+                                  ),
+                                ),
+                                const SizedBox(width: 16),
+                                Expanded(
+                                  child: Text(
+                                    'Kết nối Google Calendar để xem lịch bận và đồng bộ các phiên đã chốt.',
+                                    style: theme.textTheme.bodyLarge?.copyWith(
+                                      fontSize: 16.5,
+                                      height: 1.38,
+                                      color: ink,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          const MelbelFlatDivider(),
+                          const SizedBox(height: 16),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 3),
+                                  child: Icon(
+                                    Icons.info_outline_rounded,
+                                    size: 24,
+                                    color: goldIcon,
+                                  ),
+                                ),
+                                const SizedBox(width: 16),
+                                Expanded(
+                                  child: Text.rich(
+                                    const TextSpan(
+                                      children: [
+                                        TextSpan(text: 'Nếu Google hiện “'),
+                                        TextSpan(
+                                          text: 'Ứng dụng chưa được xác minh',
+                                          style: TextStyle(
+                                              fontWeight: FontWeight.w700),
+                                        ),
+                                        TextSpan(text: '”, chọn “'),
+                                        TextSpan(
+                                          text: 'Nâng cao',
+                                          style: TextStyle(
+                                              fontWeight: FontWeight.w700),
+                                        ),
+                                        TextSpan(text: '” → “'),
+                                        TextSpan(
+                                          text: 'Đi tới ProPlan VA',
+                                          style: TextStyle(
+                                              fontWeight: FontWeight.w700),
+                                        ),
+                                        TextSpan(
+                                            text:
+                                                '” khi dùng bản thử nghiệm.'),
+                                      ],
+                                    ),
+                                    style: theme.textTheme.bodyLarge?.copyWith(
+                                      fontSize: 16.5,
+                                      height: 1.38,
+                                      color: ink,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 28),
+                        ],
+                        for (final connection in _connections)
+                          Container(
+                            decoration: BoxDecoration(
+                              border: Border(
+                                bottom: BorderSide(
+                                  color: palette.hairline,
+                                  width: 1,
+                                ),
+                              ),
+                            ),
+                            child: ListTile(
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 6,
+                              ),
+                              leading: Container(
+                                width: 40,
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: palette.sageSoft,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Icon(
+                                  Icons.calendar_month_outlined,
+                                  color: palette.accentInk,
+                                ),
+                              ),
+                              title: Text(
+                                formatCalendarAccountLabel(
+                                  connection['account_ref'] as String?,
+                                  fallbackEmail: _safeEmail(context),
+                                ),
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              subtitle: Text(_connectionSubtitle(connection)),
+                              trailing: Icon(
+                                Icons.chevron_right_rounded,
+                                color: palette.onSurfaceVariant,
+                              ),
+                              onTap: _loading
+                                  ? null
+                                  : connection['connection_state'] ==
+                                          'connected'
+                                      ? () => _open(connection)
+                                      : _connect,
+                            ),
+                          ),
+                        if (_connections.isNotEmpty) const SizedBox(height: 12),
+                        if (_pendingConsent) ...[
+                          PrimaryCta(
+                            label: 'Kiểm tra quyền đã cấp',
+                            borderRadius: 18,
+                            height: 50,
+                            onPressed: _loading ? null : _load,
+                          ),
+                          const SizedBox(height: 10),
+                          SecondaryCta(
+                            label: 'Mở lại trang cấp quyền',
+                            borderRadius: 18,
+                            height: 50,
+                            onPressed: _loading ? null : _connect,
+                          ),
+                        ] else ...[
+                          PrimaryCta(
+                            label: _connections.isEmpty
+                                ? 'Liên kết Google Calendar'
+                                : 'Liên kết thêm tài khoản',
+                            borderRadius: 18,
+                            height: 50,
+                            onPressed: _loading ? null : _connect,
+                          ),
+                          const SizedBox(height: 10),
+                          SecondaryCta(
+                            label: 'Tải lại kết nối',
+                            borderRadius: 18,
+                            height: 50,
+                            onPressed: _loading ? null : _load,
+                          ),
+                        ],
                       ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-              if (_pendingConsent) ...[
-                const MelbelCard(
-                  borderRadius: MelbelMetrics.cardRadius,
-                  tone: MelbelCardTone.sage,
-                  child: Text(
-                    'Sau khi cấp quyền trên Google, quay lại và tải lại kết nối.',
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-              if (!_loading && _error == null && _connections.isEmpty) ...[
-                const MelbelSectionBanner(
-                  title: 'Đồng bộ lịch Google',
-                  art: MelbelSectionArt.happyMelbel,
-                ),
-                const SizedBox(height: 12),
-                const MelbelCard(
-                  borderRadius: MelbelMetrics.cardRadius,
-                  child: Text(
-                    'Kết nối Google Calendar để xem lịch bận và đồng bộ các phiên đã chốt.',
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-              for (final connection in _connections)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: MelbelCard(
-                    borderRadius: MelbelMetrics.cardRadius,
-                    padding: EdgeInsets.zero,
-                    child: ListTile(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 6,
-                      ),
-                      leading: Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: palette.sageSoft,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Icon(
-                          Icons.calendar_month_outlined,
-                          color: palette.accentInk,
-                        ),
-                      ),
-                      title: Text(
-                        formatCalendarAccountLabel(
-                          connection['account_ref'] as String?,
-                          fallbackEmail: _safeEmail(context),
-                        ),
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      subtitle: Text(
-                        connection['connection_state'] != 'connected'
-                            ? 'Cần cấp lại quyền'
-                            : connection['write_calendar_id'] == null
-                                ? 'Chưa chọn lịch ghi phiên'
-                                : 'Đã chọn lịch ghi phiên',
-                      ),
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: palette.onSurfaceVariant,
-                      ),
-                      onTap: _loading
-                          ? null
-                          : connection['connection_state'] == 'connected'
-                              ? () => _open(connection)
-                              : _connect,
                     ),
                   ),
-                ),
-              const SizedBox(height: 8),
-              if (_pendingConsent) ...[
-                PrimaryCta(
-                  label: 'Kiểm tra quyền đã cấp',
-                  onPressed: _loading ? null : _load,
-                ),
-                const SizedBox(height: 10),
-                SecondaryCta(
-                  label: 'Mở lại trang cấp quyền',
-                  onPressed: _loading ? null : _connect,
-                ),
-              ] else ...[
-                PrimaryCta(
-                  label: _connections.isEmpty
-                      ? 'Liên kết Google Calendar'
-                      : 'Liên kết thêm tài khoản',
-                  onPressed: _loading ? null : _connect,
-                ),
-                const SizedBox(height: 10),
-                SecondaryCta(
-                  label: 'Tải lại kết nối',
-                  onPressed: _loading ? null : _load,
-                ),
-              ],
-            ],
-          ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -503,9 +742,7 @@ class _GoogleCalendarAccountState extends State<_GoogleCalendarAccount> {
       if (apply != true || !mounted) return;
       await widget.api.confirmPreview(preview);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Đã cập nhật lịch ghi phiên.'),
-      ));
+      showMelbelSnackBar(context, 'Đã cập nhật lịch ghi phiên.');
       await _readCalendars();
     });
   }
@@ -523,17 +760,18 @@ class _GoogleCalendarAccountState extends State<_GoogleCalendarAccount> {
         _calendars.where((item) => item['id'] == _writeId).firstOrNull;
     return MelbelPageBackdrop(
       showTopCloud: false,
-      showBottomClouds: true,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
           title: 'Lịch đã liên kết',
           showBack: true,
-          showTitleRays: true,
+          showTitleRays: false,
         ),
         body: SafeArea(
           child: ListView(
-            padding: const EdgeInsets.all(20),
+            padding: MelbelLayout.pageInsets(context,
+                top: MelbelMetrics.pageTop, bottom: 24),
             children: [
               if (_busy)
                 Padding(
@@ -547,6 +785,8 @@ class _GoogleCalendarAccountState extends State<_GoogleCalendarAccount> {
                 MelbelCard(
                   borderRadius: MelbelMetrics.cardRadius,
                   tone: MelbelCardTone.amber,
+                  elevated: false,
+                  flatSpecShadow: false,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -663,13 +903,11 @@ class _GoogleCalendarAccountState extends State<_GoogleCalendarAccount> {
                     : () {
                         final messenger = ScaffoldMessenger.of(context);
                         unawaited(_perform(() async {
-                          await widget.api.refreshConnection(_id);
+                          final result = await widget.api.refreshConnection(_id);
                           await _readDay();
-                          messenger.showSnackBar(
-                            const SnackBar(
-                              content: Text('Đã đồng bộ lịch Google.'),
-                              behavior: SnackBarBehavior.floating,
-                            ),
+                          showMelbelSnackBarWithMessenger(
+                            messenger,
+                            formatCalendarSyncSuccessMessage(result),
                           );
                         }));
                       },

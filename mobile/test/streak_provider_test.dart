@@ -486,7 +486,7 @@ void main() {
 
       expect(find.text('Chuỗi tập trung'), findsOneWidget);
       expect(find.byKey(const ValueKey('black_neutral')), findsWidgets);
-      expect(find.byType(MelbelCard), findsNWidgets(2));
+      expect(find.byType(MelbelCard), findsOneWidget);
 
       await tester.scrollUntilVisible(
         find.text('Khiên'),

@@ -345,7 +345,7 @@ void main() {
   }
 
   testWidgets(
-      'showMelbelTimePicker renders Melbel alarm clock, validates 24h live, and returns TimeOfDay',
+      'showMelbelTimePicker renders digital clock without Melbel, validates 24h live, and returns TimeOfDay',
       (tester) async {
     TimeOfDay? picked;
     await tester.pumpWidget(MaterialApp(
@@ -372,7 +372,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Giờ bắt đầu'), findsOneWidget);
-    expect(find.byType(MelbelMascot), findsOneWidget);
+    expect(find.byType(MelbelMascot), findsNothing);
     expect(find.text('18'), findsOneWidget);
     expect(find.text('00'), findsOneWidget);
 

@@ -93,8 +93,9 @@ class _TaskDeleteSheetState extends State<_TaskDeleteSheet> {
       unawaited(reminderSync.sync(api: client));
       final messenger = ScaffoldMessenger.maybeOf(context);
       Navigator.of(context).pop(true);
-      messenger?.showSnackBar(
-        SnackBar(content: Text('Đã xóa công việc "${widget.taskTitle}".')),
+      showMelbelSnackBarWithMessenger(
+        messenger,
+        'Đã xóa công việc "${widget.taskTitle}".',
       );
     } on ApiException catch (error) {
       if (!mounted) return;

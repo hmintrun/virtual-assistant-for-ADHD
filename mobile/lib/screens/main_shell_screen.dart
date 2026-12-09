@@ -80,6 +80,7 @@ class _MainShellScreenState extends State<MainShellScreen> {
   }
 
   Future<void> switchToTab(int navIndex, {bool forceRefresh = false}) async {
+    clearMelbelSnackBars(context);
     if (navIndex == 2) {
       await _openNewTask();
       return;
@@ -110,9 +111,7 @@ class _MainShellScreenState extends State<MainShellScreen> {
       _calendarRefreshSignal.value++;
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Chưa mở việc mới: $error')),
-      );
+      showMelbelSnackBar(context, 'Chưa mở việc mới: $error');
     }
   }
 

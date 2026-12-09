@@ -450,4 +450,66 @@ class OutboxReplayWorker {
     final slashIdx = sub.indexOf('/');
     return slashIdx >= 0 ? sub.substring(0, slashIdx) : sub;
   }
+
+  /// Đồng bộ khẩn các ghi chú Text Thought còn chờ trước khi Đăng xuất,
+  /// bỏ qua ngưỡng `holdUntil` 5 giây riêng cho `thoughtCapture` (không chạm vào
+  /// Check-in đang chờ Undo) với thời gian chờ tối đa [timeout] (mặc định 3s).
+  /// Trả về số lượng `thoughtCapture` vẫn chưa đồng bộ được.
+  Future<int> flushThoughtsBeforeSignOut({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    stopListening();
+    final deadline = DateTime.now().add(timeout);
+    while (_isReplaying && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    if (_isReplaying) {
+      return (await _repository.fetchPendingThoughtCaptures()).length;
+    }
+
+    _isReplaying = true;
+    try {
+      Future<void> runFlush() async {
+        final pending = await _repository.fetchPendingThoughtCaptures();
+        for (final record in pending) {
+          if (DateTime.now().isAfter(deadline)) break;
+          final session = ApiSession.current;
+          if (session == null || !session.active) break;
+          try {
+            final response = await _sendRecord(record);
+            await _repository.markSynced(record.clientEventId);
+            await _handleThoughtLifecycle(record, response);
+            try {
+              _onRecordSynced?.call(record);
+            } catch (_) {}
+          } on DioException catch (dioError) {
+            final status = dioError.response?.statusCode;
+            if (status != null &&
+                status >= 400 &&
+                status < 500 &&
+                status != 408 &&
+                status != 429 &&
+                status != 401) {
+              await _repository.markFailedTerminal(
+                record.clientEventId,
+                'HTTP $status: ${dioError.message ?? dioError.toString()}',
+              );
+            } else {
+              break;
+            }
+          } catch (_) {
+            break;
+          }
+        }
+      }
+
+      final remainingBudget = deadline.difference(DateTime.now());
+      if (!remainingBudget.isNegative) {
+        await runFlush().timeout(remainingBudget, onTimeout: () {});
+      }
+    } finally {
+      _isReplaying = false;
+    }
+    return (await _repository.fetchPendingThoughtCaptures()).length;
+  }
 }

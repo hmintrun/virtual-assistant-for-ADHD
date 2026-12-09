@@ -11,6 +11,7 @@ import '../providers/task_provider.dart';
 import '../services/audio_recorder_service.dart';
 import '../services/voice_service.dart';
 import '../services/voice_two_tier_service.dart';
+import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
 import 'drafts_screen.dart';
 import 'task_summary_screen.dart';
@@ -70,7 +71,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
   int _voiceFailures = 0;
   bool _showEditor = false;
   String? _voiceHint;
-  String _melbelHint = 'Làm gì nào?';
+  final String _melbelHint = 'Làm gì nào?';
 
   static const List<(String prompt, String title, String badge, IconData icon)>
       _quickPresets = [
@@ -241,9 +242,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
     final task = context.read<TaskProvider>();
     if (task.isApiBusy || _isNavigating) return;
     if (task.title.trim().isEmpty && _titleController.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Hãy nhập nội dung công việc trước.')),
-      );
+      showMelbelSnackBar(context, 'Hãy nhập nội dung công việc trước.');
       return;
     }
     if (_titleController.text.trim().isNotEmpty) {
@@ -265,9 +264,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
     if (_titleController.text.trim().isNotEmpty) {
       task.setTitle(_titleController.text.trim());
     } else if (task.title.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Nhập nội dung trước khi lưu nháp.')),
-      );
+      showMelbelSnackBar(context, 'Nhập nội dung trước khi lưu nháp.');
       return;
     }
     task.saveDraft();
@@ -275,11 +272,10 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
       await task.saveDraftToBackend();
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Đã lưu nháp an toàn trên thiết bị.'),
-          duration: Duration(seconds: 2),
-        ),
+      showMelbelSnackBar(
+        context,
+        'Đã lưu nháp an toàn trên thiết bị.',
+        duration: const Duration(seconds: 2),
       );
     }
     if (!mounted) return;
@@ -323,11 +319,19 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
   }
 
   void _showVoiceFailure([String? customHint]) {
+    var shouldFocusEditor = false;
     setState(() {
       _voiceFailures++;
-      if (_voiceFailures >= 3) _showEditor = true;
+      if (_voiceFailures >= 3) {
+        _showEditor = true;
+        shouldFocusEditor = true;
+      }
       final trimmedCustom = customHint?.trim() ?? '';
-      if (_showEditor) {
+      if (_voiceFailures >= 3) {
+        _voiceHint = trimmedCustom.isNotEmpty
+            ? '$trimmedCustom Chưa nghe được. Bạn nhập bằng bàn phím nhé — nội dung vẫn được lưu.'
+            : 'Chưa nghe được. Bạn nhập bằng bàn phím nhé — nội dung vẫn được lưu.';
+      } else if (_showEditor) {
         _voiceHint = trimmedCustom.isNotEmpty
             ? '$trimmedCustom Bạn có thể nhập công việc bên dưới.'
             : 'Bạn có thể nhập công việc bên dưới.';
@@ -337,6 +341,11 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
             : 'Chưa nghe rõ ($_voiceFailures/3). Chạm mic để thử lại.';
       }
     });
+    if (shouldFocusEditor) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _titleFocusNode.requestFocus();
+      });
+    }
   }
 
   void _offerOnDevice() {
@@ -349,13 +358,10 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
       _isListening = false;
       _voiceHint = null;
     });
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(
-        content: Text(
-          'Chưa chuyển được giọng nói. Chạm mic để thử nhận diện trên máy, hoặc gõ chữ.',
-        ),
-      ));
+    showMelbelSnackBar(
+      context,
+      'Chưa chuyển được giọng nói. Chạm mic để thử nhận diện trên máy, hoặc gõ chữ.',
+    );
   }
 
   void _resetToServerVoice() {
@@ -565,6 +571,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
     final textTheme = theme.textTheme;
 
     return MelbelPageBackdrop(
+      warmCanvas: true,
       showTopCloud: false,
       showBottomClouds: false,
       child: Scaffold(
@@ -583,17 +590,20 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
                   senderLabel: 'Melbel',
                   message: _melbelHint,
                   tone: MelbelCardTone.sage,
-                  onPetted: (whisper) {
-                    setState(() => _melbelHint = whisper);
-                  },
+                  customImageAsset: MelbelAssets.wavingMascot,
+                  mascotWidth: 92,
+                  mascotHeight: 84,
                 ),
               ),
               SizedBox(height: _showEditor ? 10 : 12),
               MelbelCard(
-                borderRadius: MelbelMetrics.cardRadius,
+                color: MelbelCalmSurface.lilacBand(isDark),
+                elevated: false,
+                flatSpecShadow: false,
+                borderRadius: 22,
                 padding: EdgeInsets.zero,
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(MelbelMetrics.cardRadius),
+                  borderRadius: BorderRadius.circular(22),
                   child: Stack(
                     children: [
                       Positioned.fill(
@@ -609,7 +619,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
                         padding: EdgeInsets.symmetric(
                           horizontal: MelbelMetrics.cardPadding,
                           vertical:
-                              _showEditor ? MelbelMetrics.cardPadding : 22,
+                              _showEditor ? MelbelMetrics.cardPadding : 26,
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -626,22 +636,46 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
                                         ? null
                                         : _toggleListening,
                                   ),
-                                  const SizedBox(height: 14),
-                                  IconButton(
-                                    tooltip: 'Nhập bằng bàn phím',
-                                    constraints: const BoxConstraints(
-                                      minWidth: 48,
-                                      minHeight: 48,
-                                    ),
-                                    padding: EdgeInsets.zero,
-                                    onPressed: busy
-                                        ? null
-                                        : () =>
-                                            setState(() => _showEditor = true),
-                                    icon: Icon(
-                                      Icons.keyboard_alt_outlined,
-                                      size: 24,
-                                      color: palette.onSurfaceVariant,
+                                  const SizedBox(height: 16),
+                                  Tooltip(
+                                    message: 'Nhập bằng bàn phím',
+                                    child: OutlinedButton.icon(
+                                      style: OutlinedButton.styleFrom(
+                                        backgroundColor:
+                                            MelbelCalmSurface.warmCard(isDark),
+                                        foregroundColor:
+                                            MelbelCalmSurface.ink(isDark),
+                                        elevation: 0,
+                                        minimumSize: const Size(48, 46),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 18,
+                                          vertical: 11,
+                                        ),
+                                        shape: const StadiumBorder(),
+                                        side: MediaQuery.highContrastOf(
+                                                context)
+                                            ? BorderSide(
+                                                color: palette.controlOutline,
+                                                width: 1.5,
+                                              )
+                                            : BorderSide.none,
+                                      ),
+                                      onPressed: busy
+                                          ? null
+                                          : () =>
+                                              setState(() => _showEditor = true),
+                                      icon: Icon(
+                                        Icons.keyboard_alt_outlined,
+                                        size: 20,
+                                        color: MelbelCalmSurface.ink(isDark),
+                                      ),
+                                      label: Text(
+                                        'Nhập bằng bàn phím',
+                                        style: textTheme.labelLarge?.copyWith(
+                                          color: MelbelCalmSurface.ink(isDark),
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -730,6 +764,25 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
                                   labelText: 'Nội dung',
                                   hintText: 'VD: Báo cáo trước 17:00 T6',
                                   alignLabelWithHint: true,
+                                  filled: true,
+                                  fillColor: isDark
+                                      ? const Color(0xFF47375A)
+                                      : const Color(0xFFEEE5FB),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                    borderSide: BorderSide.none,
+                                  ),
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                    borderSide: BorderSide.none,
+                                  ),
+                                  focusedBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                    borderSide: BorderSide(
+                                      color: MelbelCalmSurface.accent(isDark),
+                                      width: 1.5,
+                                    ),
+                                  ),
                                   suffixIcon: _titleController.text.isEmpty
                                       ? null
                                       : IconButton(
@@ -807,20 +860,34 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
                               if (_titleController.text.trim().isEmpty &&
                                   !_isListening &&
                                   !_startingSpeech) ...[
-                                const SizedBox(height: 10),
-                                ExpansionTile(
-                                  tilePadding: EdgeInsets.zero,
-                                  title: const Text('Dùng câu mẫu'),
-                                  children: [
-                                    for (final sample in _samplePrompts)
-                                      ListTile(
-                                        contentPadding: EdgeInsets.zero,
-                                        title: Text(sample),
-                                        onTap: busy
-                                            ? null
-                                            : () => _applySample(task, sample),
+                                const SizedBox(height: 8),
+                                Theme(
+                                  data: theme.copyWith(
+                                    dividerColor: Colors.transparent,
+                                  ),
+                                  child: ExpansionTile(
+                                    tilePadding: EdgeInsets.zero,
+                                    iconColor: MelbelCalmSurface.ink(isDark),
+                                    collapsedIconColor:
+                                        MelbelCalmSurface.ink(isDark),
+                                    title: Text(
+                                      'Dùng câu mẫu',
+                                      style: textTheme.titleSmall?.copyWith(
+                                        color: MelbelCalmSurface.ink(isDark),
+                                        fontWeight: FontWeight.w700,
                                       ),
-                                  ],
+                                    ),
+                                    children: [
+                                      for (final sample in _samplePrompts)
+                                        ListTile(
+                                          contentPadding: EdgeInsets.zero,
+                                          title: Text(sample),
+                                          onTap: busy
+                                              ? null
+                                              : () => _applySample(task, sample),
+                                        ),
+                                    ],
+                                  ),
                                 ),
                               ],
                               if (task.draftPersisted)
@@ -844,24 +911,26 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
                 ),
               ),
               if (!_showEditor) ...[
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
                 Text(
                   'Chọn nhanh',
                   textAlign: TextAlign.center,
-                  style: textTheme.labelMedium?.copyWith(
-                    color: palette.onSurfaceVariant,
+                  style: textTheme.labelSmall?.copyWith(
+                    fontSize: 12,
+                    color: MelbelCalmSurface.mutedInk(isDark),
                     fontWeight: FontWeight.w600,
+                    letterSpacing: 0.2,
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Wrap(
                   alignment: WrapAlignment.center,
-                  spacing: 8,
-                  runSpacing: 8,
+                  spacing: 6,
+                  runSpacing: 6,
                   children: [
                     for (final preset in _quickPresets)
                       Material(
-                        color: palette.surface,
+                        color: MelbelCalmSurface.tintedPanel(isDark),
                         shape: StadiumBorder(
                           side: MediaQuery.highContrastOf(context)
                               ? BorderSide(
@@ -877,29 +946,29 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
                               ? null
                               : () => _applySample(task, preset.$1),
                           child: ConstrainedBox(
-                            constraints: const BoxConstraints(minHeight: 40),
+                            constraints: const BoxConstraints(minHeight: 32),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 8,
+                                horizontal: 10,
+                                vertical: 6,
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Icon(
                                     preset.$4,
-                                    size: 16,
-                                    color: palette.accentInk,
+                                    size: 13.5,
+                                    color: MelbelCalmSurface.accent(isDark),
                                   ),
-                                  const SizedBox(width: 6),
+                                  const SizedBox(width: 5),
                                   Flexible(
                                     child: Text(
                                       preset.$2,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: textTheme.labelLarge?.copyWith(
-                                        fontSize: 13.5,
-                                        color: palette.onSurface,
+                                      style: textTheme.labelMedium?.copyWith(
+                                        fontSize: 12.5,
+                                        color: MelbelCalmSurface.ink(isDark),
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
@@ -917,19 +986,28 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
                 const SizedBox(height: 16),
                 Row(
                   children: [
-                    MelbelIconObjectButton(
-                      icon: Icons.drafts_outlined,
+                    IconButton(
                       tooltip: 'Lưu vào Hộp nháp',
-                      size: 56,
-                      tone: MelbelCardTone.muted,
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
                       onPressed: canSubmit ? _saveDraft : null,
+                      icon: Icon(
+                        Icons.mail_outline_rounded,
+                        size: 22,
+                        color: canSubmit
+                            ? MelbelCalmSurface.mutedInk(isDark)
+                            : MelbelCalmSurface.mutedInk(isDark)
+                                .withValues(alpha: 0.45),
+                      ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: PrimaryCta(
                         label: 'Phân tích',
                         icon: Icons.auto_awesome_rounded,
-                        height: 56,
+                        height: 52,
                         onPressed: canSubmit ? _continue : null,
                       ),
                     ),
@@ -963,10 +1041,21 @@ class _VoiceRecordButton extends StatefulWidget {
 
 class _VoiceRecordButtonState extends State<_VoiceRecordButton>
     with SingleTickerProviderStateMixin {
+  static final Animatable<double> _pulseScaleTween = Tween<double>(
+    begin: 1.0,
+    end: 1.42,
+  );
+  static final Animatable<double> _pulseFadeTween = Tween<double>(
+    begin: 0.45,
+    end: 0.0,
+  );
+
   late final AnimationController _pulse = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1500),
   );
+  late final Animation<double> _pulseScale = _pulse.drive(_pulseScaleTween);
+  late final Animation<double> _pulseFade = _pulse.drive(_pulseFadeTween);
   bool _reduceMotion = false;
   bool _pressed = false;
 
@@ -1059,23 +1148,19 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
                 ),
                 if (widget.listening && !_reduceMotion)
                   IgnorePointer(
-                    child: AnimatedBuilder(
-                      animation: _pulse,
-                      builder: (context, child) => Transform.scale(
-                        scale: 1.0 + 0.42 * _pulse.value,
-                        child: Opacity(
-                          opacity: (1 - _pulse.value).clamp(0.0, 1.0) * 0.45,
-                          child: child,
-                        ),
-                      ),
-                      child: Container(
-                        width: widget.compact ? 90 : 102,
-                        height: widget.compact ? 90 : 102,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            width: 2.5,
-                            color: palette.accentInk,
+                    child: FadeTransition(
+                      opacity: _pulseFade,
+                      child: ScaleTransition(
+                        scale: _pulseScale,
+                        child: Container(
+                          width: widget.compact ? 90 : 102,
+                          height: widget.compact ? 90 : 102,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              width: 2.5,
+                              color: palette.accentInk,
+                            ),
                           ),
                         ),
                       ),
@@ -1095,27 +1180,9 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
                     child: DecoratedBox(
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        gradient: RadialGradient(
-                          center: const Alignment(-0.25, -0.30),
-                          radius: 0.95,
-                          colors: recording
-                              ? [
-                                  const Color(0xFFEFC660),
-                                  palette.amber,
-                                ]
-                              : [
-                                  const Color(0xFFAE8CF0),
-                                  palette.sage,
-                                ],
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: (recording ? palette.amber : palette.sage)
-                                .withValues(alpha: isDark ? 0.32 : 0.24),
-                            blurRadius: 18,
-                            offset: const Offset(0, 6),
-                          ),
-                        ],
+                        color: recording
+                            ? palette.amber
+                            : MelbelFinchColors.primary(isDark),
                       ),
                       child: IconButton.filled(
                         tooltip: widget.listening ? 'Dừng nghe' : 'Bắt đầu nói',
@@ -1224,6 +1291,8 @@ class _AiLoadingScreenState extends State<AiLoadingScreen> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   MelbelCard(
+                    elevated: false,
+                    flatSpecShadow: false,
                     borderRadius: MelbelMetrics.cardRadius,
                     padding: const EdgeInsets.all(22),
                     child: Column(
@@ -1268,7 +1337,7 @@ class _AiLoadingScreenState extends State<AiLoadingScreen> {
                   const SizedBox(height: 12),
                   SecondaryCta(
                     label: 'Tiếp tục ngoại tuyến',
-                    icon: Icons.offline_bolt_outlined,
+                    icon: Icons.cloud_off_outlined,
                     onPressed: () {
                       Navigator.pushReplacement(
                         context,
@@ -1286,15 +1355,15 @@ class _AiLoadingScreenState extends State<AiLoadingScreen> {
       );
     }
     return MelbelPageBackdrop(
-      showTopCloud: true,
-      showBottomClouds: true,
+      showTopCloud: false,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
           title: 'ProPlan VA',
           showBack: true,
           showGlobalActions: false,
-          showTitleRays: true,
+          showTitleRays: false,
         ),
         body: SafeArea(
           child: Center(
@@ -1305,6 +1374,8 @@ class _AiLoadingScreenState extends State<AiLoadingScreen> {
                 const Center(child: _BreathingCircle()),
                 const SizedBox(height: 24),
                 MelbelCard(
+                  elevated: false,
+                  flatSpecShadow: false,
                   borderRadius: MelbelMetrics.cardRadius,
                   padding: const EdgeInsets.all(MelbelMetrics.cardPadding),
                   child: Column(

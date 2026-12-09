@@ -248,7 +248,7 @@ class _OwnerAppState extends State<_OwnerApp> {
                         const MelbelMascot(
                           width: 72,
                           height: 60,
-                          interactive: true,
+                          interactive: false,
                         ),
                         const SizedBox(height: 14),
                         Text(
@@ -322,6 +322,7 @@ class ProPlanApp extends StatefulWidget {
 
 class _ProPlanAppState extends State<ProPlanApp> {
   final _navigatorKey = GlobalKey<NavigatorState>();
+  final _scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
   bool _reauthAccountOpen = false;
   StreamSubscription<String>? _notificationTapSub;
   bool _handlingNotificationNav = false;
@@ -425,6 +426,12 @@ class _ProPlanAppState extends State<ProPlanApp> {
         signedIn && (context.watch<AuthService?>()?.needsSignIn ?? false);
     return MaterialApp(
       navigatorKey: _navigatorKey,
+      scaffoldMessengerKey: _scaffoldMessengerKey,
+      navigatorObservers: [
+        MelbelSnackBarDismissObserver(
+          scaffoldMessengerKey: _scaffoldMessengerKey,
+        ),
+      ],
       title: 'ProPlan VA',
       locale: const Locale('vi'),
       supportedLocales: const [Locale('vi')],

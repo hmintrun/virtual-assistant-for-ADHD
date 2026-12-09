@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../core/api_client.dart';
 import '../services/calendar_api.dart';
+import 'undo_snackbar.dart';
 
 bool isCalendarUnavailable(Object error) =>
     error is ApiException &&
@@ -15,17 +16,14 @@ void showCalendarFallbackSnackBar(
   BuildContext context, {
   required VoidCallback onUseManualAvailability,
 }) {
-  ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(
-      duration: const Duration(seconds: 10),
-      content: const Text(
-        'Chưa đọc được Google Calendar (mất quyền hoặc mất mạng). '
-        'Kết nối lại trong Tài khoản, hoặc xếp theo giờ rảnh bạn đã nhập.',
-      ),
-      action: SnackBarAction(
-        label: 'Dùng giờ rảnh nhập tay',
-        onPressed: onUseManualAvailability,
-      ),
+  showMelbelSnackBar(
+    context,
+    'Chưa đọc được Google Calendar (mất quyền hoặc mất mạng). '
+    'Kết nối lại trong Tài khoản, hoặc xếp theo giờ rảnh bạn đã nhập.',
+    duration: const Duration(seconds: 10),
+    action: SnackBarAction(
+      label: 'Dùng giờ rảnh nhập tay',
+      onPressed: onUseManualAvailability,
     ),
   );
 }

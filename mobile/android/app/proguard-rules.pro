@@ -20,3 +20,6 @@
 # Keep background alarm and DND plugin entry points.
 -keep class dev.fluttercommunity.plus.androidalarmmanager.** { *; }
 -keep class com.github.sathish76.flutter_dnd.** { *; }
+
+# Keep app native MethodChannel handlers and audio streaming classes.
+-keep class com.proplan.proplan_va.** { *; }

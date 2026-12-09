@@ -40,6 +40,30 @@ String formatCalendarAccountLabel(
   return 'Tài khoản Google đã liên kết';
 }
 
+/// Formats the backend `/calendar/connections/{id}/refresh` payload into a
+/// concise user-facing feedback sentence.
+String formatCalendarSyncSuccessMessage(Map<String, dynamic> result) {
+  int? readInt(String key) {
+    final direct = result[key];
+    if (direct is num) return direct.toInt();
+    final health = result['sync_health'];
+    if (health is Map && health[key] is num) {
+      return (health[key] as num).toInt();
+    }
+    return null;
+  }
+
+  final synced = readInt('synced_links');
+  final enqueued = readInt('enqueued_jobs') ?? readInt('queued_jobs');
+  if (enqueued != null && enqueued > 0) {
+    return 'Đã gửi đồng bộ ($enqueued phiên đang chờ đẩy).';
+  }
+  if (synced != null && synced > 0) {
+    return 'Đã đồng bộ Google Calendar ($synced phiên).';
+  }
+  return 'Đã đồng bộ lịch Google.';
+}
+
 /// Một lịch trong tài khoản Google (Lịch chính, Lịch học, ...).
 class CalendarItem {
   const CalendarItem({
@@ -79,6 +103,7 @@ class CalendarConnection {
     required this.state,
     required this.readCalendarIds,
     required this.writeCalendarId,
+    this.syncHealth,
   });
 
   final String connectionId;
@@ -86,6 +111,7 @@ class CalendarConnection {
   final String state;
   final List<String> readCalendarIds;
   final String? writeCalendarId;
+  final Map<String, dynamic>? syncHealth;
 
   factory CalendarConnection.fromJson(Map<String, dynamic> json) =>
       CalendarConnection(
@@ -95,6 +121,9 @@ class CalendarConnection {
         readCalendarIds:
             List<String>.from(json['read_calendar_ids'] as List? ?? const []),
         writeCalendarId: json['write_calendar_id'] as String?,
+        syncHealth: json['sync_health'] is Map
+            ? Map<String, dynamic>.from(json['sync_health'] as Map)
+            : null,
       );
 }
 

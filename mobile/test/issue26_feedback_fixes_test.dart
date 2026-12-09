@@ -678,8 +678,11 @@ void main() {
         expect(find.text('Suy nghĩ'), findsNothing);
         expect(find.text('Kết thúc'), findsNothing);
         expect(find.byTooltip('Về trang chủ'), findsOneWidget);
+        expect(find.byTooltip('Khóa màn hình tập trung'), findsNothing);
         expect(find.byTooltip('Mở hộp suy nghĩ'), findsOneWidget);
         expect(find.byTooltip('Kết thúc phiên sớm'), findsOneWidget);
+        expect(find.byKey(const ValueKey('focus-quick-type-thought')),
+            findsOneWidget);
         expect(tester.takeException(), isNull);
 
         final breakFocus = _FixedStageFocusProvider(
