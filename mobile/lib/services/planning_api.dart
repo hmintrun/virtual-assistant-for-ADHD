@@ -363,6 +363,42 @@ class PlanningApi {
     return PlanCandidateModel.fromJson(json);
   }
 
+  /// UF2-Adjust: sửa phương án bằng câu tự nhiên (gõ hoặc nói). AI hiểu ý,
+  /// Python xếp lại lịch; không đụng Task khác đã chốt.
+  Future<PlanCandidateModel> updateCandidateByInstruction({
+    required PlanCandidateModel candidate,
+    required String instruction,
+  }) async {
+    final json = await _client.patchData(
+      '/candidates/${Uri.encodeComponent(candidate.candidateId)}',
+      idempotencyKey: ApiClient.stableIdempotencyKey(
+        'patch_candidate_${candidate.candidateId}',
+        '${candidate.reviewRevision}_instruction_$instruction',
+      ),
+      receiveTimeout: const Duration(seconds: 30),
+      data: {
+        'expected_review_revision': candidate.reviewRevision,
+        'user_instruction': instruction,
+      },
+    );
+    return PlanCandidateModel.fromJson(json);
+  }
+
+  /// Hoàn tác 1 lần chỉnh sửa gần nhất (trước khi chốt).
+  Future<PlanCandidateModel> undoCandidateEdit({
+    required PlanCandidateModel candidate,
+  }) async {
+    final json = await _client.postData(
+      '/candidates/${Uri.encodeComponent(candidate.candidateId)}/undo',
+      idempotencyKey: ApiClient.stableIdempotencyKey(
+        'undo_candidate_${candidate.candidateId}',
+        '${candidate.reviewRevision}',
+      ),
+      data: {'expected_review_revision': candidate.reviewRevision},
+    );
+    return PlanCandidateModel.fromJson(json);
+  }
+
   Future<JsonMap> confirmCandidate({
     required PlanCandidateModel candidate,
     required PlanningDraftModel draft,

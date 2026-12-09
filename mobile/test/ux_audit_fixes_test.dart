@@ -785,14 +785,9 @@ void main() {
           find.text('Đã tính lại theo thay đổi mới nhất'),
           findsOneWidget,
         );
-        expect(find.text('Sửa một chút'), findsOneWidget);
-        expect(find.text('Tùy chỉnh bằng giọng nói'), findsNothing);
-
-        await tester.tap(find.byKey(const ValueKey('plan-customize')));
-        await tester.pumpAndSettle();
-
-        expect(find.text('Tùy chỉnh theo ý tôi'), findsOneWidget);
-        expect(find.text('Gõ hoặc nói yêu cầu chỉnh'), findsOneWidget);
+        // Sửa/chốt bằng giọng ngay trên thanh đáy (đã bỏ nút sửa tay).
+        expect(find.text('Nói để sửa hoặc chốt'), findsOneWidget);
+        expect(find.byKey(const ValueKey('plan-customize')), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );

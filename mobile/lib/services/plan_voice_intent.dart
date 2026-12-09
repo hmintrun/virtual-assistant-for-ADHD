@@ -1,0 +1,165 @@
+/// Hiểu câu nói ngắn ở màn duyệt kế hoạch (UF2) bằng luật từ khóa trên máy:
+/// "chốt", "để sau" xử lý tức thì, không tốn lượt AI. Chỉ câu muốn SỬA mới gửi
+/// lên Backend (`user_instruction`) để AI hiểu ý và Python xếp lại lịch.
+enum PlanVoiceIntent {
+  /// Đồng ý chốt kế hoạch ("ok", "chốt đi", "được rồi").
+  confirm,
+
+  /// Lưu nháp, xem lại sau ("để sau", "lát nữa").
+  later,
+
+  /// Yêu cầu sửa cụ thể → gửi nguyên câu cho AI.
+  adjust,
+
+  /// Chê nhưng chưa nói sửa gì ("không ổn", "chưa được") → hỏi lại cụ thể.
+  needsDetail,
+
+  /// Không nghe rõ / quá ngắn.
+  unclear,
+}
+
+abstract final class PlanVoiceIntentParser {
+  static PlanVoiceIntent classify(String transcript) {
+    final text = _fold(transcript);
+    final words = text.split(' ').where((w) => w.isNotEmpty).toList();
+    if (words.isEmpty) return PlanVoiceIntent.unclear;
+    final padded = ' ${words.join(' ')} ';
+    bool has(Iterable<String> phrases) =>
+        phrases.any((phrase) => padded.contains(' $phrase '));
+
+    if (has(_later)) return PlanVoiceIntent.later;
+
+    final negated = has(_negations);
+    final wantsChange = has(_changeWords) || RegExp(r'\d').hasMatch(text);
+    if (wantsChange && words.length >= 2) return PlanVoiceIntent.adjust;
+    if (negated) return PlanVoiceIntent.needsDetail;
+    // Câu đồng ý thường rất ngắn; câu dài mà có "ok" dễ là yêu cầu kèm theo.
+    if (has(_confirm) && words.length <= 7) return PlanVoiceIntent.confirm;
+    if (words.length >= 3) return PlanVoiceIntent.adjust;
+    return PlanVoiceIntent.unclear;
+  }
+
+  static const _later = [
+    'de sau',
+    'lat nua',
+    'luc khac',
+    'tinh sau',
+    'xem sau',
+    'chut nua',
+    'de mai',
+    'de toi tinh',
+  ];
+
+  static const _negations = [
+    'khong',
+    'chua',
+    'khoan',
+    'ko',
+    'k on',
+    'hong',
+  ];
+
+  static const _confirm = [
+    'ok',
+    'oke',
+    'okay',
+    'okela',
+    'on',
+    'on roi',
+    'duoc',
+    'duoc roi',
+    'dung roi',
+    'dong y',
+    'chot',
+    'xac nhan',
+    'duyet',
+    'vay di',
+    'lam vay di',
+    'tot',
+    'tot roi',
+    'chuan',
+    'yes',
+    'u',
+    'uh',
+    'um',
+  ];
+
+  /// Từ báo hiệu muốn đổi bước/giờ/thời lượng.
+  static const _changeWords = [
+    'buoc',
+    'doi',
+    'chuyen',
+    'sua',
+    'tach',
+    'gop',
+    'them',
+    'bot',
+    'bo',
+    'xoa',
+    'sang',
+    'som',
+    'muon',
+    'tre',
+    'mai',
+    'sang mai',
+    'toi nay',
+    'toi mai',
+    'buoi toi',
+    'trua',
+    'chieu',
+    'gio',
+    'phut',
+    'tieng',
+    'thu',
+    'lui',
+    'len',
+    'xuong',
+    'ngan',
+    'dai',
+    'nhanh',
+    'cham',
+    'truoc',
+    'sau',
+    'chia',
+    'lam lai',
+    'xep lai',
+    'tuan',
+  ];
+
+  /// Viết thường + bỏ dấu tiếng Việt + bỏ dấu câu → so khớp ổn định dù STT
+  /// trả có dấu hay không.
+  static String _fold(String input) {
+    final buffer = StringBuffer();
+    for (final rune in input.toLowerCase().runes) {
+      final char = String.fromCharCode(rune);
+      final mapped = _plain[char];
+      if (mapped != null) {
+        buffer.write(mapped);
+      } else if (RegExp(r'[a-z0-9]').hasMatch(char)) {
+        buffer.write(char);
+      } else {
+        buffer.write(' ');
+      }
+    }
+    return buffer.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  static final Map<String, String> _plain = () {
+    const groups = {
+      'a': 'àáạảãâầấậẩẫăằắặẳẵ',
+      'e': 'èéẹẻẽêềếệểễ',
+      'i': 'ìíịỉĩ',
+      'o': 'òóọỏõôồốộổỗơờớợởỡ',
+      'u': 'ùúụủũưừứựửữ',
+      'y': 'ỳýỵỷỹ',
+      'd': 'đ',
+    };
+    final map = <String, String>{};
+    groups.forEach((plain, accented) {
+      for (final rune in accented.runes) {
+        map[String.fromCharCode(rune)] = plain;
+      }
+    });
+    return map;
+  }();
+}

@@ -883,6 +883,38 @@ class TaskProvider extends ChangeNotifier {
     });
   }
 
+  /// UF2: sửa phương án theo câu người dùng nói/gõ ("dời bước 2 sang tối mai").
+  Future<void> adjustCandidateByInstruction(String instruction) async {
+    final current = _candidate;
+    if (current == null) throw const ApiException('Chưa có phương án để sửa.');
+    final cleaned = instruction.trim();
+    if (cleaned.isEmpty) throw const ApiException('Cần nội dung yêu cầu điều chỉnh.');
+    await _runApi((revision) async {
+      _candidate = await _accept(
+        _planningApi.updateCandidateByInstruction(
+          candidate: current,
+          instruction: cleaned,
+        ),
+        revision,
+      );
+      _markCandidateFresh();
+      await _persist();
+    });
+  }
+
+  /// Hoàn tác lần sửa gần nhất (SnackBar Hoàn tác 5 giây).
+  Future<void> undoCandidateEdit() async {
+    final current = _candidate;
+    if (current == null) return;
+    await _runApi((revision) async {
+      _candidate = await _accept(
+        _planningApi.undoCandidateEdit(candidate: current),
+        revision,
+      );
+      await _persist();
+    });
+  }
+
   Future<void> confirmCandidateOnBackend({bool allowPartial = false}) async {
     final candidate = _candidate, draft = _draft;
     if (candidate == null || draft == null)
