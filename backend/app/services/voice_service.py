@@ -2434,14 +2434,18 @@ class EdgeTtsProvider:
         *,
         receive_timeout: int = 15,
         retry_delay_seconds: float = 0.15,
+        rate: str = "+0%",
     ) -> None:
         self._receive_timeout = receive_timeout
         self._retry_delay_seconds = retry_delay_seconds
+        # Nhịp đọc (vd. "-10%") — khớp tốc độ giọng Gemini trên app (kMelbelSpeechSpeed).
+        self._rate = rate
 
     async def _synthesize_once(self, cleaned: str, voice: str) -> bytes:
         communicate = edge_tts.Communicate(
             text=cleaned,
             voice=voice,
+            rate=self._rate,
             receive_timeout=self._receive_timeout,
         )
         audio_buf = io.BytesIO()
@@ -2912,7 +2916,10 @@ def build_tts_service(app_settings: Settings | None = None) -> TtsService:
         provider = FakeTtsProvider()
     else:
         receive_timeout = max(5, int(cfg.VOICE_TTS_TIMEOUT_SECONDS))
-        provider = EdgeTtsProvider(receive_timeout=receive_timeout)
+        provider = EdgeTtsProvider(
+            receive_timeout=receive_timeout,
+            rate=cfg.VOICE_TTS_RATE,
+        )
     return TtsService(
         provider,
         default_voice=cfg.VOICE_TTS_DEFAULT_VOICE,

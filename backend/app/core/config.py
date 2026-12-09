@@ -162,6 +162,8 @@ class Settings(BaseSettings):
     # Voice TTS (W3-09) — ưu tiên Edge-TTS trên Backend, fallback sang flutter_tts on-device.
     VOICE_TTS_PROVIDER: Literal["edge_tts", "fake"] = "edge_tts"
     VOICE_TTS_DEFAULT_VOICE: str = "vi-VN-HoaiMyNeural"
+    # Nhịp đọc Edge-TTS: chậm ~10% cho khớp giọng Gemini trên app (kMelbelSpeechSpeed = 0.9).
+    VOICE_TTS_RATE: str = Field(default="-10%", pattern=r"^[+-]\d{1,2}%$")
     VOICE_TTS_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0, le=60.0)
     VOICE_TTS_MAX_CHARS: int = Field(default=600, gt=0, le=2000)
     VOICE_TTS_CACHE_SIZE: int = Field(default=64, ge=0, le=512)
