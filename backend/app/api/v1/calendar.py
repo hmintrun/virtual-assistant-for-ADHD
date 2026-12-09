@@ -831,6 +831,8 @@ async def _execute_calendar_refresh(
     probe_conn = await service.get_connection_by_id(user_id, connection_id)
     if not probe_conn:
         raise _not_found("Không tìm thấy kết nối lịch.")
+    if db.in_transaction():
+        await db.rollback()
 
     async with get_connection_sync_lock(connection_id):
         if db.in_transaction():

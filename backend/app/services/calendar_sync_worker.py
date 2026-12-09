@@ -362,9 +362,17 @@ async def process_sync_job(
                     calendar_id=target_calendar_id,
                     event_id=str(existing_id),
                 )
-                if existing_event is None:
-                    raise
-                res = existing_event
+                if existing_event is None or existing_event.get("status") == "cancelled":
+                    # Sự kiện đã bị xóa/hủy trên Google (tombstone trả 200 status="cancelled" hoặc 404/410)
+                    retry_payload = dict(clean_payload)
+                    retry_payload.pop("id", None)
+                    res = await client.create_event(
+                        access_token=access_token,
+                        calendar_id=target_calendar_id,
+                        event_payload=retry_payload,
+                    )
+                else:
+                    res = existing_event
 
             now_done = datetime.now(UTC)
             created_event_id = res.get("id")

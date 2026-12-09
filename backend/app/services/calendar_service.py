@@ -306,6 +306,8 @@ def resolve_task_iana_timezone(
                     validated = _validate_iana_timezone(raw, default="")
                     if validated:
                         return validated
+    if not fallback_tz:
+        return ""
     return _validate_iana_timezone(fallback_tz)
 
 
@@ -362,6 +364,118 @@ async def next_session_google_event_id(
         if candidate not in used_ids:
             return candidate
         gen += 1
+
+
+def is_primary_alias_for_connection(
+    conn: CalendarConnection,
+    target_cal_id: str,
+) -> bool:
+    """Kiểm tra target_cal_id có đúng là email lịch primary của kết nối hay không (không áp dụng cho lịch phụ)."""
+    target = (target_cal_id or "").strip().lower()
+    return bool(
+        target
+        and _is_real_email_account_ref(conn.account_ref)
+        and target == str(conn.account_ref).strip().lower()
+    )
+
+
+async def migrate_primary_alias_link_in_place(
+    db: AsyncSession,
+    *,
+    conn: CalendarConnection,
+    current_links: Sequence[CalendarEventLink],
+    target_cal_id: str,
+    session_id: UUID,
+    now_utc: datetime,
+) -> tuple[CalendarEventLink | None, list[CalendarEventLink]]:
+    """Chuyển link bí danh 'primary' -> primary_email tại chỗ mà không xóa/tạo trùng (M-T1-3)."""
+    same_cal_link = next(
+        (
+            lk
+            for lk in current_links
+            if lk.connection_id == conn.id and lk.google_calendar_id == target_cal_id
+        ),
+        None,
+    )
+    is_alias_target = is_primary_alias_for_connection(conn, target_cal_id)
+    alias_links = [
+        lk
+        for lk in current_links
+        if is_alias_target and lk.connection_id == conn.id and lk.google_calendar_id == "primary"
+    ]
+    other_links = [
+        lk for lk in current_links if lk is not same_cal_link and lk not in alias_links
+    ]
+    if not alias_links:
+        return same_cal_link, other_links
+
+    if same_cal_link is not None:
+        for al in alias_links:
+            al.is_current = False
+            al.updated_at = now_utc
+            al.revision += 1
+        await db.flush()
+        return same_cal_link, other_links
+
+    al = alias_links[0]
+    for extra_al in alias_links[1:]:
+        extra_al.is_current = False
+        extra_al.updated_at = now_utc
+        extra_al.revision += 1
+
+    if al.google_event_id:
+        dup_row = await db.scalar(
+            select(CalendarEventLink)
+            .where(
+                CalendarEventLink.connection_id == conn.id,
+                CalendarEventLink.google_calendar_id == target_cal_id,
+                CalendarEventLink.google_event_id == al.google_event_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+        if dup_row is None:
+            al.google_calendar_id = target_cal_id
+            al.updated_at = now_utc
+            al.revision += 1
+            await db.flush()
+            return al, other_links
+        if dup_row.session_id == session_id:
+            al.is_current = False
+            al.updated_at = now_utc
+            al.revision += 1
+            await db.flush()
+            dup_row.is_current = True
+            if dup_row.synced_schedule_revision is None and al.synced_schedule_revision is not None:
+                dup_row.synced_schedule_revision = al.synced_schedule_revision
+                dup_row.google_etag = dup_row.google_etag or al.google_etag
+                dup_row.last_synced_at = dup_row.last_synced_at or al.last_synced_at
+            dup_row.updated_at = now_utc
+            dup_row.revision += 1
+            await db.flush()
+            return dup_row, other_links
+        if al.synced_schedule_revision is None:
+            al.google_event_id = await next_session_google_event_id(
+                db,
+                connection_id=conn.id,
+                calendar_id=target_cal_id,
+                session_id=session_id,
+            )
+            al.google_calendar_id = target_cal_id
+            al.updated_at = now_utc
+            al.revision += 1
+            await db.flush()
+            return al, other_links
+        al.is_current = False
+        al.updated_at = now_utc
+        al.revision += 1
+        await db.flush()
+        return None, other_links
+
+    al.google_calendar_id = target_cal_id
+    al.updated_at = now_utc
+    al.revision += 1
+    await db.flush()
+    return al, other_links
 
 
 class CalendarService:
@@ -614,15 +728,13 @@ class CalendarService:
             CalendarConnection.account_ref == account_ref,
         )
         existing_conn = (await self.db.execute(conn_stmt)).scalar_one_or_none()
-        if existing_conn is None and account_ref not in ("unknown@google.com", "unknown@gmail.com"):
+        if existing_conn is None and account_ref.lower() not in _PLACEHOLDER_ACCOUNT_REFS:
             unknown_stmt = (
                 select(CalendarConnection)
                 .where(
                     CalendarConnection.user_id == uid,
                     CalendarConnection.provider == "google",
-                    CalendarConnection.account_ref.in_(
-                        ("unknown@google.com", "unknown@gmail.com")
-                    ),
+                    func.lower(CalendarConnection.account_ref).in_(_PLACEHOLDER_ACCOUNT_REFS),
                 )
                 .order_by(CalendarConnection.created_at.desc())
             )
@@ -662,6 +774,13 @@ class CalendarService:
                         account_ref=account_ref,
                         raw_calendars=raw_cals,
                     )
+            else:
+                conn.read_calendar_ids = self._sanitize_read_calendar_ids(
+                    conn.read_calendar_ids,
+                    conn.write_calendar_id,
+                    account_ref=account_ref,
+                    raw_calendars=raw_cals,
+                )
         else:
             conn_id = uuid4()
             default_write_id = _resolve_default_write_calendar_id(
@@ -796,13 +915,12 @@ class CalendarService:
 
         result: dict[UUID, CalendarSyncHealth] = {}
         for c in connections:
-            last_err = last_err_map.get(c.id)
-            if (
-                last_err is None
-                and c.connection_state == "connected"
-                and not _has_calendar_write_scope(c.granted_scopes)
+            if c.connection_state == "connected" and not _has_calendar_write_scope(
+                c.granted_scopes
             ):
-                last_err = "MISSING_WRITE_SCOPE"
+                last_err: str | None = "MISSING_WRITE_SCOPE"
+            else:
+                last_err = last_err_map.get(c.id)
             result[c.id] = CalendarSyncHealth(
                 synced_links=synced_map.get(c.id, 0),
                 queued_jobs=queued_map.get(c.id, 0),
@@ -986,7 +1104,8 @@ class CalendarService:
         except CalendarAuthError:
             await self.mark_connection_needs_reconnect(conn.id)
             raise
-        if conn.account_ref in ("unknown@google.com", "unknown@gmail.com"):
+        restored_placeholder_account_ref = False
+        if (conn.account_ref or "").strip().lower() in _PLACEHOLDER_ACCOUNT_REFS:
             for item in raw_items:
                 cal_id = item.get("id")
                 if (
@@ -1009,6 +1128,7 @@ class CalendarService:
                         try:
                             await self.db.commit()
                             await self.db.refresh(conn)
+                            restored_placeholder_account_ref = True
                         except IntegrityError:
                             await self.db.rollback()
                             conn = await self.get_connection_by_id(user_id, connection_id) or conn
@@ -1017,11 +1137,24 @@ class CalendarService:
         current_read_ids = list(conn.read_calendar_ids or [])
         normalized_write_id = conn.write_calendar_id
         if normalized_write_id is None and _has_calendar_write_scope(conn.granted_scopes):
-            normalized_write_id = _resolve_default_write_calendar_id(
-                raw_items,
-                granted_scopes=conn.granted_scopes,
-                account_ref=conn.account_ref,
-            )
+            has_confirmed_cfg = (
+                await self.db.scalar(
+                    select(CalendarPreview.id)
+                    .where(
+                        CalendarPreview.user_id == conn.user_id,
+                        CalendarPreview.connection_id == conn.id,
+                        CalendarPreview.kind == "configuration",
+                        CalendarPreview.status == "confirmed",
+                    )
+                    .limit(1)
+                )
+            ) is not None
+            if restored_placeholder_account_ref or (conn.revision == 1 and not has_confirmed_cfg):
+                normalized_write_id = _resolve_default_write_calendar_id(
+                    raw_items,
+                    granted_scopes=conn.granted_scopes,
+                    account_ref=conn.account_ref,
+                )
         elif isinstance(normalized_write_id, str) and normalized_write_id.strip() == "primary":
             normalized_write_id = _normalize_primary_calendar_id(
                 normalized_write_id,
@@ -1556,7 +1689,7 @@ class CalendarService:
 
         if conn.connection_state != "connected" or not conn.write_calendar_id:
             return 0
-        if conn.granted_scopes and not _has_calendar_write_scope(conn.granted_scopes):
+        if not _has_calendar_write_scope(conn.granted_scopes):
             return 0
 
         uid = _resolve_uuid(user_id)
@@ -1575,9 +1708,9 @@ class CalendarService:
                     Session.status == "scheduled",
                     Session.scheduled_end > now_utc,
                     Step.user_id == uid,
-                    Step.status.notin_(("completed", "skipped", "cancelled")),
+                    Step.status.notin_(("completed", "skipped", "cancelled", "archived")),
                     Task.user_id == uid,
-                    Task.status.notin_(("completed", "skipped", "cancelled")),
+                    Task.status.notin_(("completed", "skipped", "cancelled", "archived")),
                 )
                 .order_by(Session.scheduled_start.asc(), Session.id.asc())
             )
@@ -1696,6 +1829,22 @@ class CalendarService:
                 payload_snapshot["description"] = description
             return payload_snapshot
 
+        async def _cancel_failed_conflict_jobs_for_link(target_link_id: UUID) -> None:
+            await self.db.execute(
+                update(CalendarSyncJob)
+                .where(
+                    CalendarSyncJob.user_id == uid,
+                    CalendarSyncJob.event_link_id == target_link_id,
+                    CalendarSyncJob.job_state.in_(("failed", "conflict")),
+                )
+                .values(
+                    job_state="cancelled",
+                    updated_at=now_utc,
+                    revision=CalendarSyncJob.revision + 1,
+                )
+                .execution_options(synchronize_session="fetch")
+            )
+
         enqueued = 0
         for sess, step, task in sess_rows:
             if str(sess.id) in busy_session_ids:
@@ -1703,18 +1852,23 @@ class CalendarService:
 
             sess_links = links_by_session.get(sess.id, [])
             current_links = [lk for lk in sess_links if lk.is_current]
-            same_cal_link = next(
-                (lk for lk in current_links if lk.google_calendar_id == write_cal_id),
-                None,
-            )
 
             try:
                 async with self.db.begin_nested():
+                    same_cal_link, non_alias_current_links = await migrate_primary_alias_link_in_place(
+                        self.db,
+                        conn=conn,
+                        current_links=current_links,
+                        target_cal_id=write_cal_id,
+                        session_id=sess.id,
+                        now_utc=now_utc,
+                    )
                     if same_cal_link is not None:
                         if (
                             same_cal_link.sync_state == "synced"
                             and same_cal_link.synced_schedule_revision == sess.schedule_revision
                         ):
+                            await _cancel_failed_conflict_jobs_for_link(same_cal_link.id)
                             continue
                         if same_cal_link.sync_state == "diverged":
                             # Giữ is_current=True, để reconcile_external_link_changes xử lý, không INSERT trùng
@@ -1751,6 +1905,8 @@ class CalendarService:
                         same_cal_link.updated_at = now_utc
                         same_cal_link.revision += 1
 
+                        await _cancel_failed_conflict_jobs_for_link(same_cal_link.id)
+
                         key_prefix = f"bf:{sess.id.hex}:v{sess.schedule_revision}:r"
                         retry_seq = _next_retry_seq(key_prefix)
                         idem_key = f"{key_prefix}{retry_seq}"
@@ -1776,7 +1932,7 @@ class CalendarService:
                         await self.db.flush()
                         enqueued += 1
                     else:
-                        if not current_links:
+                        if not non_alias_current_links:
                             # Tôn trọng K19: nếu sự kiện ở đúng revision và đúng lịch đã bị xóa ngoài Google thì không tự tạo lại
                             already_deleted_ext = any(
                                 (not lk.is_current)
@@ -1789,11 +1945,12 @@ class CalendarService:
                                 continue
 
                         # Đóng các link is_current cũ ở lịch khác (nếu user vừa đổi write_calendar_id)
-                        for old_lk in current_links:
+                        for old_lk in non_alias_current_links:
                             old_lk.is_current = False
                             old_lk.desired_schedule_revision = sess.schedule_revision
                             old_lk.updated_at = now_utc
                             old_lk.revision += 1
+                            await _cancel_failed_conflict_jobs_for_link(old_lk.id)
                             if existing_event_action != "keep" and old_lk.google_event_id:
                                 old_lk.sync_state = "pending"
                                 del_prefix = (

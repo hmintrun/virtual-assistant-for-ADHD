@@ -32,7 +32,7 @@ from app.schemas.calendar import (
     ExcludedCalendarSource,
     ManualBusyInterval,
 )
-from app.services.calendar_service import CalendarService, _resolve_uuid
+from app.services.calendar_service import _PLACEHOLDER_ACCOUNT_REFS, CalendarService, _resolve_uuid
 from app.services.google_calendar_client import CalendarAuthError, CalendarClientError
 
 logger = logging.getLogger(__name__)
@@ -257,8 +257,7 @@ async def ingest_calendar_sources(
     event_to_session: dict[tuple[str, str], _SessionWindow] = {}
     event_id_to_session: dict[str, _SessionWindow] = {}
     session_id_to_session: dict[str, _SessionWindow] = {}
-    session_id_to_task_id: dict[str, str] = {}
-    for link, sess, task_id in active_links:
+    for link, sess, _task_id in active_links:
         win = _SessionWindow(
             id=sess.id,
             scheduled_start=sess.scheduled_start,
@@ -270,10 +269,9 @@ async def ingest_calendar_sources(
             event_to_session[(link.google_calendar_id, link.google_event_id)] = win
             event_id_to_session[link.google_event_id] = win
         session_id_to_session[str(win.id)] = win
-        if task_id:
-            session_id_to_task_id[str(win.id)] = str(task_id)
 
     # 3. Duyệt qua từng nguồn Calendar được chọn
+    fetched_canonical_sources: set[tuple[str, str]] = set()
     for src in selected_sources:
         src_key = (src.connection_id, src.google_calendar_id)
         if src_key in excluded_map:
@@ -288,6 +286,19 @@ async def ingest_calendar_sources(
                     f"Không tìm thấy kết nối {src.connection_id}", status_code=404
                 )
             conn_id_val = conn.id
+
+            acct_ref = conn.account_ref.strip() if isinstance(conn.account_ref, str) else ""
+            canonical_cal_id = (
+                acct_ref
+                if src.google_calendar_id == "primary"
+                and acct_ref
+                and acct_ref.lower() not in _PLACEHOLDER_ACCOUNT_REFS
+                else src.google_calendar_id
+            )
+            canonical_key = (str(conn.id), canonical_cal_id)
+            if canonical_key in fetched_canonical_sources:
+                continue
+            fetched_canonical_sources.add(canonical_key)
 
             access_token = await cal_service.get_valid_access_token(conn)
             raw_events = await client.list_events(
@@ -335,9 +346,6 @@ async def ingest_calendar_sources(
                                 )
                                 session_id_to_session[proactive_session_id] = win
                                 matched_session = win
-                                step = await db.get(Step, win.step_id)
-                                if step and step.task_id:
-                                    session_id_to_task_id[proactive_session_id] = str(step.task_id)
                         except Exception:
                             pass
                 if matched_session is None and (src.google_calendar_id, normalized.google_event_id) in event_to_session:
