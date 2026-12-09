@@ -28,7 +28,11 @@ from app.services.calendar_service import (
     _resolve_uuid,
     get_connection_sync_lock,
 )
-from app.services.google_calendar_client import CalendarAuthError, CalendarConflictError
+from app.services.google_calendar_client import (
+    CalendarAuthError,
+    CalendarClientError,
+    CalendarConflictError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -358,9 +362,17 @@ async def process_sync_job(
                     calendar_id=target_calendar_id,
                     event_id=str(existing_id),
                 )
-                if existing_event is None:
-                    raise
-                res = existing_event
+                if existing_event is None or existing_event.get("status") == "cancelled":
+                    # Sự kiện đã bị xóa/hủy trên Google (tombstone trả 200 status="cancelled" hoặc 404/410)
+                    retry_payload = dict(clean_payload)
+                    retry_payload.pop("id", None)
+                    res = await client.create_event(
+                        access_token=access_token,
+                        calendar_id=target_calendar_id,
+                        event_payload=retry_payload,
+                    )
+                else:
+                    res = existing_event
 
             now_done = datetime.now(UTC)
             created_event_id = res.get("id")
@@ -438,13 +450,67 @@ async def process_sync_job(
                 await db.commit()
                 return "failed"
 
-            res = await client.update_event(
-                access_token=access_token,
-                calendar_id=target_calendar_id,
-                event_id=target_google_event_id,
-                event_payload=clean_payload,
-                expected_etag=effective_etag,
-            )
+            recreated_event_id: str | None = None
+            try:
+                res = await client.update_event(
+                    access_token=access_token,
+                    calendar_id=target_calendar_id,
+                    event_id=target_google_event_id,
+                    event_payload=clean_payload,
+                    expected_etag=effective_etag,
+                )
+            except CalendarClientError as exc:
+                if exc.status_code not in (404, 410):
+                    raise
+                if link_id is not None and target_kind == "session_event":
+                    # Sự kiện phiên đã bị xóa ngoài Google (404/410) -> tạo lại bằng create_event
+                    create_payload = dict(clean_payload)
+                    if target_google_event_id and "id" not in create_payload:
+                        create_payload["id"] = target_google_event_id
+                    try:
+                        res = await client.create_event(
+                            access_token=access_token,
+                            calendar_id=target_calendar_id,
+                            event_payload=create_payload,
+                        )
+                    except CalendarConflictError:
+                        # Tombstone 410 giữ ID cũ trên Google -> bỏ id cố định để Google cấp id mới
+                        create_payload.pop("id", None)
+                        res = await client.create_event(
+                            access_token=access_token,
+                            calendar_id=target_calendar_id,
+                            event_payload=create_payload,
+                        )
+                    recreated_event_id = res.get("id") or target_google_event_id
+                else:
+                    now_err = datetime.now(UTC)
+                    if link_id is not None:
+                        await db.execute(
+                            update(CalendarEventLink)
+                            .where(CalendarEventLink.id == link_id)
+                            .values(
+                                is_current=False,
+                                sync_state="deleted_externally",
+                                updated_at=now_err,
+                                revision=CalendarEventLink.revision + 1,
+                            )
+                            .execution_options(synchronize_session="fetch")
+                        )
+                    await _update_sync_job_core(
+                        db,
+                        job_id,
+                        values={
+                            "job_state": "failed",
+                            "last_error_code": "EVENT_DELETED_EXTERNALLY",
+                            "attempt_count": 5,
+                            "lease_expires_at": None,
+                            "updated_at": now_err,
+                        },
+                    )
+                    await _sync_identity_map(db, job_id=job_id, conn_id=conn_id, link_id=link_id)
+                    await db.commit()
+                    return "failed"
+
             now_done = datetime.now(UTC)
             if link_id is not None:
                 sync_state_expr = (
@@ -459,17 +525,20 @@ async def process_sync_job(
                     if target_schedule_revision is not None
                     else "synced"
                 )
+                link_update_values: dict[str, Any] = {
+                    "google_etag": res.get("etag"),
+                    "synced_schedule_revision": target_schedule_revision,
+                    "sync_state": sync_state_expr,
+                    "last_synced_at": now_done,
+                    "updated_at": now_done,
+                    "revision": CalendarEventLink.revision + 1,
+                }
+                if recreated_event_id is not None:
+                    link_update_values["google_event_id"] = recreated_event_id
                 await db.execute(
                     update(CalendarEventLink)
                     .where(CalendarEventLink.id == link_id)
-                    .values(
-                        google_etag=res.get("etag"),
-                        synced_schedule_revision=target_schedule_revision,
-                        sync_state=sync_state_expr,
-                        last_synced_at=now_done,
-                        updated_at=now_done,
-                        revision=CalendarEventLink.revision + 1,
-                    )
+                    .values(**link_update_values)
                     .execution_options(synchronize_session="fetch")
                 )
 

@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 /// Một phiên sắp tới cần nhắc trước (UF3). Chỉ chứa dữ liệu hiển thị, không
@@ -89,8 +88,49 @@ class AlarmService {
       FlutterLocalNotificationsPlugin();
 
   static const int _endAlarmId = 9001;
+  static const int _focusReturnNudgeId = 9009;
   static const String _channelId = 'focus_session_end';
   static const String _channelName = 'Chuông kết thúc phiên';
+  static const String _nudgeChannelId = 'focus_return_nudge';
+  static const String _nudgeChannelName = 'Nhắc quay lại phiên tập trung';
+
+  /// Payload chuông hết phiên: `focus_end:<runId>`. Chạm thông báo hoặc
+  /// full-screen intent (máy đang khóa) → mở thẳng FocusScreen để Check-in UF5.
+  /// MainActivity.kt khớp đúng tiền tố này để bật hiện-trên-màn-khóa.
+  static const String focusEndPayloadPrefix = 'focus_end:';
+
+  static String focusEndPayload(String runId) => '$focusEndPayloadPrefix$runId';
+
+  /// runId trong payload chuông hết phiên; null nếu payload không phải loại đó.
+  static String? focusEndRunId(String? payload) {
+    if (payload == null || !payload.startsWith(focusEndPayloadPrefix)) {
+      return null;
+    }
+    final runId = payload.substring(focusEndPayloadPrefix.length).trim();
+    return runId.isEmpty ? null : runId;
+  }
+
+  /// Nhắc chủ động trên Android khi người dùng thoát app giữa lúc phiên đang chạy.
+  Future<void> showFocusReturnNudge({
+    required String stepTitle,
+    required int remainingMinutes,
+  }) =>
+      _plugin.show(
+        _focusReturnNudgeId,
+        'Phiên tập trung vẫn đang chạy (còn ${remainingMinutes}p)',
+        'Chạm để quay lại "$stepTitle" cùng Melbel.',
+        const NotificationDetails(
+          android: AndroidNotificationDetails(
+            _nudgeChannelId,
+            _nudgeChannelName,
+            importance: Importance.high,
+            priority: Priority.high,
+            category: AndroidNotificationCategory.reminder,
+          ),
+        ),
+      );
+
+  Future<void> cancelFocusReturnNudge() => _plugin.cancel(_focusReturnNudgeId);
 
   final StreamController<String> _taps = StreamController<String>.broadcast();
 
@@ -99,7 +139,7 @@ class AlarmService {
   Stream<String> get notificationTaps => _taps.stream;
 
   Future<void> init() async {
-    tzdata.initializeTimeZones();
+    tz.setLocalLocation(tz.UTC);
     const android = AndroidInitializationSettings('@mipmap/ic_launcher');
     await _plugin.initialize(
       const InitializationSettings(android: android),
@@ -131,6 +171,22 @@ class AlarmService {
       _plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
 
+  Future<bool> canSendNotifications() async {
+    try {
+      return await _android?.areNotificationsEnabled() ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> canScheduleExactAlarms() async {
+    try {
+      return await _android?.canScheduleExactNotifications() ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> requestNotificationPermission() async =>
       await _android?.requestNotificationsPermission() ?? false;
 
@@ -140,6 +196,12 @@ class AlarmService {
     if (await android.canScheduleExactNotifications() == true) return true;
     return await android.requestExactAlarmsPermission() ?? false;
   }
+
+  /// Android 14+: mở trang Cài đặt "Thông báo toàn màn hình" nếu chưa bật
+  /// (không giả lập cấp quyền). Android < 14 trả true ngay. Thiếu quyền này chuông
+  /// vẫn kêu, chỉ hiện dạng heads-up thay vì phủ toàn màn hình khóa.
+  Future<bool> requestFullScreenIntentPermission() async =>
+      await _android?.requestFullScreenIntentPermission() ?? false;
 
   /// Trả về true nếu đủ quyền để chuông kêu đúng giờ.
   Future<bool> requestPermissions() async {
@@ -161,9 +223,13 @@ class AlarmService {
   }
 
   /// Đặt chuông kết thúc phiên. Trả về mốc thực sự đã đặt (đã làm tròn giây).
+  ///
+  /// [runId] có giá trị → gắn payload [focusEndPayload] để chuông mở thẳng màn
+  /// Check-in. Chuông KHÔNG tự đánh dấu hoàn thành gì cả (AGENTS.md §2.1).
   Future<DateTime> scheduleEnd(
     DateTime endsAt, {
     required String stepTitle,
+    String? runId,
   }) async {
     final aligned = alignToSecond(endsAt);
     final when = tz.TZDateTime.from(aligned.toUtc(), tz.UTC);
@@ -182,11 +248,17 @@ class AlarmService {
           category: AndroidNotificationCategory.alarm,
           audioAttributesUsage: AudioAttributesUsage.alarm,
           playSound: true,
+          // Máy đang khóa/tắt màn hình → phủ toàn màn hình như đồng hồ báo thức.
+          // Chỉ chuông hết phiên được bật; nhắc trước phiên 15/10/5p thì không
+          // (AGENTS.md cấm pop-up bất ngờ).
+          fullScreenIntent: true,
+          visibility: NotificationVisibility.public,
         ),
       ),
       androidScheduleMode: AndroidScheduleMode.alarmClock,
       uiLocalNotificationDateInterpretation:
           UILocalNotificationDateInterpretation.absoluteTime,
+      payload: runId == null ? null : focusEndPayload(runId),
     );
     return aligned;
   }
@@ -446,17 +518,25 @@ class AlarmService {
             now: now,
           ));
 
+  /// Đặt danh sách nhắc trước phiên đã được đối chiếu từ máy chủ (`GET /reminders`).
+  Future<int> scheduleExplicitReminders(List<PreSessionReminder> plan) =>
+      _exclusive(() => _applyPreSessionReminderPlan(plan));
+
   Future<int> _schedulePreSessionReminders({
     required List<ReminderSession> sessions,
     List<int>? offsetsSeconds,
     DateTime? now,
   }) async {
-    await _cancelPreSessionReminders();
     final plan = planPreSessionReminders(
       sessions: sessions,
       offsetsSeconds: offsetsSeconds,
       now: now ?? DateTime.now(),
     );
+    return _applyPreSessionReminderPlan(plan);
+  }
+
+  Future<int> _applyPreSessionReminderPlan(List<PreSessionReminder> plan) async {
+    await _cancelPreSessionReminders();
     final entries = <String>[];
     for (final reminder in plan) {
       final text = preSessionText(reminder);

@@ -163,6 +163,7 @@ class PlanningApi {
   }) async {
     final json = await _client.postData(
       '/drafts/${Uri.encodeComponent(draft.draftId)}/analyze',
+      receiveTimeout: const Duration(seconds: 35),
       idempotencyKey: ApiClient.stableIdempotencyKey(
         'analyze_${draft.draftId}',
         '${draft.summaryRevision}_${draft.planningInputRevision}_${draft.rawInput}_${message ?? ''}',
@@ -318,6 +319,19 @@ class PlanningApi {
     await _client.deleteData('/drafts/${Uri.encodeComponent(draftId)}');
   }
 
+  Future<JsonMap> deleteTask(
+    String taskId, {
+    int? expectedTaskRevision,
+  }) =>
+      _client.deleteData(
+        '/tasks/${Uri.encodeComponent(taskId)}',
+        queryParameters: expectedTaskRevision != null
+            ? {'expected_task_revision': expectedTaskRevision}
+            : null,
+        idempotent: true,
+        idempotencyKey: ApiClient.newIdempotencyKey('task_delete'),
+      );
+
   Future<PlanCandidateModel> updateCandidateStep({
     required PlanCandidateModel candidate,
     required String clientStepKey,
@@ -352,18 +366,20 @@ class PlanningApi {
   Future<JsonMap> confirmCandidate({
     required PlanCandidateModel candidate,
     required PlanningDraftModel draft,
+    bool allowPartial = false,
   }) =>
       _client.postData(
         '/candidates/${Uri.encodeComponent(candidate.candidateId)}/confirm',
         idempotencyKey: ApiClient.stableIdempotencyKey(
           'confirm_candidate_${candidate.candidateId}',
-          '${candidate.reviewRevision}_${draft.summaryRevision}_${draft.planningInputRevision}',
+          '${candidate.reviewRevision}_${draft.summaryRevision}_${draft.planningInputRevision}${allowPartial ? '_partial' : ''}',
         ),
         data: {
           'expected_review_revision': candidate.reviewRevision,
           'expected_summary_revision': draft.summaryRevision,
           'expected_planning_input_revision': draft.planningInputRevision,
           'expected_source_revisions': candidate.sourceRevisions,
+          if (allowPartial) 'allow_partial': true,
         },
       );
 

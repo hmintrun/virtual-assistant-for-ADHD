@@ -42,12 +42,15 @@ _UF6_REASON_MAP: dict[str, str] = {
 
 
 def _has_schedule_diff(changes: ProposedChanges) -> bool:
-    """Kiểm tra phương án đề xuất có thực sự thêm/dời/hủy phiên hoặc thêm bước mới hay không."""
+    """Kiểm tra phương án đề xuất có thay đổi lịch, bước, deadline hoặc giờ rảnh hay không."""
     return bool(
         changes.sessions_to_move
         or changes.sessions_to_add
         or changes.sessions_to_cancel
         or changes.steps_to_add
+        or changes.steps_to_skip
+        or changes.proposed_time_constraint is not None
+        or changes.proposed_availability is not None
     )
 
 

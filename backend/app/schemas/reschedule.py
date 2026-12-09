@@ -5,9 +5,16 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 
-from app.schemas.common import ApiModel, BlockingReason, SessionSegment
+from app.schemas.availability import DraftAvailability
+from app.schemas.common import (
+    ApiModel,
+    BlockingReason,
+    SessionSegment,
+    TimeBudgetBreakdown,
+    TimeConstraint,
+)
 from app.schemas.execution import SessionRunData
 
 TriggerReason = Literal[
@@ -62,6 +69,9 @@ class ProposalFeasibilityData(ApiModel):
     deficit_seconds: int | None = Field(default=None, alias="deficit_seconds")
     blocking_reasons: list[BlockingReason] = Field(default_factory=list)
     next_horizon_preview: dict[str, Any] | None = Field(default=None, alias="next_horizon_preview")
+    breakdown: TimeBudgetBreakdown | None = None
+    earliest_feasible_end_at: datetime | None = None
+    suggested_extra_free_seconds_per_day: int | None = Field(default=None, ge=1)
 
 
 class ProposalScheduleVersionData(ApiModel):
@@ -196,6 +206,33 @@ class ContinuationRequest(ApiModel):
     allowed_task_ids: list[str] | None = None
 
 
+class ManualSessionMoveRequest(ApiModel):
+    """Yêu cầu dời đích danh một phiên tập trung sang mốc thời gian mới (UF6 Track 3)."""
+
+    session_id: str = Field(min_length=1)
+    target_start: AwareDatetime
+
+
+class ManualRescheduleEdits(ApiModel):
+    """Chỉnh sửa thủ công có cấu trúc cho công việc đã chốt ở UF6."""
+
+    new_time_constraint: TimeConstraint | None = None
+    availability_override: DraftAvailability | None = None
+    session_moves: list[ManualSessionMoveRequest] = Field(default_factory=list)
+    cancel_session_ids: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list)
+    skip_step_ids: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_manual_edits(self) -> ManualRescheduleEdits:
+        move_ids = [item.session_id for item in self.session_moves]
+        if len(set(move_ids)) != len(move_ids):
+            raise ValueError("session_moves không được chứa session_id bị trùng.")
+        overlap = set(move_ids) & set(self.cancel_session_ids)
+        if overlap:
+            raise ValueError("Không thể vừa dời vừa hủy cùng một session_id trong cùng yêu cầu.")
+        return self
+
+
 class CreateProposalRequest(ApiModel):
     """Dòng 33 trên API Sheet (POST /api/v1/proposals)."""
 
@@ -206,6 +243,7 @@ class CreateProposalRequest(ApiModel):
     expected_source_revisions: ProposalSourceRevisions
     request_text: str | None = None
     continuation_request: ContinuationRequest | None = None
+    manual_edits: ManualRescheduleEdits | None = None
 
 
 class ProposalTimeRange(ApiModel):
@@ -281,6 +319,15 @@ class ProposedStepItem(ApiModel):
     estimated_base_seconds: int = Field(gt=0)
 
 
+class ProposedStepSkipItem(ApiModel):
+    """Mục bỏ qua bước trong proposed_changes.steps_to_skip (Track 3 / BUG-04)."""
+
+    task_id: str = Field(min_length=1)
+    step_id: str = Field(min_length=1)
+    step_title: str = Field(min_length=1)
+    cancelled_session_count: int = Field(default=0, ge=0)
+
+
 class ProposedChanges(ApiModel):
     """Chi tiết các thay đổi dự kiến trong RescheduleProposal."""
 
@@ -288,6 +335,9 @@ class ProposedChanges(ApiModel):
     sessions_to_add: list[ProposedSessionAddItem] = Field(default_factory=list)
     sessions_to_cancel: list[ProposedSessionCancelItem] = Field(default_factory=list)
     steps_to_add: list[ProposedStepItem] = Field(default_factory=list)
+    steps_to_skip: list[ProposedStepSkipItem] = Field(default_factory=list)
+    proposed_time_constraint: TimeConstraint | None = None
+    proposed_availability: DraftAvailability | None = None
     next_horizon_from: datetime | None = None
     next_horizon_to: datetime | None = None
 
@@ -369,6 +419,7 @@ class RebuildProposalRequest(ApiModel):
 
     expected_proposal_revision: int = Field(ge=1)
     request_text: str | None = None
+    manual_edits: ManualRescheduleEdits | None = None
 
 
 class ApproveProposalRequest(ApiModel):

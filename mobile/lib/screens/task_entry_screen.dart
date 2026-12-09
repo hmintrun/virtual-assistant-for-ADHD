@@ -31,12 +31,17 @@ class TaskEntryScreen extends StatefulWidget {
   State<TaskEntryScreen> createState() => _TaskEntryScreenState();
 }
 
-class _TaskEntryScreenState extends State<TaskEntryScreen> {
+class _TaskEntryScreenState extends State<TaskEntryScreen>
+    with WidgetsBindingObserver {
   late final TextEditingController _titleController;
   final FocusNode _titleFocusNode = FocusNode();
   bool _isNavigating = false;
   bool _isListening = false;
   bool _startingSpeech = false;
+  bool _isTranscribing = false;
+  Timer? _recordingTicker;
+  int _recordingSeconds = 0;
+  bool _hasHeardSpeech = false;
   String _recognizedWords = '';
   late final OnDeviceSpeechService _speechService =
       widget.speechService ?? OnDeviceSpeechService();
@@ -65,13 +70,32 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
   int _voiceFailures = 0;
   bool _showEditor = false;
   String? _voiceHint;
-  String _melbelHint = 'Bạn muốn làm việc gì?';
+  String _melbelHint = 'Làm gì nào?';
 
-  static const List<String> _samplePrompts = [
-    'Viết báo cáo trước 18:00 ngày mai',
-    'Ôn bài 1 tiếng tối nay 20:00–21:00',
-    'Dọn bàn làm việc 25 phút',
+  static const List<(String prompt, String title, String badge, IconData icon)>
+      _quickPresets = [
+    (
+      'Viết báo cáo trước 18:00 ngày mai',
+      'Viết báo cáo',
+      '18:00 mai',
+      Icons.description_outlined,
+    ),
+    (
+      'Ôn bài 1 tiếng tối nay 20:00–21:00',
+      'Ôn bài 1 tiếng',
+      '20:00 nay',
+      Icons.menu_book_rounded,
+    ),
+    (
+      'Dọn bàn làm việc 25 phút',
+      'Dọn bàn làm việc',
+      '25p',
+      Icons.cleaning_services_outlined,
+    ),
   ];
+
+  static final List<String> _samplePrompts =
+      _quickPresets.map((preset) => preset.$1).toList(growable: false);
 
   void _applySample(TaskProvider task, String sample) {
     _titleController.text = sample;
@@ -85,20 +109,37 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _titleController = TextEditingController(
       text: context.read<TaskProvider>().inputText,
     );
     _showEditor = _titleController.text.trim().isNotEmpty;
     final recorder = _recorder;
     if (recorder != null) {
-      recorder.onAutoStopped = (recording) => unawaited(_transcribe(recording));
-      recorder.onAutoStopFailed = (_) => _offerOnDevice();
+      recorder.onAutoStopped = (recording) {
+        _stopRecordingFeedback();
+        unawaited(_transcribe(recording));
+      };
+      recorder.onAutoStopFailed = (error) {
+        if (mounted) _handleRecorderError(error);
+      };
+      try {
+        recorder.onAmplitudeLevel = (_, hasSpeech) {
+          if (!mounted || !_isListening || !hasSpeech || _hasHeardSpeech) {
+            return;
+          }
+          setState(() => _hasHeardSpeech = true);
+        };
+      } on UnimplementedError {
+        // Fake test recorders chưa implement callback biên độ vẫn hoạt động bình thường.
+      }
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && recorder == null) {
         _speechService.requestAndroidPermission();
       }
       if (mounted && recorder != null) {
+        unawaited(Uf1VoiceRecorderService.cleanupOrphanRecordings());
         _recordingStart = recorder
             .hasPermission()
             .then<void>((_) {}, onError: (Object _, StackTrace __) {});
@@ -107,7 +148,39 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    if (!_isListening && !_startingSpeech && !_isTranscribing) return;
+    _stopRecordingFeedback();
+    if (_isListening && !_isTranscribing) {
+      final recorder = _recorder;
+      if (_useOnDevice || recorder == null) {
+        unawaited(_speechService.cancel());
+      } else {
+        unawaited(recorder.cancel());
+      }
+    }
+    if (_isTranscribing) {
+      _stt.cancel();
+    }
+    if (mounted) {
+      setState(() {
+        _isListening = false;
+        _startingSpeech = false;
+        _isTranscribing = false;
+        _voiceHint =
+            'Đã tạm dừng thu âm khi rời màn hình. Chạm mic để nói lại.';
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _stopRecordingFeedback();
     _stt.cancel();
     _speechService.dispose();
     final recorder = _recorder;
@@ -115,6 +188,11 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
       recorder.onAutoStopped =
           (recording) => unawaited(recorder.deleteRecording(recording.path));
       recorder.onAutoStopFailed = null;
+      try {
+        recorder.onAmplitudeLevel = null;
+      } on UnimplementedError {
+        // Fake test recorders chưa implement callback biên độ vẫn dọn dẹp an toàn.
+      }
       unawaited((_recordingStart ?? Future<void>.value())
           .whenComplete(recorder.dispose));
     }
@@ -123,37 +201,42 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
     super.dispose();
   }
 
-  void _onQuickDeadline(DateTime deadline) {
-    context.read<TaskProvider>().setDeadline(deadline);
+  void _startRecordingFeedback() {
+    _recordingTicker?.cancel();
+    _recordingSeconds = 0;
+    _hasHeardSpeech = false;
+    _recordingTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || !_isListening) return;
+      setState(() => _recordingSeconds += 1);
+    });
   }
 
-  Future<void> _pickDeadline() async {
-    final task = context.read<TaskProvider>();
-    final now = DateTime.now();
-    final current = task.deadline;
-    final initial = current != null && current.isAfter(now)
-        ? current.toLocal()
-        : now.add(const Duration(days: 1));
-    final day = await showDatePicker(
-        context: context,
-        initialDate: initial,
-        firstDate: DateTime(now.year, now.month, now.day),
-        lastDate: DateTime(9999, 12, 31),
-        helpText: 'Chọn ngày hạn chót');
-    if (day == null || !mounted) return;
-    final time = await showMelbelTimePicker(
-        context: context, initialTime: TimeOfDay.fromDateTime(initial));
-    if (time == null || !mounted) return;
-    final deadline =
-        DateTime(day.year, day.month, day.day, time.hour, time.minute);
-    if (!deadline.isAfter(DateTime.now())) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Hãy chọn hạn chót trong tương lai.')));
+  void _stopRecordingFeedback() {
+    _recordingTicker?.cancel();
+    _recordingTicker = null;
+    _recordingSeconds = 0;
+    _hasHeardSpeech = false;
+  }
+
+  void _handleRecorderError(RecorderException error) {
+    _stopRecordingFeedback();
+    if (Uf1VoiceRecorderService.shouldKeepServerVoice(error)) {
+      if (!mounted) return;
+      setState(() {
+        _isListening = false;
+        _startingSpeech = false;
+        if (error.errorCode == 'MIC_PERMISSION_DENIED') {
+          _showEditor = true;
+          _voiceHint =
+              'Chưa có quyền dùng micro. Hãy cấp quyền hoặc gõ công việc bên dưới.';
+        } else {
+          _voiceHint = error.message;
+        }
+      });
       return;
     }
-    task.setDeadline(deadline);
+    _offerOnDevice();
   }
-
   Future<void> _continue() async {
     final task = context.read<TaskProvider>();
     if (task.isApiBusy || _isNavigating) return;
@@ -209,8 +292,10 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
   void _finishSpeechAttempt({
     bool failed = false,
     bool lowConfidence = false,
+    String? customHint,
   }) {
     if (!mounted || !_isListening) return;
+    _stopRecordingFeedback();
     final words = _recognizedWords.trim();
     final success = !failed && words.isNotEmpty;
     setState(() {
@@ -234,24 +319,33 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
         _showEditor = true;
       }
     });
-    if (!success) _showVoiceFailure();
+    if (!success) _showVoiceFailure(customHint);
   }
 
-  void _showVoiceFailure() {
+  void _showVoiceFailure([String? customHint]) {
     setState(() {
       _voiceFailures++;
       if (_voiceFailures >= 3) _showEditor = true;
-      _voiceHint = _showEditor
-          ? 'Bạn có thể nhập công việc bên dưới.'
-          : 'Chưa nghe rõ ($_voiceFailures/3). Chạm mic để thử lại.';
+      final trimmedCustom = customHint?.trim() ?? '';
+      if (_showEditor) {
+        _voiceHint = trimmedCustom.isNotEmpty
+            ? '$trimmedCustom Bạn có thể nhập công việc bên dưới.'
+            : 'Bạn có thể nhập công việc bên dưới.';
+      } else {
+        _voiceHint = trimmedCustom.isNotEmpty
+            ? '$trimmedCustom ($_voiceFailures/3). Chạm mic để thử lại.'
+            : 'Chưa nghe rõ ($_voiceFailures/3). Chạm mic để thử lại.';
+      }
     });
   }
 
   void _offerOnDevice() {
+    _stopRecordingFeedback();
     if (!mounted || _useOnDevice) return;
     setState(() {
       _useOnDevice = true;
       _startingSpeech = false;
+      _isTranscribing = false;
       _isListening = false;
       _voiceHint = null;
     });
@@ -264,11 +358,38 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
       ));
   }
 
+  void _resetToServerVoice() {
+    if (!mounted) return;
+    _stopRecordingFeedback();
+    setState(() {
+      _useOnDevice = false;
+      _voiceFailures = 0;
+      _voiceHint = null;
+    });
+  }
+
+  void _cancelPendingTranscription() {
+    if (!_isTranscribing) return;
+    _stt.cancel();
+    _stopRecordingFeedback();
+    setState(() {
+      _isTranscribing = false;
+      _startingSpeech = false;
+      _isListening = false;
+      _showEditor = true;
+      _voiceHint = 'Đã hủy chờ nhận diện. Bạn có thể nói lại hoặc gõ bên dưới.';
+    });
+  }
+
   Future<void> _transcribe(ThoughtRecording recording) async {
     final recorder = _recorder!;
+    _stopRecordingFeedback();
     try {
       if (!mounted) return;
-      setState(() => _startingSpeech = true);
+      setState(() {
+        _startingSpeech = true;
+        _isTranscribing = true;
+      });
       final result = await _stt.transcribeTwoTier(
         recording.path,
         recordingId: recording.path,
@@ -276,23 +397,54 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
       _recognizedWords = result.text;
       _finishSpeechAttempt(lowConfidence: result.lowConfidence);
     } on SttCancelled {
-      if (mounted) setState(() => _isListening = false);
+      if (mounted) {
+        setState(() {
+          _isListening = false;
+          _showEditor = true;
+          _voiceHint =
+              'Đã hủy chờ nhận diện. Bạn có thể nói lại hoặc gõ bên dưới.';
+        });
+      }
     } on SttNeedsOnDeviceFallback {
       _offerOnDevice();
     } on ApiException catch (error) {
       if (mounted) {
+        final isUnsupportedAudio =
+            error.code == 'UNSUPPORTED_AUDIO' || error.statusCode == 422;
+        var shouldOfferFallback = false;
         setState(() {
           _isListening = false;
-          _voiceFailures++;
-          if (_voiceFailures >= 3) _showEditor = true;
-          _voiceHint = error.message;
+          if (error.isNoSpeechDetected) {
+            _showEditor = true;
+            _voiceHint =
+                'Chưa nghe rõ giọng nói. Bạn có thể chạm mic nói lại hoặc gõ bên dưới.';
+          } else if (isUnsupportedAudio) {
+            _voiceFailures++;
+            _showEditor = true;
+            if (_voiceFailures >= 2 && !_useOnDevice) {
+              shouldOfferFallback = true;
+            } else {
+              _voiceHint =
+                  '${error.message} Bạn có thể thử nói lại hoặc gõ bên dưới.';
+            }
+          } else {
+            _voiceFailures++;
+            if (_voiceFailures >= 3) _showEditor = true;
+            _voiceHint = error.message;
+          }
         });
+        if (shouldOfferFallback) _offerOnDevice();
       }
     } catch (_) {
       _offerOnDevice();
     } finally {
       await recorder.deleteRecording(recording.path);
-      if (mounted) setState(() => _startingSpeech = false);
+      if (mounted) {
+        setState(() {
+          _startingSpeech = false;
+          _isTranscribing = false;
+        });
+      }
     }
   }
 
@@ -308,12 +460,16 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
         isFinalizing = false;
       }
       if (isFinalizing) {
+        _stopRecordingFeedback();
         setState(() => _startingSpeech = true);
         return;
       }
+      _stopRecordingFeedback();
       setState(() => _startingSpeech = true);
       try {
         await _transcribe(await recorder.stopAndFinalize());
+      } on RecorderException catch (error) {
+        _handleRecorderError(error);
       } catch (_) {
         _offerOnDevice();
       }
@@ -321,6 +477,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
     }
     _textBeforeListening = _titleController.text.trim();
     _recognizedWords = '';
+    _voiceHint = null;
     setState(() => _startingSpeech = true);
     try {
       await _recordingStart;
@@ -329,7 +486,12 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
       _recordingStart =
           start.then<void>((_) {}, onError: (Object _, StackTrace __) {});
       await start;
-      if (mounted) setState(() => _isListening = true);
+      if (mounted) {
+        _startRecordingFeedback();
+        setState(() => _isListening = true);
+      }
+    } on RecorderException catch (error) {
+      _handleRecorderError(error);
     } catch (_) {
       _offerOnDevice();
     } finally {
@@ -340,6 +502,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
   Future<void> _toggleOnDevice() async {
     if (_startingSpeech) return;
     if (_isListening) {
+      _stopRecordingFeedback();
       setState(() => _startingSpeech = true);
       try {
         await _speechService.stop().timeout(const Duration(seconds: 2));
@@ -356,16 +519,26 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
 
     _textBeforeListening = _titleController.text.trim();
     _recognizedWords = '';
+    _voiceHint = null;
     _startingSpeech = true;
+    _startRecordingFeedback();
     setState(() => _isListening = true);
     try {
       final started = await _speechService.start(
         onWords: (words, isFinal) {
           if (!mounted || !_isListening) return;
-          if (words.trim().isNotEmpty) _recognizedWords = words;
+          if (words.trim().isNotEmpty) {
+            _recognizedWords = words;
+            if (!isFinal) {
+              setState(() => _hasHeardSpeech = true);
+            }
+          }
           if (isFinal) _finishSpeechAttempt();
         },
-        onError: (_) => _finishSpeechAttempt(failed: true),
+        onError: (msg) => _finishSpeechAttempt(
+          failed: true,
+          customHint: msg.trim().startsWith('error_') ? null : msg,
+        ),
         onDone: _finishSpeechAttempt,
       );
       if (!started) _finishSpeechAttempt(failed: true);
@@ -385,11 +558,6 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
         !_isListening &&
         !_startingSpeech &&
         _titleController.text.trim().isNotEmpty;
-    final now = DateTime.now();
-    final today18 = DateTime(now.year, now.month, now.day, 18);
-    final tomorrow18 = today18.add(const Duration(days: 1));
-    final weekend = now.add(Duration(days: (7 - now.weekday) % 7));
-    final weekend18 = DateTime(weekend.year, weekend.month, weekend.day, 18);
 
     final palette = context.melbel;
     final theme = Theme.of(context);
@@ -405,29 +573,27 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
         body: SafeArea(
           top: false,
           child: ListView(
-            padding: MelbelLayout.pageInsets(context, top: 16, bottom: 28),
+            padding: MelbelLayout.pageInsets(context,
+                top: MelbelMetrics.pageTop, bottom: 20),
             children: [
               const PlanningStageHeader(step: 1, label: 'Nhập công việc'),
-              const SizedBox(height: 16),
+              const SizedBox(height: 10),
               MelbelEntrance(
                 child: MelbelChatBlock(
                   senderLabel: 'Melbel',
-                  badge: 'Trợ lý VA',
                   message: _melbelHint,
                   tone: MelbelCardTone.sage,
-                  mascotWidth: 80,
-                  mascotHeight: 74,
                   onPetted: (whisper) {
                     setState(() => _melbelHint = whisper);
                   },
                 ),
               ),
-              const SizedBox(height: 16),
+              SizedBox(height: _showEditor ? 10 : 12),
               MelbelCard(
-                borderRadius: 28,
+                borderRadius: MelbelMetrics.cardRadius,
                 padding: EdgeInsets.zero,
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(28),
+                  borderRadius: BorderRadius.circular(MelbelMetrics.cardRadius),
                   child: Stack(
                     children: [
                       Positioned.fill(
@@ -440,22 +606,100 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                         ),
                       ),
                       Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: 40,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: MelbelMetrics.cardPadding,
+                          vertical:
+                              _showEditor ? MelbelMetrics.cardPadding : 22,
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Center(
-                              child: _VoiceRecordButton(
-                                listening: _isListening && !_startingSpeech,
-                                starting: _startingSpeech,
-                                onPressed: busy || _startingSpeech
-                                    ? null
-                                    : _toggleListening,
+                            if (!_showEditor)
+                              Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _VoiceRecordButton(
+                                    compact: false,
+                                    listening: _isListening && !_startingSpeech,
+                                    starting: _startingSpeech,
+                                    onPressed: busy || _startingSpeech
+                                        ? null
+                                        : _toggleListening,
+                                  ),
+                                  const SizedBox(height: 14),
+                                  IconButton(
+                                    tooltip: 'Nhập bằng bàn phím',
+                                    constraints: const BoxConstraints(
+                                      minWidth: 48,
+                                      minHeight: 48,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    onPressed: busy
+                                        ? null
+                                        : () =>
+                                            setState(() => _showEditor = true),
+                                    icon: Icon(
+                                      Icons.keyboard_alt_outlined,
+                                      size: 24,
+                                      color: palette.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              )
+                            else
+                              Center(
+                                child: _VoiceRecordButton(
+                                  compact: true,
+                                  listening: _isListening && !_startingSpeech,
+                                  starting: _startingSpeech,
+                                  onPressed: busy || _startingSpeech
+                                      ? null
+                                      : _toggleListening,
+                                ),
                               ),
-                            ),
+                            if (_isListening && !_startingSpeech)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: Text(
+                                  _useOnDevice || _recorder == null
+                                      ? '${_recordingSeconds}s • Đang nghe trên máy...'
+                                      : '${_recordingSeconds}s • ${_hasHeardSpeech ? "Đã nghe thấy giọng nói" : "Đang chờ bạn nói..."}',
+                                  textAlign: TextAlign.center,
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: palette.onSurfaceVariant,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            if (_isTranscribing)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: Center(
+                                  child: TextButton.icon(
+                                    onPressed: _cancelPendingTranscription,
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      size: 16,
+                                    ),
+                                    label: const Text('Hủy chờ'),
+                                  ),
+                                ),
+                              ),
+                            if (_useOnDevice &&
+                                _recorder != null &&
+                                !_isListening &&
+                                !_startingSpeech)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Center(
+                                  child: TextButton(
+                                    onPressed: busy ? null : _resetToServerVoice,
+                                    child: const Text(
+                                      'Dùng lại giọng nói máy chủ',
+                                    ),
+                                  ),
+                                ),
+                              ),
                             if (_voiceHint != null &&
                                 !_isListening &&
                                 !_startingSpeech)
@@ -465,7 +709,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                                   liveRegion: true,
                                   child: Text(
                                     _voiceHint!,
-                                    textAlign: TextAlign.center,
+                                    textAlign: TextAlign.start,
                                     style: textTheme.bodySmall?.copyWith(
                                       color: palette.amberInk,
                                       fontWeight: FontWeight.w500,
@@ -474,18 +718,17 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                                 ),
                               ),
                             if (_showEditor) ...[
-                              const SizedBox(height: 16),
+                              const SizedBox(height: 14),
                               TextField(
                                 controller: _titleController,
                                 focusNode: _titleFocusNode,
-                                minLines: 3,
-                                maxLines: 6,
+                                minLines: 2,
+                                maxLines: 5,
                                 textCapitalization:
                                     TextCapitalization.sentences,
                                 decoration: InputDecoration(
-                                  labelText: 'Nội dung công việc',
-                                  hintText:
-                                      'Ví dụ: Viết báo cáo 3 trang trước 17:00 thứ Sáu.',
+                                  labelText: 'Nội dung',
+                                  hintText: 'VD: Báo cáo trước 17:00 T6',
                                   alignLabelWithHint: true,
                                   suffixIcon: _titleController.text.isEmpty
                                       ? null
@@ -518,10 +761,10 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                                     color: palette.amberSoft,
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(16),
-                                      side: isDark
+                                      side: MediaQuery.highContrastOf(context)
                                           ? BorderSide(
-                                              color: palette.amber
-                                                  .withValues(alpha: 0.35),
+                                              color: palette.controlOutline,
+                                              width: 1.5,
                                             )
                                           : BorderSide.none,
                                     ),
@@ -547,7 +790,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                                             const SizedBox(width: 10),
                                             Expanded(
                                               child: Text(
-                                                'Mình nghe chưa thật rõ (âm thanh nhỏ hoặc có tạp âm). Bạn kiểm tra hoặc chạm vào ô chữ ở trên để sửa trước khi phân tích nhé.',
+                                                'Nghe chưa rõ — chạm để sửa.',
                                                 style: textTheme.bodyMedium
                                                     ?.copyWith(
                                                   color: palette.onAmberSoft,
@@ -561,139 +804,142 @@ class _TaskEntryScreenState extends State<TaskEntryScreen> {
                                   ),
                                 ),
                               ],
-                    if (_titleController.text.trim().isEmpty &&
-                        !_isListening &&
-                        !_startingSpeech) ...[
-                      const SizedBox(height: 10),
-                      ExpansionTile(
-                        tilePadding: EdgeInsets.zero,
-                        title: const Text('Dùng câu mẫu'),
-                        children: [
-                          for (final sample in _samplePrompts)
-                            ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(sample),
-                              onTap: busy
-                                  ? null
-                                  : () => _applySample(task, sample),
-                            ),
-                        ],
+                              if (_titleController.text.trim().isEmpty &&
+                                  !_isListening &&
+                                  !_startingSpeech) ...[
+                                const SizedBox(height: 10),
+                                ExpansionTile(
+                                  tilePadding: EdgeInsets.zero,
+                                  title: const Text('Dùng câu mẫu'),
+                                  children: [
+                                    for (final sample in _samplePrompts)
+                                      ListTile(
+                                        contentPadding: EdgeInsets.zero,
+                                        title: Text(sample),
+                                        onTap: busy
+                                            ? null
+                                            : () => _applySample(task, sample),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                              if (task.draftPersisted)
+                                const Padding(
+                                  padding: EdgeInsets.only(top: 10),
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: MelbelStatusPill(
+                                      label: 'Đã lưu nháp',
+                                      icon: Icons.check_circle_outline_rounded,
+                                      tone: MelbelCardTone.sage,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ],
+                        ),
                       ),
                     ],
-                    if (task.draftPersisted)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 10),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: MelbelStatusPill(
-                            label: 'Đã lưu nháp',
-                            icon: Icons.check_circle_outline_rounded,
-                            tone: MelbelCardTone.sage,
+                  ),
+                ),
+              ),
+              if (!_showEditor) ...[
+                const SizedBox(height: 14),
+                Text(
+                  'Chọn nhanh',
+                  textAlign: TextAlign.center,
+                  style: textTheme.labelMedium?.copyWith(
+                    color: palette.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final preset in _quickPresets)
+                      Material(
+                        color: palette.surface,
+                        shape: StadiumBorder(
+                          side: MediaQuery.highContrastOf(context)
+                              ? BorderSide(
+                                  color: palette.controlOutline,
+                                  width: 1.5,
+                                )
+                              : BorderSide.none,
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          customBorder: const StadiumBorder(),
+                          onTap: busy
+                              ? null
+                              : () => _applySample(task, preset.$1),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 40),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    preset.$4,
+                                    size: 16,
+                                    color: palette.accentInk,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      preset.$2,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: textTheme.labelLarge?.copyWith(
+                                        fontSize: 13.5,
+                                        color: palette.onSurface,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
                       ),
                   ],
-                        ],
+                ),
+              ],
+              if (_showEditor) ...[
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    MelbelIconObjectButton(
+                      icon: Icons.drafts_outlined,
+                      tooltip: 'Lưu vào Hộp nháp',
+                      size: 56,
+                      tone: MelbelCardTone.muted,
+                      onPressed: canSubmit ? _saveDraft : null,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: PrimaryCta(
+                        label: 'Phân tích',
+                        icon: Icons.auto_awesome_rounded,
+                        height: 56,
+                        onPressed: canSubmit ? _continue : null,
                       ),
                     ),
                   ],
                 ),
-              ),
-            ),
-            if (!_showEditor) ...[
-              const SizedBox(height: 16),
-              SecondaryCta(
-                label: 'Nhập bằng bàn phím',
-                icon: Icons.keyboard_alt_outlined,
-                height: 56,
-                onPressed: busy ? null : () => setState(() => _showEditor = true),
-              ),
+              ],
             ],
-            if (_showEditor) ...[
-              const SizedBox(height: 12),
-              MelbelCard(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                child: Theme(
-                  data: Theme.of(context).copyWith(
-                    dividerColor: Colors.transparent,
-                  ),
-                  child: ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    childrenPadding: const EdgeInsets.only(bottom: 10),
-                    leading: Icon(
-                      Icons.event_available_outlined,
-                      color: task.deadline != null
-                          ? palette.sage
-                          : palette.onSurfaceVariant,
-                    ),
-                    title: Text(
-                      'Hạn chót',
-                      style: textTheme.titleSmall,
-                    ),
-                    subtitle: Text(
-                      task.deadline == null
-                          ? 'Có thể nêu hạn ngay trong câu'
-                          : task.formatDeadline(task.deadline),
-                      style: textTheme.bodySmall?.copyWith(
-                        color: task.deadline != null
-                            ? palette.sage
-                            : palette.onSurfaceVariant,
-                      ),
-                    ),
-                    children: [
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: [
-                            for (final option in [
-                              ('18:00 hôm nay', today18),
-                              ('18:00 ngày mai', tomorrow18),
-                              ('Cuối tuần', weekend18),
-                            ])
-                              if (option.$2.isAfter(now))
-                                ChoiceChip(
-                                  label: Text(option.$1),
-                                  selected: task.deadline == option.$2,
-                                  onSelected: busy
-                                      ? null
-                                      : (_) => _onQuickDeadline(option.$2),
-                                ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          onPressed: busy ? null : _pickDeadline,
-                          icon: const Icon(Icons.edit_calendar_outlined),
-                          label: const Text('Chọn ngày và giờ khác'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              PrimaryCta(
-                label: 'Phân tích công việc',
-                icon: Icons.auto_awesome_rounded,
-                onPressed: canSubmit ? _continue : null,
-              ),
-              const SizedBox(height: 10),
-              SecondaryCta(
-                label: 'Lưu vào Hộp nháp',
-                icon: Icons.drafts_outlined,
-                onPressed: canSubmit ? _saveDraft : null,
-              ),
-            ],
-          ],
+          ),
         ),
       ),
-    ),
     );
   }
 }
@@ -703,11 +949,13 @@ class _VoiceRecordButton extends StatefulWidget {
     required this.listening,
     required this.starting,
     required this.onPressed,
+    this.compact = false,
   });
 
   final bool listening;
   final bool starting;
   final VoidCallback? onPressed;
+  final bool compact;
 
   @override
   State<_VoiceRecordButton> createState() => _VoiceRecordButtonState();
@@ -766,18 +1014,35 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
       children: [
         RepaintBoundary(
           child: SizedBox.square(
-            dimension: 164,
+            dimension: widget.compact ? 124 : 164,
             child: Stack(
               alignment: Alignment.center,
               clipBehavior: Clip.none,
               children: [
+                if (!widget.compact)
+                  Positioned(
+                    top: 10,
+                    left: 8,
+                    child: IgnorePointer(
+                      child: Transform.rotate(
+                        angle: -0.45,
+                        child: MelbelDoodleRays(
+                          size: 16,
+                          color: rayColor.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ),
+                  ),
                 Positioned(
-                  top: 8,
-                  right: 6,
+                  top: widget.compact ? 4 : 8,
+                  right: widget.compact ? 4 : 6,
                   child: IgnorePointer(
                     child: Transform.rotate(
                       angle: 0.34,
-                      child: MelbelDoodleRays(size: 20, color: rayColor),
+                      child: MelbelDoodleRays(
+                        size: widget.compact ? 16 : 20,
+                        color: rayColor,
+                      ),
                     ),
                   ),
                 ),
@@ -787,7 +1052,9 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
                       shape: BoxShape.circle,
                       color: haloColor,
                     ),
-                    child: const SizedBox.square(dimension: 142),
+                    child: SizedBox.square(
+                      dimension: widget.compact ? 106 : 142,
+                    ),
                   ),
                 ),
                 if (widget.listening && !_reduceMotion)
@@ -802,8 +1069,8 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
                         ),
                       ),
                       child: Container(
-                        width: 102,
-                        height: 102,
+                        width: widget.compact ? 90 : 102,
+                        height: widget.compact ? 90 : 102,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           border: Border.all(
@@ -851,11 +1118,10 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
                         ],
                       ),
                       child: IconButton.filled(
-                        tooltip:
-                            widget.listening ? 'Dừng nghe' : 'Bắt đầu nói',
-                        iconSize: 44,
+                        tooltip: widget.listening ? 'Dừng nghe' : 'Bắt đầu nói',
+                        iconSize: widget.compact ? 38 : 44,
                         style: IconButton.styleFrom(
-                          minimumSize: const Size.square(102),
+                          minimumSize: Size.square(widget.compact ? 90 : 102),
                           backgroundColor: Colors.transparent,
                           foregroundColor: palette.onSage,
                         ),
@@ -871,25 +1137,19 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
             ),
           ),
         ),
-        const SizedBox(height: 14),
-        if (recording)
+        if (recording) ...[
+          SizedBox(height: widget.compact ? 8 : 12),
           Semantics(
             liveRegion: true,
             child: MelbelStatusPill(
-              label: widget.starting ? 'Đang xử lý…' : 'Đang nghe…',
+              label: widget.starting
+                  ? 'Đang xử lý…'
+                  : 'Đang nghe · tự dừng khi bạn nói xong',
               icon: Icons.graphic_eq_rounded,
               tone: MelbelCardTone.amber,
             ),
-          )
-        else
-          Text(
-            'Chạm để nói',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontSize: 19,
-                  color: palette.onSurface,
-                  fontWeight: FontWeight.w800,
-                ),
           ),
+        ],
       ],
     );
   }
@@ -955,7 +1215,8 @@ class _AiLoadingScreenState extends State<AiLoadingScreen> {
         showBottomClouds: true,
         child: Scaffold(
           backgroundColor: Colors.transparent,
-          appBar: const MelbelAppBar(title: 'Chưa kết nối được', showBack: true),
+          appBar:
+              const MelbelAppBar(title: 'Chưa kết nối được', showBack: true),
           body: SafeArea(
             child: Padding(
               padding: const EdgeInsets.all(24),
@@ -963,9 +1224,10 @@ class _AiLoadingScreenState extends State<AiLoadingScreen> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   MelbelCard(
-                    borderRadius: 26,
+                    borderRadius: MelbelMetrics.cardRadius,
                     padding: const EdgeInsets.all(22),
                     child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Container(
                           width: 48,
@@ -977,24 +1239,26 @@ class _AiLoadingScreenState extends State<AiLoadingScreen> {
                           child: Icon(
                             Icons.cloud_off_outlined,
                             size: 26,
-                            color: palette.amber,
+                            color: palette.amberInk,
                           ),
                         ),
                         const SizedBox(height: 14),
                         Text(
                           'Chưa gửi được công việc lên máy chủ.',
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
+                          textAlign: TextAlign.start,
+                          style:
+                              Theme.of(context).textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
                         ),
                         const SizedBox(height: 6),
                         Text(
                           'Bạn có thể thử lại hoặc tiếp tục với bản nháp.',
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                color: palette.onSurfaceVariant,
-                              ),
+                          textAlign: TextAlign.start,
+                          style:
+                              Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                    color: palette.onSurfaceVariant,
+                                  ),
                         ),
                       ],
                     ),
@@ -1041,23 +1305,25 @@ class _AiLoadingScreenState extends State<AiLoadingScreen> {
                 const Center(child: _BreathingCircle()),
                 const SizedBox(height: 24),
                 MelbelCard(
-                  borderRadius: 26,
-                  padding: const EdgeInsets.all(20),
+                  borderRadius: MelbelMetrics.cardRadius,
+                  padding: const EdgeInsets.all(MelbelMetrics.cardPadding),
                   child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         'AI đang phân tích và gom thông tin',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
+                        textAlign: TextAlign.start,
+                        style:
+                            Theme.of(context).textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
                       ),
                       const SizedBox(height: 6),
                       Text(
                         _isLongPlanHint
                             ? 'Kế hoạch dài hạn đang được sắp theo từng cột mốc cho bạn...'
                             : 'Chờ Melbel một chút nhé...',
-                        textAlign: TextAlign.center,
+                        textAlign: TextAlign.start,
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                               color: context.melbel.onSurfaceVariant,
                             ),
@@ -1133,8 +1399,7 @@ class _BreathingCircleState extends State<_BreathingCircle>
           ),
           child: const MelbelMascot(
             expression: CatExpression.sleepy,
-            interactive: false,
-            forceLightSvg: true,
+            showBackdrop: false,
             width: 82,
             height: 74,
           ),
@@ -1161,10 +1426,12 @@ class _BreathingCircleState extends State<_BreathingCircle>
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       color: palette.sageSoft,
-                      border: Border.all(
-                        color: palette.sage.withValues(alpha: 0.25),
-                        width: 1.5,
-                      ),
+                      border: MediaQuery.highContrastOf(context)
+                          ? Border.all(
+                              color: palette.controlOutline,
+                              width: 1.5,
+                            )
+                          : null,
                     ),
                   ),
                 ),

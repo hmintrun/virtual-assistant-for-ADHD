@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/api_client.dart';
+
 enum StreakDayKind { done, freeze, repair }
 
 @immutable
@@ -57,6 +59,24 @@ class StreakTier {
 }
 
 @immutable
+class MelbelMonthlyOutfit {
+  const MelbelMonthlyOutfit({
+    required this.month,
+    required this.name,
+    required this.description,
+  });
+
+  final int month;
+  final String name;
+  final String description;
+
+  int get requiredDays => month * 30;
+  String get shortLabel => 'Th$month';
+  String get assetPath =>
+      'assets/melbel_outfits/outfit_${month.toString().padLeft(2, '0')}.svg';
+}
+
+@immutable
 class StreakCelebrationEvent {
   const StreakCelebrationEvent({
     required this.streakDays,
@@ -83,8 +103,10 @@ class StreakCelebrationEvent {
 class StreakProvider extends ChangeNotifier {
   StreakProvider({
     required String ownerId,
+    ApiClient? api,
     DateTime Function()? now,
   })  : _ownerId = ownerId,
+        _api = api,
         _now = now ?? DateTime.now;
 
   static const int unlockDays = 3;
@@ -137,6 +159,69 @@ class StreakProvider extends ChangeNotifier {
     ),
   ];
 
+  static const List<MelbelMonthlyOutfit> monthlyOutfits = [
+    MelbelMonthlyOutfit(
+      month: 1,
+      name: 'Khăn Len Khởi Đầu',
+      description: 'Mũ len tím ấm áp kèm khăn choàng sọc mật ong.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 2,
+      name: 'Mũ Nồi & Nơ Tím',
+      description: 'Mũ nồi nghệ sĩ cùng chiếc nơ vàng tinh nghịch.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 3,
+      name: 'Hoa Chuông Vàng',
+      description: 'Hoa cúc vàng nở rộ cùng chuông nhỏ leng keng.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 4,
+      name: 'Ô Mây Nhỏ',
+      description: 'Áo mưa bơ vàng và chiếc dù tím che nắng mưa.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 5,
+      name: 'Mũ Cói Nắng Hạ',
+      description: 'Mũ cói rộng vành thắt nơ tím đón nắng đầu hè.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 6,
+      name: 'Mũ Cử Nhân Melbel',
+      description: 'Mũ tốt nghiệp tua vàng và cuộn bằng khen nhỏ.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 7,
+      name: 'Phi Hành Gia Trăng',
+      description: 'Mũ du hành trắng với ăng-ten vàng khám phá sao.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 8,
+      name: 'Đèn Lồng Trung Thu',
+      description: 'Cài trăng khuyết vàng và đèn ông sao tỏa sáng.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 9,
+      name: 'Áo Choàng Học Giả',
+      description: 'Kính tròn vàng dịu dàng bên cuốn sách mở.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 10,
+      name: 'Phù Thủy Nhỏ',
+      description: 'Mũ chóp tím đêm thu cùng đũa phép ánh sao.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 11,
+      name: 'Bịt Tai Hoàng Hôn',
+      description: 'Bịt tai bông kem ấm và áo choàng tím hoàng gia.',
+    ),
+    MelbelMonthlyOutfit(
+      month: 12,
+      name: 'Vương Miện Ngân Hà',
+      description: 'Vương miện vàng rực rỡ và đôi cánh thiên thần.',
+    ),
+  ];
+
   static StreakProvider? maybeOf(
     BuildContext context, {
     bool listen = true,
@@ -149,8 +234,10 @@ class StreakProvider extends ChangeNotifier {
   }
 
   final String _ownerId;
+  final ApiClient? _api;
   final DateTime Function() _now;
 
+  bool _disposed = false;
   int _currentStreak = 0;
   int _longestStreak = 0;
   int _freezeCount = 1;
@@ -160,18 +247,31 @@ class StreakProvider extends ChangeNotifier {
   bool _repairPending = false;
   int _repairPreviousStreak = 0;
   String? _repairPendingDateKey;
+  DateTime? _repairWindowEndsAt;
+  bool _streakFrozen = false;
   bool _usedFreezeNotice = false;
   bool _warmupMissedNotice = false;
   bool _softResetNotice = false;
   bool _crownEnabled = true;
   bool _introDismissed = false;
+  int? _equippedOutfitMonth;
   bool _restored = false;
+  bool _syncing = false;
+  bool _repairing = false;
+  bool _syncedFromBackend = false;
   StreakCelebrationEvent? _pendingCelebration;
   final Map<String, StreakDayRecord> _dayRecords = {};
 
   String get _storageKey => 'proplan.streak.v1.$_ownerId';
 
   bool get isRestored => _restored;
+  bool get isSyncing => _syncing;
+  bool get isRepairing => _repairing;
+  bool get syncedFromBackend => _syncedFromBackend;
+  DateTime? get repairWindowEndsAt => _repairWindowEndsAt;
+  bool get streakFrozen => _streakFrozen;
+  bool get canRepairNow =>
+      _repairPending && repairsLeftThisMonth > 0 && _api != null;
   int get currentStreak => _currentStreak;
   int get effectiveDisplayStreak =>
       _repairPending ? _repairPreviousStreak : _currentStreak;
@@ -189,6 +289,19 @@ class StreakProvider extends ChangeNotifier {
   bool get crownEnabled => _crownEnabled;
   bool get introDismissed => _introDismissed;
   StreakCelebrationEvent? get pendingCelebration => _pendingCelebration;
+  int? get equippedOutfitMonth =>
+      (_equippedOutfitMonth != null && isOutfitUnlocked(_equippedOutfitMonth!))
+          ? _equippedOutfitMonth
+          : null;
+
+  int get bestStreakForUnlocks =>
+      math.max(effectiveDisplayStreak, _longestStreak);
+
+  bool isOutfitUnlocked(int month) =>
+      month >= 1 && month <= 12 && bestStreakForUnlocks >= month * 30;
+
+  int get unlockedOutfitCount =>
+      monthlyOutfits.where((o) => isOutfitUnlocked(o.month)).length;
 
   bool get todayDone => dayStatus(_now()) == StreakDayKind.done;
 
@@ -339,6 +452,11 @@ class StreakProvider extends ChangeNotifier {
     _softResetNotice = json['soft_reset_notice'] as bool? ?? false;
     _crownEnabled = json['crown_enabled'] as bool? ?? true;
     _introDismissed = json['intro_dismissed'] as bool? ?? false;
+    final rawOutfit = (json['equipped_outfit_month'] as num?)?.toInt();
+    _equippedOutfitMonth =
+        rawOutfit != null && rawOutfit >= 1 && rawOutfit <= 12
+            ? rawOutfit
+            : null;
 
     _dayRecords.clear();
     final days = json['day_records'];
@@ -542,6 +660,7 @@ class StreakProvider extends ChangeNotifier {
   /// calendar ribbon and month stats stay aligned with server history.
   Future<void> ingestCompletedSessions(
       List<Map<String, dynamic>> sessions) async {
+    if (_syncedFromBackend || _syncing) return;
     var changed = false;
     for (final row in sessions) {
       if (row['status'] != 'completed') continue;
@@ -613,11 +732,198 @@ class StreakProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> dismissIntro() async {
-    if (_introDismissed) return;
-    _introDismissed = true;
+  Future<void> setIntroDismissed(bool dismissed) async {
+    if (_introDismissed == dismissed) return;
+    _introDismissed = dismissed;
     await _persist();
     notifyListeners();
+  }
+
+  Future<bool> selectOutfit(int? month) async {
+    if (month != null && !isOutfitUnlocked(month)) {
+      return false;
+    }
+    if (_equippedOutfitMonth == month) return true;
+    _equippedOutfitMonth = month;
+    await _persist();
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> dismissIntro() => setIntroDismissed(true);
+
+  Future<void> restoreIntro() => setIntroDismissed(false);
+
+  void _notifySafe() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  /// Fetches live streak status from `GET /api/v1/streak` and caches locally.
+  Future<bool> syncFromBackend() async {
+    final api = _api;
+    if (api == null || _disposed || _syncing) return false;
+    _syncing = true;
+    try {
+      final data = await api.getData('/streak');
+      if (_disposed) return false;
+      _applyBackendSnapshot(data);
+      await _persist();
+      _notifySafe();
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  /// Exercises a 24h recovery repair via `POST /api/v1/streak/repair`.
+  /// Returns null on success, or a calm Vietnamese error message on failure.
+  Future<String?> repairWithBackend() async {
+    final api = _api;
+    if (api == null) return 'Chưa kết nối máy chủ để nối lại nhịp.';
+    if (_repairing) return null;
+    _repairing = true;
+    _notifySafe();
+    try {
+      final previous = effectiveDisplayStreak;
+      final oldTier = tierFor(previous);
+      final todayKey = dateKey(DateUtils.dateOnly(_now()));
+      final data = await api.postData(
+        '/streak/repair',
+        data: const <String, dynamic>{},
+        idempotencyKey: ApiClient.stableIdempotencyKey(
+          'streak_repair_${_ownerId}_$todayKey',
+          'repair',
+        ),
+      );
+      if (_disposed) return null;
+      _applyBackendSnapshot(data);
+      final restoredDays =
+          effectiveDisplayStreak > 0 ? effectiveDisplayStreak : previous;
+      final newTier = tierFor(restoredDays);
+      final todayMinutes = math.max(2, (data['today_focus_minutes'] as num?)?.toInt() ?? 2);
+      _pendingCelebration = StreakCelebrationEvent(
+        streakDays: restoredDays,
+        minutesAdded: todayMinutes,
+        justUnlocked: false,
+        restoredFromRepair: true,
+        earnedFreeze: false,
+        evolved: restoredDays >= unlockDays && newTier.level > oldTier.level,
+        tier: newTier,
+      );
+      await _persist();
+      _notifySafe();
+      return null;
+    } on ApiException catch (error) {
+      return error.message;
+    } catch (_) {
+      return 'Chưa nối lại nhịp được. Vui lòng thử lại.';
+    } finally {
+      _repairing = false;
+      _notifySafe();
+    }
+  }
+
+  void _applyBackendSnapshot(Map<String, dynamic> data) {
+    final current = (data['current_streak_days'] as num?)?.toInt();
+    final effective = (data['effective_display_streak'] as num?)?.toInt();
+    final longest = (data['longest_streak_days'] as num?)?.toInt();
+    final freeze = (data['streak_freeze_tokens'] as num?)?.toInt();
+    final repairsUsed = (data['repairs_used_this_month'] as num?)?.toInt();
+    final repairPending = data['repair_pending'] as bool?;
+    final streakFrozen = data['streak_frozen'] as bool?;
+    final lastDate = data['last_streak_date'] as String?;
+    final repairWindowRaw = data['repair_window_ends_at'] as String?;
+    final todayCompleted = data['today_completed'] as bool? ?? false;
+    final todayMinutes = (data['today_focus_minutes'] as num?)?.toInt() ?? 0;
+
+    final today = DateUtils.dateOnly(_now());
+    final todayKey = dateKey(today);
+    final mKey = monthKey(today);
+    _repairMonthKey ??= mKey;
+
+    if (repairPending != null) {
+      _repairPending = repairPending;
+    }
+    if (streakFrozen != null) {
+      _streakFrozen = streakFrozen;
+      _usedFreezeNotice = streakFrozen;
+    }
+    if (current != null) _currentStreak = current;
+    if (_repairPending) {
+      _repairPreviousStreak =
+          (effective != null && effective > 0) ? effective : _currentStreak;
+      _repairPendingDateKey = todayKey;
+    } else {
+      _repairPreviousStreak = 0;
+      _repairPendingDateKey = null;
+    }
+    if (longest != null) {
+      _longestStreak = longest;
+    }
+    if (freeze != null) {
+      _freezeCount = freeze.clamp(0, maxFreeze);
+    }
+    if (repairsUsed != null) {
+      _repairsUsedThisMonth = repairsUsed.clamp(0, maxRepairsPerMonth);
+      _repairMonthKey = mKey;
+    }
+    if (data.containsKey('last_streak_date')) {
+      _lastActiveDateKey =
+          (lastDate != null && lastDate.isNotEmpty) ? lastDate : null;
+    }
+    _repairWindowEndsAt = repairWindowRaw != null
+        ? DateTime.tryParse(repairWindowRaw)?.toLocal()
+        : null;
+
+    final rawRecords = data['day_records'];
+    if (rawRecords is List) {
+      final windowStart = DateTime(today.year, today.month, today.day - 34);
+      final serverDates = <String>{};
+      for (final item in rawRecords.whereType<Map>()) {
+        final date = item['date'] as String?;
+        if (date == null || date.length != 10) continue;
+        final parsed = StreakDayRecord.fromJson(item);
+        if (parsed != null) {
+          serverDates.add(date);
+          _dayRecords[date] = parsed;
+        }
+      }
+      _dayRecords.removeWhere((date, _) {
+        if (serverDates.contains(date)) return false;
+        final d = _parseDateKey(date);
+        return d != null && !d.isBefore(windowStart) && !d.isAfter(today);
+      });
+    }
+
+    if (todayCompleted) {
+      final existing = _dayRecords[todayKey];
+      final mergedMinutes = math.max(existing?.minutes ?? 0, todayMinutes);
+      _dayRecords[todayKey] = StreakDayRecord(
+        kind: StreakDayKind.done,
+        minutes: mergedMinutes,
+      );
+      _usedFreezeNotice = false;
+      _warmupMissedNotice = false;
+      _softResetNotice = false;
+    } else if (_dayRecords[todayKey]?.kind == StreakDayKind.done) {
+      final serverHasTodayDone = rawRecords is List &&
+          rawRecords.whereType<Map>().any(
+                (item) =>
+                    item['date'] == todayKey && item['kind'] == 'done',
+              );
+      if (!serverHasTodayDone) {
+        _dayRecords.remove(todayKey);
+      }
+    }
+    _syncedFromBackend = true;
   }
 
   Future<void> _persist() async {
@@ -638,6 +944,7 @@ class StreakProvider extends ChangeNotifier {
         'soft_reset_notice': _softResetNotice,
         'crown_enabled': _crownEnabled,
         'intro_dismissed': _introDismissed,
+        'equipped_outfit_month': _equippedOutfitMonth,
         'day_records': {
           for (final entry in _dayRecords.entries)
             entry.key: entry.value.toJson(),

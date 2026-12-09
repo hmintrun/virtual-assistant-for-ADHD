@@ -255,6 +255,38 @@ class TaskDeleteResult(ApiModel):
     )
 
 
+class TaskMetadataUpdateRequest(ApiModel):
+    """Sửa metadata nhẹ không chạm lịch của công việc đã chốt (PATCH /api/v1/tasks/{task_id} — RISK-04)."""
+
+    expected_task_revision: int = Field(ge=1)
+    title: str | None = Field(default=None)
+    description: str | None = Field(default=None)
+    importance: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_metadata_patch(self) -> TaskMetadataUpdateRequest:
+        updatable = self.model_fields_set & {"title", "description", "importance"}
+        if not updatable:
+            raise ValueError(
+                "Cần gửi ít nhất một trường để cập nhật (title, description hoặc importance)."
+            )
+        if "title" in self.model_fields_set:
+            if self.title is None:
+                raise ValueError("title không được để trống (null).")
+            cleaned_title = self.title.strip()
+            if not (1 <= len(cleaned_title) <= 255):
+                raise ValueError("title phải có độ dài từ 1 đến 255 ký tự.")
+            self.title = cleaned_title
+        if "description" in self.model_fields_set:
+            if self.description is None:
+                raise ValueError("description không được để trống (null).")
+            cleaned_desc = self.description.strip()
+            if len(cleaned_desc) < 1:
+                raise ValueError("description phải có ít nhất 1 ký tự.")
+            self.description = cleaned_desc
+        return self
+
+
 class ExtractedFreeWindowSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -962,12 +994,32 @@ class StepPromptItem(BaseModel):
         default=None,
         description="Mức tải nhận thức AI tự gắn nhãn ngầm: light, medium hoặc heavy (O08).",
     )
+    estimation_rationale: str | None = Field(
+        default=None,
+        max_length=180,
+        description="1 câu ngắn nêu rõ cơ sở ước lượng số phút gốc của bước (chưa nhân buffer).",
+    )
+    complexity_tier: Literal["easy", "medium", "hard"] | None = Field(
+        default=None,
+        description="Mức độ phức tạp tùy chọn của bước/công việc: easy, medium hoặc hard.",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def clamp_estimation_rationale(cls, value: Any) -> Any:
+        if isinstance(value, dict) and isinstance(value.get("estimation_rationale"), str):
+            cleaned = value["estimation_rationale"].strip()
+            value = dict(value)
+            value["estimation_rationale"] = cleaned[:180].rstrip() if cleaned else None
+        return value
 
     @model_validator(mode="after")
     def validate_non_blank_strings(self) -> StepPromptItem:
         """Đảm bảo tiêu đề bước và micro-task 2 phút không phải chuỗi toàn khoảng trắng."""
         self.title = self.title.strip()
         self.micro_task_prompt = self.micro_task_prompt.strip()
+        if self.estimation_rationale is not None:
+            self.estimation_rationale = self.estimation_rationale.strip() or None
         if not self.title:
             raise ValueError("Tiêu đề bước (title) không được để trống.")
         if not self.micro_task_prompt:

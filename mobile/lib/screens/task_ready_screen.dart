@@ -55,20 +55,22 @@ class _TaskReadyScreenState extends State<TaskReadyScreen> {
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
-          title: 'Sẵn sàng',
+          title: 'Xác nhận công việc',
           showBack: true,
-          showTitleRays: true,
+          showTitleRays: false,
+          showAccountAction: false,
         ),
         body: SafeArea(
           top: false,
           child: ListView(
-            padding: MelbelLayout.pageInsets(context, top: 12, bottom: 32),
+            padding: MelbelLayout.pageInsets(context,
+                top: MelbelMetrics.pageTop, bottom: 32),
             children: [
               const PlanningStageHeader(step: 2, label: 'Xác nhận thông tin'),
               const SizedBox(height: 16),
               MelbelCard(
-                borderRadius: 26,
-                padding: const EdgeInsets.all(18),
+                borderRadius: MelbelMetrics.cardRadius,
+                padding: const EdgeInsets.all(MelbelMetrics.cardPadding),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -77,7 +79,7 @@ class _TaskReadyScreenState extends State<TaskReadyScreen> {
                     Text(
                       displayTitle,
                       style: textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w700,
                         color: palette.accentInk,
                       ),
                     ),
@@ -88,12 +90,12 @@ class _TaskReadyScreenState extends State<TaskReadyScreen> {
                       content:
                           task.scope.isEmpty ? 'Chưa có phạm vi' : task.scope,
                     ),
-                    const SizedBox(height: 14),
+                    const Divider(height: 28),
                     _DetailLine(
                         icon: Icons.schedule_outlined,
                         title: 'Giờ rảnh',
                         content: availabilityStr),
-                    const SizedBox(height: 14),
+                    const Divider(height: 28),
                     _DetailLine(
                         icon: Icons.flag_outlined,
                         title: 'Hạn chót',
@@ -112,9 +114,10 @@ class _TaskReadyScreenState extends State<TaskReadyScreen> {
                 mascotWidth: 58,
                 mascotHeight: 52,
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: MelbelMetrics.sectionGap),
               PrimaryCta(
-                label: _isConfirming ? 'Đang chuẩn bị...' : 'Xác nhận công việc',
+                label:
+                    _isConfirming ? 'Đang chuẩn bị...' : 'Xác nhận công việc',
                 icon: _isConfirming
                     ? Icons.hourglass_top_rounded
                     : Icons.check_rounded,

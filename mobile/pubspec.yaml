@@ -1,7 +1,7 @@
 name: proplan_va
 description: "AI-powered proactive voice assistant for adults with ADHD-I."
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.0+3
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -36,8 +36,6 @@ dependencies:
   speech_to_text: ^7.0.0
 
   # UI Components & Timing
-  table_calendar: ^3.2.0
-  circular_countdown_timer: ^0.2.3
   shimmer: ^3.0.0
   intl: ^0.20.2
   timezone: ^0.9.4
@@ -48,7 +46,6 @@ dependencies:
   google_sign_in_web: 1.1.0
   url_launcher: ^6.3.3
   app_links: ^7.2.2
-
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -60,6 +57,12 @@ flutter:
   assets:
     - assets/branding/
     - assets/melbel_svg/
+    - assets/melbel_outfits/
+    - assets/melbel/summary/
+    - assets/melbel/diary/
+    - assets/melbel/shared/
+    - assets/melbel/icons/
+    - assets/scenes/
     - assets/audio/
     - assets/fonts/OFL.txt
   fonts:

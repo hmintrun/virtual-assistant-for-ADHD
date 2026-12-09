@@ -683,6 +683,10 @@ def calibrate_decomposition_for_complexity(
                     max_len=300,
                 ),
                 cognitive_load="light",
+                estimation_rationale=(
+                    f"Việc gọn nhẹ có thể làm trọn trong khoảng {calibrated_min} phút gốc ở nhịp trung bình."
+                ),
+                complexity_tier="easy",
             )
         ]
         calibrated_unexpanded: str | None = result.unexpanded_scope
@@ -742,6 +746,10 @@ def calibrate_decomposition_for_complexity(
                     max_len=300,
                 ),
                 cognitive_load="light",
+                estimation_rationale=(
+                    f"Ước lượng {d1} phút gốc cho thao tác mở công cụ và chuẩn bị thông tin đầu vào."
+                ),
+                complexity_tier="easy",
             ),
             StepPromptItem(
                 order_index=2,
@@ -760,6 +768,10 @@ def calibrate_decomposition_for_complexity(
                     max_len=300,
                 ),
                 cognitive_load=step2_load,
+                estimation_rationale=(
+                    f"Ước lượng {d2} phút gốc để xử lý phần chính và kiểm tra hoàn tất cho việc gọn nhẹ."
+                ),
+                complexity_tier="easy",
             ),
         ]
 

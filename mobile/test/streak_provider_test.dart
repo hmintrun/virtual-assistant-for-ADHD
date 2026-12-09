@@ -315,7 +315,7 @@ void main() {
       await tester.tap(find.text('Tiếp tục cùng Melbel'));
       await tester.pumpAndSettle();
 
-      // CalendarScreen with StreakProvider renders paw cells & pill cleanly
+      // CalendarScreen with StreakProvider renders circular dots & honey streak strip cleanly
       await tester.pumpWidget(ChangeNotifierProvider<StreakProvider>.value(
         value: streak,
         child: MaterialApp(
@@ -324,7 +324,7 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      expect(find.text('3 ngày nối tiếp'), findsOneWidget);
+      expect(find.text('3 ngày'), findsOneWidget);
       expect(find.text('Khiên ngủ nướng'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -351,7 +351,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Giữ 3 ngày liên tiếp để mở Streak'), findsOneWidget);
-    await tester.tap(find.text('Xem giới thiệu'));
+    await tester.tap(find.byTooltip('Xem giới thiệu'));
     await tester.pumpAndSettle();
 
     expect(find.text('Nhịp cùng Melbel (Streak)'), findsOneWidget);
@@ -381,11 +381,11 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.byType(MelbelSectionBanner), findsNWidgets(2));
-    expect(find.text('Nhịp tập trung (Streak)'), findsOneWidget);
+    expect(find.text('Chuỗi ngày'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Chuỗi tập trung (Streak) hoạt động thế nào?'),
       200,
+      scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
     expect(
@@ -394,13 +394,211 @@ void main() {
     );
 
     await tester.scrollUntilVisible(
-      find.text('Nhịp tập trung (Streak)'),
+      find.text('Chuỗi ngày'),
       -200,
+      scrollable: find.byType(Scrollable).first,
     );
-    await tester.tap(find.text('Nhịp tập trung (Streak)'));
+    await tester.tap(find.text('Chuỗi ngày'));
     await tester.pumpAndSettle();
 
     expect(find.text('Nhịp cùng Melbel (Streak)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'showMelbelStreakSheet omits decluttered home-pin & weekly cards and toggles tiers',
+      (tester) async {
+    final streak = StreakProvider(ownerId: 'restore_intro_sheet');
+    await streak.restore();
+
+    await tester.pumpWidget(MaterialApp(
+      theme: MelbelTheme.themeFor(isDark: false),
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: Center(
+            child: ElevatedButton(
+              onPressed: () => showMelbelStreakSheet(context, streak),
+              child: const Text('Mở sheet'),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Mở sheet'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Nhịp tuần này'), findsNothing);
+    expect(find.text('Hiện thẻ ở Trang chủ'), findsNothing);
+
+    final tiersFinder = find.text('Các chặng tiến hoá cùng Melbel');
+    await tester.scrollUntilVisible(
+      tiersFinder,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(tiersFinder);
+    await tester.pumpAndSettle();
+    expect(find.text('Lv.1 · Mở chuỗi · Vào guồng'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final isDark in [false, true]) {
+    testWidgets(
+        'Streak sheet stays theme-synced and compact without overflow at 320x640 1.3x (dark=$isDark) and toggles tiers',
+        (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final streak = StreakProvider(ownerId: 'storybook_$isDark');
+      await streak.restore();
+
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: Size(320, 640),
+            textScaler: TextScaler.linear(1.3),
+          ),
+          child: MaterialApp(
+            theme: MelbelTheme.themeFor(isDark: isDark),
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () => showMelbelStreakSheet(context, streak),
+                    child: const Text('Mở Streak'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Mở Streak'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Chuỗi tập trung'), findsOneWidget);
+      expect(find.byKey(const ValueKey('black_neutral')), findsWidgets);
+      expect(find.byType(MelbelCard), findsNWidgets(2));
+
+      await tester.scrollUntilVisible(
+        find.text('Khiên'),
+        180,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Khiên'), findsOneWidget);
+      expect(find.text('Tháng này'), findsOneWidget);
+      expect(find.text('Kỷ lục'), findsOneWidget);
+
+      final tiersHeader = find.text('Các chặng tiến hoá cùng Melbel');
+      await tester.scrollUntilVisible(
+        tiersHeader,
+        180,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Lv.1 · Mở chuỗi · Vào guồng'), findsNothing);
+
+      await tester.tap(tiersHeader);
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.text('Lv.1 · Mở chuỗi · Vào guồng'),
+        140,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(find.text('Lv.1 · Mở chuỗi · Vào guồng'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  test('12 monthly Melbel outfits unlock per 30 days and persist equipped choice',
+      () async {
+    expect(StreakProvider.monthlyOutfits, hasLength(12));
+    for (var m = 1; m <= 12; m++) {
+      final outfit = StreakProvider.monthlyOutfits[m - 1];
+      expect(outfit.month, m);
+      expect(outfit.requiredDays, m * 30);
+    }
+
+    var clock = DateTime(2026, 10, 1, 9);
+    final streak = StreakProvider(ownerId: 'outfit_u1', now: () => clock);
+    await streak.restore();
+    expect(streak.unlockedOutfitCount, 0);
+    expect(streak.isOutfitUnlocked(1), isFalse);
+    expect(await streak.selectOutfit(1), isFalse);
+    expect(streak.equippedOutfitMonth, isNull);
+
+    for (var i = 0; i < 30; i++) {
+      await streak.recordFocusActivity(seconds: 180);
+      clock = clock.add(const Duration(days: 1));
+    }
+
+    expect(streak.unlockedOutfitCount, 1);
+    expect(streak.isOutfitUnlocked(1), isTrue);
+    expect(streak.isOutfitUnlocked(2), isFalse);
+    expect(await streak.selectOutfit(1), isTrue);
+    expect(streak.equippedOutfitMonth, 1);
+    expect(await streak.selectOutfit(2), isFalse);
+
+    final reloaded = StreakProvider(ownerId: 'outfit_u1', now: () => clock);
+    await reloaded.restore();
+    expect(reloaded.isOutfitUnlocked(1), isTrue);
+    expect(reloaded.equippedOutfitMonth, 1);
+  });
+
+  testWidgets(
+      'Streak passport sheet displays 12-month outfit binder with dark silhouettes for locked months and equippable unlocked outfits',
+      (tester) async {
+    var clock = DateTime(2026, 10, 1, 9);
+    final streak = StreakProvider(ownerId: 'outfit_sheet_ui', now: () => clock);
+    await streak.restore();
+    for (var i = 0; i < 30; i++) {
+      await streak.recordFocusActivity(seconds: 180);
+      clock = clock.add(const Duration(days: 1));
+    }
+
+    await tester.pumpWidget(MaterialApp(
+      theme: MelbelTheme.themeFor(isDark: false),
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: ElevatedButton(
+            onPressed: () => showMelbelStreakSheet(context, streak),
+            child: const Text('Open Passport'),
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open Passport'));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('Tủ đồ của Melbel'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Tủ đồ của Melbel'), findsOneWidget);
+    expect(find.text('Trang phục 12 tháng'), findsOneWidget);
+    expect(find.text('1/12'), findsOneWidget);
+    expect(find.text('Th1 · Khăn Len Khởi Đầu'), findsOneWidget);
+    expect(find.text('Th2 · 60n'), findsOneWidget);
+    expect(find.byType(ColorFiltered), findsWidgets);
+
+    await tester.tap(find.text('Th1 · Khăn Len Khởi Đầu'));
+    await tester.pumpAndSettle();
+    expect(streak.equippedOutfitMonth, 1);
     expect(tester.takeException(), isNull);
   });
 }

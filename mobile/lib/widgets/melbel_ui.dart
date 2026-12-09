@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show PathMetric;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,10 +8,12 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 
 import '../core/theme.dart';
+import '../core/responsive_layout.dart';
+import '../providers/streak_provider.dart';
 import '../providers/theme_provider.dart';
 import '../services/melbel_sound_service.dart';
 
-enum MelbelCardTone { neutral, muted, sage, amber, softError }
+enum MelbelCardTone { neutral, muted, sage, amber, softError, success }
 
 class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
   const MelbelAppBar({
@@ -20,6 +23,7 @@ class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.showAccountAction = true,
     this.leadingIcon,
     this.showThemeToggle = false,
+    this.showThemePill = true,
     this.showTitleRays = false,
     this.trailingAction,
     this.onBack,
@@ -32,161 +36,368 @@ class MelbelAppBar extends StatelessWidget implements PreferredSizeWidget {
   final bool showAccountAction;
   final IconData? leadingIcon;
   final bool showThemeToggle;
+  final bool showThemePill;
   final bool showTitleRays;
   final Widget? trailingAction;
   final VoidCallback? onBack;
 
   @override
-  Size get preferredSize => const Size.fromHeight(64);
+  Size get preferredSize => const Size.fromHeight(MelbelMetrics.headerHeight);
 
   @override
   Widget build(BuildContext context) {
     final palette = context.melbel;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final topPad = MediaQuery.paddingOf(context).top;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final barBg =
+        isDark ? const Color(0xFF3E236E) : MelbelColors.kBrandLavender;
+    const titleInk = MelbelColors.kOnBrandLavender;
 
     Widget buildActionBadge({
       required Widget child,
       required Color bg,
     }) =>
         Container(
-          width: 44,
-          height: 44,
+          width: 40,
+          height: 40,
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: BorderRadius.circular(15),
+            shape: BoxShape.circle,
+            border: highContrast
+                ? Border.all(color: palette.controlOutline, width: 1.5)
+                : null,
+            boxShadow: MelbelFinchColors.specShadow(highContrast: highContrast),
           ),
           alignment: Alignment.center,
           child: child,
         );
 
-    return Container(
-      height: 64 + topPad,
-      padding: EdgeInsets.only(top: topPad, left: 14, right: 14),
-      color: Colors.transparent,
-      child: Row(
-        children: [
-          if (showBack)
-            IconButton(
-              tooltip: 'Quay lại',
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              padding: EdgeInsets.zero,
-              onPressed: onBack ?? () => Navigator.maybePop(context),
-              icon: buildActionBadge(
-                bg: palette.mutedSurface,
-                child: Icon(
-                  Icons.arrow_back_rounded,
-                  color: palette.onSurface,
-                  size: 20,
-                ),
-              ),
-            )
-          else if (showThemeToggle)
-            IconButton(
-              tooltip: isDark ? 'Bật chế độ sáng' : 'Bật chế độ tối',
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              padding: EdgeInsets.zero,
-              onPressed: () {
-                HapticFeedback.selectionClick();
-                context.read<ThemeProvider>().setAppearance(
-                      isDark ? 'light' : 'dark',
-                    );
-              },
-              icon: buildActionBadge(
-                bg: isDark ? palette.mutedSurface : palette.sageSoft,
-                child: Icon(
-                  isDark
-                      ? Icons.nightlight_outlined
-                      : Icons.wb_sunny_outlined,
-                  color: isDark ? palette.amberInk : palette.accentInk,
-                  size: 21,
-                ),
-              ),
-            )
-          else ...[
-            const SizedBox(width: 4),
-            buildActionBadge(
-              bg: palette.sageSoft,
-              child: Icon(
-                leadingIcon ?? Icons.spa_outlined,
-                color: palette.accentInk,
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 8),
-          ],
-          const SizedBox(width: 8),
-          Expanded(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: ColoredBox(
+        color: barBg,
+        child: SafeArea(
+          bottom: false,
+          child: Container(
+            height: MelbelMetrics.headerHeight,
+            padding: EdgeInsets.only(
+                left: showBack || (showThemeToggle && !showThemePill) ? 8 : 16,
+                right: 12),
+            color: Colors.transparent,
             child: Row(
-              mainAxisSize: MainAxisSize.min,
               children: [
-                Flexible(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.4,
-                      color: palette.onSurface,
+                if (showBack)
+                  IconButton(
+                    tooltip: 'Quay lại',
+                    constraints:
+                        const BoxConstraints(minWidth: 48, minHeight: 48),
+                    padding: EdgeInsets.zero,
+                    onPressed: onBack ?? () => Navigator.maybePop(context),
+                    icon: const Icon(
+                      Icons.arrow_back_rounded,
+                      color: titleInk,
+                      size: 24,
                     ),
+                  )
+                else if (showThemeToggle && !showThemePill)
+                  IconButton(
+                    tooltip: isDark ? 'Bật chế độ sáng' : 'Bật chế độ tối',
+                    constraints:
+                        const BoxConstraints(minWidth: 48, minHeight: 48),
+                    padding: EdgeInsets.zero,
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      context.read<ThemeProvider>().setAppearance(
+                            isDark ? 'light' : 'dark',
+                          );
+                    },
+                    icon: Icon(
+                      isDark
+                          ? Icons.nightlight_outlined
+                          : Icons.wb_sunny_outlined,
+                      color: titleInk,
+                      size: 22,
+                    ),
+                  )
+                else if (leadingIcon != null) ...[
+                  Icon(
+                    leadingIcon,
+                    color: titleInk,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                if (showBack || (showThemeToggle && !showThemePill))
+                  const SizedBox(width: 4),
+                Expanded(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: title.length > 20
+                            ? Text(
+                                title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.headlineSmall?.copyWith(
+                                  fontSize: 20.0,
+                                  height: 1.2,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.3,
+                                  color: titleInk,
+                                ),
+                              )
+                            : FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  title,
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style:
+                                      theme.textTheme.headlineSmall?.copyWith(
+                                    fontSize: MelbelMetrics.pageTitleSize,
+                                    height: 1.2,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: -0.3,
+                                    color: titleInk,
+                                  ),
+                                ),
+                              ),
+                      ),
+                      if (showTitleRays) ...[
+                        const SizedBox(width: 4),
+                        Transform.translate(
+                          offset: const Offset(0, -6),
+                          child: Transform.rotate(
+                            angle: 0.22,
+                            child: MelbelDoodleRays(
+                              size: 15,
+                              color: palette.amber,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
-                if (showTitleRays) ...[
-                  const SizedBox(width: 4),
-                  Transform.translate(
-                    offset: const Offset(0, -8),
-                    child: Transform.rotate(
-                      angle: 0.22,
-                      child: MelbelDoodleRays(
-                        size: 18,
-                        color: isDark
-                            ? const Color(0xFFB49EE8)
-                            : const Color(0xFF9E85DA),
+                if (trailingAction != null) ...[
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth:
+                          (MediaQuery.sizeOf(context).width - 215).clamp(72.0, 148.0),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: TextButtonTheme(
+                        data: TextButtonThemeData(
+                          style: TextButton.styleFrom(
+                            foregroundColor: titleInk,
+                            disabledForegroundColor:
+                                titleInk.withValues(alpha: 0.55),
+                          ),
+                        ),
+                        child: DefaultTextStyle.merge(
+                          style: const TextStyle(color: titleInk),
+                          child: IconTheme.merge(
+                            data: const IconThemeData(color: titleInk),
+                            child: trailingAction!,
+                          ),
+                        ),
                       ),
                     ),
                   ),
+                  const SizedBox(width: 4),
+                ],
+                if (showThemePill) ...[
+                  MelbelThemeTogglePill(
+                    isDark: isDark,
+                    onToggle: () {
+                      try {
+                        context.read<ThemeProvider>().setAppearance(
+                              isDark ? 'light' : 'dark',
+                            );
+                      } on ProviderNotFoundException {
+                        MelbelColors.isDark = !isDark;
+                      }
+                    },
+                  ),
+                  if (showGlobalActions) const SizedBox(width: 4),
+                ],
+                if (showGlobalActions) ...[
+                  IconButton(
+                    tooltip: 'Trợ giúp & Hướng dẫn',
+                    constraints:
+                        const BoxConstraints(minWidth: 48, minHeight: 48),
+                    padding: EdgeInsets.zero,
+                    onPressed: () => Navigator.of(context).pushNamed('/help'),
+                    icon: const Icon(
+                      Icons.help_outline_rounded,
+                      color: titleInk,
+                      size: 23,
+                    ),
+                  ),
+                  if (showAccountAction)
+                    _MelbelPressScale(
+                      enabled: true,
+                      pressTranslateY: 1.5,
+                      child: IconButton(
+                        tooltip: 'Tài khoản',
+                        constraints:
+                            const BoxConstraints(minWidth: 48, minHeight: 48),
+                        padding: EdgeInsets.zero,
+                        onPressed: () =>
+                            Navigator.of(context).pushNamed('/account'),
+                        icon: buildActionBadge(
+                          bg: palette.amberSoft,
+                          child: CatAccountIcon(
+                            size: 19,
+                            color: palette.onAmberSoft,
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ],
             ),
           ),
-          if (showGlobalActions) ...[
-            if (trailingAction != null) ...[
-              trailingAction!,
-              const SizedBox(width: 2),
-            ],
-            IconButton(
-              tooltip: 'Trợ giúp & Hướng dẫn',
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              padding: EdgeInsets.zero,
-              onPressed: () => Navigator.of(context).pushNamed('/help'),
-              icon: buildActionBadge(
-                bg: palette.mutedSurface,
-                child: Icon(
-                  Icons.help_outline_rounded,
-                  color: palette.onSurface.withValues(alpha: 0.78),
-                  size: 22,
-                ),
-              ),
-            ),
-            if (showAccountAction)
-              IconButton(
-                tooltip: 'Tài khoản',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                padding: EdgeInsets.zero,
-                onPressed: () => Navigator.of(context).pushNamed('/account'),
-                icon: buildActionBadge(
-                  bg: palette.sage,
-                  child: CatAccountIcon(
-                    size: 21,
-                    color: palette.onSage,
+        ),
+      ),
+    );
+  }
+}
+
+/// Segmented `[ ☀️ | 🌙 ]` theme switcher matching Handoff v1.0 (`88 × 40`,
+/// `40 × 32` goldSoft active capsule, 240ms easeInOut slide) inside a >= 48dp
+/// accessible hit target.
+class MelbelThemeTogglePill extends StatelessWidget {
+  const MelbelThemeTogglePill({
+    required this.isDark,
+    required this.onToggle,
+    super.key,
+  });
+
+  final bool isDark;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.melbel;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final animDuration =
+        reducedMotion ? Duration.zero : const Duration(milliseconds: 160);
+    final pillBg = palette.surface;
+    final activeBg = palette.amberSoft;
+    final activeFg = palette.onAmberSoft;
+    final inactiveFg = palette.onSurfaceVariant;
+    final sunColor = isDark ? inactiveFg : activeFg;
+    final moonColor = isDark ? activeFg : inactiveFg;
+
+    return RepaintBoundary(
+      child: Tooltip(
+        message: isDark ? 'Bật chế độ sáng' : 'Bật chế độ tối',
+        child: Semantics(
+          button: true,
+          toggled: isDark,
+          label: isDark ? 'Bật chế độ sáng' : 'Bật chế độ tối',
+          excludeSemantics: true,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                onToggle();
+              },
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 88, minHeight: 48),
+                child: Center(
+                  child: Container(
+                    width: 88,
+                    height: 40,
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: pillBg,
+                      borderRadius: BorderRadius.circular(20),
+                      border: highContrast
+                          ? Border.all(
+                              color: palette.controlOutline,
+                              width: 1.5,
+                            )
+                          : null,
+                      boxShadow: MelbelFinchColors.specShadow(
+                          highContrast: highContrast),
+                    ),
+                    child: Stack(
+                      children: [
+                        AnimatedAlign(
+                          alignment: isDark
+                              ? Alignment.centerRight
+                              : Alignment.centerLeft,
+                          duration: animDuration,
+                          curve: Curves.easeOutCubic,
+                          child: Container(
+                            width: 40,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              color: activeBg,
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                          ),
+                        ),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Center(
+                                child: AnimatedRotation(
+                                  turns: isDark ? -0.08 : 0.0,
+                                  duration: animDuration,
+                                  curve: Curves.easeOutCubic,
+                                  child: AnimatedScale(
+                                    scale: isDark ? 0.92 : 1.08,
+                                    duration: animDuration,
+                                    curve: Curves.easeOutCubic,
+                                    child: Icon(
+                                      Icons.wb_sunny_outlined,
+                                      size: 18,
+                                      color: sunColor,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: Center(
+                                child: AnimatedRotation(
+                                  turns: isDark ? 0.06 : 0.0,
+                                  duration: animDuration,
+                                  curve: Curves.easeOutCubic,
+                                  child: AnimatedScale(
+                                    scale: isDark ? 1.08 : 0.92,
+                                    duration: animDuration,
+                                    curve: Curves.easeOutCubic,
+                                    child: Icon(
+                                      Icons.nightlight_outlined,
+                                      size: 17,
+                                      color: moonColor,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-          ],
-        ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -250,6 +461,15 @@ Future<void> showMelbelInfo(
 
 enum CatExpression { neutral, happy, sleepy }
 
+enum MelbelPose {
+  sitting,
+  peeking,
+  boxPeek,
+  perched,
+  curiousRight,
+  proudScarf,
+}
+
 /// Interactive Melbel VA companion mascot.
 ///
 /// Supports tap and gentle stroking ("petting") with GPU-composited spring
@@ -258,19 +478,31 @@ enum CatExpression { neutral, happy, sleepy }
 class MelbelMascot extends StatefulWidget {
   const MelbelMascot({
     this.expression = CatExpression.neutral,
+    this.pose = MelbelPose.sitting,
     this.interactive = true,
     this.width = 120,
     this.height = 100,
-    this.forceLightSvg = false,
+    this.showBackdrop = true,
+    this.outfitMonth,
+    this.silhouetteColor,
     this.onPetted,
     super.key,
   });
 
+  static const Color lightBackdropColor = Color(0xFFFFF8E2);
+  static const Color darkBackdropColor = Color(0xFFA797C4);
+
+  static Color backdropColor(bool isDark) =>
+      isDark ? darkBackdropColor : lightBackdropColor;
+
   final CatExpression expression;
+  final MelbelPose pose;
   final bool interactive;
   final double width;
   final double height;
-  final bool forceLightSvg;
+  final bool showBackdrop;
+  final int? outfitMonth;
+  final Color? silhouetteColor;
   final ValueChanged<String>? onPetted;
 
   static const List<String> companionWhispers = [
@@ -405,27 +637,187 @@ class MelbelMascotState extends State<MelbelMascot>
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final palette = context.melbel;
-    final mode = widget.forceLightSvg ? 'light' : (dark ? 'dark' : 'light');
     final activeExpression = _cuddling
         ? CatExpression.sleepy
         : (_petted ? CatExpression.happy : widget.expression);
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final isReacting = _petted || _cuddling;
+    final svgWidth = widget.showBackdrop ? widget.width * 0.86 : widget.width;
+    final svgHeight =
+        widget.showBackdrop ? widget.height * 0.86 : widget.height;
 
-    final svg = AnimatedSwitcher(
+    final resolvedOutfitMonth = widget.outfitMonth ??
+        (widget.silhouetteColor == null
+            ? StreakProvider.maybeOf(context)?.equippedOutfitMonth
+            : null);
+    final validMonth = resolvedOutfitMonth != null &&
+            resolvedOutfitMonth >= 1 &&
+            resolvedOutfitMonth <= 12
+        ? resolvedOutfitMonth
+        : null;
+    final useOutfitOrBase = validMonth != null ||
+        widget.silhouetteColor != null ||
+        widget.pose == MelbelPose.sitting;
+    final isHappy = activeExpression == CatExpression.happy;
+    final catAssetPath = useOutfitOrBase
+        ? 'assets/melbel_svg/cat_light_${activeExpression.name}.svg'
+        : switch (widget.pose) {
+            MelbelPose.sitting =>
+              'assets/melbel_svg/cat_light_${activeExpression.name}.svg',
+            MelbelPose.peeking => isHappy
+                ? 'assets/melbel_svg/cat_pose_peeking_happy.svg'
+                : 'assets/melbel_svg/cat_pose_peeking_neutral.svg',
+            MelbelPose.boxPeek => isHappy
+                ? 'assets/melbel_svg/cat_pose_box_happy.svg'
+                : 'assets/melbel_svg/cat_pose_box_neutral.svg',
+            MelbelPose.perched => isHappy
+                ? 'assets/melbel_svg/cat_pose_perched_happy.svg'
+                : 'assets/melbel_svg/cat_pose_perched_neutral.svg',
+            MelbelPose.curiousRight => isHappy
+                ? 'assets/melbel_svg/cat_pose_curious_happy.svg'
+                : 'assets/melbel_svg/cat_pose_curious_neutral.svg',
+            MelbelPose.proudScarf => isHappy
+                ? 'assets/melbel_svg/cat_pose_scarf_happy.svg'
+                : 'assets/melbel_svg/cat_pose_scarf_neutral.svg',
+          };
+    final baseCatSvg = AnimatedSwitcher(
       duration:
           reducedMotion ? Duration.zero : const Duration(milliseconds: 180),
-      switchInCurve: Curves.easeOut,
-      switchOutCurve: Curves.easeIn,
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.94, end: 1.0).animate(animation),
+          child: child,
+        ),
+      ),
       child: SvgPicture.asset(
-        'assets/melbel_svg/cat_${mode}_${activeExpression.name}.svg',
-        key: ValueKey('${mode}_${activeExpression.name}'),
-        width: widget.width,
-        height: widget.height,
+        catAssetPath,
+        key: ValueKey('black_${activeExpression.name}'),
+        width: svgWidth,
+        height: svgHeight,
         fit: BoxFit.contain,
         excludeFromSemantics: true,
       ),
     );
+    Widget buildOutfitSvg() => SvgPicture.asset(
+          'assets/melbel_outfits/outfit_${validMonth!.toString().padLeft(2, '0')}.svg',
+          width: svgWidth,
+          height: svgHeight,
+          fit: BoxFit.contain,
+          excludeFromSemantics: true,
+        );
+    final dressedFigure = validMonth == null
+        ? baseCatSvg
+        : SizedBox(
+            width: svgWidth,
+            height: svgHeight,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                baseCatSvg,
+                buildOutfitSvg(),
+              ],
+            ),
+          );
+
+    Widget buildRimLayer(
+      Widget silhouetteChild,
+      Color rimColor,
+      double offset,
+    ) {
+      final offsets = [
+        Offset(-offset, -offset * 0.8),
+        Offset(offset, -offset * 0.8),
+        Offset(-offset, offset * 0.9),
+        Offset(offset, offset * 0.9),
+      ];
+      return KeyedSubtree(
+        key: const ValueKey('melbel_dark_rim'),
+        child: ColorFiltered(
+          colorFilter: ColorFilter.mode(rimColor, BlendMode.srcIn),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              for (final delta in offsets)
+                Transform.translate(offset: delta, child: silhouetteChild),
+            ],
+          ),
+        ),
+      );
+    }
+
+    Widget buildRimSource() {
+      final rimCatSvg = SvgPicture.asset(
+        catAssetPath,
+        width: svgWidth,
+        height: svgHeight,
+        fit: BoxFit.contain,
+        excludeFromSemantics: true,
+      );
+      if (validMonth == null) return rimCatSvg;
+      return SizedBox(
+        width: svgWidth,
+        height: svgHeight,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            rimCatSvg,
+            buildOutfitSvg(),
+          ],
+        ),
+      );
+    }
+
+    final Widget svg;
+    if (widget.silhouetteColor == null) {
+      if (!dark) {
+        svg = dressedFigure;
+      } else {
+        svg = SizedBox(
+          width: svgWidth,
+          height: svgHeight,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              buildRimLayer(
+                buildRimSource(),
+                const Color(0x66B8A1F5),
+                widget.showBackdrop ? 0.85 : 0.95,
+              ),
+              baseCatSvg,
+              if (validMonth != null) buildOutfitSvg(),
+            ],
+          ),
+        );
+      }
+    } else {
+      final foregroundShadow = ColorFiltered(
+        colorFilter: ColorFilter.mode(
+          widget.silhouetteColor!,
+          BlendMode.srcIn,
+        ),
+        child: dressedFigure,
+      );
+      svg = !dark
+          ? foregroundShadow
+          : SizedBox(
+              width: svgWidth,
+              height: svgHeight,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  buildRimLayer(
+                    buildRimSource(),
+                    const Color(0x99907FC4),
+                    1.35,
+                  ),
+                  foregroundShadow,
+                ],
+              ),
+            );
+    }
 
     final animatedMascot = RepaintBoundary(
       child: SizedBox(
@@ -435,6 +827,36 @@ class MelbelMascotState extends State<MelbelMascot>
           clipBehavior: Clip.none,
           alignment: Alignment.center,
           children: [
+            if (widget.showBackdrop)
+              Container(
+                key: const ValueKey('melbel_mascot_backdrop'),
+                width: math.min(widget.width, widget.height),
+                height: math.min(widget.width, widget.height),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: MelbelMascot.backdropColor(dark),
+                ),
+              ),
+            if (dark && !widget.showBackdrop && widget.silhouetteColor == null)
+              Positioned(
+                left: -widget.width * 0.09,
+                right: -widget.width * 0.09,
+                top: -widget.height * 0.09,
+                bottom: -widget.height * 0.09,
+                child: const IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: RadialGradient(
+                        colors: [
+                          Color(0x3DB8A1F5),
+                          Color(0x00B8A1F5),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             TweenAnimationBuilder<double>(
               tween: Tween<double>(
                 end: reducedMotion ? 0.0 : _strokeLean,
@@ -450,6 +872,9 @@ class MelbelMascotState extends State<MelbelMascot>
                   final wave = (t == 0 || t == 1)
                       ? 0.0
                       : math.sin(t * math.pi * 2) * (1 - t);
+                  final hop = (t == 0 || t == 1 || reducedMotion)
+                      ? 0.0
+                      : math.sin(t * math.pi) * (1 - t * 0.45);
                   final cuddleX = _cuddling && !reducedMotion ? 1.07 : 1.0;
                   final cuddleY = _cuddling && !reducedMotion ? 0.93 : 1.0;
                   final scaleX = (1.0 + 0.09 * wave) * cuddleX;
@@ -457,14 +882,17 @@ class MelbelMascotState extends State<MelbelMascot>
                   final bounceTilt = (t == 0 || t == 1)
                       ? 0.0
                       : 0.05 * math.sin(t * math.pi * 3) * (1 - t);
-                  return Transform.rotate(
-                    angle: bounceTilt + leanAngle,
-                    alignment: Alignment.bottomCenter,
-                    child: Transform.scale(
-                      scaleX: scaleX,
-                      scaleY: scaleY,
+                  return Transform.translate(
+                    offset: Offset(0, -7.0 * hop),
+                    child: Transform.rotate(
+                      angle: bounceTilt + leanAngle,
                       alignment: Alignment.bottomCenter,
-                      child: innerChild,
+                      child: Transform.scale(
+                        scaleX: scaleX,
+                        scaleY: scaleY,
+                        alignment: Alignment.bottomCenter,
+                        child: innerChild,
+                      ),
                     ),
                   );
                 },
@@ -534,9 +962,8 @@ class MelbelMascotState extends State<MelbelMascot>
       button: true,
       label: 'Trợ lý Melbel. Chạm, vuốt nhẹ hoặc nhấn giữ để cưng nựng',
       child: MouseRegion(
-        cursor: _cuddling
-            ? SystemMouseCursors.grabbing
-            : SystemMouseCursors.grab,
+        cursor:
+            _cuddling ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () => _triggerPet(isStroke: false),
@@ -945,6 +1372,8 @@ class MelbelAnimatedProgressBar extends StatefulWidget {
     this.height = 8,
     this.semanticsLabel,
     this.animateFromZeroOnMount = true,
+    this.fillColor,
+    this.trackColor,
     super.key,
   });
 
@@ -952,6 +1381,8 @@ class MelbelAnimatedProgressBar extends StatefulWidget {
   final double height;
   final String? semanticsLabel;
   final bool animateFromZeroOnMount;
+  final Color? fillColor;
+  final Color? trackColor;
 
   @override
   State<MelbelAnimatedProgressBar> createState() =>
@@ -1030,10 +1461,11 @@ class _MelbelAnimatedProgressBarState extends State<MelbelAnimatedProgressBar>
     final palette = context.melbel;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    final trackColor =
-        isDark ? const Color(0xFF3E3454) : const Color(0xFFE6DCF7);
+    final resolvedTrack = widget.trackColor ??
+        (isDark ? const Color(0xFF3E3454) : const Color(0xFFE6DCF7));
+    final baseFill = widget.fillColor ?? palette.sage;
     final accentHighlight = Color.lerp(
-      palette.sage,
+      baseFill,
       Colors.white,
       isDark ? 0.24 : 0.16,
     )!;
@@ -1065,7 +1497,7 @@ class _MelbelAnimatedProgressBarState extends State<MelbelAnimatedProgressBar>
                 width: double.infinity,
                 height: widget.height,
                 child: DecoratedBox(
-                  decoration: BoxDecoration(color: trackColor),
+                  decoration: BoxDecoration(color: resolvedTrack),
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
@@ -1076,7 +1508,7 @@ class _MelbelAnimatedProgressBarState extends State<MelbelAnimatedProgressBar>
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(999),
                             gradient: LinearGradient(
-                              colors: [palette.sage, accentHighlight],
+                              colors: [baseFill, accentHighlight],
                             ),
                           ),
                         ),
@@ -1117,11 +1549,13 @@ class PlanningStageHeader extends StatelessWidget {
   const PlanningStageHeader({
     required this.step,
     required this.label,
+    this.showMascot = false,
     super.key,
   });
 
   final int step;
   final String label;
+  final bool showMascot;
 
   @override
   Widget build(BuildContext context) {
@@ -1151,6 +1585,14 @@ class PlanningStageHeader extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (showMascot) ...[
+                  const SizedBox(width: 8),
+                  const MelbelMascot(
+                    width: 44,
+                    height: 38,
+                    showBackdrop: false,
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 10),
@@ -1169,9 +1611,11 @@ class _MelbelPressScale extends StatefulWidget {
   const _MelbelPressScale({
     required this.enabled,
     required this.child,
+    this.pressTranslateY = 0.0,
   });
 
   final bool enabled;
+  final double pressTranslateY;
   final Widget child;
 
   @override
@@ -1190,33 +1634,61 @@ class _MelbelPressScaleState extends State<_MelbelPressScale> {
   Widget build(BuildContext context) {
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final active = widget.enabled && !reducedMotion;
+    final dy = active && _pressed ? widget.pressTranslateY : 0.0;
+    final duration =
+        reducedMotion ? Duration.zero : const Duration(milliseconds: 90);
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: active ? (_) => _setPressed(true) : null,
       onPointerUp: active ? (_) => _setPressed(false) : null,
       onPointerCancel: active ? (_) => _setPressed(false) : null,
-      child: AnimatedScale(
-        scale: active && _pressed ? 0.985 : 1.0,
-        duration: reducedMotion
-            ? Duration.zero
-            : const Duration(milliseconds: 90),
+      child: AnimatedContainer(
+        duration: duration,
         curve: Curves.easeOutCubic,
-        child: widget.child,
+        transform: Matrix4.translationValues(0.0, dy, 0.0),
+        child: AnimatedScale(
+          scale: active && _pressed ? 0.985 : 1.0,
+          duration: duration,
+          curve: Curves.easeOutCubic,
+          child: widget.child,
+        ),
       ),
     );
   }
 }
 
+Color _sculptedLipColor(
+  MelbelCardTone tone,
+  MelbelPalette palette,
+  bool isDark,
+) {
+  if (isDark) {
+    return tone == MelbelCardTone.muted
+        ? Colors.transparent
+        : MelbelFinchColors.homeCardLip(true);
+  }
+  return switch (tone) {
+    MelbelCardTone.neutral => const Color(0xFFE0D5F5),
+    MelbelCardTone.sage => const Color(0xFFD5C6F5),
+    MelbelCardTone.amber => const Color(0xFFEDD9A8),
+    MelbelCardTone.success => const Color(0xFFC7E3D5),
+    MelbelCardTone.softError => const Color(0xFFF0CBC8),
+    MelbelCardTone.muted => Colors.transparent,
+  };
+}
+
 class MelbelCard extends StatelessWidget {
   const MelbelCard({
     required this.child,
-    this.padding = const EdgeInsets.all(16),
+    this.padding = const EdgeInsets.all(MelbelMetrics.cardPadding),
     this.color,
+    this.lipColor,
     this.borderColor,
     this.borderWidth = 0.0,
-    this.borderRadius = 26.0,
+    this.borderRadius = MelbelMetrics.cardRadius,
     this.tone = MelbelCardTone.neutral,
     this.elevated = true,
+    this.flatSpecShadow = true,
     this.onTap,
     super.key,
   });
@@ -1224,11 +1696,13 @@ class MelbelCard extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
   final Color? color;
+  final Color? lipColor;
   final Color? borderColor;
   final double borderWidth;
   final double borderRadius;
   final MelbelCardTone tone;
   final bool elevated;
+  final bool flatSpecShadow;
   final VoidCallback? onTap;
 
   @override
@@ -1237,59 +1711,57 @@ class MelbelCard extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final highContrast = MediaQuery.highContrastOf(context);
     final (bg, stroke) = switch (tone) {
-      MelbelCardTone.neutral => (palette.surface, palette.hairline),
+      MelbelCardTone.neutral => (
+          palette.surface,
+          palette.hairline,
+        ),
       MelbelCardTone.muted => (palette.mutedSurface, palette.hairline),
       MelbelCardTone.sage => (
           palette.sageSoft,
-          palette.sage.withValues(alpha: 0.3),
+          palette.sage.withValues(alpha: 0.28),
         ),
       MelbelCardTone.amber => (
           palette.amberSoft,
-          palette.amber.withValues(alpha: 0.32),
+          palette.amber.withValues(alpha: isDark ? 0.44 : 0.36),
         ),
       MelbelCardTone.softError => (
           palette.softErrorSoft,
-          palette.softError.withValues(alpha: 0.32),
+          palette.softError.withValues(alpha: 0.30),
+        ),
+      MelbelCardTone.success => (
+          palette.successSoft,
+          palette.success.withValues(alpha: 0.28),
         ),
     };
 
     final resolvedBg = color ?? bg;
-    final effectiveBorderWidth = borderWidth > 0
-        ? borderWidth
-        : highContrast
-            ? 1.5
-            : (isDark &&
-                    (tone == MelbelCardTone.neutral ||
-                        tone == MelbelCardTone.muted))
-                ? 1.0
-                : 0.0;
+    final effectiveBorderWidth =
+        borderWidth > 0 ? borderWidth : (highContrast ? 1.5 : 0.0);
     final effectiveBorderColor = borderWidth > 0
         ? (borderColor ?? stroke)
         : highContrast
             ? palette.controlOutline
-            : palette.hairline.withValues(alpha: 0.65);
+            : (tone == MelbelCardTone.neutral || tone == MelbelCardTone.muted
+                ? palette.hairline
+                : stroke);
     final side = effectiveBorderWidth <= 0
         ? BorderSide.none
         : BorderSide(color: effectiveBorderColor, width: effectiveBorderWidth);
-    final shadows = !elevated
+    final resolvedLipColor =
+        lipColor ?? _sculptedLipColor(tone, palette, isDark);
+    final shadows = !elevated || tone == MelbelCardTone.muted || highContrast
         ? const <BoxShadow>[]
-        : isDark
-            ? [
+        : flatSpecShadow
+            ? MelbelFinchColors.specShadow()
+            : [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.22),
-                  blurRadius: 18,
-                  offset: const Offset(0, 6),
+                  color: isDark
+                      ? Colors.black.withValues(alpha: 0.34)
+                      : resolvedLipColor.withValues(alpha: 0.45),
+                  blurRadius: isDark ? 10 : 8,
+                  offset: Offset(0, isDark ? 3 : 2),
                 ),
-              ]
-            : tone == MelbelCardTone.muted
-                ? const <BoxShadow>[]
-                : [
-                    BoxShadow(
-                      color: const Color(0xFF534070).withValues(alpha: 0.06),
-                      blurRadius: 22,
-                      offset: const Offset(0, 7),
-                    ),
-                  ];
+              ];
     final content = Padding(padding: padding, child: child);
 
     final card = SizedBox(
@@ -1326,7 +1798,334 @@ class MelbelCard extends StatelessWidget {
         ),
       ),
     );
-    return onTap == null ? card : _MelbelPressScale(enabled: true, child: card);
+    return onTap == null
+        ? card
+        : _MelbelPressScale(enabled: true, pressTranslateY: 2.0, child: card);
+  }
+}
+
+/// Unified section header matching Home's `_FinchHomeGoalHeader` scale (16px w700).
+class MelbelSectionHeader extends StatelessWidget {
+  const MelbelSectionHeader(
+    this.title, {
+    this.icon,
+    this.leading,
+    this.trailing,
+    this.padding = const EdgeInsets.fromLTRB(2, 6, 2, 8),
+    super.key,
+  });
+
+  final String title;
+  final IconData? icon;
+  final Widget? leading;
+  final Widget? trailing;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = context.melbel.onSurface;
+    final style = Theme.of(context).textTheme.titleMedium?.copyWith(
+          fontSize: MelbelMetrics.sectionTitleSize,
+          height: 1.3,
+          fontWeight: FontWeight.w800,
+          color: ink,
+        );
+    return Semantics(
+      header: true,
+      child: Padding(
+        padding: padding,
+        child: Row(
+          children: [
+            if (leading != null) ...[
+              leading!,
+              const SizedBox(width: 8),
+            ] else if (icon != null) ...[
+              Icon(icon, size: 18, color: ink),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+            if (trailing != null) ...[
+              const SizedBox(width: 8),
+              trailing!,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Hairline divider between flat list rows without enclosing box containers.
+class MelbelFlatDivider extends StatelessWidget {
+  const MelbelFlatDivider({
+    this.indent = 0,
+    this.endIndent = 0,
+    super.key,
+  });
+
+  final double indent;
+  final double endIndent;
+
+  @override
+  Widget build(BuildContext context) => Divider(
+        height: 1,
+        thickness: 1,
+        indent: indent,
+        endIndent: endIndent,
+        color: context.melbel.hairline,
+      );
+}
+
+/// Unified list row matching Home's item scale (`minHeight: 56`, 38px badge).
+class MelbelListRow extends StatelessWidget {
+  const MelbelListRow({
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.stickerIndex = 0,
+    this.badgeBg,
+    this.badgeFg,
+    this.trailing,
+    this.onTap,
+    this.showChevron = true,
+    this.padding = const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+    super.key,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final int stickerIndex;
+  final Color? badgeBg;
+  final Color? badgeFg;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+  final bool showChevron;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.melbel;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final (defaultBg, defaultFg) =
+        MelbelFinchColors.stickerPair(stickerIndex, isDark: isDark);
+    final content = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: MelbelMetrics.rowMinHeight),
+      child: Padding(
+        padding: padding,
+        child: Row(
+          children: [
+            MelbelStickerBadge(
+              icon: icon,
+              backgroundColor: badgeBg ?? defaultBg,
+              iconColor: badgeFg ?? defaultFg,
+              size: MelbelMetrics.rowBadgeSize,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontSize: MelbelMetrics.sectionTitleSize,
+                      height: 1.3,
+                      fontWeight: FontWeight.w700,
+                      color: palette.onSurface,
+                    ),
+                  ),
+                  if (subtitle != null && subtitle!.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontSize: MelbelMetrics.detailTextSize,
+                        height: 1.4,
+                        fontWeight: FontWeight.w500,
+                        color: palette.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (trailing != null) ...[
+              const SizedBox(width: 8),
+              trailing!,
+            ] else if (onTap != null && showChevron) ...[
+              const SizedBox(width: 8),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 20,
+                color: palette.onSurfaceVariant,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+
+    if (onTap == null) return content;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap!();
+        },
+        hoverColor: palette.accentInk.withValues(alpha: isDark ? 0.08 : 0.05),
+        focusColor: palette.accentInk.withValues(alpha: 0.12),
+        child: content,
+      ),
+    );
+  }
+}
+
+/// Groups related rows in a single 20px-radius Home-matched card with dividers.
+class MelbelGroupedListCard extends StatelessWidget {
+  const MelbelGroupedListCard({
+    required this.children,
+    this.dividerIndent = 64,
+    this.padding = const EdgeInsets.symmetric(vertical: 2),
+    super.key,
+  });
+
+  final List<Widget> children;
+  final double dividerIndent;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return MelbelCard(
+      flatSpecShadow: true,
+      color: MelbelFinchColors.surface(isDark),
+      borderRadius: MelbelMetrics.cardRadius,
+      padding: padding,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < children.length; i++) ...[
+              if (i > 0) MelbelFlatDivider(indent: dividerIndent),
+              children[i],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Full-width flat row with bare icon, bold title, optional subtitle, and
+/// trailing control or chevron — inspired by native Settings & Facebook lists.
+class MelbelFlatRow extends StatelessWidget {
+  const MelbelFlatRow({
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.iconColor,
+    this.trailing,
+    this.showChevron = true,
+    this.padding = const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+    this.onTap,
+    super.key,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final Color? iconColor;
+  final Widget? trailing;
+  final bool showChevron;
+  final EdgeInsetsGeometry padding;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.melbel;
+    final theme = Theme.of(context);
+    final effectiveIconColor = iconColor ?? palette.accentInk;
+    final resolvedTrailing = trailing ??
+        (onTap != null && showChevron
+            ? Icon(
+                Icons.chevron_right_rounded,
+                color: palette.onSurfaceVariant,
+              )
+            : null);
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                onTap!();
+              },
+        borderRadius: BorderRadius.circular(14),
+        child: ConstrainedBox(
+          constraints:
+              const BoxConstraints(minHeight: MelbelMetrics.rowMinHeight),
+          child: Padding(
+            padding: padding,
+            child: Row(
+              children: [
+                Icon(icon,
+                    size: MelbelMetrics.iconSize, color: effectiveIconColor),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontSize: MelbelMetrics.sectionTitleSize,
+                          fontWeight: FontWeight.w700,
+                          color: palette.onSurface,
+                        ),
+                      ),
+                      if (subtitle != null && subtitle!.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: palette.onSurfaceVariant,
+                            height: 1.3,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (resolvedTrailing != null) ...[
+                  const SizedBox(width: 8),
+                  resolvedTrailing,
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -1337,12 +2136,16 @@ class MelbelDisclosure extends StatelessWidget {
     required this.children,
     this.summary,
     this.icon,
+    this.boxed = true,
+    this.initiallyExpanded = false,
     super.key,
   });
 
   final String title;
   final String? summary;
   final IconData? icon;
+  final bool boxed;
+  final bool initiallyExpanded;
   final List<Widget> children;
 
   @override
@@ -1352,55 +2155,173 @@ class MelbelDisclosure extends StatelessWidget {
     final isDark = theme.brightness == Brightness.dark;
     final shape =
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(24));
-    return MelbelCard(
-      borderRadius: 24,
-      padding: EdgeInsets.zero,
-      child: Theme(
-        data: theme.copyWith(dividerColor: Colors.transparent),
-        child: ExpansionTile(
-          key: PageStorageKey<String>(title),
-          shape: shape,
-          collapsedShape: shape,
-          tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-          expansionAnimationStyle: MediaQuery.disableAnimationsOf(context)
-              ? AnimationStyle.noAnimation
-              : null,
-          leading: icon == null
-              ? null
-              : Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: palette.sageSoft,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Icon(
+    final expansion = Theme(
+      data: theme.copyWith(dividerColor: Colors.transparent),
+      child: ExpansionTile(
+        key: PageStorageKey<String>(title),
+        initiallyExpanded: initiallyExpanded,
+        shape: boxed ? shape : const Border(),
+        collapsedShape: boxed ? shape : const Border(),
+        tilePadding: boxed
+            ? const EdgeInsets.symmetric(horizontal: 16, vertical: 6)
+            : const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        expansionAnimationStyle: MediaQuery.disableAnimationsOf(context)
+            ? AnimationStyle.noAnimation
+            : null,
+        leading: icon == null
+            ? null
+            : boxed
+                ? Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: palette.sageSoft,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(
+                      icon,
+                      size: 20,
+                      color: isDark ? palette.onSageSoft : palette.sage,
+                    ),
+                  )
+                : Icon(
                     icon,
-                    size: 20,
-                    color: isDark ? palette.onSageSoft : palette.sage,
+                    size: 22,
+                    color: palette.accentInk,
                   ),
+        title: Text(
+          title,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontSize: 16.5,
+            fontWeight: FontWeight.w700,
+            color: palette.onSurface,
+          ),
+        ),
+        subtitle: summary == null
+            ? null
+            : Text(
+                summary!,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: palette.onSurfaceVariant,
                 ),
-          title: Text(
-            title,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-              color: palette.onSurface,
+              ),
+        childrenPadding: boxed
+            ? const EdgeInsets.fromLTRB(16, 0, 16, 16)
+            : const EdgeInsets.fromLTRB(4, 4, 4, 14),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    );
+    if (!boxed) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          expansion,
+          const MelbelFlatDivider(),
+        ],
+      );
+    }
+    return MelbelCard(
+      borderRadius: MelbelMetrics.cardRadius,
+      padding: EdgeInsets.zero,
+      child: expansion,
+    );
+  }
+}
+
+/// Cozy pill/rounded speech bubble with a pointer tail pointing toward Melbel.
+class MelbelSpeechBubble extends StatelessWidget {
+  const MelbelSpeechBubble({
+    required this.text,
+    this.textAlign = TextAlign.center,
+    this.tailOnLeft = true,
+    this.padding = const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+    super.key,
+  });
+
+  final String text;
+  final TextAlign textAlign;
+  final bool tailOnLeft;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.melbel;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final fill = isDark ? const Color(0xFF3E2E54) : Colors.white;
+    final lip = isDark ? const Color(0xFF1A1228) : const Color(0xFFE3D7F5);
+
+    return Stack(
+      clipBehavior: Clip.none,
+      alignment: tailOnLeft ? Alignment.centerLeft : Alignment.centerRight,
+      children: [
+        if (tailOnLeft)
+          Positioned(
+            left: -5,
+            child: Transform.rotate(
+              angle: 0.785398, // 45 deg
+              child: Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: fill,
+                  borderRadius: BorderRadius.circular(2),
+                  border: highContrast
+                      ? Border.all(color: palette.controlOutline, width: 1.5)
+                      : null,
+                ),
+              ),
+            ),
+          )
+        else
+          Positioned(
+            right: -5,
+            child: Transform.rotate(
+              angle: 0.785398,
+              child: Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: fill,
+                  borderRadius: BorderRadius.circular(2),
+                  border: highContrast
+                      ? Border.all(color: palette.controlOutline, width: 1.5)
+                      : null,
+                ),
+              ),
             ),
           ),
-          subtitle: summary == null
-              ? null
-              : Text(
-                  summary!,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: palette.onSurfaceVariant,
-                  ),
-                ),
-          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-          children: children,
+        Container(
+          padding: padding,
+          decoration: BoxDecoration(
+            color: fill,
+            borderRadius: BorderRadius.circular(18),
+            border: highContrast
+                ? Border.all(color: palette.controlOutline, width: 1.5)
+                : null,
+            boxShadow: highContrast
+                ? const []
+                : [
+                    BoxShadow(
+                      color: lip,
+                      blurRadius: 0,
+                      offset: const Offset(0, 2.5),
+                    ),
+                  ],
+          ),
+          child: Text(
+            text,
+            textAlign: textAlign,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w800,
+              color: palette.onSurface,
+              height: 1.28,
+            ),
+          ),
         ),
-      ),
+      ],
     );
   }
 }
@@ -1420,25 +2341,53 @@ class MelbelStatusPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = context.melbel;
-    final (bg, fg) = switch (tone) {
-      MelbelCardTone.neutral => (palette.surface, palette.onSurface),
-      MelbelCardTone.muted => (palette.mutedSurface, palette.onSurfaceVariant),
-      MelbelCardTone.sage => (palette.sageSoft, palette.onSageSoft),
-      MelbelCardTone.amber => (palette.amberSoft, palette.onAmberSoft),
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final (bg, fg, borderColor) = switch (tone) {
+      MelbelCardTone.neutral => (
+          palette.surface,
+          palette.onSurface,
+          palette.hairline,
+        ),
+      MelbelCardTone.muted => (
+          palette.mutedSurface,
+          palette.onSurfaceVariant,
+          palette.hairline,
+        ),
+      MelbelCardTone.sage => (
+          isDark ? const Color(0xFF4C3566) : const Color(0xFFE3D0FA),
+          palette.accentInk,
+          palette.sage.withValues(alpha: isDark ? 0.45 : 0.24),
+        ),
+      MelbelCardTone.amber => (
+          MelbelFinchColors.goldSoft(isDark),
+          palette.onAmberSoft,
+          palette.amber.withValues(alpha: isDark ? 0.48 : 0.36),
+        ),
       MelbelCardTone.softError => (
           palette.softErrorSoft,
           palette.onSoftErrorSoft,
+          palette.softError.withValues(alpha: 0.30),
+        ),
+      MelbelCardTone.success => (
+          palette.successSoft,
+          palette.onSuccessSoft,
+          palette.success.withValues(alpha: 0.30),
         ),
     };
 
+    final highContrast = MediaQuery.highContrastOf(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(999),
+        border: highContrast
+            ? Border.all(color: palette.controlOutline, width: 1.5)
+            : null,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           if (icon != null) ...[
             Icon(icon, size: 14, color: fg),
@@ -1451,7 +2400,7 @@ class MelbelStatusPill extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.labelMedium?.copyWith(
                     color: fg,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w700,
                     letterSpacing: 0.1,
                   ),
             ),
@@ -1467,7 +2416,13 @@ class PrimaryCta extends StatelessWidget {
     required this.label,
     required this.onPressed,
     this.icon,
-    this.height = 58.0,
+    this.height = MelbelMetrics.primaryButtonHeight,
+    this.minHitHeight,
+    this.borderRadius = MelbelMetrics.buttonRadius,
+    this.flatSpecStyle = true,
+    this.backgroundColor,
+    this.foregroundColor,
+    this.lipColor,
     super.key,
   });
 
@@ -1475,29 +2430,109 @@ class PrimaryCta extends StatelessWidget {
   final VoidCallback? onPressed;
   final IconData? icon;
   final double height;
+  final double? minHitHeight;
+  final double borderRadius;
+  final bool flatSpecStyle;
+  final Color? backgroundColor;
+  final Color? foregroundColor;
+  final Color? lipColor;
 
   @override
   Widget build(BuildContext context) {
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
     final enabled = onPressed != null;
-    final pillFill = palette.sage;
+    final pillFill = backgroundColor ?? MelbelFinchColors.homeCtaFill(isDark);
+    final fgColor = foregroundColor ?? MelbelFinchColors.homeCtaOnFill(isDark);
+    final resolvedLip = lipColor ??
+        (backgroundColor == null
+            ? MelbelFinchColors.homeCtaLip(isDark)
+            : Color.lerp(
+                pillFill,
+                Colors.black,
+                isDark ? 0.36 : 0.24,
+              )!);
+    final radius = BorderRadius.circular(borderRadius);
+    final squircle = RoundedRectangleBorder(borderRadius: radius);
+
+    if (flatSpecStyle) {
+      return _MelbelPressScale(
+        enabled: enabled,
+        pressTranslateY: 1.5,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: minHitHeight ?? 44.0),
+          child: SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                minimumSize: Size(0, height),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                tapTargetSize: MaterialTapTargetSize.padded,
+                backgroundColor: pillFill,
+                foregroundColor: fgColor,
+                disabledBackgroundColor: palette.selectedSurface,
+                disabledForegroundColor: palette.onSurfaceVariant,
+                shape: squircle,
+                elevation: enabled && !highContrast ? 1.5 : 0,
+                shadowColor: const Color(0x33000000),
+              ),
+              onPressed: onPressed == null
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      onPressed!();
+                    },
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (icon != null) ...[
+                    Icon(icon, size: 18),
+                    const SizedBox(width: 6),
+                  ],
+                  Flexible(
+                    child: Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      style: textTheme.titleMedium?.copyWith(
+                        fontSize: 16.5,
+                        height: 22 / 16.5,
+                        fontWeight: FontWeight.w700,
+                        color: enabled ? fgColor : palette.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return _MelbelPressScale(
       enabled: enabled,
+      pressTranslateY: 2.5,
       child: SizedBox(
         width: double.infinity,
         child: DecoratedBox(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            boxShadow: enabled && !isDark
+            borderRadius: radius,
+            boxShadow: enabled && !highContrast
                 ? [
                     BoxShadow(
-                      color: palette.sage.withValues(alpha: 0.25),
-                      blurRadius: 14,
-                      offset: const Offset(0, 5),
+                      color: resolvedLip,
+                      blurRadius: 0,
+                      offset: const Offset(0, 3.5),
                     ),
+                    if (!isDark)
+                      BoxShadow(
+                        color: pillFill.withValues(alpha: 0.14),
+                        blurRadius: 10,
+                        offset: const Offset(0, 6),
+                      ),
                   ]
                 : const [],
           ),
@@ -1506,12 +2541,12 @@ class PrimaryCta extends StatelessWidget {
             child: ElevatedButton(
               style: ElevatedButton.styleFrom(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
                 backgroundColor: pillFill,
-                foregroundColor: palette.onSage,
+                foregroundColor: fgColor,
                 disabledBackgroundColor: palette.selectedSurface,
                 disabledForegroundColor: palette.onSurfaceVariant,
-                shape: const StadiumBorder(),
+                shape: squircle,
                 elevation: 0,
                 shadowColor: Colors.transparent,
               ),
@@ -1534,8 +2569,7 @@ class PrimaryCta extends StatelessWidget {
                       textAlign: TextAlign.center,
                       style: textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w700,
-                        color:
-                            enabled ? palette.onSage : palette.onSurfaceVariant,
+                        color: enabled ? fgColor : palette.onSurfaceVariant,
                       ),
                     ),
                   ),
@@ -1554,7 +2588,8 @@ class SecondaryCta extends StatelessWidget {
     required this.label,
     required this.onPressed,
     this.icon,
-    this.height = 54.0,
+    this.height = MelbelMetrics.primaryButtonHeight,
+    this.borderRadius = MelbelMetrics.buttonRadius,
     this.backgroundColor,
     super.key,
   });
@@ -1563,6 +2598,7 @@ class SecondaryCta extends StatelessWidget {
   final VoidCallback? onPressed;
   final IconData? icon;
   final double height;
+  final double borderRadius;
   final Color? backgroundColor;
 
   @override
@@ -1572,42 +2608,38 @@ class SecondaryCta extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final highContrast = MediaQuery.highContrastOf(context);
     final enabled = onPressed != null;
-    final bg = backgroundColor ??
-        (isDark ? const Color(0xFF231D2E) : palette.surface);
+    final bg = backgroundColor ?? MelbelFinchColors.surface(isDark);
+    final radius = BorderRadius.circular(borderRadius);
+    final borderSide = highContrast
+        ? BorderSide(color: palette.controlOutline, width: 1.5)
+        : BorderSide.none;
 
     return _MelbelPressScale(
       enabled: enabled,
+      pressTranslateY: 1.5,
       child: SizedBox(
         width: double.infinity,
         child: DecoratedBox(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            boxShadow: enabled && !isDark
-                ? [
-                    BoxShadow(
-                      color: const Color(0xFF534070).withValues(alpha: 0.07),
-                      blurRadius: 14,
-                      offset: const Offset(0, 4),
-                    ),
-                  ]
+            borderRadius: radius,
+            boxShadow: enabled
+                ? MelbelFinchColors.specShadow(highContrast: highContrast)
                 : const [],
           ),
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: height),
             child: OutlinedButton(
               style: OutlinedButton.styleFrom(
+                minimumSize: Size(0, height),
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                tapTargetSize: MaterialTapTargetSize.padded,
                 backgroundColor: bg,
                 foregroundColor: palette.onSurface,
                 disabledForegroundColor:
                     palette.onSurfaceVariant.withValues(alpha: 0.6),
-                side: highContrast
-                    ? BorderSide(color: palette.controlOutline, width: 1.5)
-                    : isDark
-                        ? BorderSide(color: palette.hairline, width: 1.0)
-                        : BorderSide.none,
-                shape: const StadiumBorder(),
+                side: borderSide,
+                shape: RoundedRectangleBorder(borderRadius: radius),
               ),
               onPressed: onPressed == null
                   ? null
@@ -1662,9 +2694,9 @@ class Eyebrow extends StatelessWidget {
     return Text(
       text.toUpperCase(),
       style: Theme.of(context).textTheme.labelMedium?.copyWith(
-            fontSize: 12,
+            fontSize: 14,
             fontWeight: FontWeight.w600,
-            letterSpacing: 0.85,
+            letterSpacing: 0.75,
             color: color ?? palette.onSurfaceVariant,
           ),
     );
@@ -1749,6 +2781,14 @@ class MelbelChatBubble extends StatelessWidget {
           palette.surface.withValues(alpha: 0.72),
           palette.onSoftErrorSoft,
         ),
+      MelbelCardTone.success => (
+          palette.successSoft,
+          palette.success.withValues(alpha: 0.32),
+          palette.onSuccessSoft,
+          palette.success,
+          palette.surface.withValues(alpha: 0.78),
+          palette.onSuccessSoft,
+        ),
       MelbelCardTone.neutral => (
           palette.surface,
           palette.hairline,
@@ -1760,41 +2800,28 @@ class MelbelChatBubble extends StatelessWidget {
     };
 
     final bubble = AnimatedContainer(
-      duration: reducedMotion
-          ? Duration.zero
-          : const Duration(milliseconds: 220),
+      duration:
+          reducedMotion ? Duration.zero : const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
       padding: EdgeInsets.fromLTRB(
-        18 + (tail == MelbelBubbleTail.left ? 9 : 0),
-        15 + (tail == MelbelBubbleTail.top ? 8 : 0),
-        18 + (tail == MelbelBubbleTail.right ? 9 : 0),
+        MelbelMetrics.cardPadding + (tail == MelbelBubbleTail.left ? 9 : 0),
+        MelbelMetrics.cardPadding + (tail == MelbelBubbleTail.top ? 8 : 0),
+        MelbelMetrics.cardPadding + (tail == MelbelBubbleTail.right ? 9 : 0),
         15,
       ),
       decoration: ShapeDecoration(
         color: bg,
-        shadows: isDark
-            ? [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.20),
-                  blurRadius: 16,
-                  offset: const Offset(0, 5),
-                ),
-              ]
-            : [
-                BoxShadow(
-                  color: const Color(0xFF534070).withValues(alpha: 0.06),
-                  blurRadius: 18,
-                  offset: const Offset(0, 6),
-                ),
-              ],
+        shadows: MelbelFinchColors.specShadow(
+          highContrast: MediaQuery.highContrastOf(context),
+        ),
         shape: _MelbelBubbleShape(
           tail: tail,
           borderColor: isDark
               ? (tone == MelbelCardTone.softError
                   ? border
                   : palette.hairline.withValues(alpha: 0.55))
-              : Colors.transparent,
-          borderWidth: isDark ? 1.0 : 0,
+              : palette.hairline,
+          borderWidth: MediaQuery.highContrastOf(context) ? 1.5 : 0,
         ),
       ),
       child: Column(
@@ -1822,12 +2849,16 @@ class MelbelChatBubble extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        senderLabel!,
-                        style: textTheme.labelSmall?.copyWith(
-                          color: fg.withValues(alpha: 0.85),
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.2,
+                      Flexible(
+                        child: Text(
+                          senderLabel!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: fg.withValues(alpha: 0.85),
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.2,
+                          ),
                         ),
                       ),
                     ],
@@ -1845,7 +2876,7 @@ class MelbelChatBubble extends StatelessWidget {
                     child: Text(
                       badge!,
                       style: textTheme.labelSmall?.copyWith(
-                        fontSize: 12,
+                        fontSize: 14,
                         color: badgeFg.withValues(alpha: 0.9),
                         fontWeight: FontWeight.w600,
                       ),
@@ -1883,9 +2914,8 @@ class MelbelChatBubble extends StatelessWidget {
                   textAlign: centered ? TextAlign.center : TextAlign.start,
                   style: textTheme.bodyLarge?.copyWith(
                     fontSize: title == null && child == null ? 17.5 : null,
-                    fontWeight: title == null && child == null
-                        ? FontWeight.w600
-                        : null,
+                    fontWeight:
+                        title == null && child == null ? FontWeight.w600 : null,
                     color: fg.withValues(alpha: title != null ? 0.92 : 1.0),
                     height: 1.42,
                   ),
@@ -1972,12 +3002,14 @@ class _MelbelBubbleShape extends ShapeBorder {
     final h = math.max(0.0, b - t);
     final maxR = math.min(w, h) / 2.0;
 
-    final tlR =
-        tail == MelbelBubbleTail.left ? math.min(10.0, maxR) : math.min(22.0, maxR);
-    final trR =
-        tail == MelbelBubbleTail.right ? math.min(10.0, maxR) : math.min(22.0, maxR);
-    final blR = math.min(22.0, maxR);
-    final brR = math.min(22.0, maxR);
+    final tlR = tail == MelbelBubbleTail.left
+        ? math.min(10.0, maxR)
+        : math.min(MelbelMetrics.cardRadius, maxR);
+    final trR = tail == MelbelBubbleTail.right
+        ? math.min(10.0, maxR)
+        : math.min(MelbelMetrics.cardRadius, maxR);
+    final blR = math.min(MelbelMetrics.cardRadius, maxR);
+    final brR = math.min(MelbelMetrics.cardRadius, maxR);
 
     final path = Path()..moveTo(l + tlR, t);
 
@@ -2008,10 +3040,10 @@ class _MelbelBubbleShape extends ShapeBorder {
       final tailMid = (tailTop + tailBot) / 2.0;
       path
         ..lineTo(rEdge, tailTop)
-        ..quadraticBezierTo(
-            rEdge + tailDepth * 0.62, tailTop + tailSpan * 0.15, rect.right, tailMid)
-        ..quadraticBezierTo(
-            rEdge + tailDepth * 0.62, tailBot - tailSpan * 0.15, rEdge, tailBot);
+        ..quadraticBezierTo(rEdge + tailDepth * 0.62, tailTop + tailSpan * 0.15,
+            rect.right, tailMid)
+        ..quadraticBezierTo(rEdge + tailDepth * 0.62, tailBot - tailSpan * 0.15,
+            rEdge, tailBot);
     }
     path
       ..lineTo(rEdge, b - brR)
@@ -2063,7 +3095,8 @@ class _MelbelBubbleShape extends ShapeBorder {
       ..strokeJoin = StrokeJoin.round
       ..strokeCap = StrokeCap.round;
     canvas.drawPath(
-      getOuterPath(rect.deflate(borderWidth / 2.0), textDirection: textDirection),
+      getOuterPath(rect.deflate(borderWidth / 2.0),
+          textDirection: textDirection),
       paint,
     );
   }
@@ -2093,8 +3126,8 @@ class MelbelChatBlock extends StatelessWidget {
     this.tone = MelbelCardTone.sage,
     this.expression = CatExpression.neutral,
     this.avatarOnRight = false,
-    this.mascotWidth = 80,
-    this.mascotHeight = 74,
+    this.mascotWidth = MelbelMetrics.mascotWidth,
+    this.mascotHeight = MelbelMetrics.mascotHeight,
     this.onPetted,
     super.key,
   });
@@ -2117,9 +3150,8 @@ class MelbelChatBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compact = constraints.maxWidth < 310;
-        final w = compact ? math.min(mascotWidth, 68.0) : mascotWidth;
-        final h = compact ? math.min(mascotHeight, 62.0) : mascotHeight;
+        final w = math.min(mascotWidth, constraints.maxWidth * 0.30);
+        final h = mascotHeight * w / mascotWidth;
 
         final avatar = MelbelCushionAvatar(
           expression: expression,
@@ -2189,14 +3221,14 @@ class MelbelActionTile extends StatelessWidget {
     return MelbelCard(
       padding: EdgeInsets.fromLTRB(
         16,
-        compact ? 14 : 18,
+        compact ? MelbelMetrics.compactPadding : MelbelMetrics.cardPadding,
         16,
         compact ? 14 : 20,
       ),
-      borderRadius: 26,
+      borderRadius: MelbelMetrics.cardRadius,
       onTap: onTap,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Container(
             width: badgeSize,
@@ -2210,10 +3242,11 @@ class MelbelActionTile extends StatelessWidget {
           SizedBox(height: compact ? 12 : 16),
           FittedBox(
             fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
+            alignment: Alignment.center,
             child: Text(
               title,
               maxLines: 1,
+              textAlign: TextAlign.center,
               style: text.titleMedium?.copyWith(
                 fontSize: 16.0,
                 color: palette.onSurface,
@@ -2227,6 +3260,7 @@ class MelbelActionTile extends StatelessWidget {
               subtitle!,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
               style: text.labelSmall?.copyWith(
                 color: palette.onSurfaceVariant,
                 height: 1.3,
@@ -2234,6 +3268,244 @@ class MelbelActionTile extends StatelessWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+/// Tactile squircle icon-first control (with optional 1–2 word micro-label and
+/// counter badge) used to replace verbose text buttons across screens.
+class MelbelIconObjectButton extends StatelessWidget {
+  const MelbelIconObjectButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+    this.label,
+    this.badgeCount,
+    this.tone = MelbelCardTone.neutral,
+    this.selected = false,
+    this.size = 48,
+    super.key,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+  final String? label;
+  final int? badgeCount;
+  final MelbelCardTone tone;
+  final bool selected;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.melbel;
+    final theme = Theme.of(context);
+    final effectiveTone = selected ? MelbelCardTone.sage : tone;
+
+    final Color bg;
+    final Color iconColor;
+    final Color labelColor;
+    final Color medallionBg;
+
+    switch (effectiveTone) {
+      case MelbelCardTone.sage:
+        bg = palette.sageSoft;
+        iconColor = palette.accentInk;
+        labelColor = palette.onSageSoft;
+        medallionBg = palette.sage.withValues(alpha: 0.16);
+      case MelbelCardTone.amber:
+        bg = palette.amberSoft;
+        iconColor = palette.amberInk;
+        labelColor = palette.onAmberSoft;
+        medallionBg = palette.amber.withValues(alpha: 0.18);
+      case MelbelCardTone.softError:
+        bg = palette.softErrorSoft;
+        iconColor = palette.errorInk;
+        labelColor = palette.onSoftErrorSoft;
+        medallionBg = palette.softError.withValues(alpha: 0.16);
+      case MelbelCardTone.success:
+        bg = palette.successSoft;
+        iconColor = palette.successInk;
+        labelColor = palette.onSuccessSoft;
+        medallionBg = palette.success.withValues(alpha: 0.16);
+      case MelbelCardTone.muted:
+        bg = palette.mutedSurface;
+        iconColor = palette.onSurfaceVariant;
+        labelColor = palette.onSurface;
+        medallionBg = palette.surface;
+      case MelbelCardTone.neutral:
+        bg = palette.surface;
+        iconColor = palette.onSurface;
+        labelColor = palette.onSurface;
+        medallionBg = palette.mutedSurface;
+    }
+
+    final count = badgeCount ?? 0;
+    final badgeText = count > 9 ? '9+' : '$count';
+    final hasBadge = count > 0;
+
+    void handleTap() {
+      HapticFeedback.selectionClick();
+      onPressed?.call();
+    }
+
+    Widget badgePill() => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+          constraints: const BoxConstraints(minWidth: 18, minHeight: 16),
+          decoration: BoxDecoration(
+            color: palette.sage,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            badgeText,
+            style: theme.textTheme.labelSmall?.copyWith(
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              color: palette.onSage,
+              height: 1.1,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        );
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final side = highContrast
+        ? BorderSide(color: palette.controlOutline, width: 1.5)
+        : (selected
+            ? BorderSide(color: palette.sage, width: 1.8)
+            : BorderSide.none);
+    final radius = label == null ? 16.0 : 22.0;
+    final lipColor = effectiveTone == MelbelCardTone.muted
+        ? (isDark ? const Color(0xFF0E0B16) : const Color(0xFFE0DCD2))
+        : _sculptedLipColor(effectiveTone, palette, isDark);
+
+    final Widget rawButton;
+    if (label == null) {
+      rawButton = Material(
+        color: bg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radius),
+          side: side,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onPressed == null ? null : handleTap,
+          borderRadius: BorderRadius.circular(radius),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: size, minHeight: size),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Icon(
+                  icon,
+                  size: size >= 52 ? 24 : 21,
+                  color: iconColor,
+                ),
+                if (hasBadge)
+                  Positioned(
+                    top: 4,
+                    right: 4,
+                    child: badgePill(),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } else {
+      rawButton = Material(
+        color: bg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radius),
+          side: side,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onPressed == null ? null : handleTap,
+          borderRadius: BorderRadius.circular(radius),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 56, minHeight: 74),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Stack(
+                    clipBehavior: Clip.none,
+                    alignment: Alignment.center,
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: medallionBg,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Icon(icon, size: 21, color: iconColor),
+                      ),
+                      if (hasBadge)
+                        Positioned(
+                          top: -4,
+                          right: -6,
+                          child: badgePill(),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      label!,
+                      maxLines: 1,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: labelColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final child = _MelbelPressScale(
+      enabled: onPressed != null,
+      pressTranslateY: 2.0,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(radius),
+          boxShadow: onPressed != null && !highContrast
+              ? [
+                  BoxShadow(
+                    color: lipColor,
+                    blurRadius: 0,
+                    offset: const Offset(0, 3.0),
+                  ),
+                ]
+              : const [],
+        ),
+        child: rawButton,
+      ),
+    );
+
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        enabled: onPressed != null,
+        selected: selected,
+        label: tooltip,
+        child: Opacity(
+          opacity: onPressed == null ? 0.45 : 1.0,
+          child: child,
+        ),
       ),
     );
   }
@@ -2309,7 +3581,7 @@ class MelbelHeroBanner extends StatelessWidget {
   const MelbelHeroBanner({
     required this.badge,
     required this.title,
-    required this.message,
+    this.message,
     this.senderLabel = 'Melbel',
     this.expression = CatExpression.neutral,
     this.onPetted,
@@ -2319,7 +3591,7 @@ class MelbelHeroBanner extends StatelessWidget {
   final String senderLabel;
   final String badge;
   final String title;
-  final String message;
+  final String? message;
   final CatExpression expression;
   final ValueChanged<String>? onPetted;
 
@@ -2329,11 +3601,14 @@ class MelbelHeroBanner extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textTheme = Theme.of(context).textTheme;
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    final datePillBg =
-        isDark ? const Color(0xFF55486F) : const Color(0xB8FFFDFB);
-    final datePillFg =
-        isDark ? palette.onSageSoft : palette.onSageSoft.withValues(alpha: 0.78);
+    final datePillBg = isDark
+        ? palette.elevatedSurface
+        : palette.surface.withValues(alpha: 0.80);
+    final datePillFg = isDark
+        ? palette.onSageSoft
+        : palette.onSageSoft.withValues(alpha: 0.78);
 
+    final highContrast = MediaQuery.highContrastOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxWidth < 340;
@@ -2345,12 +3620,12 @@ class MelbelHeroBanner extends StatelessWidget {
         return Container(
           width: double.infinity,
           decoration: BoxDecoration(
-            color: palette.sageSoft,
+            color: palette.heroSurface,
             borderRadius: BorderRadius.circular(28),
-            border: isDark
+            border: highContrast
                 ? Border.all(
-                    color: palette.hairline.withValues(alpha: 0.45),
-                    width: 1.0,
+                    color: palette.controlOutline,
+                    width: 1.5,
                   )
                 : null,
             boxShadow: isDark
@@ -2363,9 +3638,9 @@ class MelbelHeroBanner extends StatelessWidget {
                   ]
                 : [
                     BoxShadow(
-                      color: const Color(0xFF534070).withValues(alpha: 0.06),
-                      blurRadius: 22,
-                      offset: const Offset(0, 7),
+                      color: const Color(0xFF1E1A26).withValues(alpha: 0.03),
+                      blurRadius: 14,
+                      offset: const Offset(0, 4),
                     ),
                   ],
           ),
@@ -2390,43 +3665,53 @@ class MelbelHeroBanner extends StatelessWidget {
                         runSpacing: 4,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 8,
-                                height: 8,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: palette.amber,
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: palette.amber,
+                                  ),
                                 ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  senderLabel,
+                                  style: textTheme.titleSmall?.copyWith(
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.onSageSoft,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Container(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: compact ? 8 : 10,
+                                vertical: 3,
                               ),
-                              const SizedBox(width: 6),
-                              Text(
-                                senderLabel,
-                                style: textTheme.titleSmall?.copyWith(
+                              decoration: BoxDecoration(
+                                color: datePillBg,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                badge,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: textTheme.labelSmall?.copyWith(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w600,
-                                  color: palette.onSageSoft,
+                                  color: datePillFg,
                                 ),
-                              ),
-                            ],
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: datePillBg,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              badge,
-                              style: textTheme.labelSmall?.copyWith(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: datePillFg,
                               ),
                             ),
                           ),
@@ -2448,24 +3733,27 @@ class MelbelHeroBanner extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      AnimatedSwitcher(
-                        duration: reducedMotion
-                            ? Duration.zero
-                            : const Duration(milliseconds: 200),
-                        child: Align(
-                          key: ValueKey(message),
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            message,
-                            style: textTheme.bodyMedium?.copyWith(
-                              fontSize: 15,
-                              height: 1.4,
-                              color: palette.onSageSoft.withValues(alpha: 0.86),
+                      if (message != null && message!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        AnimatedSwitcher(
+                          duration: reducedMotion
+                              ? Duration.zero
+                              : const Duration(milliseconds: 200),
+                          child: Align(
+                            key: ValueKey(message),
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              message!,
+                              style: textTheme.bodyMedium?.copyWith(
+                                fontSize: 15,
+                                height: 1.4,
+                                color:
+                                    palette.onSageSoft.withValues(alpha: 0.86),
+                              ),
                             ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),
@@ -2497,7 +3785,7 @@ class MelbelHeroBanner extends StatelessWidget {
                           expression: expression,
                           width: mascotWidth,
                           height: mascotHeight,
-                          forceLightSvg: true,
+                          showBackdrop: false,
                           onPetted: onPetted,
                         ),
                       ),
@@ -2588,8 +3876,7 @@ class _MelbelCushionScenePainter extends CustomPainter {
     canvas.drawRRect(
       pillowRect,
       Paint()
-        ..color =
-            isDark ? const Color(0xFF9B83C6) : const Color(0xFFC2AFE8),
+        ..color = isDark ? const Color(0xFF9B83C6) : const Color(0xFFC2AFE8),
     );
 
     final topPillowRect = RRect.fromRectAndRadius(
@@ -2599,8 +3886,7 @@ class _MelbelCushionScenePainter extends CustomPainter {
     canvas.drawRRect(
       topPillowRect,
       Paint()
-        ..color =
-            isDark ? const Color(0xFFB9A3DE) : const Color(0xFFD6C6F4),
+        ..color = isDark ? const Color(0xFFB9A3DE) : const Color(0xFFD6C6F4),
     );
   }
 
@@ -2609,125 +3895,203 @@ class _MelbelCushionScenePainter extends CustomPainter {
       oldDelegate.isDark != isDark;
 }
 
-/// Floating pill dock bottom navigation matching both Light & Dark mockups.
+/// Handoff v1.0 floating bottom navigation bar (`radius 24`, goldSoft active
+/// capsule, center bold highlighted "Thêm việc" primary CTA, `220ms` glide)
+/// while preserving all icon/label contracts and >= 48dp hit targets.
 class MelbelFloatingNavBar extends StatelessWidget {
-  const MelbelFloatingNavBar({
-    required this.selectedIndex,
-    required this.onSelected,
-    super.key,
-  });
-
+  const MelbelFloatingNavBar(
+      {required this.selectedIndex, required this.onSelected, super.key});
   final int selectedIndex;
   final ValueChanged<int> onSelected;
-
   static const _items = [
-    (Icons.today_outlined, Icons.today_rounded, 'Hôm nay'),
+    (Icons.home_outlined, Icons.home_rounded, 'Hôm nay'),
     (Icons.calendar_month_outlined, Icons.calendar_month_rounded, 'Lịch'),
     (Icons.add_circle_outline_rounded, Icons.add_circle_rounded, 'Thêm việc'),
-    (Icons.tune_outlined, Icons.tune_rounded, 'Tài khoản'),
+    (Icons.auto_stories_outlined, Icons.auto_stories_rounded, 'Nhật ký'),
+    (Icons.person_outline_rounded, Icons.person_rounded, 'Tài khoản'),
   ];
 
   @override
   Widget build(BuildContext context) {
     final palette = context.melbel;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final highContrast = MediaQuery.highContrastOf(context);
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    final activeTint = highContrast
-        ? palette.onSageSoft
-        : (isDark ? const Color(0xFFD4C5FA) : palette.accentInk);
+    final safeIndex = selectedIndex.clamp(0, _items.length - 1);
+    final thumbAlignX = -1.0 + (2.0 * safeIndex / (_items.length - 1));
+    final showCapsuleThumb = safeIndex != 2;
 
-    return ColoredBox(
-      color: palette.background,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          4,
-          16,
-          14 + MediaQuery.paddingOf(context).bottom,
-        ),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-          decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF272136) : palette.surface,
-            borderRadius: BorderRadius.circular(28),
-            border: highContrast
-                ? Border.all(color: palette.controlOutline, width: 1.5)
-                : isDark
-                    ? Border.all(
-                        color: palette.hairline.withValues(alpha: 0.65),
-                        width: 1.0,
-                      )
-                    : null,
-            boxShadow: isDark
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.28),
-                      blurRadius: 20,
-                      offset: const Offset(0, 6),
-                    ),
-                  ]
-                : [
-                    BoxShadow(
-                      color: const Color(0xFF534070).withValues(alpha: 0.08),
-                      blurRadius: 24,
-                      offset: const Offset(0, 8),
-                    ),
-                  ],
-          ),
-          child: SizedBox(
-            height: 60,
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: RepaintBoundary(
-                    child: AnimatedAlign(
-                      alignment: Alignment(
-                        -1.0 + (2.0 * selectedIndex / (_items.length - 1)),
-                        0,
-                      ),
-                      duration: reducedMotion
-                          ? Duration.zero
-                          : const Duration(milliseconds: 240),
-                      curve: Curves.easeOutCubic,
-                      child: FractionallySizedBox(
-                        widthFactor: 1 / _items.length,
-                        heightFactor: 1.0,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 3,
-                          ),
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: palette.selectedSurface,
-                              borderRadius: BorderRadius.circular(20),
+    return RepaintBoundary(
+      child: ColoredBox(
+        color: palette.background,
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(6, 5, 6, 7),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(24),
+                boxShadow:
+                    MelbelFinchColors.specShadow(highContrast: highContrast),
+              ),
+              child: Material(
+                color: palette.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(24),
+                  side: highContrast
+                      ? BorderSide(color: palette.controlOutline, width: 1.5)
+                      : BorderSide.none,
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: IntrinsicHeight(
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: AnimatedOpacity(
+                            opacity: showCapsuleThumb ? 1.0 : 0.0,
+                            duration: reducedMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 180),
+                            child: AnimatedAlign(
+                              alignment: Alignment(thumbAlignX, 0),
+                              duration: reducedMotion
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              child: FractionallySizedBox(
+                                widthFactor: 1 / _items.length,
+                                heightFactor: 1.0,
+                                child: Container(
+                                  margin: const EdgeInsets.all(3),
+                                  decoration: BoxDecoration(
+                                    color: palette.amberSoft,
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (var i = 0; i < _items.length; i++)
+                            Expanded(
+                              child: Semantics(
+                                label: _items[i].$3,
+                                selected: i == selectedIndex,
+                                button: true,
+                                child: Tooltip(
+                                  message: _items[i].$3,
+                                  child: i == 2
+                                      ? _MelbelPressScale(
+                                          enabled: true,
+                                          pressTranslateY: 1.5,
+                                          child: InkWell(
+                                            onTap: () => onSelected(i),
+                                            borderRadius:
+                                                BorderRadius.circular(20),
+                                            child: Container(
+                                              constraints: const BoxConstraints(
+                                                minHeight: 52,
+                                              ),
+                                              margin:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 3,
+                                                vertical: 4,
+                                              ),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 2,
+                                                vertical: 6,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: palette.sage,
+                                                borderRadius:
+                                                    BorderRadius.circular(18),
+                                                border: highContrast
+                                                    ? Border.all(
+                                                        color: palette
+                                                            .controlOutline,
+                                                        width: 1.5,
+                                                      )
+                                                    : null,
+                                                boxShadow: highContrast
+                                                    ? const []
+                                                    : [
+                                                        BoxShadow(
+                                                          color: palette.sage
+                                                              .withValues(
+                                                            alpha: dark
+                                                                ? 0.34
+                                                                : 0.24,
+                                                          ),
+                                                          blurRadius: 8,
+                                                          offset: const Offset(
+                                                              0, 3),
+                                                        ),
+                                                      ],
+                                              ),
+                                              child: Center(
+                                                child: Icon(
+                                                  i == selectedIndex
+                                                      ? _items[i].$2
+                                                      : _items[i].$1,
+                                                  size: 27,
+                                                  color: palette.onSage,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        )
+                                      : InkWell(
+                                          onTap: () => onSelected(i),
+                                          borderRadius:
+                                              BorderRadius.circular(20),
+                                          child: Container(
+                                            constraints: const BoxConstraints(
+                                              minHeight: 52,
+                                            ),
+                                            margin: const EdgeInsets.all(2),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 1,
+                                              vertical: 6,
+                                            ),
+                                            child: Center(
+                                              child: AnimatedScale(
+                                                scale: i == selectedIndex
+                                                    ? 1.1
+                                                    : 1.0,
+                                                duration: reducedMotion
+                                                    ? Duration.zero
+                                                    : const Duration(
+                                                        milliseconds: 180,
+                                                      ),
+                                                curve: Curves.easeOutCubic,
+                                                child: Icon(
+                                                  i == selectedIndex
+                                                      ? _items[i].$2
+                                                      : _items[i].$1,
+                                                  size: 25,
+                                                  color: i == selectedIndex
+                                                      ? palette.onAmberSoft
+                                                      : palette.onSurface,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
-                Row(
-                  children: [
-                    for (var i = 0; i < _items.length; i++)
-                      Expanded(
-                        child: _FloatingNavTab(
-                          icon: i == selectedIndex
-                              ? _items[i].$2
-                              : _items[i].$1,
-                          label: _items[i].$3,
-                          isSelected: i == selectedIndex,
-                          activeColor: activeTint,
-                          inactiveColor: palette.onSurfaceVariant,
-                          reducedMotion: reducedMotion,
-                          onTap: () => onSelected(i),
-                        ),
-                      ),
-                  ],
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -2736,76 +4100,398 @@ class MelbelFloatingNavBar extends StatelessWidget {
   }
 }
 
-class _FloatingNavTab extends StatelessWidget {
-  const _FloatingNavTab({
-    required this.icon,
-    required this.label,
-    required this.isSelected,
-    required this.activeColor,
-    required this.inactiveColor,
-    required this.reducedMotion,
-    required this.onTap,
+/// Shared 60fps sliding segmented pill control matching Home metrics (radius 16).
+class MelbelMorphSegmentedControl<T> extends StatelessWidget {
+  const MelbelMorphSegmentedControl({
+    required this.options,
+    required this.selected,
+    required this.onChanged,
+    super.key,
   });
 
-  final IconData icon;
-  final String label;
-  final bool isSelected;
-  final Color activeColor;
-  final Color inactiveColor;
-  final bool reducedMotion;
-  final VoidCallback onTap;
+  final List<({T value, String label, IconData? icon})> options;
+  final T selected;
+  final ValueChanged<T> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    final fg = isSelected ? activeColor : inactiveColor;
-    return Semantics(
-      selected: isSelected,
-      button: true,
-      label: label,
-      excludeSemantics: true,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 48),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(20),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                AnimatedScale(
-                  scale: isSelected && !reducedMotion ? 1.06 : 1.0,
-                  duration: reducedMotion
-                      ? Duration.zero
-                      : const Duration(milliseconds: 160),
-                  curve: Curves.easeOutCubic,
-                  child: Icon(icon, size: 22, color: fg),
-                ),
-                const SizedBox(height: 4),
-                Flexible(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            fontSize: 12,
-                            fontWeight:
-                                isSelected ? FontWeight.w700 : FontWeight.w500,
-                            color: fg,
-                          ),
+    if (options.isEmpty) return const SizedBox.shrink();
+    final palette = context.melbel;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final activeIndex = math.max(
+      0,
+      options.indexWhere((opt) => opt.value == selected),
+    );
+    final trackColor =
+        isDark ? const Color(0xFF282038) : const Color(0xFFE6DCF8);
+    final thumbColor =
+        isDark ? const Color(0xFF473766) : MelbelFinchColors.surface(false);
+    final alignX = options.length <= 1
+        ? 0.0
+        : -1.0 + (2.0 * activeIndex / (options.length - 1));
+
+    return Container(
+      height: 44,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: trackColor,
+        borderRadius: BorderRadius.circular(16),
+        border: highContrast
+            ? Border.all(color: palette.controlOutline, width: 1.5)
+            : null,
+      ),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: IgnorePointer(
+              child: AnimatedAlign(
+                alignment: Alignment(alignX, 0),
+                duration: reducedMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                child: FractionallySizedBox(
+                  widthFactor: 1 / options.length,
+                  heightFactor: 1.0,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: thumbColor,
+                      borderRadius: BorderRadius.circular(13),
+                      border: highContrast
+                          ? Border.all(
+                              color: palette.controlOutline, width: 1.5)
+                          : null,
+                      boxShadow: MelbelFinchColors.specShadow(
+                        highContrast: highContrast,
+                      ),
                     ),
                   ),
                 ),
-              ],
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              for (var i = 0; i < options.length; i++)
+                Expanded(
+                  child: Semantics(
+                    selected: i == activeIndex,
+                    button: true,
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(13),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          onChanged(options[i].value);
+                        },
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (options[i].icon != null) ...[
+                                  Icon(
+                                    options[i].icon,
+                                    size: 16,
+                                    color: i == activeIndex
+                                        ? (isDark
+                                            ? Colors.white
+                                            : palette.accentInk)
+                                        : palette.onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 5),
+                                ],
+                                Flexible(
+                                  child: Text(
+                                    options[i].label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style:
+                                        theme.textTheme.labelMedium?.copyWith(
+                                      fontSize: 14.5,
+                                      fontWeight: i == activeIndex
+                                          ? FontWeight.w700
+                                          : FontWeight.w600,
+                                      color: i == activeIndex
+                                          ? (isDark
+                                              ? Colors.white
+                                              : palette.onSurface)
+                                          : palette.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Tactile 48dp morphing microphone button shared across voice inputs.
+class MelbelMorphMicButton extends StatefulWidget {
+  const MelbelMorphMicButton({
+    required this.listening,
+    required this.onPressed,
+    this.starting = false,
+    this.size = 48,
+    super.key,
+  });
+
+  final bool listening;
+  final bool starting;
+  final VoidCallback? onPressed;
+  final double size;
+
+  @override
+  State<MelbelMorphMicButton> createState() => _MelbelMorphMicButtonState();
+}
+
+class _MelbelMorphMicButtonState extends State<MelbelMorphMicButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _wave = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncWave();
+  }
+
+  @override
+  void didUpdateWidget(covariant MelbelMorphMicButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.listening != widget.listening ||
+        oldWidget.starting != widget.starting) {
+      _syncWave();
+    }
+  }
+
+  void _syncWave() {
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    if ((widget.listening || widget.starting) && !reducedMotion) {
+      if (!_wave.isAnimating) {
+        _wave.repeat(reverse: true);
+      }
+    } else {
+      if (_wave.isAnimating) _wave.stop();
+      _wave.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _wave.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.melbel;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final active = widget.listening || widget.starting;
+    final bg = widget.onPressed == null
+        ? palette.selectedSurface
+        : active
+            ? MelbelFinchColors.gold(isDark)
+            : MelbelFinchColors.primary(isDark);
+    final fg = widget.onPressed == null
+        ? palette.onSurfaceVariant
+        : active
+            ? MelbelFinchColors.onGold(isDark)
+            : MelbelFinchColors.onPrimary(isDark);
+
+    return Tooltip(
+      message: widget.listening ? 'Dừng nghe' : 'Bắt đầu nói',
+      child: Semantics(
+        button: true,
+        label: widget.listening ? 'Dừng nghe' : 'Bắt đầu nói',
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: widget.onPressed,
+            borderRadius: BorderRadius.circular(active ? widget.size / 2 : 16),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minWidth: math.max(48.0, widget.size),
+                minHeight: math.max(48.0, widget.size),
+              ),
+              child: Center(
+                child: RepaintBoundary(
+                  child: AnimatedContainer(
+                    duration: reducedMotion
+                        ? Duration.zero
+                        : const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
+                    width: widget.size,
+                    height: widget.size,
+                    decoration: BoxDecoration(
+                      color: bg,
+                      borderRadius: BorderRadius.circular(
+                        active ? widget.size / 2 : 16,
+                      ),
+                      border: highContrast
+                          ? Border.all(
+                              color: palette.controlOutline, width: 1.5)
+                          : null,
+                      boxShadow: MelbelFinchColors.specShadow(
+                        highContrast: highContrast,
+                      ),
+                    ),
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        if (active && !reducedMotion)
+                          AnimatedBuilder(
+                            animation: _wave,
+                            builder: (context, _) {
+                              final barA = 6.0 + 7.0 * _wave.value;
+                              final barB = 13.0 - 7.0 * _wave.value;
+                              return Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 5),
+                                    child: Container(
+                                      width: 2.5,
+                                      height: barA,
+                                      decoration: BoxDecoration(
+                                        color: fg.withValues(alpha: 0.65),
+                                        borderRadius: BorderRadius.circular(2),
+                                      ),
+                                    ),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 5),
+                                    child: Container(
+                                      width: 2.5,
+                                      height: barB,
+                                      decoration: BoxDecoration(
+                                        color: fg.withValues(alpha: 0.65),
+                                        borderRadius: BorderRadius.circular(2),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                        AnimatedSwitcher(
+                          duration: reducedMotion
+                              ? Duration.zero
+                              : const Duration(milliseconds: 180),
+                          child: Icon(
+                            widget.listening
+                                ? Icons.stop_rounded
+                                : Icons.mic_rounded,
+                            key: ValueKey<bool>(widget.listening),
+                            size: 22,
+                            color: fg,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
         ),
       ),
     );
   }
+}
+
+class MelbelCurvedHillHeader extends StatelessWidget {
+  const MelbelCurvedHillHeader({
+    required this.skyColors,
+    required this.child,
+    this.hillColor,
+    this.hillHeight = 28.0,
+    super.key,
+  });
+
+  final List<Color> skyColors;
+  final Widget child;
+  final Color? hillColor;
+  final double hillHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final resolvedHill = hillColor ?? MelbelFinchColors.homeCanvasTop(isDark);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: skyColors,
+        ),
+      ),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: hillHeight,
+            child: IgnorePointer(
+              child: CustomPaint(
+                painter: _CurvedHillPainter(hillColor: resolvedHill),
+              ),
+            ),
+          ),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+class _CurvedHillPainter extends CustomPainter {
+  const _CurvedHillPainter({required this.hillColor});
+
+  final Color hillColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(0, size.height)
+      ..lineTo(0, size.height * 0.72)
+      ..quadraticBezierTo(
+        size.width * 0.5,
+        -size.height * 0.25,
+        size.width,
+        size.height * 0.72,
+      )
+      ..lineTo(size.width, size.height)
+      ..close();
+    canvas.drawPath(path, Paint()..color = hillColor);
+  }
+
+  @override
+  bool shouldRepaint(_CurvedHillPainter oldDelegate) =>
+      oldDelegate.hillColor != hillColor;
 }
 
 /// Plush lavender cloud backdrop with subtle corner paw print and bottom sparkle
@@ -2824,10 +4510,18 @@ class MelbelPageBackdrop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = context.melbel;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return ColoredBox(
-      color: palette.background,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            MelbelFinchColors.wall(isDark),
+            MelbelFinchColors.bg(isDark),
+          ],
+        ),
+      ),
       child: ClipRect(
         child: Stack(
           fit: StackFit.passthrough,
@@ -2870,8 +4564,8 @@ class _MelbelPageBackdropPainter extends CustomPainter {
     final h = size.height;
     final cloudPaint = Paint()
       ..color = isDark
-          ? const Color(0xFF332948).withValues(alpha: 0.92)
-          : const Color(0xFFECE2FA).withValues(alpha: 0.92);
+          ? const Color(0xFF443659).withValues(alpha: 0.40)
+          : Colors.white.withValues(alpha: 0.45);
 
     if (showTopCloud) {
       // Top-right scalloped pastel cloud
@@ -3037,7 +4731,7 @@ class MelbelCushionAvatar extends StatelessWidget {
               expression: expression,
               width: width * 0.88,
               height: height * 0.86,
-              forceLightSvg: true,
+              showBackdrop: false,
               onPetted: onPetted,
             ),
           ),
@@ -3048,7 +4742,8 @@ class MelbelCushionAvatar extends StatelessWidget {
               angle: 0.34,
               child: MelbelDoodleRays(
                 size: math.max(13, width * 0.20),
-                color: isDark ? const Color(0xFFB49EE8) : const Color(0xFF9E85DA),
+                color:
+                    isDark ? const Color(0xFFB49EE8) : const Color(0xFF9E85DA),
               ),
             ),
           ),
@@ -3075,11 +4770,11 @@ class _MelbelCushionAvatarPainter extends CustomPainter {
     final moonRadius = math.min(w, h) * 0.41;
     canvas.drawCircle(Offset(w * 0.52, h * 0.48), moonRadius, moonPaint);
 
-    // 1. Two curved sage leaves behind Melbel's left shoulder
+    // 1. Two curved Purple & Gold theme leaves behind Melbel's left shoulder
     final leafPaint = Paint()
-      ..color = isDark ? const Color(0xFF8FA379) : const Color(0xFFAEC096);
+      ..color = isDark ? const Color(0xFF8C72C9) : const Color(0xFF9E84DB);
     final veinPaint = Paint()
-      ..color = isDark ? const Color(0xFF72855F) : const Color(0xFF91A37B)
+      ..color = isDark ? const Color(0xFF6B53A3) : const Color(0xFF7D62B8)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.1
       ..strokeCap = StrokeCap.round;
@@ -3094,7 +4789,8 @@ class _MelbelCushionAvatarPainter extends CustomPainter {
         ..quadraticBezierTo(halfW, -len * 0.45, 0, 0)
         ..close();
       canvas.drawPath(p, leafPaint);
-      canvas.drawLine(Offset(0, -len * 0.12), Offset(0, -len * 0.78), veinPaint);
+      canvas.drawLine(
+          Offset(0, -len * 0.12), Offset(0, -len * 0.78), veinPaint);
       canvas.restore();
     }
 
@@ -3156,7 +4852,8 @@ class MelbelSectionBanner extends StatelessWidget {
     final palette = context.melbel;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final bg = isDark ? const Color(0xFF332947) : const Color(0xFFF1E8FD);
+    final highContrast = MediaQuery.highContrastOf(context);
+    final bg = palette.heroSurface;
 
     return Semantics(
       header: true,
@@ -3166,10 +4863,10 @@ class MelbelSectionBanner extends StatelessWidget {
         decoration: BoxDecoration(
           color: bg,
           borderRadius: BorderRadius.circular(24),
-          border: isDark
+          border: highContrast
               ? Border.all(
-                  color: palette.hairline.withValues(alpha: 0.50),
-                  width: 1.0,
+                  color: palette.controlOutline,
+                  width: 1.5,
                 )
               : null,
           boxShadow: isDark
@@ -3182,9 +4879,9 @@ class MelbelSectionBanner extends StatelessWidget {
                 ]
               : [
                   BoxShadow(
-                    color: const Color(0xFF534070).withValues(alpha: 0.05),
-                    blurRadius: 16,
-                    offset: const Offset(0, 5),
+                    color: const Color(0xFF1E1A26).withValues(alpha: 0.03),
+                    blurRadius: 12,
+                    offset: const Offset(0, 3),
                   ),
                 ],
         ),
@@ -3211,13 +4908,11 @@ class MelbelSectionBanner extends StatelessWidget {
               const Positioned(
                 right: 16,
                 bottom: -6,
-                child: IgnorePointer(
-                  child: MelbelMascot(
-                    expression: CatExpression.happy,
-                    width: 64,
-                    height: 56,
-                    forceLightSvg: true,
-                  ),
+                child: MelbelMascot(
+                  expression: CatExpression.happy,
+                  width: 64,
+                  height: 56,
+                  showBackdrop: false,
                 ),
               ),
               Positioned(
@@ -3345,9 +5040,9 @@ class _MelbelSectionBannerPainter extends CustomPainter {
     canvas.drawPath(starPath, Paint()..color = starColor);
 
     final leafPaint = Paint()
-      ..color = isDark ? const Color(0xFF90A779) : const Color(0xFFB0C394);
+      ..color = isDark ? const Color(0xFF8C72C9) : const Color(0xFF9E84DB);
     final leafLight = Paint()
-      ..color = isDark ? const Color(0xFFA4BA8D) : const Color(0xFFC1D2A6);
+      ..color = isDark ? const Color(0xFFE0B854) : const Color(0xFFF3C854);
 
     void drawLeaf(
       Offset base,
@@ -3411,7 +5106,7 @@ class _SectionRimPawsPainter extends CustomPainter {
 }
 
 /// Circular user avatar framed with cute rounded cat ears perched on top.
-class MelbelCatEarAvatar extends StatelessWidget {
+class MelbelCatEarAvatar extends StatefulWidget {
   const MelbelCatEarAvatar({
     this.photoUrl,
     this.displayName,
@@ -3423,10 +5118,28 @@ class MelbelCatEarAvatar extends StatelessWidget {
   final String? displayName;
   final double size;
 
+  @override
+  State<MelbelCatEarAvatar> createState() => _MelbelCatEarAvatarState();
+}
+
+class _MelbelCatEarAvatarState extends State<MelbelCatEarAvatar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _hop = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 420),
+  );
+  bool _pressed = false;
+  Offset? _downPos;
+
+  @override
+  void dispose() {
+    _hop.dispose();
+    super.dispose();
+  }
+
   Widget _buildFallback(MelbelPalette palette, bool isDark) {
-    final trimmed = displayName?.trim() ?? '';
-    final hasCustomName =
-        trimmed.isNotEmpty && trimmed != 'Tài khoản của bạn';
+    final trimmed = widget.displayName?.trim() ?? '';
+    final hasCustomName = trimmed.isNotEmpty && trimmed != 'Tài khoản của bạn';
     final initial = hasCustomName ? trimmed[0].toUpperCase() : null;
     final bg = isDark ? palette.selectedSurface : const Color(0xFFFFF8E2);
 
@@ -3437,14 +5150,14 @@ class MelbelCatEarAvatar extends StatelessWidget {
             ? Text(
                 initial,
                 style: TextStyle(
-                  fontSize: size * 0.38,
+                  fontSize: widget.size * 0.38,
                   fontWeight: FontWeight.w800,
                   color: palette.accentInk,
                 ),
               )
             : Icon(
                 Icons.person_rounded,
-                size: size * 0.48,
+                size: widget.size * 0.48,
                 color: palette.accentInk,
               ),
       ),
@@ -3455,61 +5168,111 @@ class MelbelCatEarAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.melbel;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final borderColor =
         isDark ? const Color(0xFF6B5891) : Colors.white.withValues(alpha: 0.92);
     final earOuter = isDark ? const Color(0xFF4F3E6E) : palette.sage;
     final earInner = isDark ? const Color(0xFF2B223C) : const Color(0xFFFFF4DC);
-    final trimmedUrl = photoUrl?.trim();
+    final trimmedUrl = widget.photoUrl?.trim();
     final fallback = _buildFallback(palette, isDark);
 
     return Semantics(
       image: true,
       label: 'Ảnh đại diện tài khoản Google',
-      child: SizedBox(
-        width: size + 8,
-        height: size + 12,
-        child: Stack(
-          clipBehavior: Clip.none,
-          alignment: Alignment.bottomCenter,
-          children: [
-            Positioned.fill(
-              child: IgnorePointer(
-                child: RepaintBoundary(
-                  child: CustomPaint(
-                    painter: _CatEarAvatarFramePainter(
-                      circleDiameter: size,
-                      outerColor: earOuter,
-                      innerColor: earInner,
-                      borderColor: borderColor,
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (e) {
+          _downPos = e.position;
+          if (!_pressed) setState(() => _pressed = true);
+        },
+        onPointerUp: (e) {
+          final start = _downPos;
+          _downPos = null;
+          if (_pressed) setState(() => _pressed = false);
+          if (start != null && (e.position - start).distance <= 18.0) {
+            HapticFeedback.selectionClick();
+            if (!reducedMotion) {
+              _hop.forward(from: 0);
+            }
+          }
+        },
+        onPointerCancel: (_) {
+          _downPos = null;
+          if (_pressed) setState(() => _pressed = false);
+        },
+        child: AnimatedScale(
+          scale: _pressed && !reducedMotion ? 0.93 : 1.0,
+          duration:
+              reducedMotion ? Duration.zero : const Duration(milliseconds: 90),
+          curve: Curves.easeOutCubic,
+          child: AnimatedBuilder(
+            animation: _hop,
+            builder: (context, child) {
+              final t = _hop.value;
+              final bounce = (t == 0 || t == 1 || reducedMotion)
+                  ? 0.0
+                  : math.sin(t * math.pi) * (1 - t * 0.4);
+              final wiggle = (t == 0 || t == 1 || reducedMotion)
+                  ? 0.0
+                  : 0.08 * math.sin(t * math.pi * 3) * (1 - t);
+              return Transform.translate(
+                offset: Offset(0, -4.5 * bounce),
+                child: Transform.rotate(
+                  angle: wiggle,
+                  child: child,
+                ),
+              );
+            },
+            child: SizedBox(
+              width: widget.size + 8,
+              height: widget.size + 12,
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.bottomCenter,
+                children: [
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: RepaintBoundary(
+                        child: CustomPaint(
+                          painter: _CatEarAvatarFramePainter(
+                            circleDiameter: widget.size,
+                            outerColor: earOuter,
+                            innerColor: earInner,
+                            borderColor: borderColor,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
-                ),
+                  Container(
+                    width: widget.size,
+                    height: widget.size,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: isDark
+                          ? palette.mutedSurface
+                          : const Color(0xFFFFF8E2),
+                      border: Border.all(color: borderColor, width: 2.5),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: ClipOval(
+                      child: trimmedUrl != null && trimmedUrl.isNotEmpty
+                          ? Image.network(
+                              trimmedUrl,
+                              width: widget.size,
+                              height: widget.size,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => fallback,
+                              loadingBuilder: (_, child, progress) =>
+                                  progress == null ? child : fallback,
+                            )
+                          : fallback,
+                    ),
+                  ),
+                ],
               ),
             ),
-            Container(
-              width: size,
-              height: size,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: isDark ? palette.mutedSurface : const Color(0xFFFFF8E2),
-                border: Border.all(color: borderColor, width: 2.5),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: ClipOval(
-                child: trimmedUrl != null && trimmedUrl.isNotEmpty
-                    ? Image.network(
-                        trimmedUrl,
-                        width: size,
-                        height: size,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => fallback,
-                        loadingBuilder: (_, child, progress) =>
-                            progress == null ? child : fallback,
-                      )
-                    : fallback,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -3599,7 +5362,8 @@ class _CatEarAvatarFramePainter extends CustomPainter {
       oldDelegate.borderColor != borderColor;
 }
 
-/// Unified 24-hour (`HH:mm`) custom Melbel digital alarm-clock picker.
+/// Unified 24-hour (`HH:mm`) tactile Melbel time picker with steppers, swipe wrap,
+/// direct numeric entry, and clear Start vs End role cues.
 Future<TimeOfDay?> showMelbelTimePicker({
   required BuildContext context,
   required TimeOfDay initialTime,
@@ -3615,7 +5379,7 @@ Future<TimeOfDay?> showMelbelTimePicker({
     barrierLabel: 'Đóng chọn giờ',
     barrierColor: Colors.black.withValues(alpha: isDark ? 0.62 : 0.36),
     transitionDuration:
-        reducedMotion ? Duration.zero : const Duration(milliseconds: 220),
+        reducedMotion ? Duration.zero : const Duration(milliseconds: 200),
     pageBuilder: (dialogContext, _, __) => _MelbelTimePickerDialog(
       initialTime: initialTime,
       helpText: helpText,
@@ -3656,6 +5420,13 @@ class _MelbelTimePickerDialog extends StatefulWidget {
 }
 
 class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
+  static const _quickPresets = <(String label, int hour, int minute)>[
+    ('09:00', 9, 0),
+    ('14:00', 14, 0),
+    ('19:30', 19, 30),
+    ('21:00', 21, 0),
+  ];
+
   late final TextEditingController _hourController;
   late final TextEditingController _minuteController;
   final FocusNode _hourFocus = FocusNode();
@@ -3753,6 +5524,13 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
     setState(() {});
   }
 
+  void _applyPreset(int hour, int minute) {
+    _hourController.text = hour.toString().padLeft(2, '0');
+    _minuteController.text = minute.toString().padLeft(2, '0');
+    HapticFeedback.selectionClick();
+    setState(() {});
+  }
+
   void _submit() {
     final h = _parsedHour;
     final m = _parsedMinute;
@@ -3761,11 +5539,46 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
     Navigator.of(context).pop(TimeOfDay(hour: h, minute: m));
   }
 
-  Widget _digitBox({
+  ({IconData icon, Color bg, Color fg}) _roleBadge(MelbelPalette palette) {
+    final lower = (widget.helpText ?? '').toLowerCase();
+    if (lower.contains('kết thúc')) {
+      return (
+        icon: Icons.stop_rounded,
+        bg: palette.amberSoft,
+        fg: palette.amberInk,
+      );
+    }
+    if (lower.contains('bắt đầu')) {
+      return (
+        icon: Icons.play_arrow_rounded,
+        bg: palette.sageSoft,
+        fg: palette.accentInk,
+      );
+    }
+    if (lower.contains('hạn')) {
+      return (
+        icon: Icons.flag_outlined,
+        bg: palette.amberSoft,
+        fg: palette.amberInk,
+      );
+    }
+    return (
+      icon: Icons.schedule_rounded,
+      bg: palette.sageSoft,
+      fg: palette.accentInk,
+    );
+  }
+
+  Widget _stepperColumn({
+    required String columnLabel,
+    required String upTooltip,
+    required String downTooltip,
     required TextEditingController controller,
     required FocusNode focusNode,
     required String semanticLabel,
     required MelbelPalette palette,
+    required Color accentColor,
+    required Color softBg,
     required bool isDark,
     required VoidCallback onIncrement,
     required VoidCallback onDecrement,
@@ -3777,73 +5590,110 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
   }) {
     final focused = focusNode.hasFocus;
     final highContrast = MediaQuery.highContrastOf(context);
-    return Semantics(
-      textField: true,
-      label: semanticLabel,
-      child: GestureDetector(
-        onVerticalDragStart: (_) => onDragReset(),
-        onVerticalDragUpdate: (details) => onDragUpdate(details.delta.dy),
-        onVerticalDragEnd: (_) => onDragReset(),
-        onVerticalDragCancel: onDragReset,
-        child: CallbackShortcuts(
-          bindings: {
-            const SingleActivator(LogicalKeyboardKey.arrowUp): onIncrement,
-            const SingleActivator(LogicalKeyboardKey.arrowDown): onDecrement,
-          },
-          child: AnimatedContainer(
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : const Duration(milliseconds: 140),
-            width: 74,
-            height: 58,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: focused ? palette.selectedSurface : palette.sageSoft,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: focused
-                    ? palette.sage
-                    : highContrast
-                        ? palette.controlOutline
-                        : isDark
-                            ? palette.hairline
-                            : palette.sage.withValues(alpha: 0.22),
-                width: focused ? 2.0 : 1.2,
-              ),
-            ),
-            child: TextField(
-              controller: controller,
-              focusNode: focusNode,
-              keyboardType: TextInputType.number,
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              textInputAction: textInputAction,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(2),
-              ],
-              style: TextStyle(
-                fontFamily: 'Be Vietnam Pro',
-                fontSize: 30,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.5,
-                color: palette.onSurface,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-              decoration: const InputDecoration(
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                errorBorder: InputBorder.none,
-                isDense: true,
-                filled: false,
-                contentPadding: EdgeInsets.zero,
-              ),
-              onChanged: onChanged,
-              onSubmitted: (_) => onSubmitted?.call(),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onVerticalDragStart: (_) => onDragReset(),
+      onVerticalDragUpdate: (details) => onDragUpdate(details.delta.dy),
+      onVerticalDragEnd: (_) => onDragReset(),
+      onVerticalDragCancel: onDragReset,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            columnLabel,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: palette.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+          const SizedBox(height: 2),
+          IconButton(
+            tooltip: upTooltip,
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 36),
+            padding: EdgeInsets.zero,
+            onPressed: onIncrement,
+            icon: Icon(
+              Icons.keyboard_arrow_up_rounded,
+              size: 26,
+              color: palette.onSurface,
             ),
           ),
-        ),
+          Semantics(
+            textField: true,
+            label: semanticLabel,
+            child: CallbackShortcuts(
+              bindings: {
+                const SingleActivator(LogicalKeyboardKey.arrowUp): onIncrement,
+                const SingleActivator(LogicalKeyboardKey.arrowDown):
+                    onDecrement,
+              },
+              child: AnimatedContainer(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 140),
+                width: 84,
+                height: 56,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: focused ? palette.selectedSurface : softBg,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: focused
+                        ? accentColor
+                        : highContrast
+                            ? palette.controlOutline
+                            : isDark
+                                ? palette.hairline
+                                : accentColor.withValues(alpha: 0.28),
+                    width: focused ? 2.0 : 1.2,
+                  ),
+                ),
+                child: TextField(
+                  controller: controller,
+                  focusNode: focusNode,
+                  keyboardType: TextInputType.number,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  textInputAction: textInputAction,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(2),
+                  ],
+                  style: TextStyle(
+                    fontFamily: 'Be Vietnam Pro',
+                    fontSize: 30,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.5,
+                    color: palette.onSurface,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                  decoration: const InputDecoration(
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    errorBorder: InputBorder.none,
+                    isDense: true,
+                    filled: false,
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                  onChanged: onChanged,
+                  onSubmitted: (_) => onSubmitted?.call(),
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: downTooltip,
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 36),
+            padding: EdgeInsets.zero,
+            onPressed: onDecrement,
+            icon: Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 26,
+              color: palette.onSurface,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -3857,6 +5707,10 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
     final highContrast = MediaQuery.highContrastOf(context);
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final screenPadding = MediaQuery.viewInsetsOf(context);
+    final role = _roleBadge(palette);
+    final isEndRole =
+        (widget.helpText ?? '').toLowerCase().contains('kết thúc');
+    final accentColor = isEndRole ? palette.amber : palette.sage;
 
     return SafeArea(
       child: Center(
@@ -3868,73 +5722,50 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
             16 + screenPadding.bottom,
           ),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 356),
+            constraints: const BoxConstraints(maxWidth: 360),
             child: SingleChildScrollView(
               child: Material(
                 color: palette.surface,
                 elevation: isDark ? 0 : 10,
                 shadowColor: const Color(0xFF534070).withValues(alpha: 0.16),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(32),
+                  borderRadius: BorderRadius.circular(28),
                   side: highContrast
                       ? BorderSide(color: palette.controlOutline, width: 1.5)
-                      : isDark
-                          ? BorderSide(color: palette.hairline, width: 1.0)
-                          : BorderSide.none,
+                      : BorderSide.none,
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Row(
                         children: [
-                          Container(
-                            width: 42,
-                            height: 42,
-                            decoration: BoxDecoration(
-                              color: palette.sageSoft,
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            alignment: Alignment.center,
-                            child: Icon(
-                              Icons.alarm_rounded,
-                              size: 22,
-                              color: palette.accentInk,
-                            ),
+                          MelbelMascot(
+                            width: 44,
+                            height: 38,
+                            interactive: true,
+                            showBackdrop: false,
+                            expression: _isValid
+                                ? CatExpression.neutral
+                                : CatExpression.sleepy,
                           ),
-                          const SizedBox(width: 12),
+                          const SizedBox(width: 8),
+                          Icon(role.icon, size: 20, color: role.fg),
+                          const SizedBox(width: 6),
                           Expanded(
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    widget.helpText ?? 'Giờ bắt đầu',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: textTheme.titleLarge?.copyWith(
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: -0.3,
-                                      color: palette.onSurface,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                                Transform.translate(
-                                  offset: const Offset(0, -6),
-                                  child: Transform.rotate(
-                                    angle: 0.24,
-                                    child: MelbelDoodleRays(
-                                      size: 15,
-                                      color: palette.accentInk,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                            child: Text(
+                              widget.helpText ?? 'Giờ bắt đầu',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.titleLarge?.copyWith(
+                                fontSize: 19,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.3,
+                                color: palette.onSurface,
+                              ),
                             ),
                           ),
                           IconButton(
@@ -3945,169 +5776,116 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
                             ),
                             padding: EdgeInsets.zero,
                             onPressed: () => Navigator.of(context).pop(),
-                            icon: Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                color: palette.sageSoft,
-                                shape: BoxShape.circle,
-                              ),
-                              alignment: Alignment.center,
-                              child: Icon(
-                                Icons.close_rounded,
-                                size: 20,
-                                color: palette.onSurface,
-                              ),
+                            icon: Icon(
+                              Icons.close_rounded,
+                              size: 22,
+                              color: palette.onSurfaceVariant,
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 8),
-                      Center(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: SizedBox(
-                            width: 268,
-                            height: 196,
-                            child: Stack(
-                              clipBehavior: Clip.none,
-                              alignment: Alignment.bottomCenter,
-                              children: [
-                                Positioned(
-                                  left: 0,
-                                  right: 0,
-                                  bottom: 0,
-                                  height: 146,
-                                  child: IgnorePointer(
-                                    child: RepaintBoundary(
-                                      child: CustomPaint(
-                                        painter: _MelbelAlarmClockPainter(
-                                          isDark: isDark,
-                                          palette: palette,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                Positioned(
-                                  top: 0,
-                                  child: MelbelMascot(
-                                    width: 96,
-                                    height: 78,
-                                    expression: _isValid
-                                        ? CatExpression.neutral
-                                        : CatExpression.sleepy,
-                                  ),
-                                ),
-                                Positioned(
-                                  top: 8,
-                                  right: 38,
-                                  child: IgnorePointer(
-                                    child: Transform.rotate(
-                                      angle: 0.34,
-                                      child: MelbelDoodleRays(
-                                        size: 20,
-                                        color: palette.amber,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                Positioned(
-                                  bottom: 120,
-                                  width: 112,
-                                  height: 24,
-                                  child: IgnorePointer(
-                                    child: CustomPaint(
-                                      painter: _MelbelClockPawsPainter(
-                                        isDark: isDark,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                Positioned(
-                                  bottom: 36,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      _digitBox(
-                                        controller: _hourController,
-                                        focusNode: _hourFocus,
-                                        semanticLabel: 'Giờ (0 đến 23)',
-                                        palette: palette,
-                                        isDark: isDark,
-                                        onIncrement: () => _nudgeHour(1),
-                                        onDecrement: () => _nudgeHour(-1),
-                                        onDragReset: () => _hourDragDelta = 0,
-                                        onDragUpdate: (dy) {
-                                          _hourDragDelta += dy;
-                                          if (_hourDragDelta <= -16) {
-                                            _hourDragDelta = 0;
-                                            _nudgeHour(1);
-                                          } else if (_hourDragDelta >= 16) {
-                                            _hourDragDelta = 0;
-                                            _nudgeHour(-1);
-                                          }
-                                        },
-                                        onChanged: (value) {
-                                          setState(() {});
-                                          final h = int.tryParse(value);
-                                          if (value.length == 2 &&
-                                              h != null &&
-                                              h <= 23) {
-                                            _minuteFocus.requestFocus();
-                                          }
-                                        },
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                        ),
-                                        child: Text(
-                                          ':',
-                                          style: TextStyle(
-                                            fontFamily: 'Be Vietnam Pro',
-                                            fontSize: 32,
-                                            fontWeight: FontWeight.w800,
-                                            color: palette.onSurface,
-                                          ),
-                                        ),
-                                      ),
-                                      _digitBox(
-                                        controller: _minuteController,
-                                        focusNode: _minuteFocus,
-                                        semanticLabel: 'Phút (0 đến 59)',
-                                        palette: palette,
-                                        isDark: isDark,
-                                        textInputAction: TextInputAction.done,
-                                        onIncrement: () => _nudgeMinute(5),
-                                        onDecrement: () => _nudgeMinute(-5),
-                                        onDragReset: () => _minuteDragDelta = 0,
-                                        onDragUpdate: (dy) {
-                                          _minuteDragDelta += dy;
-                                          if (_minuteDragDelta <= -16) {
-                                            _minuteDragDelta = 0;
-                                            _nudgeMinute(5);
-                                          } else if (_minuteDragDelta >= 16) {
-                                            _minuteDragDelta = 0;
-                                            _nudgeMinute(-5);
-                                          }
-                                        },
-                                        onChanged: (_) => setState(() {}),
-                                        onSubmitted: () {
-                                          if (_isValid) _submit();
-                                        },
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          _stepperColumn(
+                            columnLabel: 'Giờ',
+                            upTooltip: 'Tăng giờ',
+                            downTooltip: 'Giảm giờ',
+                            controller: _hourController,
+                            focusNode: _hourFocus,
+                            semanticLabel: 'Giờ (0 đến 23)',
+                            palette: palette,
+                            accentColor: accentColor,
+                            softBg: role.bg,
+                            isDark: isDark,
+                            onIncrement: () => _nudgeHour(1),
+                            onDecrement: () => _nudgeHour(-1),
+                            onDragReset: () => _hourDragDelta = 0,
+                            onDragUpdate: (dy) {
+                              _hourDragDelta += dy;
+                              if (_hourDragDelta <= -16) {
+                                _hourDragDelta = 0;
+                                _nudgeHour(1);
+                              } else if (_hourDragDelta >= 16) {
+                                _hourDragDelta = 0;
+                                _nudgeHour(-1);
+                              }
+                            },
+                            onChanged: (value) {
+                              setState(() {});
+                              final h = int.tryParse(value);
+                              if (value.length == 2 && h != null && h <= 23) {
+                                _minuteFocus.requestFocus();
+                              }
+                            },
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(
+                              left: 12,
+                              right: 12,
+                              top: 14,
+                            ),
+                            child: Text(
+                              ':',
+                              style: TextStyle(
+                                fontFamily: 'Be Vietnam Pro',
+                                fontSize: 32,
+                                fontWeight: FontWeight.w800,
+                                color: palette.onSurface,
+                              ),
                             ),
                           ),
-                        ),
+                          _stepperColumn(
+                            columnLabel: 'Phút',
+                            upTooltip: 'Tăng phút',
+                            downTooltip: 'Giảm phút',
+                            controller: _minuteController,
+                            focusNode: _minuteFocus,
+                            semanticLabel: 'Phút (0 đến 59)',
+                            palette: palette,
+                            accentColor: accentColor,
+                            softBg: role.bg,
+                            isDark: isDark,
+                            textInputAction: TextInputAction.done,
+                            onIncrement: () => _nudgeMinute(5),
+                            onDecrement: () => _nudgeMinute(-5),
+                            onDragReset: () => _minuteDragDelta = 0,
+                            onDragUpdate: (dy) {
+                              _minuteDragDelta += dy;
+                              if (_minuteDragDelta <= -16) {
+                                _minuteDragDelta = 0;
+                                _nudgeMinute(5);
+                              } else if (_minuteDragDelta >= 16) {
+                                _minuteDragDelta = 0;
+                                _nudgeMinute(-5);
+                              }
+                            },
+                            onChanged: (_) => setState(() {}),
+                            onSubmitted: () {
+                              if (_isValid) _submit();
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final preset in _quickPresets)
+                            ActionChip(
+                              label: Text(preset.$1),
+                              onPressed: () =>
+                                  _applyPreset(preset.$2, preset.$3),
+                            ),
+                        ],
                       ),
                       const SizedBox(height: 10),
                       SizedBox(
-                        height: 26,
+                        height: 24,
                         child: AnimatedSwitcher(
                           duration: reducedMotion
                               ? Duration.zero
@@ -4139,7 +5917,7 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
                               : Center(
                                   key: const ValueKey('time_hint'),
                                   child: Text(
-                                    'Chạm số để nhập · vuốt lên/xuống để chỉnh',
+                                    'Chạm mũi tên, gõ số hoặc chọn nhanh',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: textTheme.labelSmall?.copyWith(
@@ -4149,7 +5927,7 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
                                 ),
                         ),
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 12),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [
@@ -4201,195 +5979,643 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
   }
 }
 
-class _MelbelAlarmClockPainter extends CustomPainter {
-  const _MelbelAlarmClockPainter({
-    required this.isDark,
-    required this.palette,
+/// Visual bottom-sheet picker for choosing an availability window with distinct
+/// Start -> End times, 1-tap date chips, quick presets, and sensible defaults.
+Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
+  required BuildContext context,
+  DateTime? deadline,
+  DateTime? initialStart,
+  DateTime? initialEnd,
+  bool hasExistingSlots = false,
+  String title = 'Thêm khung giờ rảnh',
+  String confirmLabel = 'Thêm khung giờ',
+}) {
+  var showPresets = !hasExistingSlots;
+  final now = DateTime.now();
+  final today = DateUtils.dateOnly(now);
+  final tomorrow = today.add(const Duration(days: 1));
+  final deadlineLocal = deadline?.toLocal();
+
+  late DateTime selectedDay;
+  late TimeOfDay startTime;
+  late TimeOfDay endTime;
+
+  if (initialStart != null &&
+      initialEnd != null &&
+      initialEnd.isAfter(initialStart)) {
+    final sLocal = initialStart.toLocal();
+    final eLocal = initialEnd.toLocal();
+    selectedDay = DateUtils.dateOnly(sLocal);
+    startTime = TimeOfDay.fromDateTime(sLocal);
+    endTime = TimeOfDay.fromDateTime(eLocal);
+  } else {
+    final tonightStart = DateTime(today.year, today.month, today.day, 19, 30);
+    final tonightEnd = DateTime(today.year, today.month, today.day, 21, 30);
+    final tomorrowEnd =
+        DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 11, 0);
+
+    bool fitsDeadline(DateTime end) =>
+        deadlineLocal == null || !end.isAfter(deadlineLocal);
+
+    if (tonightStart.isAfter(now) && fitsDeadline(tonightEnd)) {
+      selectedDay = today;
+      startTime = const TimeOfDay(hour: 19, minute: 30);
+      endTime = const TimeOfDay(hour: 21, minute: 30);
+    } else if (fitsDeadline(tomorrowEnd)) {
+      selectedDay = tomorrow;
+      startTime = const TimeOfDay(hour: 9, minute: 0);
+      endTime = const TimeOfDay(hour: 11, minute: 0);
+    } else if (deadlineLocal != null && deadlineLocal.isAfter(now)) {
+      final candidateDay = DateUtils.dateOnly(deadlineLocal);
+      var clampedEndMin = deadlineLocal.hour * 60 + deadlineLocal.minute;
+      if (clampedEndMin <= 30 && candidateDay.isAfter(today)) {
+        selectedDay = tomorrow;
+        startTime = const TimeOfDay(hour: 9, minute: 0);
+        endTime = const TimeOfDay(hour: 11, minute: 0);
+      } else {
+        if (clampedEndMin < 15) clampedEndMin = 15;
+        final minAllowedStart = candidateDay == today
+            ? ((now.hour * 60 + now.minute + 15) ~/ 5) * 5
+            : 0;
+        var clampedStartMin =
+            math.max(minAllowedStart, math.max(0, clampedEndMin - 120));
+        if (clampedStartMin >= clampedEndMin) {
+          clampedStartMin = math.max(0, clampedEndMin - 30);
+        }
+        selectedDay = candidateDay;
+        startTime = TimeOfDay(
+          hour: (clampedStartMin ~/ 60).clamp(0, 23),
+          minute: clampedStartMin % 60,
+        );
+        endTime = TimeOfDay(
+          hour: (clampedEndMin ~/ 60).clamp(0, 23),
+          minute: clampedEndMin % 60,
+        );
+      }
+    } else {
+      selectedDay = tomorrow;
+      startTime = const TimeOfDay(hour: 9, minute: 0);
+      endTime = const TimeOfDay(hour: 11, minute: 0);
+    }
+  }
+
+  int toMin(TimeOfDay t) => t.hour * 60 + t.minute;
+  TimeOfDay fromMin(int m) {
+    final clamped = m.clamp(0, 23 * 60 + 55);
+    return TimeOfDay(hour: clamped ~/ 60, minute: clamped % 60);
+  }
+
+  String clock(TimeOfDay t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+  String formatDateChip(DateTime d) {
+    if (d == today) return 'Hôm nay';
+    if (d == tomorrow) return 'Ngày mai';
+    return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}';
+  }
+
+  return showModalBottomSheet<({DateTime start, DateTime end})>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (sheetContext) => StatefulBuilder(
+      builder: (context, setSheetState) {
+        final palette = context.melbel;
+        final textTheme = Theme.of(context).textTheme;
+        final fromLocal = DateTime(
+          selectedDay.year,
+          selectedDay.month,
+          selectedDay.day,
+          startTime.hour,
+          startTime.minute,
+        );
+        final toLocal = DateTime(
+          selectedDay.year,
+          selectedDay.month,
+          selectedDay.day,
+          endTime.hour,
+          endTime.minute,
+        );
+        final currentNow = DateTime.now();
+        final invalidReason = !toLocal.isAfter(fromLocal)
+            ? 'Giờ kết thúc phải sau giờ bắt đầu.'
+            : !toLocal.isAfter(currentNow)
+                ? 'Khung giờ này đã qua. Hãy chọn giờ sau hiện tại.'
+                : deadlineLocal != null && toLocal.isAfter(deadlineLocal)
+                    ? 'Khung giờ vượt hạn chót (${formatDateChip(DateUtils.dateOnly(deadlineLocal))} ${clock(TimeOfDay.fromDateTime(deadlineLocal))}).'
+                    : null;
+
+        final durationMin = toLocal.difference(fromLocal).inMinutes;
+        final durationHours = durationMin ~/ 60;
+        final durationRem = durationMin % 60;
+        final durationText = durationMin <= 0
+            ? ''
+            : durationRem == 0
+                ? 'Thời lượng: $durationHours giờ'
+                : durationHours == 0
+                    ? 'Thời lượng: $durationRem phút'
+                    : 'Thời lượng: $durationHours giờ $durationRem phút';
+
+        final isCustomDay = selectedDay != today && selectedDay != tomorrow;
+
+        return SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              2,
+              20,
+              MediaQuery.viewInsetsOf(context).bottom + 14,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    title,
+                    style: textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      color: palette.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Ngày rảnh',
+                    style: textTheme.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: palette.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (final dayOption in [today, tomorrow])
+                        ChoiceChip(
+                          label: Text(formatDateChip(dayOption)),
+                          selected: selectedDay == dayOption,
+                          onSelected: (_) =>
+                              setSheetState(() => selectedDay = dayOption),
+                        ),
+                      ActionChip(
+                        avatar:
+                            const Icon(Icons.calendar_today_outlined, size: 16),
+                        label: Text(
+                          isCustomDay
+                              ? formatDateChip(selectedDay)
+                              : 'Ngày khác',
+                        ),
+                        onPressed: () async {
+                          final pickedDay = await showDatePicker(
+                            context: context,
+                            helpText: 'Chọn ngày bạn rảnh',
+                            firstDate: today,
+                            lastDate: DateTime(
+                                today.year + 2, today.month, today.day),
+                            initialDate: selectedDay.isBefore(today)
+                                ? today
+                                : selectedDay,
+                          );
+                          if (pickedDay != null && context.mounted) {
+                            setSheetState(
+                              () => selectedDay = DateUtils.dateOnly(pickedDay),
+                            );
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Material(
+                          color: palette.sageSoft,
+                          borderRadius: BorderRadius.circular(18),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: () async {
+                              final picked = await showMelbelTimePicker(
+                                context: context,
+                                helpText: 'Giờ bắt đầu',
+                                initialTime: startTime,
+                              );
+                              if (picked == null || !context.mounted) return;
+                              setSheetState(() {
+                                startTime = picked;
+                                if (toMin(startTime) >= toMin(endTime)) {
+                                  endTime = fromMin(toMin(startTime) + 120);
+                                }
+                              });
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 9,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        Icons.play_arrow_rounded,
+                                        size: 16,
+                                        color: palette.accentInk,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Flexible(
+                                        child: Text(
+                                          'Giờ bắt đầu',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style:
+                                              textTheme.labelMedium?.copyWith(
+                                            color: palette.onSageSoft,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    clock(startTime),
+                                    style: textTheme.headlineSmall?.copyWith(
+                                      fontWeight: FontWeight.w800,
+                                      color: palette.onSurface,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Icon(
+                          Icons.arrow_forward_rounded,
+                          color: palette.onSurfaceVariant,
+                        ),
+                      ),
+                      Expanded(
+                        child: Material(
+                          color: palette.amberSoft,
+                          borderRadius: BorderRadius.circular(18),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: () async {
+                              final picked = await showMelbelTimePicker(
+                                context: context,
+                                helpText: 'Giờ kết thúc',
+                                initialTime: endTime,
+                              );
+                              if (picked == null || !context.mounted) return;
+                              setSheetState(() => endTime = picked);
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 9,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        Icons.stop_rounded,
+                                        size: 16,
+                                        color: palette.amberInk,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Flexible(
+                                        child: Text(
+                                          'Giờ kết thúc',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style:
+                                              textTheme.labelMedium?.copyWith(
+                                            color: palette.onAmberSoft,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    clock(endTime),
+                                    style: textTheme.headlineSmall?.copyWith(
+                                      fontWeight: FontWeight.w800,
+                                      color: palette.onSurface,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (!showPresets)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(48, 40),
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                        ),
+                        onPressed: () => setSheetState(() => showPresets = true),
+                        icon: const Icon(Icons.auto_awesome_outlined, size: 17),
+                        label: const Text('Xem giờ gợi ý'),
+                      ),
+                    )
+                  else
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final preset in const [
+                          ('Sáng 09:00–11:00', 9, 0, 11, 0),
+                          ('Chiều 14:00–16:00', 14, 0, 16, 0),
+                          ('Tối 19:30–21:30', 19, 30, 21, 30),
+                        ])
+                          ActionChip(
+                            label: Text(preset.$1),
+                            onPressed: () => setSheetState(() {
+                              startTime =
+                                  TimeOfDay(hour: preset.$2, minute: preset.$3);
+                              endTime =
+                                  TimeOfDay(hour: preset.$4, minute: preset.$5);
+                            }),
+                          ),
+                      ],
+                    ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      ActionChip(
+                        label: const Text('+1 giờ'),
+                        onPressed: toMin(endTime) < 23 * 60 + 55
+                            ? () => setSheetState(() {
+                                  endTime = fromMin(toMin(endTime) + 60);
+                                })
+                            : null,
+                      ),
+                      ActionChip(
+                        label: const Text('-1 giờ'),
+                        onPressed: toMin(endTime) - toMin(startTime) > 60
+                            ? () => setSheetState(() {
+                                  endTime = fromMin(toMin(endTime) - 60);
+                                })
+                            : null,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    invalidReason ?? durationText,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: invalidReason != null
+                          ? palette.errorInk
+                          : palette.accentInk,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  PrimaryCta(
+                    label: confirmLabel,
+                    icon: Icons.check_rounded,
+                    onPressed: invalidReason != null
+                        ? null
+                        : () => Navigator.pop(sheetContext, (
+                              start: fromLocal.toUtc(),
+                              end: toLocal.toUtc(),
+                            )),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+/// Clean Apple-HIG-inspired field header positioned strictly above rounded
+/// input containers so labels never straddle border lines.
+class MelbelFieldLabel extends StatelessWidget {
+  const MelbelFieldLabel(
+    this.text, {
+    this.icon,
+    super.key,
   });
 
-  final bool isDark;
-  final MelbelPalette palette;
+  final String text;
+  final IconData? icon;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    const bodyRect = Rect.fromLTWH(20, 14, 224, 114);
-    final borderColor =
-        isDark ? const Color(0xFF9F8AD6) : palette.sage;
-    final chassisFill =
-        isDark ? const Color(0xFF332B45) : const Color(0xFFFFFBF4);
-    final accentFill =
-        isDark ? const Color(0xFF4A3C66) : const Color(0xFFD8C6FA);
-    final screenBezel =
-        isDark ? const Color(0xFF282138) : const Color(0xFFF3ECFC);
+  Widget build(BuildContext context) {
+    final palette = context.melbel;
+    final style = Theme.of(context).textTheme.labelLarge?.copyWith(
+          fontWeight: FontWeight.w700,
+          color: palette.onSurface,
+        );
+    return Padding(
+      padding: const EdgeInsets.only(left: 2, bottom: 6),
+      child: icon == null
+          ? Text(text, style: style)
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 15, color: palette.accentInk),
+                const SizedBox(width: 6),
+                Flexible(child: Text(text, style: style)),
+              ],
+            ),
+    );
+  }
+}
 
-    final shadowPaint = Paint()
-      ..color = isDark
-          ? Colors.black.withValues(alpha: 0.35)
-          : const Color(0xFFE5DBF8);
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: Offset(size.width / 2, bodyRect.bottom + 8),
-        width: 228,
-        height: 18,
+/// Circular pastel sticker medallion used on goal rows, empty steps, and
+/// session cards.
+class MelbelStickerBadge extends StatelessWidget {
+  const MelbelStickerBadge({
+    required this.icon,
+    required this.backgroundColor,
+    required this.iconColor,
+    this.size = 44.0,
+    this.showRing = false,
+    super.key,
+  });
+
+  final IconData icon;
+  final Color backgroundColor;
+  final Color iconColor;
+  final double size;
+  final bool showRing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: backgroundColor,
+        shape: BoxShape.circle,
+        border: showRing
+            ? Border.all(
+                color: Colors.white.withValues(
+                  alpha: Theme.of(context).brightness == Brightness.dark
+                      ? 0.12
+                      : 0.78,
+                ),
+                width: 2.0,
+              )
+            : null,
       ),
-      shadowPaint,
+      alignment: Alignment.center,
+      child: Icon(icon, size: size * 0.48, color: iconColor),
     );
-
-    if (isDark) {
-      final moonPaint = Paint()..color = const Color(0xFFA797C4);
-      canvas.drawCircle(Offset(size.width / 2, 0), 34, moonPaint);
-    }
-
-    // Left sage leaf sprig peeking beside the clock
-    final darkLeaf = Paint()
-      ..color = isDark ? const Color(0xFF7D9368) : const Color(0xFF9EB386);
-    final lightLeaf = Paint()
-      ..color = isDark ? const Color(0xFF9BAF85) : const Color(0xFFB7C8A0);
-    void drawLeaf(Offset base, double angle, double len, double hw, Paint p) {
-      canvas.save();
-      canvas.translate(base.dx, base.dy);
-      canvas.rotate(angle);
-      final path = Path()
-        ..moveTo(0, 0)
-        ..quadraticBezierTo(-hw, -len * 0.48, 0, -len)
-        ..quadraticBezierTo(hw, -len * 0.48, 0, 0)
-        ..close();
-      canvas.drawPath(path, p);
-      canvas.restore();
-    }
-
-    drawLeaf(Offset(28, bodyRect.bottom - 12), -0.78, 34, 8, lightLeaf);
-    drawLeaf(Offset(30, bodyRect.bottom - 2), -1.18, 28, 7, darkLeaf);
-
-    final knobFill = Paint()..color = accentFill;
-    final outline = Paint()
-      ..color = borderColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.4
-      ..strokeJoin = StrokeJoin.round;
-
-    // Two top snooze buttons
-    for (final x in [bodyRect.left + 32, bodyRect.right - 66]) {
-      final btn = RRect.fromRectAndCorners(
-        Rect.fromLTWH(x, bodyRect.top - 9, 34, 12),
-        topLeft: const Radius.circular(6),
-        topRight: const Radius.circular(6),
-      );
-      canvas.drawRRect(btn, knobFill);
-      canvas.drawRRect(btn, outline);
-    }
-
-    // Right side crown button
-    final sideKnob = RRect.fromRectAndCorners(
-      Rect.fromLTWH(bodyRect.right - 2, bodyRect.center.dy - 14, 11, 28),
-      topRight: const Radius.circular(8),
-      bottomRight: const Radius.circular(8),
-    );
-    canvas.drawRRect(sideKnob, knobFill);
-    canvas.drawRRect(sideKnob, outline);
-
-    // Two bottom clock feet
-    for (final x in [bodyRect.left + 34, bodyRect.right - 56]) {
-      final foot = RRect.fromRectAndCorners(
-        Rect.fromLTWH(x, bodyRect.bottom - 2, 22, 10),
-        bottomLeft: const Radius.circular(6),
-        bottomRight: const Radius.circular(6),
-      );
-      canvas.drawRRect(foot, knobFill);
-      canvas.drawRRect(foot, outline);
-    }
-
-    // Main alarm clock chassis
-    final outerRRect = RRect.fromRectAndRadius(
-      bodyRect,
-      const Radius.circular(32),
-    );
-    canvas.drawRRect(outerRRect, Paint()..color = chassisFill);
-    canvas.drawRRect(
-      outerRRect,
-      Paint()
-        ..color = borderColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.6,
-    );
-
-    // Inner digital screen bezel
-    final innerRRect = RRect.fromRectAndRadius(
-      bodyRect.deflate(12),
-      const Radius.circular(22),
-    );
-    canvas.drawRRect(innerRRect, Paint()..color = screenBezel);
-
-    // Subtle top-left rim sheen
-    final sheen = Paint()
-      ..color = Colors.white.withValues(alpha: isDark ? 0.12 : 0.72)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.4
-      ..strokeCap = StrokeCap.round;
-    canvas.drawArc(
-      Rect.fromLTWH(bodyRect.left + 6, bodyRect.top + 6, 36, 28),
-      math.pi,
-      math.pi * 0.45,
-      false,
-      sheen,
-    );
-
-    // Tiny decorative cat paw print at bottom-right of clock bezel
-    final pawPaint = Paint()
-      ..color = borderColor.withValues(alpha: isDark ? 0.55 : 0.45);
-    final pawCenter = Offset(bodyRect.right - 16, bodyRect.bottom - 14);
-    canvas.drawOval(
-      Rect.fromCenter(center: pawCenter, width: 8, height: 6.5),
-      pawPaint,
-    );
-    for (final toe in const [
-      Offset(-4.5, -4.5),
-      Offset(0, -6.0),
-      Offset(4.5, -4.5),
-    ]) {
-      canvas.drawCircle(pawCenter + toe, 1.7, pawPaint);
-    }
   }
-
-  @override
-  bool shouldRepaint(_MelbelAlarmClockPainter oldDelegate) =>
-      oldDelegate.isDark != isDark || oldDelegate.palette != palette;
 }
 
-class _MelbelClockPawsPainter extends CustomPainter {
-  const _MelbelClockPawsPainter({required this.isDark});
+/// Soft borderless dashed-outline placeholder/action card inspired by Finch's
+/// "Start a new area" action surface.
+class MelbelDashedCard extends StatelessWidget {
+  const MelbelDashedCard({
+    required this.label,
+    required this.onTap,
+    this.icon = Icons.add_rounded,
+    this.borderRadius = 22.0,
+    super.key,
+  });
 
-  final bool isDark;
+  final String label;
+  final VoidCallback? onTap;
+  final IconData icon;
+  final double borderRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.melbel;
+    final theme = Theme.of(context);
+    final highContrast = MediaQuery.highContrastOf(context);
+    return _MelbelPressScale(
+      enabled: onTap != null,
+      pressTranslateY: 1.5,
+      child: CustomPaint(
+        painter: _DashedRRectPainter(
+          color: highContrast
+              ? palette.controlOutline
+              : palette.controlOutline.withValues(alpha: 0.36),
+          radius: borderRadius,
+        ),
+        child: Material(
+          color: palette.mutedSurface.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(borderRadius),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap == null
+                ? null
+                : () {
+                    HapticFeedback.selectionClick();
+                    onTap!();
+                  },
+            borderRadius: BorderRadius.circular(borderRadius),
+            child: ConstrainedBox(
+              constraints:
+                  const BoxConstraints(minHeight: MelbelMetrics.rowMinHeight),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: palette.surface,
+                        shape: BoxShape.circle,
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        icon,
+                        size: 20,
+                        color: palette.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: palette.onSurfaceVariant,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DashedRRectPainter extends CustomPainter {
+  const _DashedRRectPainter({
+    required this.color,
+    required this.radius,
+  });
+
+  final Color color;
+  final double radius;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final shadowPaint = Paint()
-      ..color = Colors.black.withValues(alpha: isDark ? 0.32 : 0.14);
-    final pawFill = Paint()..color = const Color(0xFF18181B);
-    final stroke = Paint()
-      ..color = isDark ? const Color(0xFF4F465E) : const Color(0xFF3A3544)
+    final paint = Paint()
+      ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1;
-
-    for (final cx in [size.width * 0.25, size.width * 0.75]) {
-      canvas.drawRRect(
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round;
+    final path = Path()
+      ..addRRect(
         RRect.fromRectAndRadius(
-          Rect.fromCenter(center: Offset(cx, 14), width: 20, height: 15),
-          const Radius.circular(7.5),
+          Offset.zero & size,
+          Radius.circular(radius),
         ),
-        shadowPaint,
       );
-      final paw = RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(cx, 11.5), width: 19, height: 14),
-        const Radius.circular(7),
-      );
-      canvas.drawRRect(paw, pawFill);
-      canvas.drawRRect(paw, stroke);
+    const dash = 6.0;
+    const gap = 5.0;
+    for (final PathMetric metric in path.computeMetrics()) {
+      var distance = 0.0;
+      while (distance < metric.length) {
+        final next = (distance + dash).clamp(0.0, metric.length);
+        canvas.drawPath(metric.extractPath(distance, next), paint);
+        distance += dash + gap;
+      }
     }
   }
 
   @override
-  bool shouldRepaint(_MelbelClockPawsPainter oldDelegate) =>
-      oldDelegate.isDark != isDark;
+  bool shouldRepaint(_DashedRRectPainter oldDelegate) =>
+      color != oldDelegate.color || radius != oldDelegate.radius;
 }
-

@@ -140,6 +140,16 @@ class CalendarAuthorizationResponse(StrictSchema):
     expires_at: datetime
 
 
+class CalendarSyncHealth(StrictSchema):
+    """Trạng thái chẩn đoán đồng bộ 2 chiều Google Calendar."""
+
+    synced_links: int = Field(default=0, ge=0)
+    queued_jobs: int = Field(default=0, ge=0)
+    failed_jobs: int = Field(default=0, ge=0)
+    last_error_code: str | None = None
+    provider_mode: Literal["real", "fake"] = "fake"
+
+
 class CalendarConnectionRead(StrictSchema):
     """Thông tin hiển thị kết nối tài khoản lịch O23."""
 
@@ -151,6 +161,7 @@ class CalendarConnectionRead(StrictSchema):
     write_calendar_id: str | None = None
     granted_scopes: list[str] = Field(default_factory=list)
     last_successful_sync_at: datetime | None = None
+    sync_health: CalendarSyncHealth | None = None
 
 
 class CalendarSummaryItem(StrictSchema):

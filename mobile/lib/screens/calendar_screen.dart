@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -13,14 +14,25 @@ import '../models/focus_session_model.dart';
 import '../services/melbel_sound_service.dart';
 import '../services/schedule_service.dart';
 import 'focus_screen.dart';
+import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/streak_widgets.dart';
+import '../widgets/task_delete_sheet.dart';
 import 'support_screens.dart';
 import 'task_entry_screen.dart';
 
 class CalendarScreen extends StatefulWidget {
-  const CalendarScreen({super.key, this.client});
+  const CalendarScreen({
+    super.key,
+    this.client,
+    this.embeddedInShell = false,
+    this.refreshSignal,
+  });
+
   final ApiClient? client;
+  final bool embeddedInShell;
+  final ValueListenable<int>? refreshSignal;
+
   @override
   State<CalendarScreen> createState() => _CalendarScreenState();
 }
@@ -44,7 +56,28 @@ class _CalendarScreenState extends State<CalendarScreen> {
     final now = DateTime.now();
     _month = DateTime(now.year, now.month);
     _api = widget.client ?? ApiClient();
+    widget.refreshSignal?.addListener(_onShellRefresh);
     _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant CalendarScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.refreshSignal, widget.refreshSignal)) {
+      oldWidget.refreshSignal?.removeListener(_onShellRefresh);
+      widget.refreshSignal?.addListener(_onShellRefresh);
+    }
+  }
+
+  void _onShellRefresh() {
+    if (!mounted) return;
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    widget.refreshSignal?.removeListener(_onShellRefresh);
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -136,12 +169,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
                             ),
                             child: Text(
                               switch (streakStatus) {
-                                StreakDayKind.done =>
-                                  'Đã giữ nhịp tập trung $streakMinutes phút cùng Melbel.',
-                                StreakDayKind.freeze =>
-                                  'Ngày Melbel ngủ nướng: Khiên tự động bật giúp chuỗi không bị đứt.',
-                                StreakDayKind.repair =>
-                                  'Ngày đang chờ nối lại nhịp (24h). Hoàn thành ≥ 2 phút để nối lại chuỗi!',
+                                StreakDayKind.done => '$streakMinutes phút',
+                                StreakDayKind.freeze => 'Đã dùng khiên',
+                                StreakDayKind.repair => 'Nối chuỗi · ≥2p',
                               },
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
@@ -151,7 +181,25 @@ class _CalendarScreenState extends State<CalendarScreen> {
                         if (_error != null)
                           const Text('Chưa tải được các phiên của ngày này.')
                         else if (sessions.isEmpty)
-                          const Text('Ngày này chưa có phiên đã chốt.'),
+                          MelbelCard(
+                            tone: MelbelCardTone.muted,
+                            borderRadius: MelbelMetrics.cardRadius,
+                            padding: const EdgeInsets.all(12),
+                            child: Row(
+                              children: [
+                                const MelbelArtwork(
+                                  asset: MelbelAssets.sharedCalendar,
+                                  width: 56,
+                                  height: 46,
+                                  semanticLabel: 'Ngày chưa có phiên',
+                                ),
+                                const SizedBox(width: 10),
+                                const Expanded(
+                                  child: Text('Ngày này chưa có phiên đã chốt.'),
+                                ),
+                              ],
+                            ),
+                          ),
                         for (final session in sessions)
                           Padding(
                               padding: const EdgeInsets.only(bottom: 10),
@@ -174,11 +222,46 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                             Text(
                                                 '${_time(session['scheduled_start'])} – ${_time(session['scheduled_end'])}'),
                                             Text(
-                                                'Làm ${((session['work_seconds'] as int? ?? 0) / 60).ceil()} phút · Nghỉ ${((session['rest_seconds'] as int? ?? 0) / 60).ceil()} phút'),
+                                                '${((session['work_seconds'] as int? ?? 0) / 60).ceil()}p · nghỉ ${((session['rest_seconds'] as int? ?? 0) / 60).ceil()}p'),
                                             if (session['task_title'] is String)
                                               Text(session['task_title']
                                                   as String),
-                                          ])))),
+                                          ]),
+                                      trailing: !_cached &&
+                                              session['status'] ==
+                                                  'scheduled' &&
+                                              session['task_id'] is String &&
+                                              (session['task_id'] as String)
+                                                  .isNotEmpty
+                                          ? IconButton(
+                                              tooltip: 'Xóa công việc',
+                                              constraints: const BoxConstraints(
+                                                minWidth: 48,
+                                                minHeight: 48,
+                                              ),
+                                              padding: EdgeInsets.zero,
+                                              onPressed: () => Navigator.pop(
+                                                context,
+                                                _CalendarDeleteTaskRequest(
+                                                  taskId: session['task_id']
+                                                      as String,
+                                                  taskTitle:
+                                                      (session['task_title']
+                                                              as String?) ??
+                                                          (session['step_title']
+                                                              as String?) ??
+                                                          'Công việc',
+                                                  taskRevision:
+                                                      (session['task_revision']
+                                                              as num?)
+                                                          ?.toInt(),
+                                                ),
+                                              ),
+                                              icon: const Icon(
+                                                Icons.delete_outline_rounded,
+                                              ),
+                                            )
+                                          : null))),
                       ])),
                   Padding(
                     padding: const EdgeInsets.all(16),
@@ -189,6 +272,17 @@ class _CalendarScreenState extends State<CalendarScreen> {
                   ),
                 ]))));
     if (!mounted) return;
+    if (selected is _CalendarDeleteTaskRequest) {
+      final deleted = await confirmAndDeleteTask(
+        context,
+        taskId: selected.taskId,
+        taskTitle: selected.taskTitle,
+        taskRevision: selected.taskRevision,
+        api: _api,
+      );
+      if (deleted && mounted) await _load();
+      return;
+    }
     if (selected is FocusSessionInfo) {
       final focus = context.read<FocusProvider>();
       if (!focus.isActiveRun && !focus.hasUnfinishedServerRun) {
@@ -253,6 +347,51 @@ class _CalendarScreenState extends State<CalendarScreen> {
     _load();
   }
 
+  Widget _quickHeaderPill({
+    required IconData icon,
+    required String tooltip,
+    required Color bg,
+    required Color fg,
+    required VoidCallback? onPressed,
+  }) =>
+      Semantics(
+        label: tooltip,
+        button: true,
+        child: Tooltip(
+          message: tooltip,
+          child: Material(
+            color: bg,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(999),
+              side: MediaQuery.highContrastOf(context)
+                  ? BorderSide(
+                      color: context.melbel.controlOutline,
+                      width: 1.5,
+                    )
+                  : BorderSide.none,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onPressed,
+              borderRadius: BorderRadius.circular(999),
+              child: const BoxConstraints(minWidth: 36, minHeight: 32)
+                          .minHeight >
+                      0
+                  ? SizedBox(
+                      height: 32,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: Center(
+                          child: Icon(icon, size: 16, color: fg),
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -266,7 +405,11 @@ class _CalendarScreenState extends State<CalendarScreen> {
     final activeTint = palette.accentInk;
 
     return Scaffold(
-      appBar: const MelbelAppBar(title: 'Lịch', showBack: true),
+      appBar: MelbelAppBar(
+        title: 'Lịch',
+        showBack: !widget.embeddedInShell,
+        showAccountAction: false,
+      ),
       body: SafeArea(
         child: ListView(
           padding: MelbelLayout.pageInsets(context, top: 4, bottom: 16),
@@ -302,7 +445,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                 key: _melbelKey,
                                 width: 112,
                                 height: 102,
-                                forceLightSvg: true,
+                                showBackdrop: false,
                               ),
                             ),
                             Positioned(
@@ -313,7 +456,8 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                   angle: 0.35,
                                   child: MelbelDoodleRays(
                                     size: 19,
-                                    color: isDark ? palette.amber : palette.sage,
+                                    color:
+                                        isDark ? palette.amber : palette.sage,
                                   ),
                                 ),
                               ),
@@ -324,10 +468,10 @@ class _CalendarScreenState extends State<CalendarScreen> {
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.only(top: 62),
+                    padding: const EdgeInsets.only(top: 56),
                     child: MelbelCard(
-                      borderRadius: 28,
-                      padding: const EdgeInsets.fromLTRB(16, 18, 16, 14),
+                      borderRadius: MelbelMetrics.cardRadius,
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -336,9 +480,10 @@ class _CalendarScreenState extends State<CalendarScreen> {
                               Expanded(
                                 child: Text(
                                   'Tháng ${_month.month}, ${_month.year}',
-                                  style: theme.textTheme.headlineSmall?.copyWith(
+                                  style:
+                                      theme.textTheme.headlineSmall?.copyWith(
                                     fontSize: 21,
-                                    fontWeight: FontWeight.w800,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
                               ),
@@ -387,98 +532,93 @@ class _CalendarScreenState extends State<CalendarScreen> {
                               ),
                             ],
                           ),
-                          SizedBox(
-                            width: double.infinity,
-                            child: Wrap(
-                              alignment: WrapAlignment.spaceBetween,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: 8,
-                              runSpacing: 2,
-                              children: [
-                                TextButton.icon(
-                                  style: TextButton.styleFrom(
-                                    foregroundColor: activeTint,
-                                    tapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 4,
-                                      vertical: 2,
-                                    ),
-                                    minimumSize: const Size(48, 34),
+                          const SizedBox(height: 8),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              _quickHeaderPill(
+                                icon: Icons.today_rounded,
+                                tooltip: 'Xem hôm nay',
+                                bg: palette.sageSoft,
+                                fg: palette.accentInk,
+                                onPressed: _loading ? null : _showToday,
+                              ),
+                              const SizedBox(width: 6),
+                              _quickHeaderPill(
+                                icon: Icons.mic_none_rounded,
+                                tooltip: 'Hỏi lịch',
+                                bg: palette.amberSoft,
+                                fg: palette.amberInk,
+                                onPressed: () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) =>
+                                        const CalendarVoiceQuestionScreen(),
                                   ),
-                                  onPressed: _loading ? null : _showToday,
-                                  icon: const Icon(
-                                    Icons.today_outlined,
-                                    size: 16,
-                                  ),
-                                  label: const Text('Xem hôm nay'),
                                 ),
-                                Wrap(
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  spacing: 4,
-                                  runSpacing: 4,
-                                  children: [
-                                    if (streak != null)
-                                      InkWell(
-                                        borderRadius:
-                                            BorderRadius.circular(999),
-                                        onTap: () => showMelbelStreakSheet(
-                                            context, streak),
-                                        child: MelbelStatusPill(
-                                          label: streak.repairPending
-                                              ? 'Chờ nối ${streak.effectiveDisplayStreak} ngày'
-                                              : !streak.isUnlocked
-                                                  ? 'Khởi động ${streak.effectiveDisplayStreak}/${StreakProvider.unlockDays}'
-                                                  : '${streak.effectiveDisplayStreak} ngày nối tiếp',
-                                          icon: streak.isUnlocked
-                                              ? Icons
-                                                  .local_fire_department_outlined
-                                              : Icons.eco_outlined,
-                                          tone: streak.repairPending ||
-                                                  !streak.isUnlocked
-                                              ? MelbelCardTone.amber
-                                              : MelbelCardTone.sage,
-                                        ),
-                                      ),
-                                    if (!_loading &&
-                                        _error == null &&
-                                        _sessions.isNotEmpty)
-                                      MelbelStatusPill(
-                                        label: '${_sessions.length} phiên',
-                                        icon: Icons.event_note_outlined,
-                                        tone: MelbelCardTone.sage,
-                                      ),
-                                    TextButton.icon(
-                                      style: TextButton.styleFrom(
-                                        foregroundColor:
-                                            palette.onSurfaceVariant,
-                                        tapTargetSize:
-                                            MaterialTapTargetSize.shrinkWrap,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 2,
-                                        ),
-                                        minimumSize: const Size(48, 34),
-                                      ),
-                                      onPressed: () =>
-                                          Navigator.of(context).push(
-                                        MaterialPageRoute<void>(
-                                          builder: (_) =>
-                                              const CalendarVoiceQuestionScreen(),
-                                        ),
-                                      ),
-                                      icon: const Icon(
-                                        Icons.mic_none_rounded,
-                                        size: 16,
-                                      ),
-                                      label: const Text('Hỏi lịch'),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    reverse: true,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.center,
+                                      children: [
+                                        if (streak != null)
+                                          SizedBox(
+                                            height: 32,
+                                            child: InkWell(
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                              onTap: () =>
+                                                  showMelbelStreakSheet(
+                                                      context, streak),
+                                              child: MelbelStatusPill(
+                                                label: streak.repairPending
+                                                    ? 'Nối ${streak.effectiveDisplayStreak} ngày'
+                                                    : !streak.isUnlocked
+                                                        ? '${streak.effectiveDisplayStreak}/${StreakProvider.unlockDays}'
+                                                        : '${streak.effectiveDisplayStreak} ngày',
+                                                icon: streak.isUnlocked
+                                                    ? Icons
+                                                        .local_fire_department_outlined
+                                                    : Icons.eco_outlined,
+                                                tone: streak.repairPending ||
+                                                        !streak.isUnlocked
+                                                    ? MelbelCardTone.amber
+                                                    : MelbelCardTone.sage,
+                                              ),
+                                            ),
+                                          ),
+                                        if (streak != null &&
+                                            !_loading &&
+                                            _error == null &&
+                                            _sessions.isNotEmpty)
+                                          const SizedBox(width: 6),
+                                        if (!_loading &&
+                                            _error == null &&
+                                            _sessions.isNotEmpty)
+                                          SizedBox(
+                                            height: 32,
+                                            child: MelbelStatusPill(
+                                              label:
+                                                  '${_sessions.length} phiên',
+                                              icon: Icons.event_note_outlined,
+                                              tone: MelbelCardTone.sage,
+                                            ),
+                                          ),
+                                      ],
                                     ),
-                                  ],
+                                  ),
                                 ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 4),
+                          const SizedBox(height: 8),
                           Row(
                             children: [
                               for (final day in [
@@ -704,8 +844,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                         fillColor: streak != null
                                             ? palette.amberSoft
                                             : colors.primary,
-                                        strokeColor:
-                                            streak != null ? palette.amber : null,
+                                        strokeColor: streak != null
+                                            ? palette.amber
+                                            : null,
                                         strokeWidth: streak != null ? 2.4 : 0,
                                       ),
                                     ),
@@ -713,8 +854,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                   const SizedBox(width: 6),
                                   Text(
                                     'Hôm nay',
-                                    style:
-                                        theme.textTheme.labelSmall?.copyWith(
+                                    style: theme.textTheme.labelSmall?.copyWith(
                                       color: colors.onSurfaceVariant,
                                     ),
                                   ),
@@ -735,10 +875,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                   const SizedBox(width: 6),
                                   Text(
                                     streak != null
-                                        ? 'Đã giữ nhịp'
+                                        ? 'Giữ nhịp'
                                         : 'Ngày có phiên',
-                                    style:
-                                        theme.textTheme.labelSmall?.copyWith(
+                                    style: theme.textTheme.labelSmall?.copyWith(
                                       color: colors.onSurfaceVariant,
                                     ),
                                   ),
@@ -817,15 +956,11 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 clipBehavior: Clip.none,
                 children: [
                   MelbelCard(
-                    color:
-                        isDark ? palette.amberSoft : const Color(0xFFFCF2D6),
-                    borderColor:
-                        isDark ? palette.hairline : const Color(0xFFF0DFB8),
-                    borderWidth: 1.0,
-                    borderRadius: 24,
+                    tone: MelbelCardTone.neutral,
+                    borderRadius: MelbelMetrics.cardRadius,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 14,
-                      vertical: 2,
+                      vertical: 8,
                     ),
                     child: Row(
                       children: [
@@ -841,23 +976,17 @@ class _CalendarScreenState extends State<CalendarScreen> {
                             style: theme.textTheme.bodyMedium?.copyWith(
                               fontSize: 14.5,
                               fontWeight: FontWeight.w600,
-                              color: isDark
-                                  ? palette.onAmberSoft
-                                  : palette.onSurface,
+                              color: palette.onSurface,
                             ),
                           ),
                         ),
-                        TextButton(
+                        const SizedBox(width: 8),
+                        MelbelIconObjectButton(
+                          icon: Icons.refresh_rounded,
+                          tooltip: 'Thử tải lại',
+                          size: 48,
+                          tone: MelbelCardTone.neutral,
                           onPressed: _load,
-                          style: TextButton.styleFrom(
-                            foregroundColor: activeTint,
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                          ),
-                          child: const Text(
-                            'Thử tải lại',
-                            style: TextStyle(fontWeight: FontWeight.w700),
-                          ),
                         ),
                       ],
                     ),
@@ -879,20 +1008,57 @@ class _CalendarScreenState extends State<CalendarScreen> {
               ),
             ],
             if (!_loading && _error == null && _sessions.isEmpty) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               MelbelCard(
                 tone: MelbelCardTone.muted,
-                borderRadius: 24,
-                padding: const EdgeInsets.all(12),
+                borderRadius: MelbelMetrics.cardRadius,
+                padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
                 child: Row(
                   children: [
-                    Icon(
-                      Icons.event_available_outlined,
-                      color: activeTint,
-                      size: 20,
+                    const MelbelArtwork(
+                      asset: MelbelAssets.sharedCalendar,
+                      width: 42,
+                      height: 34,
+                      semanticLabel: 'Lịch tháng trống',
                     ),
                     const SizedBox(width: 10),
-                    const Expanded(child: Text('Tháng này chưa có phiên.')),
+                    Expanded(
+                      child: Text(
+                        'Tháng này chưa có phiên.',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontSize: 15,
+                          color: palette.onSurface,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: 'Thêm việc vào hôm nay',
+                      constraints: const BoxConstraints(
+                        minWidth: 40,
+                        minHeight: 40,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: () =>
+                          _addTaskForDay(DateUtils.dateOnly(DateTime.now())),
+                      icon: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: palette.sageSoft,
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        alignment: Alignment.center,
+                        child: MelbelPackIcon(
+                          'plus',
+                          size: 15,
+                          color: palette.accentInk,
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -929,32 +1095,34 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 ],
               ),
             ),
-            const SizedBox(height: 10),
-            Stack(
-              clipBehavior: Clip.none,
-              children: [
-                PrimaryCta(
-                  label: 'Thêm việc cho ngày này',
-                  icon: Icons.add_rounded,
-                  height: 52,
-                  onPressed: () =>
-                      _addTaskForDay(DateUtils.dateOnly(DateTime.now())),
-                ),
-                Positioned(
-                  top: 8,
-                  right: 20,
-                  child: IgnorePointer(
-                    child: Transform.rotate(
-                      angle: 0.45,
-                      child: MelbelDoodleRays(
-                        size: 18,
-                        color: Colors.white.withValues(alpha: 0.85),
+            if (!widget.embeddedInShell) ...[
+              const SizedBox(height: 10),
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  PrimaryCta(
+                    label: 'Thêm việc',
+                    icon: Icons.add_rounded,
+                    height: 52,
+                    onPressed: () =>
+                        _addTaskForDay(DateUtils.dateOnly(DateTime.now())),
+                  ),
+                  Positioned(
+                    top: 8,
+                    right: 20,
+                    child: IgnorePointer(
+                      child: Transform.rotate(
+                        angle: 0.45,
+                        child: MelbelDoodleRays(
+                          size: 18,
+                          color: Colors.white.withValues(alpha: 0.85),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -987,13 +1155,13 @@ class _CalendarPeekerBackdropPainter extends CustomPainter {
     canvas.drawCircle(Offset(w * 0.84, 66), 15, backCloud);
     canvas.drawCircle(Offset(w * 0.73, 58), 18, frontCloud);
 
-    // 3. Two curved sage leaves peeking cleanly from the left cloud
+    // 3. Two curved Purple & Gold leaves peeking cleanly from the left cloud
     final darkLeaf = Paint()
-      ..color = isDark ? const Color(0xFF7D9368) : const Color(0xFF90A678);
+      ..color = isDark ? const Color(0xFF7D62B8) : const Color(0xFF9E84DB);
     final lightLeaf = Paint()
-      ..color = isDark ? const Color(0xFF9BAF85) : const Color(0xFFB2C19A);
+      ..color = isDark ? const Color(0xFFD6AE48) : const Color(0xFFF0C652);
     final veinPaint = Paint()
-      ..color = isDark ? const Color(0xFF667B54) : const Color(0xFF778D60)
+      ..color = isDark ? const Color(0xFF5D4691) : const Color(0xFF7D62B8)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2
       ..strokeCap = StrokeCap.round;
@@ -1014,7 +1182,8 @@ class _CalendarPeekerBackdropPainter extends CustomPainter {
         ..quadraticBezierTo(halfWidth, -len * 0.48, 0, 0)
         ..close();
       canvas.drawPath(path, fill);
-      canvas.drawLine(Offset(0, -len * 0.08), Offset(0, -len * 0.78), veinPaint);
+      canvas.drawLine(
+          Offset(0, -len * 0.08), Offset(0, -len * 0.78), veinPaint);
       canvas.restore();
     }
 
@@ -1083,4 +1252,16 @@ class _CalendarPeekingPawsPainter extends CustomPainter {
   @override
   bool shouldRepaint(_CalendarPeekingPawsPainter oldDelegate) =>
       oldDelegate.isDark != isDark;
+}
+
+class _CalendarDeleteTaskRequest {
+  const _CalendarDeleteTaskRequest({
+    required this.taskId,
+    required this.taskTitle,
+    this.taskRevision,
+  });
+
+  final String taskId;
+  final String taskTitle;
+  final int? taskRevision;
 }

@@ -30,7 +30,7 @@ import time
 import unicodedata
 from array import array
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
@@ -447,6 +447,211 @@ def resolve_mime_type(content_type: str | None, filename: str | None) -> str:
     raise SttError(SttErrorCode.UNSUPPORTED_AUDIO, f"content_type={normalized or 'none'}")
 
 
+_PROVIDER_UNAVAILABLE_REASONS = frozenset({
+    "api_key_invalid",
+    "api_key_expired",
+    "api_key_service_blocked",
+    "api_key_http_referrer_blocked",
+    "api_key_ip_address_blocked",
+    "api_key_android_app_blocked",
+    "api_key_ios_app_blocked",
+    "permission_denied",
+    "missing_permissions",
+    "insufficient_permissions",
+    "unauthenticated",
+    "invalid_auth",
+    "billing_disabled",
+    "account_state_invalid",
+    "paid_plan_required",
+    "insufficient_credits",
+    "invalid_api_key",
+    "auth_error",
+    "detected_unusual_activity",
+    "unusual_activity",
+    "failed_precondition",
+    "model_not_found",
+})
+
+_RATE_LIMIT_REASONS = frozenset({
+    "rate_limit_exceeded",
+    "quota_exceeded",
+    "too_many_requests",
+    "too_many_concurrent_requests",
+    "concurrent_limit_exceeded",
+    "system_busy",
+    "resource_exhausted",
+    "insufficient_quota",
+})
+
+_PROVIDER_UNAVAILABLE_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("api key not valid", "api_key_invalid"),
+    ("api_key_invalid", "api_key_invalid"),
+    ("invalid api key", "invalid_api_key"),
+    ("invalid_api_key", "invalid_api_key"),
+    ("api key expired", "api_key_expired"),
+    ("api_key_expired", "api_key_expired"),
+    ("permission_denied", "permission_denied"),
+    ("permission denied", "permission_denied"),
+    ("missing_permissions", "missing_permissions"),
+    ("insufficient_permissions", "insufficient_permissions"),
+    ("unauthenticated", "unauthenticated"),
+    ("unauthorized", "unauthorized"),
+    ("invalid_auth", "invalid_auth"),
+    ("billing", "billing_issue"),
+    ("paid_plan_required", "paid_plan_required"),
+    ("insufficient_credits", "insufficient_credits"),
+    ("user location is not supported", "location_unsupported"),
+    ("location is not supported", "location_unsupported"),
+    ("failed_precondition", "failed_precondition"),
+    ("detected_unusual_activity", "unusual_activity"),
+    ("unusual activity", "unusual_activity"),
+    ("model not found", "model_unavailable"),
+    ("model_not_found", "model_unavailable"),
+    ("is not found for api version", "model_unavailable"),
+    ("not supported for generatecontent", "model_unavailable"),
+)
+
+_RATE_LIMIT_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("resource_exhausted", "resource_exhausted"),
+    ("quota_exceeded", "quota_exceeded"),
+    ("exceeded your current quota", "quota_exceeded"),
+    ("insufficient_quota", "insufficient_quota"),
+    ("too many concurrent requests", "too_many_concurrent_requests"),
+    ("concurrent_limit_exceeded", "concurrent_limit_exceeded"),
+    ("rate limit", "rate_limited"),
+    ("rate_limit", "rate_limited"),
+    ("too many requests", "too_many_requests"),
+)
+
+
+def _sanitize_error_token(value: Any, *, max_len: int = 40) -> str:
+    """Chuẩn hóa mã lý do lỗi thành token ASCII ngắn, an toàn cho log."""
+    if not isinstance(value, str):
+        return ""
+    cleaned = "".join(
+        ch if (ch.isascii() and ch.isalnum()) else "_"
+        for ch in value.strip().lower()
+    ).strip("_")
+    while "__" in cleaned:
+        cleaned = cleaned.replace("__", "_")
+    return cleaned[:max_len]
+
+
+def _collect_error_tokens_and_text(
+    payload: Any,
+    *,
+    tokens: list[str],
+    messages: list[str],
+    depth: int = 0,
+) -> None:
+    """Thu thập mã lý do (`reason`, `status`, `err_code`) và message lỗi từ dict/list/string lồng nhau."""
+    if depth > 4 or payload is None:
+        return
+    if isinstance(payload, str):
+        stripped = payload.strip()
+        if stripped:
+            tok = _sanitize_error_token(stripped)
+            if tok:
+                tokens.append(tok)
+            messages.append(stripped[:300])
+        return
+    if isinstance(payload, dict):
+        for key in ("reason", "status", "err_code", "error_code", "type", "code"):
+            val = payload.get(key)
+            if isinstance(val, str):
+                tok = _sanitize_error_token(val)
+                if tok:
+                    tokens.append(tok)
+        for msg_key in ("message", "err_msg", "msg", "description"):
+            msg = payload.get(msg_key)
+            if isinstance(msg, str) and msg.strip():
+                messages.append(msg.strip()[:300])
+        for key in ("error", "detail", "details", "errors"):
+            if key in payload:
+                _collect_error_tokens_and_text(
+                    payload[key],
+                    tokens=tokens,
+                    messages=messages,
+                    depth=depth + 1,
+                )
+    elif isinstance(payload, list):
+        for item in payload[:6]:
+            _collect_error_tokens_and_text(
+                item,
+                tokens=tokens,
+                messages=messages,
+                depth=depth + 1,
+            )
+
+
+def _classify_error_signals(
+    tokens: list[str],
+    messages: list[str],
+) -> tuple[str | None, str]:
+    """Phân loại lỗi HTTP 4xx có phải lỗi hạ tầng/key/quota hay lỗi audio thật."""
+    for tok in tokens:
+        if tok in _RATE_LIMIT_REASONS:
+            return ("rate_limited", tok)
+    for tok in tokens:
+        if tok in _PROVIDER_UNAVAILABLE_REASONS:
+            return ("provider_unavailable", tok)
+
+    combined_lower = " ".join(messages).lower()
+    for needle, label in _RATE_LIMIT_KEYWORDS:
+        if needle in combined_lower:
+            return ("rate_limited", label)
+    for needle, label in _PROVIDER_UNAVAILABLE_KEYWORDS:
+        if needle in combined_lower:
+            return ("provider_unavailable", label)
+    return (None, "")
+
+
+def _classify_provider_exception(exc: Exception) -> tuple[str | None, str]:
+    """Đọc cấu trúc lỗi SDK (Google GenAI / HTTP client) để tách lỗi key/cấu hình/quota."""
+    tokens: list[str] = []
+    messages: list[str] = []
+
+    status_val = getattr(exc, "status", None)
+    if isinstance(status_val, str):
+        tok = _sanitize_error_token(status_val)
+        if tok:
+            tokens.append(tok)
+    msg_val = getattr(exc, "message", None)
+    if isinstance(msg_val, str) and msg_val.strip():
+        messages.append(msg_val.strip()[:300])
+    details_val = getattr(exc, "details", None)
+    if details_val is not None:
+        _collect_error_tokens_and_text(details_val, tokens=tokens, messages=messages)
+
+    raw_text = str(exc)
+    if raw_text:
+        messages.append(raw_text[:400])
+
+    return _classify_error_signals(tokens, messages)
+
+
+def _has_valid_audio_container_signature(audio: bytes, mime_type: str) -> bool:
+    """Kiểm tra nhanh header container hợp lệ (MP4/M4A, WAV, OGG, WebM, FLAC, MP3, AAC)."""
+    if len(audio) < 12:
+        return False
+    normalized = (mime_type or "").split(";", 1)[0].strip().lower()
+    if normalized in ("audio/mp4", "audio/m4a", "audio/x-m4a", "video/mp4"):
+        return audio[4:8] == b"ftyp"
+    if normalized in ("audio/wav", "audio/x-wav", "audio/wave"):
+        return audio[:4] == b"RIFF" and audio[8:12] == b"WAVE"
+    if normalized in ("audio/ogg", "audio/opus", "application/ogg"):
+        return audio[:4] == b"OggS"
+    if normalized == "audio/webm":
+        return audio[:4] == b"\x1a\x45\xdf\xa3"
+    if normalized == "audio/flac":
+        return audio[:4] == b"fLaC"
+    if normalized in ("audio/mpeg", "audio/mp3"):
+        return audio[:3] == b"ID3" or (audio[0] == 0xFF and (audio[1] & 0xE0) == 0xE0)
+    if normalized == "audio/aac":
+        return _is_adts_aac(audio) or audio[:4] == b"ADIF" or audio[4:8] == b"ftyp"
+    return False
+
+
 def _status_code_of(exc: Exception) -> int | None:
     """Lấy HTTP status từ lỗi SDK (Files API dùng ``code``, Interactions API dùng ``status_code``)."""
     for attr in ("status_code", "code"):
@@ -471,6 +676,12 @@ def map_provider_exception(exc: Exception) -> SttError:
     if status == 413:
         return SttError(SttErrorCode.AUDIO_TOO_LARGE, "http_413")
     if status in (400, 415, 422):
+        category, token = _classify_provider_exception(exc)
+        suffix = f":{token}" if token else ""
+        if category == "rate_limited":
+            return SttError(SttErrorCode.RATE_LIMITED, f"http_{status}{suffix}")
+        if category == "provider_unavailable":
+            return SttError(SttErrorCode.PROVIDER_UNAVAILABLE, f"http_{status}{suffix}")
         return SttError(SttErrorCode.UNSUPPORTED_AUDIO, f"http_{status}")
     if status is not None:
         return SttError(SttErrorCode.PROVIDER_ERROR, f"http_{status}")
@@ -927,6 +1138,27 @@ class GeminiSttProvider:
             raise SttError(SttErrorCode.NO_SPEECH, "prompt_echo_filtered")
         return cleaned
 
+    async def _run_transcribe_attempt(
+        self,
+        client: Any,
+        audio: bytes,
+        mime_type: str,
+        *,
+        transport: str,
+        contextual_hints: list[str] | None,
+    ) -> str:
+        """Thực thi một lượt gọi Gemini STT theo transport đã chọn."""
+        if transport == "transcribe_inline":
+            return await self._transcribe_via_transcribe_inline(client, audio, mime_type)
+        if transport == "transcribe_api":
+            return await self._transcribe_via_transcribe_api(client, audio, mime_type)
+        return await self._transcribe_via_inline(
+            client,
+            audio,
+            mime_type,
+            contextual_hints=contextual_hints,
+        )
+
     async def transcribe(
         self,
         audio: bytes,
@@ -935,20 +1167,45 @@ class GeminiSttProvider:
         contextual_hints: list[str] | None = None,
     ) -> str:
         client = self._get_client()
+        transport = self._resolved_transport()
         try:
-            transport = self._resolved_transport()
-            if transport == "transcribe_inline":
-                return await self._transcribe_via_transcribe_inline(client, audio, mime_type)
-            if transport == "transcribe_api":
-                return await self._transcribe_via_transcribe_api(client, audio, mime_type)
-            return await self._transcribe_via_inline(
+            return await self._run_transcribe_attempt(
                 client,
                 audio,
                 mime_type,
+                transport=transport,
                 contextual_hints=contextual_hints,
             )
         except Exception as exc:
-            raise map_provider_exception(exc) from exc
+            mapped = map_provider_exception(exc)
+            normalized_mime = (mime_type or "").split(";", 1)[0].strip().lower()
+            if (
+                mapped.code == SttErrorCode.UNSUPPORTED_AUDIO
+                and normalized_mime in ("audio/m4a", "audio/x-m4a")
+                and transport in ("transcribe_inline", "inline")
+            ):
+                try:
+                    return await self._run_transcribe_attempt(
+                        client,
+                        audio,
+                        "audio/mp4",
+                        transport=transport,
+                        contextual_hints=contextual_hints,
+                    )
+                except Exception as retry_exc:
+                    mapped = map_provider_exception(retry_exc)
+                    exc = retry_exc
+            if (
+                mapped.code == SttErrorCode.UNSUPPORTED_AUDIO
+                and _has_valid_audio_container_signature(audio, mime_type)
+            ):
+                raise SttError(
+                    SttErrorCode.PROVIDER_ERROR,
+                    f"{mapped.detail}:gemini_decode_rejected",
+                ) from exc
+            if mapped is exc:
+                raise
+            raise mapped from exc
 
     @staticmethod
     async def _delete_quietly(client: genai.Client, file_name: str) -> None:
@@ -1114,6 +1371,24 @@ def _parse_rest_stt_json_response(response: httpx.Response) -> dict[str, Any]:
     if status == 413:
         raise SttError(SttErrorCode.AUDIO_TOO_LARGE, "http_413")
     if status in (400, 415, 422):
+        try:
+            error_payload = response.json()
+        except ValueError:
+            error_payload = None
+        if isinstance(error_payload, (dict, list)):
+            tokens: list[str] = []
+            messages: list[str] = []
+            _collect_error_tokens_and_text(
+                error_payload,
+                tokens=tokens,
+                messages=messages,
+            )
+            category, token = _classify_error_signals(tokens, messages)
+            suffix = f":{token}" if token else ""
+            if category == "rate_limited":
+                raise SttError(SttErrorCode.RATE_LIMITED, f"http_{status}{suffix}")
+            if category == "provider_unavailable":
+                raise SttError(SttErrorCode.PROVIDER_UNAVAILABLE, f"http_{status}{suffix}")
         raise SttError(SttErrorCode.UNSUPPORTED_AUDIO, f"http_{status}")
     if status >= 400:
         raise SttError(SttErrorCode.PROVIDER_ERROR, f"http_{status}")
@@ -1596,9 +1871,10 @@ class FallbackSttProvider:
             ) or not (exc.code == SttErrorCode.PROVIDER_UNAVAILABLE or exc.retryable):
                 raise
             logger.warning(
-                "STT nhánh chính (%s) lỗi %s; chuyển sang dự phòng (%s).",
+                "STT nhánh chính (%s) lỗi code=%s detail=%s; chuyển sang dự phòng (%s).",
                 first.name,
                 exc.code,
+                exc.detail,
                 second.name,
             )
         except Exception as exc:
@@ -1606,9 +1882,10 @@ class FallbackSttProvider:
             if not (mapped.code == SttErrorCode.PROVIDER_UNAVAILABLE or mapped.retryable):
                 raise mapped from exc
             logger.warning(
-                "STT nhánh chính (%s) gặp sự cố %s; chuyển sang dự phòng (%s).",
+                "STT nhánh chính (%s) gặp sự cố code=%s detail=%s; chuyển sang dự phòng (%s).",
                 first.name,
                 mapped.code,
+                mapped.detail,
                 second.name,
             )
 
@@ -1653,9 +1930,10 @@ class FallbackSttProvider:
             if not (exc.code == SttErrorCode.PROVIDER_UNAVAILABLE or exc.retryable):
                 raise
             logger.warning(
-                "STT tầng 2 (%s) lỗi %s; chuyển sang tầng 3 (%s).",
+                "STT tầng 2 (%s) lỗi code=%s detail=%s; chuyển sang tầng 3 (%s).",
                 second.name,
                 exc.code,
+                exc.detail,
                 third.name,
             )
         except Exception as exc:
@@ -1663,9 +1941,10 @@ class FallbackSttProvider:
             if not (mapped.code == SttErrorCode.PROVIDER_UNAVAILABLE or mapped.retryable):
                 raise mapped from exc
             logger.warning(
-                "STT tầng 2 (%s) gặp sự cố %s; chuyển sang tầng 3 (%s).",
+                "STT tầng 2 (%s) gặp sự cố code=%s detail=%s; chuyển sang tầng 3 (%s).",
                 second.name,
                 mapped.code,
+                mapped.detail,
                 third.name,
             )
 
@@ -1835,6 +2114,8 @@ class VoiceService:
         except Exception as exc:
             mapped = map_provider_exception(exc)
             self._log_failure(mapped, started)
+            if mapped is exc:
+                raise
             raise mapped from exc
 
         latency_ms = int((time.perf_counter() - started) * 1000)
@@ -2314,10 +2595,14 @@ class TtsService:
         except TimeoutError as exc:
             mapped = TtsError(TtsErrorCode.TIMEOUT, type(exc).__name__)
             self._log_tts_failure(mapped, started, target_voice)
+            if mapped is exc:
+                raise
             raise mapped from exc
         except Exception as exc:
             mapped = TtsError(TtsErrorCode.PROVIDER_ERROR, type(exc).__name__)
             self._log_tts_failure(mapped, started, target_voice)
+            if mapped is exc:
+                raise
             raise mapped from exc
 
         latency_ms = int((time.perf_counter() - started) * 1000)
@@ -2407,6 +2692,216 @@ class TtsService:
             exc.detail,
             elapsed_ms,
         )
+
+
+GEMINI_TTS_SAMPLE_RATE = 24000
+"""Gemini TTS trả PCM 16-bit mono 24 kHz (little-endian)."""
+
+
+class GeminiTtsStreamer:
+    """Stream giọng Gemini TTS (mặc định ``gemini-3.8-flash-lite-tts``, giọng ``Sulafat``).
+
+    - ``open_stream`` chờ mẩu PCM đầu tiên (trần ``first_chunk_timeout``) TRƯỚC khi trả về:
+      lỗi / hết quota / chậm báo ``TtsError`` ngay để Router trả JSON lỗi → app đổi giọng dự phòng,
+      không bao giờ có stream rỗng.
+    - Câu đã đọc đủ được cache PCM (LRU) → nghe lại không tốn quota.
+    - Không log nội dung câu.
+    """
+
+    name = "gemini_tts"
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        voice: str,
+        style: str,
+        first_chunk_timeout: float = 4.0,
+        total_timeout: float = 40.0,
+        max_chars: int = 600,
+        cache_size: int = 32,
+        client: Any | None = None,
+    ) -> None:
+        self._api_key = api_key
+        self._model = model
+        self._voice = voice
+        self._style = style.strip()
+        self._first_chunk_timeout = first_chunk_timeout
+        self._total_timeout = total_timeout
+        self._max_chars = max_chars
+        self._cache_size = max(0, cache_size)
+        self._cache: OrderedDict[str, bytes] = OrderedDict()
+        self._client = client
+
+    @property
+    def voice(self) -> str:
+        return self._voice
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            if not self._api_key:
+                raise TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, "missing_api_key")
+            # attempts=1: hết quota (429) thư viện KHÔNG tự thử lại trong im lặng.
+            self._client = genai.Client(
+                api_key=self._api_key,
+                http_options=types.HttpOptions(
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
+            )
+        return self._client
+
+    def normalize(self, text: str) -> str:
+        normalized = " ".join((text or "").split())
+        if not normalized:
+            raise TtsError(TtsErrorCode.INVALID_INPUT, "empty_text")
+        if len(normalized) > self._max_chars:
+            raise TtsError(TtsErrorCode.TEXT_TOO_LONG, f"chars={len(normalized)}")
+        return normalized
+
+    def _cache_key(self, normalized: str) -> str:
+        return hashlib.sha256(
+            f"{self._model}|{self._voice}|{self._style}|{normalized}".encode()
+        ).hexdigest()
+
+    def _config(self) -> Any:
+        return types.GenerateContentConfig(
+            response_modalities=["AUDIO"],
+            speech_config=types.SpeechConfig(
+                voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self._voice)
+                )
+            ),
+        )
+
+    @staticmethod
+    def _map_error(exc: BaseException) -> TtsError:
+        if isinstance(exc, TtsError):
+            return exc
+        if isinstance(exc, TimeoutError) or "Timeout" in type(exc).__name__:
+            return TtsError(TtsErrorCode.TIMEOUT, type(exc).__name__)
+        status = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+        if status in (401, 403, 429):
+            # 429 = hết quota free tier → coi như tạm không dùng được, app đổi giọng dự phòng.
+            return TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, f"http_{status}")
+        if status in (400, 404, 422):
+            return TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, f"http_{status}")
+        return TtsError(TtsErrorCode.PROVIDER_ERROR, type(exc).__name__)
+
+    @staticmethod
+    def _pcm_chunks(response: Any) -> list[bytes]:
+        chunks: list[bytes] = []
+        for candidate in getattr(response, "candidates", None) or []:
+            content = getattr(candidate, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                inline = getattr(part, "inline_data", None)
+                data = getattr(inline, "data", None)
+                if data:
+                    chunks.append(bytes(data))
+        return chunks
+
+    async def open_stream(self, text: str) -> tuple[AsyncIterator[bytes], bool]:
+        """Trả (iterator PCM, cached). Ném ``TtsError`` nếu chưa có mẩu đầu tiên."""
+        normalized = self.normalize(text)
+        key = self._cache_key(normalized)
+        cached = self._cache.get(key)
+        if cached is not None:
+            self._cache.move_to_end(key)
+            return self._replay(cached), True
+
+        started = time.perf_counter()
+        try:
+            stream = await asyncio.wait_for(
+                self._get_client().aio.models.generate_content_stream(
+                    model=self._model,
+                    contents=f"{self._style}: {normalized}" if self._style else normalized,
+                    config=self._config(),
+                ),
+                timeout=self._first_chunk_timeout,
+            )
+            iterator = stream.__aiter__()
+            first: list[bytes] = []
+            deadline = started + self._first_chunk_timeout
+            while not first:
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    raise TimeoutError("first_chunk_timeout")
+                response = await asyncio.wait_for(iterator.__anext__(), timeout=remaining)
+                first = self._pcm_chunks(response)
+        except StopAsyncIteration as exc:
+            raise TtsError(TtsErrorCode.EMPTY_AUDIO, "no_audio_chunks") from exc
+        except Exception as exc:
+            mapped = self._map_error(exc)
+            logger.warning(
+                "Gemini TTS stream lỗi trước mẩu đầu: code=%s detail=%s elapsed_ms=%d",
+                mapped.code,
+                mapped.detail,
+                int((time.perf_counter() - started) * 1000),
+            )
+            raise mapped from exc
+
+        logger.info(
+            "Gemini TTS mẩu đầu sau %d ms (model=%s voice=%s)",
+            int((time.perf_counter() - started) * 1000),
+            self._model,
+            self._voice,
+        )
+        return self._continue(key, first, iterator, started), False
+
+    async def _replay(self, pcm: bytes, chunk_size: int = 9600) -> AsyncIterator[bytes]:
+        for offset in range(0, len(pcm), chunk_size):
+            yield pcm[offset : offset + chunk_size]
+
+    async def _continue(
+        self,
+        key: str,
+        first: list[bytes],
+        iterator: AsyncIterator[Any],
+        started: float,
+    ) -> AsyncIterator[bytes]:
+        collected = list(first)
+        for chunk in first:
+            yield chunk
+        completed = False
+        try:
+            while True:
+                remaining = started + self._total_timeout - time.perf_counter()
+                if remaining <= 0:
+                    raise TimeoutError("total_timeout")
+                try:
+                    response = await asyncio.wait_for(iterator.__anext__(), timeout=remaining)
+                except StopAsyncIteration:
+                    completed = True
+                    break
+                for chunk in self._pcm_chunks(response):
+                    collected.append(chunk)
+                    yield chunk
+        except Exception as exc:
+            # Đang phát dở: không đổi được mã HTTP nữa → dừng stream, app giữ phần đã nghe.
+            logger.warning("Gemini TTS stream dừng giữa chừng: %s", type(exc).__name__)
+        finally:
+            if completed and self._cache_size > 0:
+                self._cache[key] = b"".join(collected)
+                self._cache.move_to_end(key)
+                while len(self._cache) > self._cache_size:
+                    self._cache.popitem(last=False)
+
+
+@lru_cache(maxsize=1)
+def get_gemini_tts_streamer() -> GeminiTtsStreamer | None:
+    """Streamer dùng chung; None khi tắt Gemini TTS hoặc chưa có key (app dùng giọng dự phòng)."""
+    if not settings.GEMINI_TTS_ENABLED or not settings.GEMINI_API_KEY.strip():
+        return None
+    return GeminiTtsStreamer(
+        api_key=settings.GEMINI_API_KEY.strip(),
+        model=settings.GEMINI_TTS_MODEL,
+        voice=settings.GEMINI_TTS_VOICE,
+        style=settings.GEMINI_TTS_STYLE,
+        first_chunk_timeout=settings.GEMINI_TTS_FIRST_CHUNK_TIMEOUT_SECONDS,
+        total_timeout=settings.GEMINI_TTS_TOTAL_TIMEOUT_SECONDS,
+        max_chars=settings.VOICE_TTS_MAX_CHARS,
+        cache_size=settings.GEMINI_TTS_CACHE_SIZE,
+    )
 
 
 def build_tts_service(app_settings: Settings | None = None) -> TtsService:

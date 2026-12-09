@@ -6,13 +6,16 @@ import 'dart:async';
 import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/api_client.dart';
 import '../core/responsive_layout.dart';
 import '../core/theme.dart';
+import '../services/auth_service.dart';
 import '../services/calendar_api.dart';
 import '../widgets/melbel_ui.dart';
+import '../widgets/melbel_context_scene.dart';
 import '../widgets/shimmer_loading.dart';
 
 class CalendarConnectScreen extends StatefulWidget {
@@ -36,6 +39,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
   bool _loading = true;
   bool _working = false;
   bool _waitingForBrowser = false;
+  bool _needsReconnect = false;
   String? _error;
   CalendarConnection? _connection;
   List<CalendarItem> _calendars = const [];
@@ -78,6 +82,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
     setState(() {
       _loading = true;
       _error = null;
+      _needsReconnect = false;
     });
     try {
       // Kết nối đã ngắt thì coi như chưa kết nối; needs_reconnect (quyền bị
@@ -100,14 +105,28 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         calendars = await _api.listCalendars(connection.connectionId);
       }
       if (!mounted) return;
+      final writeId = connection?.writeCalendarId;
+      final dedicatedIds = calendars
+          .where(
+              (c) => isDedicatedFocusWriteCalendar(c, writeCalendarId: writeId))
+          .map((c) => c.id)
+          .toSet();
       setState(() {
         _connection = connection;
         _calendars = calendars;
-        _selectedReadIds = {...?connection?.readCalendarIds};
+        _selectedReadIds = {
+          ...?connection?.readCalendarIds
+              .where((id) => !dedicatedIds.contains(id)),
+        };
       });
       await _loadBusyEvents();
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _needsReconnect = e.requiresCalendarReconnect;
+        });
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -117,6 +136,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
     setState(() {
       _working = true;
       _error = null;
+      _needsReconnect = false;
     });
     try {
       final authUrl = await _api.startAuthorization();
@@ -128,7 +148,12 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         setState(() => _error = 'Chưa mở được trình duyệt. Thử lại nhé.');
       }
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _needsReconnect = e.requiresCalendarReconnect;
+        });
+      }
     } finally {
       if (mounted) setState(() => _working = false);
     }
@@ -140,12 +165,21 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
     setState(() {
       _working = true;
       _error = null;
+      _needsReconnect = false;
     });
     try {
+      final writeId = _pickWriteCalendarId();
+      final dedicatedIds = _calendars
+          .where(
+              (c) => isDedicatedFocusWriteCalendar(c, writeCalendarId: writeId))
+          .map((c) => c.id)
+          .toSet();
+      final filteredReadIds =
+          _selectedReadIds.where((id) => !dedicatedIds.contains(id)).toList();
       final updated = await _api.saveSelection(
         connectionId: connection.connectionId,
-        readCalendarIds: _selectedReadIds.toList(),
-        writeCalendarId: _pickWriteCalendarId(),
+        readCalendarIds: filteredReadIds,
+        writeCalendarId: writeId,
       );
       if (!mounted) return;
       setState(() => _connection = updated);
@@ -156,7 +190,12 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         );
       }
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _needsReconnect = e.requiresCalendarReconnect;
+        });
+      }
     } finally {
       if (mounted) setState(() => _working = false);
     }
@@ -170,6 +209,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
     setState(() {
       _working = true;
       _error = null;
+      _needsReconnect = false;
     });
     try {
       await _api.disconnect(connection.connectionId);
@@ -192,7 +232,12 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         ),
       );
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _needsReconnect = e.requiresCalendarReconnect;
+        });
+      }
     } finally {
       if (mounted) setState(() => _working = false);
     }
@@ -209,9 +254,21 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
     if (current != null) return current;
     final writable = _calendars.where((c) => c.canWrite).toList();
     if (writable.isEmpty) return null;
+    final dedicated =
+        writable.where((c) => isDedicatedFocusWriteCalendar(c)).firstOrNull;
+    if (dedicated != null) return dedicated.id;
     return writable
         .firstWhere((c) => c.primary, orElse: () => writable.first)
         .id;
+  }
+
+  String? _safeFallbackEmail(BuildContext context) {
+    try {
+      return Provider.of<AuthService>(context, listen: false).user?['email']
+          as String?;
+    } on ProviderNotFoundException {
+      return null;
+    }
   }
 
   Future<void> _loadBusyEvents() async {
@@ -222,10 +279,24 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
       if (mounted) setState(() => _busyEvents = const []);
       return;
     }
+    final dedicatedIds = _calendars
+        .where((c) => isDedicatedFocusWriteCalendar(
+              c,
+              writeCalendarId: connection.writeCalendarId,
+            ))
+        .map((c) => c.id)
+        .toSet();
+    final readIds = connection.readCalendarIds
+        .where((id) => !dedicatedIds.contains(id))
+        .toList(growable: false);
+    if (readIds.isEmpty) {
+      if (mounted) setState(() => _busyEvents = const []);
+      return;
+    }
     final from = DateTime.now();
     final to = from.add(_busyWindow);
     final all = <CalendarBusyEvent>[];
-    for (final calendarId in connection.readCalendarIds) {
+    for (final calendarId in readIds) {
       all.addAll(await _api.listBusyEvents(
         connectionId: connection.connectionId,
         googleCalendarId: calendarId,
@@ -253,18 +324,28 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         ),
         body: _loading
             ? Padding(
-                padding: MelbelLayout.pageInsets(context, top: 16, bottom: 24),
+                padding: MelbelLayout.pageInsets(context,
+                    top: MelbelMetrics.pageTop, bottom: 24),
                 child: const MelbelLoadingSkeleton(
                   cardCount: 2,
                   caption: 'Đang kiểm tra kết nối Google Calendar...',
                 ),
               )
             : ListView(
-                padding: MelbelLayout.pageInsets(context, top: 16, bottom: 28),
+                padding: MelbelLayout.pageInsets(context,
+                    top: MelbelMetrics.pageTop, bottom: 28),
                 children: [
+                  if (_connection != null) ...[
+                    const Center(
+                        child: MelbelContextScene(
+                            art: MelbelContextArt.calendar,
+                            width: 180,
+                            height: 112)),
+                    const SizedBox(height: 12),
+                  ],
                   if (_error != null) ...[
                     MelbelCard(
-                      borderRadius: 22,
+                      borderRadius: MelbelMetrics.cardRadius,
                       tone: MelbelCardTone.amber,
                       child: Row(
                         children: [
@@ -284,10 +365,21 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
                       ),
                     ),
                     const SizedBox(height: 6),
-                    TextButton.icon(
-                      icon: const Icon(Icons.refresh_rounded),
-                      onPressed: _working ? null : _refresh,
-                      label: const Text('Tải lại kết nối'),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        if (_needsReconnect)
+                          TextButton.icon(
+                            icon: const Icon(Icons.link_rounded),
+                            onPressed: _working ? null : _connect,
+                            label: const Text('Kết nối lại Google Calendar'),
+                          ),
+                        TextButton.icon(
+                          icon: const Icon(Icons.refresh_rounded),
+                          onPressed: _working ? null : _refresh,
+                          label: const Text('Tải lại kết nối'),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 12),
                   ],
@@ -304,40 +396,54 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
   List<Widget> _buildNotConnected(BuildContext context) {
     final palette = context.melbel;
     return [
-      MelbelEntrance(
-        child: MelbelCard(
-          tone: MelbelCardTone.muted,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const MelbelStatusPill(
-                label: 'Đọc giờ bận tự động',
-                icon: Icons.event_available_outlined,
-                tone: MelbelCardTone.sage,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                'ProPlan VA xem giờ bận để tránh xếp phiên trùng lịch.',
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Phiên chỉ được ghi lên lịch sau khi bạn duyệt kế hoạch.',
-                style: Theme.of(context)
-                    .textTheme
-                    .bodySmall
-                    ?.copyWith(color: palette.onSurfaceVariant),
-              ),
-            ],
-          ),
-        ),
+      const Center(
+          child: MelbelStatusPill(
+              label: 'Chưa kết nối',
+              icon: Icons.radio_button_unchecked_rounded)),
+      const SizedBox(height: 16),
+      const Center(
+          child: MelbelContextScene(
+              art: MelbelContextArt.calendar,
+              width: MelbelMetrics.sceneWidth,
+              height: MelbelMetrics.sceneHeight)),
+      const SizedBox(height: 16),
+      Text('Lịch của bạn, cùng một nơi',
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.headlineSmall),
+      const SizedBox(height: 8),
+      Text('Xem giờ bận và đồng bộ phiên đã chốt.',
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodyMedium),
+      const SizedBox(height: MelbelMetrics.sectionGap),
+      MelbelCard(
+        color: palette.surface,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        child: const Column(children: [
+          MelbelFlatRow(
+              icon: Icons.calendar_today_outlined,
+              title: 'Xem thời gian bận',
+              showChevron: false),
+          MelbelFlatDivider(indent: 36),
+          MelbelFlatRow(
+              icon: Icons.sync_rounded,
+              title: 'Đồng bộ phiên đã chốt',
+              showChevron: false),
+          MelbelFlatDivider(indent: 36),
+          MelbelFlatRow(
+              icon: Icons.link_off_rounded,
+              title: 'Chủ động ngắt kết nối',
+              showChevron: false),
+        ]),
       ),
-      const SizedBox(height: 20),
+      const SizedBox(height: MelbelMetrics.sectionGap),
       PrimaryCta(
-        label: 'Kết nối Google Calendar',
-        icon: Icons.link_rounded,
+        label: 'Liên kết Google Calendar',
         onPressed: _working ? null : _connect,
       ),
+      const SizedBox(height: 8),
+      TextButton(
+          onPressed: _working ? null : _refresh,
+          child: const Text('Tải lại kết nối')),
     ];
   }
 
@@ -347,6 +453,10 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
   ) {
     final textTheme = Theme.of(context).textTheme;
     final palette = context.melbel;
+    final accountLabel = formatCalendarAccountLabel(
+      connection.accountRef,
+      fallbackEmail: _safeFallbackEmail(context),
+    );
     if (connection.state != 'connected') {
       return [
         MelbelCard(
@@ -355,15 +465,14 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Mất quyền đọc lịch: ${connection.accountRef}',
+                'Mất quyền đọc lịch: $accountLabel',
                 style: textTheme.titleMedium?.copyWith(
                   color: palette.onAmberSoft,
                 ),
               ),
               const SizedBox(height: 8),
               Text(
-                'ProPlan chưa đọc được giờ bận từ tài khoản này. Khi lập kế hoạch, '
-                'bạn có thể dùng giờ rảnh nhập tay.',
+                'Chưa đọc được giờ bận · bạn vẫn có thể nhập giờ rảnh tay.',
                 style: textTheme.bodySmall?.copyWith(
                   color: palette.onAmberSoft,
                 ),
@@ -371,7 +480,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
             ],
           ),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: MelbelMetrics.sectionGap),
         PrimaryCta(
           label: 'Kết nối lại Google Calendar',
           icon: Icons.refresh_rounded,
@@ -386,17 +495,28 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         ),
       ];
     }
+    final readCalendars = _calendars
+        .where((c) => !isDedicatedFocusWriteCalendar(
+              c,
+              writeCalendarId: connection.writeCalendarId,
+            ))
+        .toList(growable: false);
+    final writeCalendars = _calendars
+        .where((c) => isDedicatedFocusWriteCalendar(
+              c,
+              writeCalendarId: connection.writeCalendarId,
+            ))
+        .toList(growable: false);
     return [
       MelbelCard(
         tone: MelbelCardTone.sage,
         child: Row(
           children: [
-            Icon(Icons.check_circle_outline_rounded,
-                color: palette.accentInk),
+            Icon(Icons.check_circle_outline_rounded, color: palette.accentInk),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                'Đã kết nối: ${connection.accountRef}',
+                'Đã kết nối: $accountLabel',
                 style: textTheme.titleSmall?.copyWith(
                   color: palette.onSageSoft,
                 ),
@@ -405,37 +525,43 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
           ],
         ),
       ),
-      const SizedBox(height: 16),
-      Text('Đọc giờ bận từ lịch nào?', style: textTheme.titleSmall),
-      const SizedBox(height: 8),
-      MelbelCard(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        child: Column(
-          children: [
-            for (final calendar in _calendars)
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: _selectedReadIds.contains(calendar.id),
-                title: Text(calendar.summary),
-                subtitle: calendar.primary ? const Text('Lịch chính') : null,
-                onChanged: _working
-                    ? null
-                    : (checked) => setState(() {
-                          checked == true
-                              ? _selectedReadIds.add(calendar.id)
-                              : _selectedReadIds.remove(calendar.id);
-                        }),
-              ),
-          ],
+      const MelbelFlatDivider(),
+      const MelbelSectionHeader('Đọc giờ bận từ lịch nào?'),
+      for (final calendar in readCalendars) ...[
+        CheckboxListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+          value: _selectedReadIds.contains(calendar.id),
+          title: Text(calendar.summary),
+          subtitle: calendar.primary ? const Text('Lịch chính') : null,
+          onChanged: _working
+              ? null
+              : (checked) => setState(() {
+                    checked == true
+                        ? _selectedReadIds.add(calendar.id)
+                        : _selectedReadIds.remove(calendar.id);
+                  }),
         ),
-      ),
+        const MelbelFlatDivider(),
+      ],
+      if (writeCalendars.isNotEmpty) ...[
+        const SizedBox(height: 10),
+        MelbelFlatRow(
+          icon: Icons.event_available_outlined,
+          title:
+              'Lịch ghi phiên: ${writeCalendars.map((c) => c.summary).join(', ')}',
+          subtitle:
+              'Lịch này tự động lưu các phiên ProPlan VA nên không tính là giờ bận.',
+          showChevron: false,
+        ),
+        const MelbelFlatDivider(),
+      ],
       const SizedBox(height: 14),
       PrimaryCta(
         label: 'Lưu lịch đọc giờ bận',
         icon: Icons.check_rounded,
         onPressed: _working ? null : _saveSelection,
       ),
-      const SizedBox(height: 24),
+      const SizedBox(height: MelbelMetrics.sectionGap),
       Text('Giờ bận 7 ngày tới', style: textTheme.titleSmall),
       const SizedBox(height: 8),
       if (connection.readCalendarIds.isEmpty)
@@ -452,7 +578,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         )
       else
         for (final event in _busyEvents) _BusyEventRow(event: event),
-      const SizedBox(height: 20),
+      const SizedBox(height: MelbelMetrics.sectionGap),
       Center(
         child: TextButton.icon(
           onPressed: _working ? null : _disconnect,

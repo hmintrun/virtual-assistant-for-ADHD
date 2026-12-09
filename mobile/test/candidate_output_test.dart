@@ -43,14 +43,16 @@ void main() {
         value: task,
         child: const MaterialApp(home: CandidateReviewScreen()),
       ));
-      expect(find.text('Phiên bản 2'), findsOneWidget);
+      // Chữ kỹ thuật "Phiên bản N" đã bỏ khỏi màn duyệt.
+      expect(find.text('Phiên bản 2'), findsNothing);
+      await _openStep(tester);
+      // Đầu ra chỉ ẩn khỏi UI màn duyệt; dữ liệu vẫn giữ và sửa được trong sheet.
+      expect(find.textContaining('Đầu ra'), findsNothing);
+      expect(find.textContaining('Khởi động 2 phút'), findsNothing);
       final output = entry.value['expected_output'] as String?;
-      expect(
-        find.text(output == null || output.trim().isEmpty
-            ? 'Chưa có kết quả đầu ra'
-            : output),
-        findsOneWidget,
-      );
+      final field = tester.widget<TextFormField>(
+          find.widgetWithText(TextFormField, 'Kết quả mong muốn'));
+      expect(field.initialValue ?? field.controller?.text ?? '', output ?? '');
     });
   }
   testWidgets('chỉnh bước giữ dữ liệu khi thiếu kết quả', (tester) async {
@@ -72,8 +74,9 @@ void main() {
       value: task,
       child: const MaterialApp(home: CandidateReviewScreen()),
     ));
-    await tester.ensureVisible(find.byTooltip('Chỉnh bước'));
-    await tester.tap(find.byTooltip('Chỉnh bước'));
+    await tester.pumpAndSettle();
+    await _openStep(tester);
+
     await tester.pumpAndSettle();
     await tester.enterText(
         find.widgetWithText(TextFormField, 'Tên bước'), 'Viết phần mở đầu');
@@ -84,4 +87,13 @@ void main() {
     expect(find.text('Viết phần mở đầu'), findsOneWidget);
     expect(find.text('Chỉnh bước kế hoạch'), findsOneWidget);
   });
+}
+
+/// Cuộn tới dòng bước 1 và chạm nút bút chì → mở sheet "Chỉnh bước kế hoạch".
+Future<void> _openStep(WidgetTester tester) async {
+  await tester.pumpAndSettle();
+  await tester.drag(find.byType(ListView).first, const Offset(0, -900));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('plan-step-edit-0')));
+  await tester.pumpAndSettle();
 }
