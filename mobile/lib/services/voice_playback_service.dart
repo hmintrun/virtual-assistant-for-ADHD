@@ -653,6 +653,9 @@ class VoicePlaybackService {
         'is_final_session_of_step': isFinalSessionOfStep,
         if (expectedOutput != null) 'expected_output': expectedOutput,
         if (sessionOutcome != null) 'session_outcome': sessionOutcome,
+        // Vẫn xin Edge-TTS dù có Gemini stream: Gemini free tier hết quota sau
+        // ~10 câu/ngày (429) → audio Edge đã kèm sẵn là giọng dự phòng tức thì,
+        // không phải gọi Backend lần 2 lúc đang Check-in.
         'include_audio': true,
         if (voice != null) 'voice': voice,
       };
@@ -774,18 +777,24 @@ class AudioPlayersSink implements VoiceAudioSink {
       if (!done.isCompleted) done.complete();
     }
 
-    _subs
-      ..add(_player.onPlayerComplete.listen((_) => finish()))
-      ..add(_player.onPlayerStateChanged.listen((state) {
+    // Listener riêng từng lượt: finally của lượt cũ không được hủy listener lượt mới.
+    final subs = <StreamSubscription<Object?>>[
+      _player.onPlayerComplete.listen((_) => finish()),
+      _player.onPlayerStateChanged.listen((state) {
         if (state == PlayerState.stopped || state == PlayerState.disposed) {
           finish();
         }
-      }));
+      }),
+    ];
+    _subs.addAll(subs);
     try {
       await _player.play(BytesSource(bytes, mimeType: mimeType));
       await done.future.timeout(maxPlayback, onTimeout: () {});
     } finally {
-      await _cancelSubs();
+      for (final sub in subs) {
+        _subs.remove(sub);
+        await sub.cancel();
+      }
     }
   }
 

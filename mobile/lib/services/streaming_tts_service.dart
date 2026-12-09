@@ -33,6 +33,12 @@ class BackendPcmStreamSource implements PcmStreamSource {
     );
     final body = response.data;
     if (body == null) throw StateError('empty_stream');
+    // Backend lỗi mà vẫn 200 kèm JSON (hiếm) → không đẩy chữ JSON xuống loa thành tiếng rè.
+    final type = response.headers.value('content-type') ?? '';
+    if (type.contains('json') || type.startsWith('text/')) {
+      unawaited(body.stream.drain<void>().catchError((_) {}));
+      throw StateError('not_audio:$type');
+    }
     final rate =
         int.tryParse(response.headers.value('x-audio-sample-rate') ?? '') ??
             24000;
@@ -56,7 +62,13 @@ abstract class PcmSink {
 class NativePcmSink implements PcmSink {
   NativePcmSink() {
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onDrained') _active?._completeDrained();
+      if (call.method != 'onDrained') return;
+      final active = _active;
+      // Native gửi kèm mã lượt: "onDrained" của lượt cũ tới muộn không được kết thúc lượt mới.
+      final session = call.arguments;
+      if (active == null) return;
+      if (session is int && session != active._session) return;
+      active._completeDrained();
     });
   }
 
@@ -67,6 +79,7 @@ class NativePcmSink implements PcmSink {
 
   Completer<void> _drained = Completer<void>();
   int _fed = 0;
+  int _session = 0;
 
   void _completeDrained() {
     if (!_drained.isCompleted) _drained.complete();
@@ -77,18 +90,20 @@ class NativePcmSink implements PcmSink {
     _active = this;
     _drained = Completer<void>();
     _fed = 0;
-    final ok = await _channel.invokeMethod<bool>('setup', {
+    final session = await _channel.invokeMethod<Object?>('setup', {
       'sampleRate': sampleRate,
       'speed': kMelbelSpeechSpeed,
     });
-    if (ok != true) throw StateError('pcm_setup_failed');
+    if (session is! int || session <= 0) throw StateError('pcm_setup_failed');
+    _session = session;
   }
 
   @override
   Future<void> feed(Uint8List pcm16le) async {
     if (pcm16le.isEmpty) return;
     _fed += pcm16le.length;
-    await _channel.invokeMethod<bool>('feed', {'bytes': pcm16le});
+    final ok = await _channel.invokeMethod<bool>('feed', {'bytes': pcm16le});
+    if (ok == false) throw StateError('pcm_queue_full');
   }
 
   @override
@@ -126,6 +141,15 @@ class _PcmBuffer {
   bool done = false;
   Object? error;
   Uint8List? _carry;
+  StreamSubscription<Uint8List>? _subscription;
+
+  /// Bỏ lượt tải (hết giờ chờ mẩu đầu): ngắt kết nối, không tải tiếp vào RAM.
+  void abort(Object reason) {
+    final sub = _subscription;
+    _subscription = null;
+    if (sub != null) unawaited(sub.cancel());
+    if (!done) finish(reason);
+  }
 
   Stream<void> get changes => _changes.stream;
 
@@ -150,6 +174,7 @@ class _PcmBuffer {
   }
 
   void finish([Object? failure]) {
+    if (done) return;
     done = true;
     error ??= failure;
     if (!firstChunk.isCompleted) {
@@ -212,13 +237,30 @@ class StreamingTtsPlayer {
   Future<void> _download(_PcmBuffer buffer, String text) async {
     try {
       final opened = await _source.open(text);
+      if (buffer.done) return; // Đã bị bỏ trong lúc chờ mở.
       buffer.sampleRate = opened.sampleRate;
-      await for (final chunk in opened.chunks) {
-        buffer.add(chunk);
-      }
-      buffer.finish(buffer.chunks.isEmpty ? StateError('no_audio') : null);
+      final finished = Completer<void>();
+      buffer._subscription = opened.chunks.listen(
+        buffer.add,
+        onError: (Object error) {
+          buffer.finish(error);
+          if (!finished.isCompleted) finished.complete();
+        },
+        onDone: () {
+          buffer.finish(buffer.chunks.isEmpty ? StateError('no_audio') : null);
+          if (!finished.isCompleted) finished.complete();
+        },
+        cancelOnError: true,
+      );
+      await finished.future;
     } catch (error) {
       buffer.finish(error);
+    } finally {
+      buffer._subscription = null;
+      // Lỗi → không giữ trong cache, lần sau tải lại thay vì trúng buffer hỏng.
+      if (buffer.error != null && identical(_buffers[_key(text)], buffer)) {
+        _buffers.remove(_key(text));
+      }
     }
   }
 
@@ -229,7 +271,8 @@ class StreamingTtsPlayer {
   }
 
   /// Phát [text]. Trả `false` nếu không có mẩu đầu kịp [firstChunkTimeout]
-  /// (hết quota, mất mạng…) → người gọi đọc bằng giọng dự phòng.
+  /// (hết quota, mất mạng…) hoặc stream đứt giữa câu → người gọi đọc lại
+  /// bằng giọng dự phòng thay vì để câu bị cụt.
   Future<bool> play(String text) async {
     if (_key(text).isEmpty) return false;
     final turn = ++_turn;
@@ -245,7 +288,11 @@ class StreamingTtsPlayer {
       if (first == null)
         return true; // Bị dừng trong lúc chờ: không đọc dự phòng.
       sampleRate = first;
-    } catch (_) {
+    } catch (error) {
+      // Hết giờ chờ: ngắt tải + bỏ khỏi cache để lần nghe lại không trúng buffer treo.
+      buffer.abort(error);
+      final key = _key(text);
+      if (identical(_buffers[key], buffer)) _buffers.remove(key);
       return false;
     }
     if (turn != _turn) return true; // Đã bị stop/lượt mới thay thế.
@@ -255,6 +302,7 @@ class StreamingTtsPlayer {
     _sink = sink;
     try {
       await sink.setup(sampleRate);
+      if (turn != _turn) return true; // Bị stop trong lúc mở loa.
       // Chống rè: mạng (hotspot/4G) đưa mẩu tới không đều → nếu feed từng mẩu
       // ~80ms ngay khi tới, loa hay cạn dữ liệu (underrun) và lách tách. Gom đủ
       // [prebuffer] mới bắt đầu, sau đó feed theo khối ≥ [minFeedBlock].
@@ -292,18 +340,31 @@ class StreamingTtsPlayer {
         if (buffer.done && !caughtUp.isCompleted) caughtUp.complete();
       }
 
+      // feed() lỗi → báo lên caughtUp thay vì để chuỗi pump chết lặng và play() treo.
+      Future<void> safePump() => pump().catchError((Object error) {
+            if (!caughtUp.isCompleted) caughtUp.completeError(error);
+          });
       var pumping = Future<void>.value();
-      sub = buffer.changes.listen((_) => pumping = pumping.then((_) => pump()));
-      pumping = pumping.then((_) => pump());
-      await Future.any([caughtUp.future, cancelled.future]);
+      sub = buffer.changes.listen((_) => pumping = pumping.then((_) => safePump()));
+      pumping = pumping.then((_) => safePump());
+      try {
+        await Future.any([caughtUp.future, cancelled.future]);
+      } catch (_) {
+        await sub.cancel();
+        return false;
+      }
       await sub.cancel();
       if (turn != _turn) return true;
       sink.markEnd();
       await Future.any([sink.drained(), cancelled.future]);
+    } catch (_) {
+      if (turn != _turn) return true;
+      return false; // Loa native lỗi → giọng dự phòng.
     } finally {
       if (identical(_sink, sink)) await _releaseSink();
     }
-    return true;
+    // Đứt giữa câu: phần đã phát là cụt → đọc lại trọn câu bằng giọng dự phòng.
+    return buffer.error == null;
   }
 
   Future<void> stop() async {

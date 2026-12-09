@@ -46,6 +46,11 @@ class _FakeSink implements PcmSink {
   Future<void> release() async => released = true;
 }
 
+class _ThrowingSink extends _FakeSink {
+  @override
+  Future<void> feed(Uint8List pcm16le) async => throw StateError('pcm_queue_full');
+}
+
 class _FakeDevice implements DeviceSpeaker {
   final List<String> spoken = [];
   int stops = 0;
@@ -92,6 +97,65 @@ void main() {
     expect(sinks.single.rate, 24000);
     expect(sinks.single.fed, [1, 2, 3, 4, 5, 6]);
     expect(sinks.single.released, isTrue);
+  });
+
+  test('đứt mạng giữa câu → trả false để đọc lại trọn câu bằng giọng dự phòng, '
+      'không cache bản cụt', () async {
+    final source = _FakeSource();
+    final player = StreamingTtsPlayer(
+      source: source,
+      sinkFactory: _FakeSink.new,
+      prebuffer: Duration.zero,
+      minFeedBlock: Duration.zero,
+    );
+    final playing = player.play('Câu dài');
+    await pumpEventQueue();
+    source.last!
+      ..add(_b([1, 0, 2, 0]))
+      ..addError(StateError('read_error'));
+    expect(await playing, isFalse);
+
+    // Nghe lại → tải mới, không trúng buffer hỏng.
+    final again = player.play('Câu dài');
+    await pumpEventQueue();
+    expect(source.opens, 2);
+    source.last!.add(_b([1, 0]));
+    await source.last!.close();
+    expect(await again, isTrue);
+  });
+
+  test('hết giờ chờ mẩu đầu → hủy lượt tải, nghe lại thì gọi Backend mới',
+      () async {
+    final source = _FakeSource();
+    final player = StreamingTtsPlayer(
+      source: source,
+      sinkFactory: _FakeSink.new,
+      firstChunkTimeout: const Duration(milliseconds: 10),
+    );
+    expect(await player.play('Câu treo'), isFalse);
+    expect(source.last!.hasListener, isFalse); // đã ngắt tải
+
+    final again = player.play('Câu treo');
+    await pumpEventQueue();
+    expect(source.opens, 2);
+    source.last!.add(_b([1, 0]));
+    await source.last!.close();
+    expect(await again, isTrue);
+  });
+
+  test('loa native lỗi khi feed → play() trả false, không treo', () async {
+    final source = _FakeSource();
+    final player = StreamingTtsPlayer(
+      source: source,
+      sinkFactory: _ThrowingSink.new,
+      prebuffer: Duration.zero,
+      minFeedBlock: Duration.zero,
+    );
+    final playing = player.play('Câu lỗi loa');
+    await pumpEventQueue();
+    source.last!.add(_b([1, 0]));
+    await source.last!.close();
+    expect(await playing.timeout(const Duration(seconds: 2)), isFalse);
   });
 
   test('tải sẵn lúc chuyển màn + phát khi màn hiện → chỉ gọi Backend 1 lần',
