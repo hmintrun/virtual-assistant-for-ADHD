@@ -1878,7 +1878,7 @@
           "200": {
             "description": "Thân là PCM s16le mono; tần số trong header X-Audio-Sample-Rate.",
             "content": {
-              "audio/L16": {}
+              "audio/pcm;rate=24000;channels=1": {}
             }
           },
           "401": {

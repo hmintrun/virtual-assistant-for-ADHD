@@ -9,8 +9,10 @@ from collections import OrderedDict
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
+import anyio
 from fastapi import APIRouter, File, Form, Header, UploadFile
 from fastapi.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from app.api.deps import CurrentUserDep, DbSessionDep
 from app.core.config import settings
@@ -523,13 +525,31 @@ async def synthesize_speech(
     )
 
 
+class _ClosingStreamingResponse(StreamingResponse):
+    """Đảm bảo body_iterator.aclose() luôn chạy khi response thoát (ngắt kết nối ASGI 2.3/2.4 hoặc hủy sớm)."""
+
+    async def _close_body_iterator(self) -> None:
+        aclose = getattr(self.body_iterator, "aclose", None)
+        if callable(aclose):
+            with anyio.CancelScope(shield=True):
+                res = aclose()
+                if inspect.isawaitable(res):
+                    await res
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._close_body_iterator()
+
+
 @router.post(
     "/tts/stream",
     summary="Stream giọng Gemini TTS (PCM 16-bit mono 24 kHz) để phát sau ~1–2s",
     response_class=StreamingResponse,
     responses={
         200: {
-            "content": {"audio/L16": {}},
+            "content": {f"audio/pcm;rate={GEMINI_TTS_SAMPLE_RATE};channels=1": {}},
             "description": "Thân là PCM s16le mono; tần số trong header X-Audio-Sample-Rate.",
         },
         401: {"model": ErrorEnvelope, "description": "Chưa đăng nhập hoặc thiếu Bearer Token"},
@@ -551,9 +571,9 @@ async def stream_speech(
         chunks, cached = await streamer.open_stream(payload.text)
     except TtsError as exc:
         raise _tts_error_to_app_error(exc) from exc
-    return StreamingResponse(
+    return _ClosingStreamingResponse(
         chunks,
-        media_type=f"audio/L16;rate={GEMINI_TTS_SAMPLE_RATE};channels=1",
+        media_type=f"audio/pcm;rate={GEMINI_TTS_SAMPLE_RATE};channels=1",
         headers={
             "X-Audio-Format": "pcm_s16le",
             "X-Audio-Sample-Rate": str(GEMINI_TTS_SAMPLE_RATE),
