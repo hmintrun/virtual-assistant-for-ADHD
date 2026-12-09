@@ -87,6 +87,11 @@ class AudioRecorderService {
           errorCode: 'MIC_PERMISSION_DENIED',
         );
       }
+      try {
+        if (await _recorder.isRecording()) {
+          await _recorder.cancel();
+        }
+      } catch (_) {}
       path = await _newRecordingPath();
       await _recorder.start(
         const RecordConfig(

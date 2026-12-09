@@ -87,4 +87,106 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls, ['start', 'save']);
   });
+
+  testWidgets(
+      'minimal mode long-press triggers onStart and onStop without Tooltip stealing gesture',
+      (tester) async {
+    var recording = false;
+    final calls = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(
+          builder: (context, setState) => FocusHoldToRecord(
+            isRecording: recording,
+            minimal: true,
+            onStart: () async {
+              calls.add('start');
+              setState(() => recording = true);
+            },
+            onStop: () async {
+              calls.add('save');
+              setState(() => recording = false);
+            },
+            onCancel: () async {
+              calls.add('cancel');
+              setState(() => recording = false);
+            },
+          ),
+        ),
+      ),
+    ));
+
+    final gesture = await tester
+        .startGesture(tester.getCenter(find.byIcon(Icons.mic_none_rounded)));
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(calls, ['start']);
+    expect(find.text('Đang thu · thả tay để lưu'), findsOneWidget);
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(calls, ['start', 'save']);
+  });
+
+  testWidgets('quick tap in minimal mode shows hold hint without stuck state',
+      (tester) async {
+    var startCalls = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: FocusHoldToRecord(
+          isRecording: false,
+          minimal: true,
+          onStart: () async => startCalls++,
+          onStop: () async {},
+          onCancel: () async {},
+        ),
+      ),
+    ));
+
+    await tester.tap(find.byIcon(Icons.mic_none_rounded));
+    await tester.pump();
+    expect(startCalls, 0);
+    expect(find.byKey(const ValueKey('focus-record-tap-hint')), findsOneWidget);
+    expect(find.text('Nhấn giữ nút mic để cất suy nghĩ'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.byKey(const ValueKey('focus-record-tap-hint')), findsNothing);
+  });
+
+  testWidgets('errored onStart does not wedge subsequent hold attempts',
+      (tester) async {
+    var attempts = 0;
+    final calls = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: FocusHoldToRecord(
+          isRecording: false,
+          minimal: true,
+          onStart: () async {
+            attempts++;
+            calls.add('start:$attempts');
+            if (attempts == 1) {
+              throw Exception('mic busy');
+            }
+          },
+          onStop: () async => calls.add('stop:$attempts'),
+          onCancel: () async => calls.add('cancel:$attempts'),
+        ),
+      ),
+    ));
+
+    final g1 = await tester
+        .startGesture(tester.getCenter(find.byIcon(Icons.mic_none_rounded)));
+    await tester.pump(const Duration(milliseconds: 650));
+    await g1.up();
+    await tester.pumpAndSettle();
+
+    final g2 = await tester
+        .startGesture(tester.getCenter(find.byIcon(Icons.mic_none_rounded)));
+    await tester.pump(const Duration(milliseconds: 650));
+    await g2.up();
+    await tester.pumpAndSettle();
+
+    expect(attempts, 2);
+    expect(calls, containsAllInOrder(['start:1', 'start:2', 'stop:2']));
+  });
 }

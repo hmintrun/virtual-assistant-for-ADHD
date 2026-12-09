@@ -374,24 +374,66 @@ class FocusHoldToRecord extends StatefulWidget {
 class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
   bool _showFocus = false;
   bool _activating = false;
+  bool _showTapHint = false;
+  int _holdToken = 0;
   Future<void>? _holdStart;
+  Timer? _tapHintTimer;
+
+  @override
+  void dispose() {
+    _holdToken++;
+    _holdStart = null;
+    _tapHintTimer?.cancel();
+    super.dispose();
+  }
 
   void _startHold(LongPressStartDetails _) {
     if (_holdStart != null || _activating) return;
+    _tapHintTimer?.cancel();
+    if (_showTapHint) setState(() => _showTapHint = false);
+    final token = ++_holdToken;
     unawaited(HapticFeedback.mediumImpact());
-    _holdStart = widget.onStart();
+    try {
+      final started = widget.onStart();
+      _holdStart = started;
+      started.then(
+        (_) {},
+        onError: (_) {
+          if (_holdToken == token) _holdStart = null;
+        },
+      );
+    } catch (_) {
+      _holdStart = null;
+    }
+  }
+
+  void _onTapHint() {
+    if (widget.isRecording || _holdStart != null || _activating) return;
+    unawaited(HapticFeedback.selectionClick());
+    _tapHintTimer?.cancel();
+    setState(() => _showTapHint = true);
+    _tapHintTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted && _showTapHint) {
+        setState(() => _showTapHint = false);
+      }
+    });
   }
 
   Future<void> _finishHold({bool cancel = false}) async {
     final start = _holdStart;
     if (start == null) return;
+    final token = _holdToken;
     final finish = cancel ? widget.onCancel : widget.onStop;
     try {
-      await start;
+      try {
+        await start;
+      } catch (_) {
+        return;
+      }
       if (!cancel) unawaited(HapticFeedback.lightImpact());
       await finish();
     } finally {
-      _holdStart = null;
+      if (_holdToken == token) _holdStart = null;
     }
   }
 
@@ -439,56 +481,84 @@ class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
           excludeSemantics: true,
           onTap: _activate,
           child: GestureDetector(
+            onTap: _onTapHint,
             onLongPressStart: _startHold,
             onLongPressEnd: (_) => _finishHold(),
             onLongPressCancel: () => _finishHold(cancel: true),
             child: widget.minimal
-                ? Tooltip(
-                    message:
-                        isRecording ? 'Thả tay để lưu' : 'Nhấn giữ để cất suy nghĩ',
-                    child: RepaintBoundary(
-                      child: AnimatedScale(
-                        scale: isRecording && !reducedMotion ? 1.06 : 1.0,
-                        duration: reducedMotion
-                            ? Duration.zero
-                            : const Duration(milliseconds: 140),
-                        curve: Curves.easeOutCubic,
-                        child: AnimatedContainer(
-                          duration: reducedMotion
-                              ? Duration.zero
-                              : const Duration(milliseconds: 160),
-                          width: 56,
-                          height: 56,
-                          decoration: BoxDecoration(
-                            color: isRecording
-                                ? palette.amber
-                                : palette.surface,
-                            shape: BoxShape.circle,
-                            border: (_showFocus ||
-                                    isRecording ||
-                                    MediaQuery.highContrastOf(context))
-                                ? Border.all(
-                                    color: _showFocus
-                                        ? palette.onSurface
-                                        : isRecording
-                                            ? palette.amber
-                                            : palette.controlOutline,
-                                    width: _showFocus ? 2.5 : 1.5,
-                                  )
-                                : null,
-                          ),
-                          child: Icon(
-                            isRecording
-                                ? Icons.graphic_eq_rounded
-                                : Icons.mic_none_rounded,
-                            size: 24,
-                            color: isRecording
-                                ? MelbelColors.kOnBrandHoney
-                                : palette.onSurfaceVariant,
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Tooltip(
+                        triggerMode: TooltipTriggerMode.manual,
+                        message: isRecording
+                            ? 'Thả tay để lưu'
+                            : 'Nhấn giữ để cất suy nghĩ',
+                        child: RepaintBoundary(
+                          child: AnimatedScale(
+                            scale: isRecording && !reducedMotion ? 1.06 : 1.0,
+                            duration: reducedMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 140),
+                            curve: Curves.easeOutCubic,
+                            child: AnimatedContainer(
+                              duration: reducedMotion
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 160),
+                              width: 56,
+                              height: 56,
+                              decoration: BoxDecoration(
+                                color: isRecording
+                                    ? palette.amber
+                                    : palette.surface,
+                                shape: BoxShape.circle,
+                                border: (_showFocus ||
+                                        isRecording ||
+                                        MediaQuery.highContrastOf(context))
+                                    ? Border.all(
+                                        color: _showFocus
+                                            ? palette.onSurface
+                                            : isRecording
+                                                ? palette.amber
+                                                : palette.controlOutline,
+                                        width: _showFocus ? 2.5 : 1.5,
+                                      )
+                                    : null,
+                              ),
+                              child: Icon(
+                                isRecording
+                                    ? Icons.graphic_eq_rounded
+                                    : Icons.mic_none_rounded,
+                                size: 24,
+                                color: isRecording
+                                    ? MelbelColors.kOnBrandHoney
+                                    : palette.onSurfaceVariant,
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ),
+                      if (isRecording) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          'Đang thu · thả tay để lưu',
+                          style: text.labelSmall?.copyWith(
+                            color: palette.amberInk,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ] else if (_showTapHint) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          'Nhấn giữ nút mic để cất suy nghĩ',
+                          key: const ValueKey('focus-record-tap-hint'),
+                          style: text.labelSmall?.copyWith(
+                            color: palette.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ],
                   )
                 : Column(
                     mainAxisSize: MainAxisSize.min,

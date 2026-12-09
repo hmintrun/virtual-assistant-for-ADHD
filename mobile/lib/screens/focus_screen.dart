@@ -1816,6 +1816,20 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           onStop: focus.stopAndSaveThought,
           onCancel: focus.cancelRecording,
         ),
+        if (!focus.isRecording &&
+            focus.lastError != null &&
+            focus.lastError!.trim().isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(
+            focus.lastError!,
+            key: const ValueKey('focus-record-hint-error'),
+            textAlign: TextAlign.center,
+            style: text.bodySmall?.copyWith(
+              color: palette.amberInk,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
         const SizedBox(height: 10),
         Center(
           child: Tooltip(
@@ -3489,7 +3503,9 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
         }
         await _audioPlayer.play(DeviceFileSource(path));
         _audioPlayer.onPlayerComplete.first.then((_) {
-          if (mounted) setState(() => _playingThoughtId = null);
+          if (mounted && _playingThoughtId == thought.id) {
+            setState(() => _playingThoughtId = null);
+          }
         });
       }
     } catch (_) {
