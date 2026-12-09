@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart' show CancelToken;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:proplan_va/services/streaming_tts_service.dart';
 import 'package:proplan_va/services/voice_playback_service.dart';
@@ -11,9 +13,14 @@ class _FakeSource implements PcmStreamSource {
   final Object? error;
   int opens = 0;
   StreamController<Uint8List>? last;
+  CancelToken? lastCancelToken;
 
   @override
-  Future<({Stream<Uint8List> chunks, int sampleRate})> open(String text) async {
+  Future<({Stream<Uint8List> chunks, int sampleRate})> open(
+    String text, {
+    CancelToken? cancelToken,
+  }) async {
+    lastCancelToken = cancelToken;
     opens++;
     if (error != null) throw error!;
     final controller = StreamController<Uint8List>();
@@ -44,6 +51,28 @@ class _FakeSink implements PcmSink {
 
   @override
   Future<void> release() async => released = true;
+}
+
+/// Nguồn mô phỏng Backend giữ header: open() chỉ trả về khi [release].
+class _GatedSource implements PcmStreamSource {
+  final Completer<void> _gate = Completer<void>();
+  CancelToken? token;
+  bool cancelled = false;
+
+  void release() => _gate.complete();
+
+  @override
+  Future<({Stream<Uint8List> chunks, int sampleRate})> open(
+    String text, {
+    CancelToken? cancelToken,
+  }) async {
+    token = cancelToken;
+    await _gate.future;
+    final controller = StreamController<Uint8List>(
+      onCancel: () => cancelled = true,
+    );
+    return (chunks: controller.stream, sampleRate: 24000);
+  }
 }
 
 class _ThrowingSink extends _FakeSink {
@@ -134,6 +163,8 @@ void main() {
     );
     expect(await player.play('Câu treo'), isFalse);
     expect(source.last!.hasListener, isFalse); // đã ngắt tải
+    expect(source.lastCancelToken!.isCancelled, isTrue,
+        reason: 'hủy cả request HTTP đang chờ header');
 
     final again = player.play('Câu treo');
     await pumpEventQueue();
@@ -141,6 +172,56 @@ void main() {
     source.last!.add(_b([1, 0]));
     await source.last!.close();
     expect(await again, isTrue);
+  });
+
+  test('hết giờ chờ lúc Backend còn giữ header → hủy request, stream tới muộn '
+      'được đóng (không rò)', () async {
+    final source = _GatedSource();
+    final player = StreamingTtsPlayer(
+      source: source,
+      sinkFactory: _FakeSink.new,
+      firstChunkTimeout: const Duration(milliseconds: 10),
+    );
+    expect(await player.play('Câu chờ header'), isFalse);
+    expect(source.token!.isCancelled, isTrue);
+    source.release();
+    await pumpEventQueue();
+    expect(source.cancelled, isTrue, reason: 'stream mở muộn bị cancel ngay');
+  });
+
+  test('NativePcmSink: "onDrained" của lượt cũ không kết thúc lượt mới',
+      () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('proplan/pcm_player');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var nextSession = 6;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'setup') return ++nextSession;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final sink = NativePcmSink();
+    await sink.setup(24000); // lượt 7
+    await sink.feed(Uint8List.fromList([1, 0]));
+    sink.markEnd();
+    var drained = false;
+    unawaited(sink.drained().then((_) => drained = true));
+
+    Future<void> nativeSays(Object? session) =>
+        messenger.handlePlatformMessage(
+          channel.name,
+          const StandardMethodCodec()
+              .encodeMethodCall(MethodCall('onDrained', session)),
+          (_) {},
+        );
+    await nativeSays(6); // lượt cũ tới muộn
+    await pumpEventQueue();
+    expect(drained, isFalse);
+    await nativeSays(7);
+    await pumpEventQueue();
+    expect(drained, isTrue);
   });
 
   test('loa native lỗi khi feed → play() trả false, không treo', () async {

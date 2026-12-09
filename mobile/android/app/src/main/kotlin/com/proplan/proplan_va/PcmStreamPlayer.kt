@@ -11,6 +11,7 @@ import android.os.Process
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -32,6 +33,9 @@ class PcmStreamPlayer(messenger: BinaryMessenger) : MethodChannel.MethodCallHand
     @Volatile private var track: AudioTrack? = null
     @Volatile private var writer: Thread? = null
     private val session = AtomicInteger(0)
+    // "end" được ghi nhận kể cả khi hàng đợi đầy (offer(END) trả false) → luồng
+    // ghi thấy cờ này khi đã cạn hàng đợi, không chờ take() vô hạn.
+    @Volatile private var endRequested = false
 
     init {
         channel.setMethodCallHandler(this)
@@ -50,7 +54,9 @@ class PcmStreamPlayer(messenger: BinaryMessenger) : MethodChannel.MethodCallHand
                 result.success(ok)
             }
             "end" -> {
-                result.success(queue.offer(END))
+                endRequested = true
+                queue.offer(END)
+                result.success(true)
             }
             "release" -> {
                 release()
@@ -99,6 +105,7 @@ class PcmStreamPlayer(messenger: BinaryMessenger) : MethodChannel.MethodCallHand
         }
         track = newTrack
         queue.clear()
+        endRequested = false
         val mySession = session.incrementAndGet()
         writer = Thread({ writeLoop(newTrack, mySession) }, "ProPlanPcmWriter").apply { start() }
         return mySession
@@ -109,10 +116,16 @@ class PcmStreamPlayer(messenger: BinaryMessenger) : MethodChannel.MethodCallHand
         var framesWritten = 0L
         var started = false
         try {
-            while (true) {
-                val chunk = queue.take()
+            while (mySession == session.get()) {
+                val chunk = queue.poll(POLL_MS, TimeUnit.MILLISECONDS)
+                if (chunk == null) {
+                    if (endRequested) break
+                    continue
+                }
                 if (chunk === END) break
                 if (!started) {
+                    // release() vừa chen vào → không play() trên track sắp bị nhả.
+                    if (Thread.currentThread().isInterrupted) return
                     audio.play()
                     started = true
                 }
@@ -186,5 +199,6 @@ class PcmStreamPlayer(messenger: BinaryMessenger) : MethodChannel.MethodCallHand
         private const val MAX_QUEUED_CHUNKS = 512
         private const val STALL_MS = 1500L
         private const val JOIN_MS = 300L
+        private const val POLL_MS = 50L
     }
 }

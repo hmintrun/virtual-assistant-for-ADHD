@@ -436,6 +436,9 @@ class VoicePlaybackService {
       expectedOutput: expectedOutput,
       sessionOutcome: sessionOutcome,
       voice: voice,
+      // Có Gemini stream → không bắt Backend tổng hợp Edge kèm câu hỏi (tránh
+      // chạm backendTimeout 2.5s). Gemini lỗi thì mới gọi Edge riêng bên dưới.
+      includeAudio: _streaming == null,
     );
     try {
       final entry = await _fetchPrompt(body);
@@ -467,6 +470,9 @@ class VoicePlaybackService {
       expectedOutput: expectedOutput,
       sessionOutcome: sessionOutcome,
       voice: voice,
+      // Có Gemini stream → không bắt Backend tổng hợp Edge kèm câu hỏi (tránh
+      // chạm backendTimeout 2.5s). Gemini lỗi thì mới gọi Edge riêng bên dưới.
+      includeAudio: _streaming == null,
     );
     final fallback = normalizeText(fallbackText);
     final generation = await _beginTurn();
@@ -500,7 +506,14 @@ class VoicePlaybackService {
           ),
         );
       }
-      final cached = await _cache.get(cacheKey(entry.text, voice: voice));
+      var cached = await _cache.get(cacheKey(entry.text, voice: voice));
+      if (cached == null && _streaming != null) {
+        // Gemini hỏng (thường do hết quota) → Edge riêng, rồi mới tới giọng máy.
+        try {
+          cached = await _fetchTts(entry.text, voice: voice)
+              .timeout(backendTimeout);
+        } catch (_) {}
+      }
       if (generation != _generation) {
         return CheckInPromptPlayback(
           prompt: entry.prompt,
@@ -647,16 +660,14 @@ class VoicePlaybackService {
     required String? expectedOutput,
     required String? sessionOutcome,
     required String? voice,
+    required bool includeAudio,
   }) =>
       {
         'kind': kind,
         'is_final_session_of_step': isFinalSessionOfStep,
         if (expectedOutput != null) 'expected_output': expectedOutput,
         if (sessionOutcome != null) 'session_outcome': sessionOutcome,
-        // Vẫn xin Edge-TTS dù có Gemini stream: Gemini free tier hết quota sau
-        // ~10 câu/ngày (429) → audio Edge đã kèm sẵn là giọng dự phòng tức thì,
-        // không phải gọi Backend lần 2 lúc đang Check-in.
-        'include_audio': true,
+        'include_audio': includeAudio,
         if (voice != null) 'voice': voice,
       };
 
@@ -799,10 +810,13 @@ class AudioPlayersSink implements VoiceAudioSink {
   }
 
   Future<void> _cancelSubs() async {
-    for (final sub in _subs) {
+    // Chụp + xóa trước khi await: lượt phát đang thoát có thể gọi _subs.remove
+    // giữa chừng → không duyệt trực tiếp danh sách đang bị sửa.
+    final snapshot = List.of(_subs);
+    _subs.clear();
+    for (final sub in snapshot) {
       await sub.cancel();
     }
-    _subs.clear();
   }
 
   @override

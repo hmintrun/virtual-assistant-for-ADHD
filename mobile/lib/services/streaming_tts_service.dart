@@ -11,7 +11,12 @@ import 'melbel_voice.dart';
 /// Nguồn PCM: mở stream Gemini TTS ở Backend (`POST /voice/tts/stream`).
 /// Ném lỗi nếu Backend trả JSON lỗi (hết quota, tắt Gemini…) → người gọi đổi giọng dự phòng.
 abstract class PcmStreamSource {
-  Future<({Stream<Uint8List> chunks, int sampleRate})> open(String text);
+  /// [cancelToken] hủy cả lúc đang chờ header (Backend giữ header tới khi có
+  /// mẩu audio đầu) → hết giờ chờ không để request chạy tiếp ngầm.
+  Future<({Stream<Uint8List> chunks, int sampleRate})> open(
+    String text, {
+    CancelToken? cancelToken,
+  });
 }
 
 class BackendPcmStreamSource implements PcmStreamSource {
@@ -20,11 +25,15 @@ class BackendPcmStreamSource implements PcmStreamSource {
   ApiClient? _api;
 
   @override
-  Future<({Stream<Uint8List> chunks, int sampleRate})> open(String text) async {
+  Future<({Stream<Uint8List> chunks, int sampleRate})> open(
+    String text, {
+    CancelToken? cancelToken,
+  }) async {
     final api = _api ??= ApiClient();
     final response = await api.dio.post<ResponseBody>(
       '/voice/tts/stream',
       data: {'text': text},
+      cancelToken: cancelToken,
       options: Options(
         responseType: ResponseType.stream,
         receiveTimeout: const Duration(seconds: 15),
@@ -142,12 +151,14 @@ class _PcmBuffer {
   Object? error;
   Uint8List? _carry;
   StreamSubscription<Uint8List>? _subscription;
+  final CancelToken cancelToken = CancelToken();
 
   /// Bỏ lượt tải (hết giờ chờ mẩu đầu): ngắt kết nối, không tải tiếp vào RAM.
   void abort(Object reason) {
     final sub = _subscription;
     _subscription = null;
     if (sub != null) unawaited(sub.cancel());
+    if (!cancelToken.isCancelled) cancelToken.cancel('tts_aborted');
     if (!done) finish(reason);
   }
 
@@ -236,8 +247,13 @@ class StreamingTtsPlayer {
 
   Future<void> _download(_PcmBuffer buffer, String text) async {
     try {
-      final opened = await _source.open(text);
-      if (buffer.done) return; // Đã bị bỏ trong lúc chờ mở.
+      final opened =
+          await _source.open(text, cancelToken: buffer.cancelToken);
+      if (buffer.done) {
+        // Đã bị bỏ trong lúc chờ mở → đóng stream vừa nhận, không rò kết nối.
+        unawaited(opened.chunks.listen(null).cancel());
+        return;
+      }
       buffer.sampleRate = opened.sampleRate;
       final finished = Completer<void>();
       buffer._subscription = opened.chunks.listen(
@@ -298,6 +314,7 @@ class StreamingTtsPlayer {
     if (turn != _turn) return true; // Đã bị stop/lượt mới thay thế.
 
     await _releaseSink();
+    if (turn != _turn) return true; // Bị stop trong lúc nhả loa cũ.
     final sink = _sinkFactory();
     _sink = sink;
     try {
