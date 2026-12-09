@@ -36,6 +36,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
     with WidgetsBindingObserver {
   late final TextEditingController _titleController;
   final FocusNode _titleFocusNode = FocusNode();
+  TaskProvider? _taskProvider;
   bool _isNavigating = false;
   bool _isListening = false;
   bool _startingSpeech = false;
@@ -149,11 +150,34 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _taskProvider = context.read<TaskProvider>();
+  }
+
+  void _persistInProgressInput() {
+    final task = _taskProvider ?? (mounted ? context.read<TaskProvider>() : null);
+    if (task == null) return;
+    var value = _titleController.text.trim();
+    if ((_isListening || _startingSpeech) &&
+        _recognizedWords.trim().isNotEmpty) {
+      final prefix = _textBeforeListening.trim();
+      final spoken = _recognizedWords.trim();
+      value = prefix.isEmpty ? spoken : '$prefix $spoken';
+      _titleController.text = value;
+    }
+    if (value.isNotEmpty && value != task.inputText.trim()) {
+      task.setTitle(value);
+    }
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.paused &&
         state != AppLifecycleState.detached) {
       return;
     }
+    _persistInProgressInput();
     if (!_isListening && !_startingSpeech && !_isTranscribing) return;
     _stopRecordingFeedback();
     if (_isListening && !_isTranscribing) {
@@ -180,6 +204,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
 
   @override
   void dispose() {
+    _persistInProgressInput();
     WidgetsBinding.instance.removeObserver(this);
     _stopRecordingFeedback();
     _stt.cancel();

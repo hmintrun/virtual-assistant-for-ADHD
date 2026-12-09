@@ -591,6 +591,16 @@ class FocusProvider extends ChangeNotifier {
         : rawIndex.clamp(0, _segments.length - 1);
     _actualWorkSeconds =
         (activeRunData['work_elapsed_seconds'] as num?)?.toInt() ?? 0;
+    final completedWorkBeforeCurrent = _segments
+        .take(_segmentIndex)
+        .where((segment) => segment.kind == 'work')
+        .fold<int>(0, (total, segment) => total + segment.durationSeconds);
+    final activeSegment = currentSegment;
+    final alreadyCounted =
+        (activeSegment != null && activeSegment.kind == 'work')
+            ? (_actualWorkSeconds - completedWorkBeforeCurrent)
+                .clamp(0, activeSegment.durationSeconds)
+            : 0;
 
     final nowUtc = _clockSync?.nowAdjusted() ?? _clock.now().toUtc();
     final runEndUtc = _runEndsAt?.toUtc();
@@ -599,20 +609,34 @@ class FocusProvider extends ChangeNotifier {
           .where((segment) => segment.kind == 'work')
           .fold<int>(0, (total, segment) => total + segment.durationSeconds);
       _actualWorkSeconds = math.max(_actualWorkSeconds, totalWork);
+      _workSecondsCountedInCurrentSegment = 0;
       _segmentIndex = _segments.length;
       final secondsSinceEnd = nowUtc.difference(runEndUtc).inSeconds;
-      await _finishLocalRun(awaitCheckIn: secondsSinceEnd < 300);
+      await _finishLocalRun(
+        awaitCheckIn: secondsSinceEnd < 300,
+        endedAtOverride: runEndUtc,
+        endReasonOverride: 'timer_elapsed',
+      );
       return true;
     }
 
-    await _beginLocalRun();
+    await _beginLocalRun(
+      preserveSegmentIndex: true,
+      alreadyCountedWorkSeconds: alreadyCounted,
+    );
     return true;
   }
 
-  Future<void> _recoverActiveRunFromServerOnRestore() async {
+  Future<void> _recoverActiveRunFromServerOnRestore(int generation) async {
     try {
-      final activeRunData = await _api.getData('/runs/active');
-      if (_disposed) return;
+      final activeRunData = await _api.getOptionalData('/runs/active');
+      if (_disposed ||
+          generation != _restoreGeneration ||
+          isActiveRun ||
+          _session != null) {
+        return;
+      }
+      if (activeRunData == null) return;
       final runId = activeRunData['run_id'] as String?;
       final sessionId = activeRunData['session_id'] as String?;
       final runState = activeRunData['run_state'] as String?;
@@ -634,6 +658,7 @@ class FocusProvider extends ChangeNotifier {
   Future<bool> adoptBlockingActiveRun() async {
     final activeRunData = _blockingActiveRun;
     if (activeRunData == null || _runCommandBusy) return false;
+    _restoreGeneration++;
     _runCommandBusy = true;
     _clearRunError();
     _notify();
@@ -658,40 +683,65 @@ class FocusProvider extends ChangeNotifier {
         _runCommandBusy) {
       return false;
     }
+    _restoreGeneration++;
     _runCommandBusy = true;
     _clearRunError();
     _notify();
     try {
-      await _adoptServerDeviceId(activeRunData);
-      final device = (activeRunData['device_id'] as String?)?.trim();
-      final effectiveDevice =
-          (device != null && device.isNotEmpty) ? device : await _getDeviceId();
-      final revision = (activeRunData['run_revision'] as num?)?.toInt() ?? 1;
-      final workElapsed =
-          (activeRunData['work_elapsed_seconds'] as num?)?.toInt() ?? 0;
-      final restElapsed =
-          (activeRunData['rest_elapsed_seconds'] as num?)?.toInt() ?? 0;
-      final nowUtc = (_clockSync?.nowAdjusted() ?? _clock.now().toUtc()).toUtc();
-      final startedAt =
-          DateTime.tryParse(activeRunData['started_at'] as String? ?? '')
-              ?.toUtc();
-      final endedUtc = (startedAt != null && nowUtc.isBefore(startedAt))
-          ? startedAt
-          : nowUtc;
-      final payload = {
-        'device_id': effectiveDevice,
-        'expected_run_revision': revision,
-        'event_id': ApiClient.newIdempotencyKey('end'),
-        'ended_at': endedUtc.toIso8601String(),
-        'end_reason': 'user_stopped',
-        'work_elapsed_seconds': workElapsed,
-        'rest_elapsed_seconds': restElapsed,
-      };
-      await _api.postData(
-        '/runs/${Uri.encodeComponent(runId)}/end',
-        data: payload,
-        idempotencyKey: payload['event_id'] as String,
-      );
+      Future<Map<String, dynamic>> buildEndPayload(
+        Map<String, dynamic> run,
+      ) async {
+        final device = (run['device_id'] as String?)?.trim();
+        final effectiveDevice = (device != null && device.isNotEmpty)
+            ? device
+            : await _getDeviceId();
+        final revision = (run['run_revision'] as num?)?.toInt() ?? 1;
+        final workElapsed =
+            (run['work_elapsed_seconds'] as num?)?.toInt() ?? 0;
+        final restElapsed =
+            (run['rest_elapsed_seconds'] as num?)?.toInt() ?? 0;
+        final nowUtc =
+            (_clockSync?.nowAdjusted() ?? _clock.now().toUtc()).toUtc();
+        final startedAt =
+            DateTime.tryParse(run['started_at'] as String? ?? '')?.toUtc();
+        final endedUtc = (startedAt != null && nowUtc.isBefore(startedAt))
+            ? startedAt
+            : nowUtc;
+        return {
+          'device_id': effectiveDevice,
+          'expected_run_revision': revision,
+          'event_id': ApiClient.newIdempotencyKey('end'),
+          'ended_at': endedUtc.toIso8601String(),
+          'end_reason': 'user_stopped',
+          'work_elapsed_seconds': workElapsed,
+          'rest_elapsed_seconds': restElapsed,
+        };
+      }
+
+      var payload = await buildEndPayload(activeRunData);
+      try {
+        await _api.postData(
+          '/runs/${Uri.encodeComponent(runId)}/end',
+          data: payload,
+          idempotencyKey: payload['event_id'] as String,
+        );
+      } on ApiException catch (error) {
+        if (error.code == 'REVISION_CONFLICT' ||
+            error.code == 'DEVICE_CONFLICT' ||
+            error.code == 'INVALID_RUN_STATE') {
+          final latest = await _api.getOptionalData('/runs/active');
+          if (latest != null && latest['run_id'] == runId) {
+            payload = await buildEndPayload(latest);
+            await _api.postData(
+              '/runs/${Uri.encodeComponent(runId)}/end',
+              data: payload,
+              idempotencyKey: payload['event_id'] as String,
+            );
+          }
+        } else {
+          rethrow;
+        }
+      }
       _blockingActiveRun = null;
       _clearRunError();
       _scheduleSyncRevision++;
@@ -723,6 +773,7 @@ class FocusProvider extends ChangeNotifier {
   List<SessionSegmentModel> _segments = const [];
   int _segmentIndex = 0;
   int _actualWorkSeconds = 0;
+  int _workSecondsCountedInCurrentSegment = 0;
   bool _dndPermission = false;
   bool _dndApplied = false;
   bool? _alarmScheduled;
@@ -735,6 +786,7 @@ class FocusProvider extends ChangeNotifier {
   Timer? _checkInDeadline;
   Timer? _checkInExpiryTicker;
   int _offlineProbeGeneration = 0;
+  int _restoreGeneration = 0;
   Timer? _undoExpiry;
   Timer? _deleteUndoExpiry;
   Timer? _toastExpiry;
@@ -882,7 +934,9 @@ class FocusProvider extends ChangeNotifier {
           _stage == FocusStage.thoughtSaved);
 
   Future<void> restore({bool recoverRemoteActiveRun = false}) async {
+    final generation = ++_restoreGeneration;
     await _loadThoughts();
+    if (_disposed || generation != _restoreGeneration) return;
     if (_outboxWorker != null) {
       unawaited(_outboxWorker.triggerReplay());
     }
@@ -891,7 +945,9 @@ class FocusProvider extends ChangeNotifier {
         : (_usesNativeFocus
             ? await _safeNativeRecover()
             : null);
+    if (_disposed || generation != _restoreGeneration) return;
     final json = await _repository.loadActiveRun();
+    if (_disposed || generation != _restoreGeneration) return;
     if (json == null) {
       if (nativeRecovery?.state == FocusRecoveryState.checkInExpired) {
         _stage = FocusStage.ended;
@@ -910,7 +966,7 @@ class FocusProvider extends ChangeNotifier {
         _ensureOfflineProbe();
       }
       if (recoverRemoteActiveRun) {
-        await _recoverActiveRunFromServerOnRestore();
+        await _recoverActiveRunFromServerOnRestore(generation);
       }
       return;
     }
@@ -945,7 +1001,10 @@ class FocusProvider extends ChangeNotifier {
         if (isNativeExpired || (secondsSinceEnd != null && secondsSinceEnd >= 300)) {
           _checkInExpired = true;
           _awaitingCheckIn = false;
-          _enqueueExpiredNoResponseOutbox();
+          await _flushPendingCheckInToOutboxIfAny();
+          if (needsEndSync) {
+            _enqueueExpiredNoResponseOutbox();
+          }
           await _repository.clearActiveRun();
           await _restoreFocusMode();
         } else {
@@ -963,6 +1022,16 @@ class FocusProvider extends ChangeNotifier {
           .map(SessionSegmentModel.fromJson)
           .toList(growable: false);
       _segmentIndex = json['segment_index'] as int? ?? 0;
+      final completedBefore = _segments
+          .take(_segmentIndex)
+          .where((segment) => segment.kind == 'work')
+          .fold<int>(0, (total, segment) => total + segment.durationSeconds);
+      final restoredSegment = currentSegment;
+      _workSecondsCountedInCurrentSegment =
+          (restoredSegment != null && restoredSegment.kind == 'work')
+              ? (_actualWorkSeconds - completedBefore)
+                  .clamp(0, restoredSegment.durationSeconds)
+              : 0;
       final plannedEndsRaw = _serverRun?['planned_ends_at'] as String?;
       final serverPlannedEndsAt = plannedEndsRaw != null
           ? DateTime.tryParse(plannedEndsRaw)?.toUtc()
@@ -1001,7 +1070,13 @@ class FocusProvider extends ChangeNotifier {
           _checkInExpired = true;
           _awaitingCheckIn = false;
           _dndApplied = false;
-          _enqueueExpiredNoResponseOutbox();
+          await _flushPendingCheckInToOutboxIfAny();
+          final runState = _serverRun?['run_state'] as String?;
+          final serverStillRunning =
+              runState == null || runState == 'running' || runState == 'paused';
+          if (needsEndSync || serverStillRunning) {
+            _enqueueExpiredNoResponseOutbox();
+          }
           await _repository.clearActiveRun();
           await _restoreFocusMode();
           _notify();
@@ -1054,6 +1129,37 @@ class FocusProvider extends ChangeNotifier {
     }
   }
 
+  Future<void> _flushPendingCheckInToOutboxIfAny() async {
+    final pending = _pendingResponse;
+    final checkIn = _checkIn;
+    final outbox = _outboxRepository;
+    if (pending == null || checkIn == null || outbox == null) return;
+    final checkInId = checkIn['checkin_id'] as String?;
+    if (checkInId == null || checkInId.isEmpty) return;
+    _skipSendTimer?.cancel();
+    _skipSendTimer = null;
+    _skipUndoUntil = null;
+    final clientEventId = ApiClient.stableIdempotencyKey(
+      'checkin_$checkInId',
+      pending.toString(),
+    );
+    final nowUtc = _clockSync?.nowAdjusted() ?? _clock.now().toUtc();
+    await outbox.enqueueOutboxRecord(
+      OutboxRecord(
+        clientEventId: clientEventId,
+        eventType: OutboxEventType.checkinResponse,
+        targetResourceId: checkInId,
+        endpoint: '/check-ins/$checkInId/response',
+        httpMethod: 'PUT',
+        payload: pending,
+        occurredAt: nowUtc,
+        holdUntil: nowUtc,
+      ),
+    );
+    _pendingResponse = null;
+    _outboxWorker?.triggerReplay();
+  }
+
   void _enqueueExpiredNoResponseOutbox() {
     final run = _serverRun;
     final repo = _outboxRepository;
@@ -1102,6 +1208,7 @@ class FocusProvider extends ChangeNotifier {
     bool skipReminder = false,
   }) async {
     if (isActiveRun || hasUnfinishedServerRun || _runCommandBusy) return;
+    _restoreGeneration++;
     _handoffFromRunId = continueImmediately ? _focusOwnerId : null;
     _checkInExpiryTicker?.cancel();
     _checkInExpiryTicker = null;
@@ -1121,6 +1228,7 @@ class FocusProvider extends ChangeNotifier {
         .toList(growable: false);
     _segmentIndex = 0;
     _actualWorkSeconds = 0;
+    _workSecondsCountedInCurrentSegment = 0;
     final initialStage = skipReminder ? FocusStage.ready : FocusStage.reminder;
     _stage = initialStage;
     _resumeStage = initialStage;
@@ -1179,6 +1287,7 @@ class FocusProvider extends ChangeNotifier {
   Future<void> _beginRun() async {
     final session = _session;
     if (session == null || _runCommandBusy || isActiveRun) return;
+    _restoreGeneration++;
     _runCommandBusy = true;
     _clearRunError(clearBlockingRun: true);
     _notify();
@@ -1200,18 +1309,20 @@ class FocusProvider extends ChangeNotifier {
           _applyServerRunMetadata(_serverRun!);
         }
       } on ApiException catch (error) {
-        if (error.statusCode == 409 || error.code == 'ACTIVE_RUN_EXISTS') {
+        if (error.code == 'ACTIVE_RUN_EXISTS') {
           try {
-            final activeRunData = await _api.getData('/runs/active');
-            if (activeRunData['session_id'] == session.sessionId) {
-              await _adoptActiveRunData(
-                activeRunData,
-                preserveCurrentSession: true,
-              );
-              return;
-            }
-            if (activeRunData['run_id'] is String) {
-              _blockingActiveRun = activeRunData;
+            final activeRunData = await _api.getOptionalData('/runs/active');
+            if (activeRunData != null) {
+              if (activeRunData['session_id'] == session.sessionId) {
+                await _adoptActiveRunData(
+                  activeRunData,
+                  preserveCurrentSession: true,
+                );
+                return;
+              }
+              if (activeRunData['run_id'] is String) {
+                _blockingActiveRun = activeRunData;
+              }
             }
           } catch (_) {
             // Nếu gọi active run thất bại, giữ nguyên xử lý lỗi cũ
@@ -1288,17 +1399,21 @@ class FocusProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> _beginLocalRun() async {
+  Future<void> _beginLocalRun({
+    bool preserveSegmentIndex = false,
+    int alreadyCountedWorkSeconds = 0,
+  }) async {
     _lastError = null;
     await _refreshDndPermission();
+    final startIndex = preserveSegmentIndex ? _segmentIndex : _firstWorkIndex;
     final phases = [
-      for (final segment in _segments.skip(_firstWorkIndex))
+      for (final segment in _segments.skip(startIndex))
         FocusPhase(kind: segment.kind, durationSeconds: segment.durationSeconds),
     ];
     final previousRunId = _handoffFromRunId;
     _handoffFromRunId = null;
     final totalSeconds = _segments
-        .skip(_firstWorkIndex)
+        .skip(startIndex)
         .fold<int>(0, (total, segment) => total + segment.durationSeconds);
     final serverPlannedEndsAt = _runEndsAt;
     final remainingFromServer = serverPlannedEndsAt != null
@@ -1357,8 +1472,12 @@ class FocusProvider extends ChangeNotifier {
         // The timer remains usable if a device does not support wakelock.
       }
     }
-    _segmentIndex = _firstWorkIndex;
-    await _startCurrentSegment();
+    _segmentIndex = preserveSegmentIndex && _segments.isNotEmpty
+        ? _segmentIndex.clamp(0, _segments.length - 1)
+        : _firstWorkIndex;
+    await _startCurrentSegment(
+      alreadyCountedWorkSeconds: alreadyCountedWorkSeconds,
+    );
     _startOfflineProbe();
     _reportDeviceState();
     await _persistRun();
@@ -1383,7 +1502,10 @@ class FocusProvider extends ChangeNotifier {
     return first < 0 ? 0 : first;
   }
 
-  Future<void> _startCurrentSegment() async {
+  Future<void> _startCurrentSegment({
+    int alreadyCountedWorkSeconds = 0,
+  }) async {
+    _workSecondsCountedInCurrentSegment = alreadyCountedWorkSeconds;
     final segment = currentSegment;
     if (segment == null) {
       await _finishLocalRun();
@@ -1411,8 +1533,13 @@ class FocusProvider extends ChangeNotifier {
     if (segment != null && segment.kind == 'work') {
       // Chá»‰ cá»™ng dá»“n thá»i gian cá»§a cÃ¡c segment loáº¡i work vÃ o actualWorkSeconds
       // Micro-task 2 phÃºt vÃ  thá»i gian nghá»‰ (rest) hoÃ n toÃ n khÃ´ng Ä‘Æ°á»£c tÃ­nh.
-      _actualWorkSeconds += segment.durationSeconds;
+      final remainingToAdd = math.max(
+        0,
+        segment.durationSeconds - _workSecondsCountedInCurrentSegment,
+      );
+      _actualWorkSeconds += remainingToAdd;
     }
+    _workSecondsCountedInCurrentSegment = 0;
     _segmentIndex++;
     if (_segmentIndex >= _segments.length) {
       await _finishLocalRun(awaitCheckIn: true);
@@ -1421,7 +1548,11 @@ class FocusProvider extends ChangeNotifier {
     await _startCurrentSegment();
   }
 
-  Future<void> _finishLocalRun({bool awaitCheckIn = false}) async {
+  Future<void> _finishLocalRun({
+    bool awaitCheckIn = false,
+    DateTime? endedAtOverride,
+    String? endReasonOverride,
+  }) async {
     final restElapsed = _segments
             .take(_segmentIndex)
             .where((segment) => segment.kind == 'rest')
@@ -1442,7 +1573,8 @@ class FocusProvider extends ChangeNotifier {
     _stage = FocusStage.ended;
     await _restoreFocusMode(preserveCheckIn: awaitCheckIn);
     final nowUtc = (_clockSync?.nowAdjusted() ?? _clock.now().toUtc()).toUtc();
-    var endedAt = awaitCheckIn ? _runEndsAt ?? _clock.now() : _clock.now();
+    var endedAt = endedAtOverride ??
+        (awaitCheckIn ? _runEndsAt ?? _clock.now() : _clock.now());
     if (endedAt.toUtc().isAfter(nowUtc)) {
       endedAt = nowUtc;
     }
@@ -1464,7 +1596,8 @@ class FocusProvider extends ChangeNotifier {
         'expected_run_revision': (run['run_revision'] as num?)?.toInt() ?? 1,
         'event_id': ApiClient.newIdempotencyKey('end'),
         'ended_at': endedAt.toUtc().toIso8601String(),
-        'end_reason': awaitCheckIn ? 'timer_elapsed' : 'user_stopped',
+        'end_reason':
+            endReasonOverride ?? (awaitCheckIn ? 'timer_elapsed' : 'user_stopped'),
         'work_elapsed_seconds': math.max(_actualWorkSeconds, serverWork),
         'rest_elapsed_seconds': math.max(restElapsed, serverRest),
       };
@@ -1499,9 +1632,10 @@ class FocusProvider extends ChangeNotifier {
         );
       } on ApiException catch (error) {
         if (error.code == 'DEVICE_CONFLICT' ||
-            error.code == 'REVISION_CONFLICT') {
-          final activeRunData = await _api.getData('/runs/active');
-          if (activeRunData['run_id'] == runId) {
+            error.code == 'REVISION_CONFLICT' ||
+            error.code == 'INVALID_RUN_STATE') {
+          final activeRunData = await _api.getOptionalData('/runs/active');
+          if (activeRunData != null && activeRunData['run_id'] == runId) {
             await _adoptServerDeviceId(activeRunData);
             _serverRun = activeRunData;
             final updatedPending = <String, dynamic>{
@@ -1518,7 +1652,17 @@ class FocusProvider extends ChangeNotifier {
               idempotencyKey: updatedPending['event_id'] as String,
             );
           } else {
-            rethrow;
+            final latestRun = await _api.getOptionalData('/runs/$runId');
+            final latestState = latestRun?['run_state'] as String?;
+            if (latestRun != null &&
+                latestRun['run_id'] == runId &&
+                latestState != 'running' &&
+                latestState != 'paused') {
+              await _adoptServerDeviceId(latestRun);
+              _serverRun = latestRun;
+            } else {
+              rethrow;
+            }
           }
         } else {
           rethrow;
@@ -1540,7 +1684,11 @@ class FocusProvider extends ChangeNotifier {
   }
 
   Future<void> restAfterCheckIn() async {
-    if (_stage != FocusStage.ended || _runCommandBusy) return;
+    if ((_stage != FocusStage.ended && _handoffFromRunId == null) ||
+        _runCommandBusy) {
+      return;
+    }
+    _stage = FocusStage.ended;
     _checkInDeadline?.cancel();
     _checkInExpiryTicker?.cancel();
     _checkInExpiryTicker = null;
@@ -1895,8 +2043,13 @@ class FocusProvider extends ChangeNotifier {
     if (!isActiveRun || _runCommandBusy || !timer.isRunning) return;
     final segment = currentSegment;
     if (segment != null && segment.kind == 'work') {
-      _actualWorkSeconds += timer.elapsedSeconds;
+      final additionalWork = math.max(
+        0,
+        timer.elapsedSeconds - _workSecondsCountedInCurrentSegment,
+      );
+      _actualWorkSeconds += additionalWork;
     }
+    _workSecondsCountedInCurrentSegment = 0;
     await _finishLocalRun();
   }
 
@@ -2713,6 +2866,9 @@ class FocusProvider extends ChangeNotifier {
             await _thoughtRepository.markSynced(thought.clientThoughtId,
                 serverThoughtId: serverId);
           }
+          if (_outboxRepository != null) {
+            await _outboxRepository.markSynced(thought.clientThoughtId);
+          }
           final index = _thoughts
               .indexWhere((t) => t.clientThoughtId == thought.clientThoughtId);
           if (index >= 0) {
@@ -2783,6 +2939,9 @@ class FocusProvider extends ChangeNotifier {
         if (_thoughtRepository != null) {
           await _thoughtRepository.markSynced(thought.clientThoughtId,
               serverThoughtId: serverId);
+        }
+        if (_outboxRepository != null) {
+          await _outboxRepository.markSynced(thought.clientThoughtId);
         }
         final index = _thoughts
             .indexWhere((t) => t.clientThoughtId == thought.clientThoughtId);
@@ -3070,10 +3229,13 @@ class FocusProvider extends ChangeNotifier {
     final session = _session;
     if (_usesNativeFocus && session != null) {
       if (preserveCheckIn) return;
+      final ownerRunId = _handoffFromRunId ?? _focusOwnerId;
+      if (ownerRunId == null) return;
       try {
         final result = await FocusNativeController.instance.stop(
-          runId: _focusOwnerId!,
+          runId: ownerRunId,
         );
+        _handoffFromRunId = null;
         if (result.dndRestoreState != 'not_needed' ||
             _dndRestoreState == 'pending') {
           _dndRestoreState = result.dndRestoreState;

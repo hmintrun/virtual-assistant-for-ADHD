@@ -1410,6 +1410,16 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         suggestedExtraSeconds != null && suggestedExtraSeconds > 0
             ? (suggestedExtraSeconds / 60).ceil()
             : null;
+    final currentCandidate = task.candidate;
+    final hasPastSession = currentCandidate != null &&
+        currentCandidate.sessions.any((session) {
+          final value =
+              DateTime.tryParse(session['scheduled_start'] as String? ?? '');
+          return value == null || !value.isAfter(DateTime.now());
+        });
+    final canConfirmPartial = currentCandidate != null &&
+        currentCandidate.sessions.isNotEmpty &&
+        !hasPastSession;
     final choice = await Navigator.push<FeasibilityAdjustment>(
       context,
       MaterialPageRoute(
@@ -1429,6 +1439,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
           breakdownSummaryLines: summaryLines,
           earliestFeasibleEndAt: earliestFeasible,
           suggestedExtraFreeMinutesPerDay: suggestedExtraMinutes,
+          canConfirmPartial: canConfirmPartial,
+          scheduledSessionCount: currentCandidate?.sessions.length ?? 0,
         ),
       ),
     );
@@ -1458,8 +1470,16 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       );
       return;
     }
+    if (choice == FeasibilityAdjustment.applySuggestedDeadline) {
+      if (earliestFeasible != null) {
+        await _applyRevisedDeadline(context, earliestFeasible);
+      } else {
+        await _reviseDeadline(context);
+      }
+      return;
+    }
     if (choice == FeasibilityAdjustment.deadline) {
-      await _reviseDeadline(context);
+      await _reviseDeadline(context, suggestedDeadline: earliestFeasible);
       return;
     }
     await Navigator.push<bool>(
@@ -1470,14 +1490,26 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     );
   }
 
-  Future<void> _reviseDeadline(BuildContext context) async {
+  Future<void> _reviseDeadline(
+    BuildContext context, {
+    DateTime? suggestedDeadline,
+  }) async {
     final task = context.read<TaskProvider>();
     final revised = await showMelbelExtendDeadlineSheet(
       context,
       currentDeadline: task.deadline,
+      suggestedDeadline: suggestedDeadline,
       formatDeadline: task.formatDeadline,
     );
     if (revised == null || !context.mounted) return;
+    await _applyRevisedDeadline(context, revised);
+  }
+
+  Future<void> _applyRevisedDeadline(
+    BuildContext context,
+    DateTime revised,
+  ) async {
+    final task = context.read<TaskProvider>();
     try {
       await task.reviseDeadlineAndRegenerate(revised);
       if (context.mounted) {

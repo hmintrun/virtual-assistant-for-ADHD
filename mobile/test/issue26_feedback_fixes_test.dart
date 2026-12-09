@@ -555,7 +555,7 @@ void main() {
   group('Issue #26 Item 2: Feasibility adjustment flow on CandidateReviewScreen',
       () {
     testWidgets(
-        'Feasibility hides Nới hạn chót and opens TaskSummaryScreen for Thêm giờ rảnh trước hạn',
+        'Feasibility offers Nới hạn chót and opens TaskSummaryScreen for Thêm giờ rảnh trước hạn',
         (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
@@ -609,7 +609,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('plan-primary-action')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Nới hạn chót'), findsNothing);
+      expect(find.text('Nới hạn chót'), findsOneWidget);
       expect(find.text('Chọn hạn chót mới'), findsNothing);
       expect(find.text('Bổ sung giờ rảnh'), findsOneWidget);
       await tester.tap(find.text('Thêm giờ rảnh trước hạn'));
@@ -1051,15 +1051,15 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.dragUntilVisible(
-        find.text('Giữ giờ rảnh hiện tại'),
+        find.text('Chốt phần đã xếp lịch'),
         find.byType(ListView),
         const Offset(0, -150),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Giữ giờ rảnh hiện tại'));
+      await tester.tap(find.text('Chốt phần đã xếp lịch'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(PrimaryCta, 'Giữ giờ rảnh hiện tại'));
+      await tester.tap(find.widgetWithText(PrimaryCta, 'Chốt phần đã xếp lịch'));
       for (var i = 0; i < 6; i++) {
         await tester.pump(const Duration(milliseconds: 100));
         await tester.runAsync(

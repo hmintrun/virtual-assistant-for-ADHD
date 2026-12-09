@@ -629,7 +629,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Chọn cách điều chỉnh'), findsOneWidget);
-    expect(find.text('Nới hạn chót'), findsNothing);
+    expect(find.text('Nới hạn chót'), findsOneWidget);
     expect(find.text('Chọn hạn chót mới'), findsNothing);
     await tester.dragUntilVisible(
       find.text('Bổ sung giờ rảnh'),

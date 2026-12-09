@@ -12,6 +12,102 @@ import '../services/planning_api.dart';
 import '../services/pre_session_reminder_sync.dart';
 import 'melbel_ui.dart';
 
+/// Xóa tức thì công việc trên UI kèm SnackBar Hoàn tác 5 giây trước khi gọi
+/// `DELETE /api/v1/tasks/{task_id}` (W3C COGA — AGENTS.md §4).
+void scheduleTaskDeleteWithUndo(
+  BuildContext context, {
+  required String taskId,
+  required String taskTitle,
+  int? taskRevision,
+  ApiClient? api,
+  PreSessionReminderSync? reminderSync,
+  required VoidCallback onOptimisticHide,
+  required VoidCallback onRestore,
+  VoidCallback? onCommitted,
+  Duration undoDuration = const Duration(seconds: 5),
+}) {
+  FocusProvider? focusProvider;
+  try {
+    focusProvider = Provider.of<FocusProvider>(context, listen: false);
+  } on ProviderNotFoundException {
+    focusProvider = null;
+  }
+  if (focusProvider != null &&
+      focusProvider.session?.taskId == taskId &&
+      (focusProvider.isActiveRun || focusProvider.hasUnfinishedServerRun)) {
+    showMelbelSnackBar(
+      context,
+      'Đang có phiên tập trung hoạt động hoặc chờ check-in. Hãy hoàn tất check-in trước khi xóa công việc này.',
+      duration: const Duration(seconds: 4),
+      ignoreIfUndoActive: false,
+    );
+    return;
+  }
+
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  TaskProvider? taskProvider;
+  try {
+    taskProvider = Provider.of<TaskProvider>(context, listen: false);
+  } on ProviderNotFoundException {
+    taskProvider = null;
+  }
+  final client = api ?? ApiClient();
+  final sync = reminderSync ?? PreSessionReminderSync.instance;
+
+  onOptimisticHide();
+  var cancelled = false;
+  late final Timer commitTimer;
+  commitTimer = Timer(undoDuration, () async {
+    if (cancelled) return;
+    try {
+      final result = await PlanningApi(client: client).deleteTask(
+        taskId,
+        expectedTaskRevision: taskRevision,
+      );
+      final cancelledIds =
+          (result['cancelled_session_ids'] as List<dynamic>? ?? const [])
+              .whereType<String>()
+              .where((id) => id.isNotEmpty)
+              .toList(growable: false);
+      if (cancelledIds.isNotEmpty) {
+        await sync.cancelForSessions(cancelledIds);
+      }
+      taskProvider?.clearConfirmedTaskIfMatches(taskId);
+      unawaited(sync.sync(api: client));
+      onCommitted?.call();
+    } on ApiException catch (error) {
+      onRestore();
+      final msg = error.isActiveRunExists
+          ? 'Đang có phiên tập trung hoạt động hoặc chờ check-in. Hãy hoàn tất check-in trước khi xóa công việc này.'
+          : error.isRevisionConflict
+              ? 'Công việc vừa thay đổi. Hãy tải lại lịch rồi thử lại.'
+              : error.message;
+      showMelbelSnackBarWithMessenger(messenger, msg, ignoreIfUndoActive: false);
+    } catch (_) {
+      onRestore();
+      showMelbelSnackBarWithMessenger(
+        messenger,
+        'Chưa xóa được công việc này. Vui lòng thử lại.',
+        ignoreIfUndoActive: false,
+      );
+    }
+  });
+
+  final titleLabel =
+      taskTitle.trim().isEmpty ? 'này' : '"${taskTitle.trim()}"';
+  showMelbelUndoSnackBar(
+    context,
+    duration: undoDuration,
+    message: 'Đã xóa công việc $titleLabel.',
+    onUndo: () {
+      if (cancelled) return;
+      cancelled = true;
+      commitTimer.cancel();
+      onRestore();
+    },
+  );
+}
+
 /// W3C COGA-compliant bottom sheet confirming deletion of a confirmed task
 /// via `DELETE /api/v1/tasks/{task_id}`. Never uses `AlertDialog`.
 Future<bool> confirmAndDeleteTask(

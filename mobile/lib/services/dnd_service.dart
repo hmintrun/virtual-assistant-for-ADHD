@@ -24,6 +24,14 @@ class DndService {
   /// USAGE_ALARM nên vẫn kêu.
   static const int _focusFilter = FlutterDnd.INTERRUPTION_FILTER_PRIORITY;
 
+  Future<SharedPreferences> _freshPrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    try {
+      await prefs.reload();
+    } catch (_) {}
+    return prefs;
+  }
+
   Future<bool> get hasPermission async {
     try {
       return await FlutterDnd.isNotificationPolicyAccessGranted ?? false;
@@ -84,7 +92,7 @@ class DndService {
   /// Trả lại DND khi phiên `runId` kết thúc. Gọi nhiều lần vẫn an toàn
   /// (idempotent): lần sau không còn snapshot nên thoát ngay.
   Future<String> restore({required String runId}) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _freshPrefs();
     final raw = prefs.getString(_snapshotKey);
     if (raw == null) return 'not_needed'; // app không bật gì → không đụng
     final snapshot = jsonDecode(raw) as Map<String, dynamic>;
@@ -121,7 +129,7 @@ class DndService {
     required String fromRunId,
     required String toRunId,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _freshPrefs();
     final raw = prefs.getString(_snapshotKey);
     if (raw == null) return false;
     final snapshot = jsonDecode(raw) as Map<String, dynamic>;
@@ -145,7 +153,7 @@ class DndService {
   /// `runId` của phiên đang giữ DND (nếu có). Dùng khi mở lại app sau khi bị
   /// kill để biết còn DND nào cần trả lại.
   Future<String?> pendingOwnerRunId() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _freshPrefs();
     final raw = prefs.getString(_snapshotKey);
     if (raw == null) return null;
     return (jsonDecode(raw) as Map<String, dynamic>)['run_id'] as String?;

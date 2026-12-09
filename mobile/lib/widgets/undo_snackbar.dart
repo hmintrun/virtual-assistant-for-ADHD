@@ -5,26 +5,46 @@ import 'package:flutter/material.dart';
 abstract final class MelbelSnackBarGuard {
   static int _activeUndoToken = 0;
   static DateTime? _activeUndoExpiresAt;
+  static Object? _activeUndoOwner;
 
   static bool get hasActiveUndo {
     final expiresAt = _activeUndoExpiresAt;
     if (expiresAt == null) return false;
     if (!DateTime.now().isBefore(expiresAt)) {
       _activeUndoExpiresAt = null;
+      _activeUndoOwner = null;
       return false;
     }
     return true;
   }
 
-  static int markUndoStarted(Duration duration) {
+  static int markUndoStarted(Duration duration, {Object? owner}) {
     _activeUndoToken++;
     _activeUndoExpiresAt = DateTime.now().add(duration);
+    _activeUndoOwner = owner;
     return _activeUndoToken;
   }
+
+  static bool isUndoValid(int token, {Object? owner}) =>
+      hasActiveUndo &&
+      token == _activeUndoToken &&
+      (owner == null || identical(_activeUndoOwner, owner));
 
   static void clearUndo([int? token]) {
     if (token == null || token == _activeUndoToken) {
       _activeUndoExpiresAt = null;
+      _activeUndoOwner = null;
+    }
+  }
+
+  static void invalidateOwner(
+    Object owner, {
+    ScaffoldMessengerState? messenger,
+  }) {
+    if (identical(_activeUndoOwner, owner)) {
+      _activeUndoExpiresAt = null;
+      _activeUndoOwner = null;
+      messenger?.removeCurrentSnackBar();
     }
   }
 
@@ -32,6 +52,7 @@ abstract final class MelbelSnackBarGuard {
   static void resetForTest() {
     _activeUndoToken = 0;
     _activeUndoExpiresAt = null;
+    _activeUndoOwner = null;
   }
 }
 
@@ -76,7 +97,9 @@ void showMelbelSnackBarWithMessenger(
   bool ignoreIfUndoActive = true,
 }) {
   if (messenger == null) return;
-  if (ignoreIfUndoActive && MelbelSnackBarGuard.hasActiveUndo) return;
+  if (ignoreIfUndoActive && action == null && MelbelSnackBarGuard.hasActiveUndo) {
+    return;
+  }
   if (replaceCurrent) {
     messenger
       ..removeCurrentSnackBar()
@@ -85,9 +108,15 @@ void showMelbelSnackBarWithMessenger(
   messenger.showSnackBar(
     SnackBar(
       duration: duration,
+      persist: false,
+      actionOverflowThreshold: 0.45,
       behavior: behavior ?? SnackBarBehavior.floating,
-      showCloseIcon: true,
-      content: Text(message),
+      showCloseIcon: action == null,
+      content: Text(
+        message,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
       action: action,
     ),
   );
@@ -122,23 +151,32 @@ void showMelbelUndoSnackBar(
   required VoidCallback onUndo,
   String undoLabel = 'Hoàn tác',
   Duration duration = const Duration(seconds: 5),
+  Object? owner,
 }) {
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger == null) return;
-  final token = MelbelSnackBarGuard.markUndoStarted(duration);
+  final token = MelbelSnackBarGuard.markUndoStarted(duration, owner: owner);
   messenger
     ..removeCurrentSnackBar()
     ..clearSnackBars();
   final controller = messenger.showSnackBar(
     SnackBar(
       duration: duration,
+      persist: false,
+      actionOverflowThreshold: 0.45,
       behavior: SnackBarBehavior.floating,
       showCloseIcon: true,
-      content: Text(message),
+      content: Text(
+        message,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
       action: SnackBarAction(
         label: undoLabel,
         onPressed: () {
+          if (!MelbelSnackBarGuard.isUndoValid(token, owner: owner)) return;
           MelbelSnackBarGuard.clearUndo(token);
+          if (!context.mounted) return;
           onUndo();
         },
       ),

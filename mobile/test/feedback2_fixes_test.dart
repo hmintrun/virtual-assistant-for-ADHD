@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -26,14 +28,17 @@ import 'package:proplan_va/screens/focus_screen.dart';
 import 'package:proplan_va/screens/home_screen.dart';
 import 'package:proplan_va/screens/settings_screen.dart';
 import 'package:proplan_va/screens/task_entry_screen.dart';
+import 'package:proplan_va/screens/task_summary_screen.dart';
 import 'package:proplan_va/screens/uf2_screens.dart';
 import 'package:proplan_va/services/adaptation_api.dart';
 import 'package:proplan_va/services/calendar_api.dart';
 import 'package:proplan_va/services/outbox_replay_worker.dart';
 import 'package:proplan_va/services/planning_api.dart';
 import 'package:proplan_va/services/voice_playback_service.dart';
+import 'package:proplan_va/widgets/calendar_fallback.dart';
 import 'package:proplan_va/widgets/melbel_budget_breakdown.dart';
 import 'package:proplan_va/widgets/melbel_ui.dart';
+import 'package:proplan_va/widgets/task_delete_sheet.dart';
 
 class _Feedback2ApiClient extends ApiClient {
   _Feedback2ApiClient() : super(bindSession: false);
@@ -582,7 +587,7 @@ void main() {
     expect(find.textContaining('Giờ rảnh hiện có trước 18:00 hôm nay: 60 phút'),
         findsOneWidget);
     expect(find.textContaining('Gấp quần áo'), findsOneWidget);
-    expect(find.text('Nới hạn chót'), findsNothing);
+    expect(find.text('Nới hạn chót'), findsOneWidget);
   });
 
   testWidgets(
@@ -882,7 +887,7 @@ void main() {
   });
 
   testWidgets(
-      'FeasibilityScreen renders MelbelBudgetBar waterfall from breakdown without showing Nới hạn chót',
+      'FeasibilityScreen renders MelbelBudgetBar waterfall from breakdown alongside Nới hạn chót',
       (tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -910,7 +915,7 @@ void main() {
     expect(find.text('Trừ việc đã chốt'), findsOneWidget);
     expect(find.text('Khoảng vụn khó dùng'), findsOneWidget);
     expect(find.text('Còn dùng được'), findsOneWidget);
-    expect(find.text('Nới hạn chót'), findsNothing);
+    expect(find.text('Nới hạn chót'), findsOneWidget);
   });
 
   testWidgets(
@@ -1059,7 +1064,7 @@ void main() {
   });
 
   testWidgets(
-      'FeasibilityScreen displays quantitative earliestFeasibleEndAt & suggestedExtraFreeMinutesPerDay hints without Nới hạn chót',
+      'FeasibilityScreen displays quantitative earliestFeasibleEndAt & suggestedExtraFreeMinutesPerDay hints with Nới hạn chót option',
       (tester) async {
     final earliestEnd = DateTime(2026, 12, 11, 17, 30);
     await tester.pumpWidget(
@@ -1081,7 +1086,7 @@ void main() {
       find.text('• Hoặc mở thêm khoảng 25 phút rảnh/ngày'),
       findsOneWidget,
     );
-    expect(find.text('Nới hạn chót'), findsNothing);
+    expect(find.text('Nới hạn chót'), findsOneWidget);
   });
 
   testWidgets(
@@ -1209,5 +1214,445 @@ void main() {
     expect(secondaryHits, 1);
     expect(cardHits, 1);
     expect(addTabHits, 1);
+  });
+
+  test('formatCalendarSyncSuccessMessage parses real backend /refresh string payloads accurately',
+      () {
+    expect(
+      formatCalendarSyncSuccessMessage({
+        'status': 'refreshed',
+        'jobs_processed': '3',
+        'links_checked': '2',
+        'links_deleted_externally': '0',
+        'links_diverged': '0',
+      }),
+      'Đã đồng bộ Google Calendar (3 phiên).',
+    );
+    expect(
+      formatCalendarSyncSuccessMessage({
+        'status': 'refreshed',
+        'jobs_processed': '0',
+        'links_checked': '4',
+        'links_deleted_externally': '1',
+        'links_diverged': '2',
+      }),
+      'Đã kiểm tra lịch Google (phát hiện 3 phiên bị thay đổi hoặc xóa ngoài lịch).',
+    );
+    expect(
+      formatCalendarSyncSuccessMessage({
+        'status': 'failed',
+        'jobs_processed': '0',
+      }),
+      'Đồng bộ Google Calendar chưa hoàn tất — vui lòng kiểm tra lại kết nối.',
+    );
+    expect(
+      formatCalendarSyncSuccessMessage({
+        'status': 'refreshed',
+        'jobs_processed': '0',
+        'links_checked': '0',
+      }),
+      'Lịch Google đã ở trạng thái mới nhất (không có phiên chờ đồng bộ).',
+    );
+  });
+
+  testWidgets(
+      'FeasibilityScreen selects Nới hạn chót, updates CTA to Chọn hạn chót mới, and pops deadline choice',
+      (tester) async {
+    FeasibilityAdjustment? popped;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: MelbelTheme.themeFor(isDark: false),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: ElevatedButton(
+                onPressed: () async {
+                  popped = await Navigator.of(context).push<FeasibilityAdjustment>(
+                    MaterialPageRoute(
+                      builder: (_) => const FeasibilityScreen(deficitMinutes: 30),
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.widgetWithText(PrimaryCta, 'Thêm giờ rảnh trước hạn'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Nới hạn chót'));
+    await tester.pumpAndSettle();
+    expect(
+      find.widgetWithText(PrimaryCta, 'Chọn hạn chót mới'),
+      findsOneWidget,
+    );
+    await tester.tap(find.widgetWithText(PrimaryCta, 'Chọn hạn chót mới'));
+    await tester.pumpAndSettle();
+    expect(popped, FeasibilityAdjustment.deadline);
+  });
+
+  testWidgets(
+      'showMelbelUndoSnackBar auto-dismisses after duration even with Undo action',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: MelbelTheme.themeFor(isDark: false),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Center(
+              child: ElevatedButton(
+                onPressed: () {
+                  showMelbelUndoSnackBar(
+                    context,
+                    message: 'Đã chọn bỏ qua.',
+                    onUndo: () {},
+                  );
+                },
+                child: const Text('Show Undo'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Show Undo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Đã chọn bỏ qua.'), findsOneWidget);
+    expect(find.text('Hoàn tác'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(find.text('Đã chọn bỏ qua.'), findsNothing);
+  });
+
+  testWidgets(
+      'FeasibilityScreen renders 1-tap suggested deadline button and pops applySuggestedDeadline',
+      (tester) async {
+    FeasibilityAdjustment? popped;
+    final earliest = DateTime.now().add(const Duration(days: 1, hours: 3));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: MelbelTheme.themeFor(isDark: false),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: ElevatedButton(
+                onPressed: () async {
+                  popped = await Navigator.of(context).push<FeasibilityAdjustment>(
+                    MaterialPageRoute(
+                      builder: (_) => FeasibilityScreen(
+                        deficitMinutes: 45,
+                        earliestFeasibleEndAt: earliest,
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Open Feasibility'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Feasibility'));
+    await tester.pumpAndSettle();
+
+    final suggestedBtn =
+        find.byKey(const ValueKey('feasibility-apply-suggested-deadline'));
+    expect(suggestedBtn, findsOneWidget);
+    expect(find.textContaining('Áp dụng mốc gợi ý'), findsOneWidget);
+
+    await tester.tap(suggestedBtn);
+    await tester.pumpAndSettle();
+    expect(popped, FeasibilityAdjustment.applySuggestedDeadline);
+  });
+
+  testWidgets(
+      'UI-10: FeasibilityScreen distinguishes Lưu phương án chưa chốt vs Chốt phần đã xếp lịch',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: MelbelTheme.themeFor(isDark: false),
+        home: const FeasibilityScreen(
+          deficitMinutes: 25,
+          canConfirmPartial: false,
+        ),
+      ),
+    );
+    expect(find.text('Lưu phương án chưa chốt'), findsOneWidget);
+    expect(find.text('Chốt phần đã xếp lịch'), findsNothing);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: MelbelTheme.themeFor(isDark: false),
+        home: const FeasibilityScreen(
+          deficitMinutes: 25,
+          canConfirmPartial: true,
+          scheduledSessionCount: 2,
+        ),
+      ),
+    );
+    expect(find.text('Chốt phần đã xếp lịch'), findsOneWidget);
+    expect(find.text('Chốt trước 2 phiên đã xếp được'), findsOneWidget);
+  });
+
+  testWidgets(
+      'UI-06: owner invalidation cancels stale Undo and actionable calendar fallback is not swallowed',
+      (tester) async {
+    MelbelSnackBarGuard.resetForTest();
+    var undoCount = 0;
+    var fallbackCount = 0;
+    final ownerA = Object();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: MelbelTheme.themeFor(isDark: false),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Column(
+              children: [
+                ElevatedButton(
+                  onPressed: () => showMelbelUndoSnackBar(
+                    context,
+                    owner: ownerA,
+                    message: 'Đã xóa khung',
+                    onUndo: () => undoCount++,
+                  ),
+                  child: const Text('Undo A'),
+                ),
+                ElevatedButton(
+                  onPressed: () => showCalendarFallbackSnackBar(
+                    context,
+                    onUseManualAvailability: () => fallbackCount++,
+                  ),
+                  child: const Text('Calendar Fallback'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Undo A'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hoàn tác'), findsOneWidget);
+
+    await tester.tap(find.text('Calendar Fallback'));
+    await tester.pumpAndSettle();
+    expect(find.text('Dùng giờ rảnh nhập tay'), findsOneWidget);
+    await tester.tap(find.text('Dùng giờ rảnh nhập tay'));
+    await tester.pumpAndSettle();
+    expect(fallbackCount, 1);
+
+    await tester.tap(find.text('Undo A'));
+    await tester.pumpAndSettle();
+    MelbelSnackBarGuard.invalidateOwner(ownerA);
+    await tester.tap(find.text('Hoàn tác'));
+    await tester.pumpAndSettle();
+    expect(undoCount, 0);
+  });
+
+  testWidgets(
+      'UI-11: TaskSummaryScreen auto-saves and restores unsent clarification text on pop and reopen',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    TaskSummaryScreen.debugResetRecap();
+    TaskSummaryScreen.debugClearUnsentClarifications();
+    addTearDown(TaskSummaryScreen.debugClearUnsentClarifications);
+    final dio = Dio(BaseOptions(baseUrl: 'http://backend.test'))
+      ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        if (options.method == 'POST' &&
+            (options.path == '/drafts' ||
+                options.path == '/drafts/draft_ui11/analyze')) {
+          handler.resolve(Response(
+            requestOptions: options,
+            statusCode: 200,
+            data: {
+              'data': {
+                'draft_id': 'draft_ui11',
+                'stage': 'summary',
+                'summary_revision': 1,
+                'planning_input_revision': 1,
+                'raw_input': 'Học Tiếng Anh',
+                'summary': {
+                  'title': 'Học Tiếng Anh',
+                  'scope': '2 bài đọc',
+                  'can_plan': true,
+                  'availability': {
+                    'timezone': 'Asia/Ho_Chi_Minh',
+                    'weekly_rules': [
+                      {'weekday': 1, 'start_local': '09:00', 'end_local': '11:00'},
+                    ],
+                    'date_overrides': const [],
+                  },
+                  'clarification_issues': const [],
+                  'estimated_steps': const [
+                    {'order_index': 0, 'title': 'Đọc bài 1', 'base_minutes': 25},
+                  ],
+                },
+              },
+            },
+          ));
+          return;
+        }
+        if (options.method == 'GET' && options.path == '/calendar/connections') {
+          handler.resolve(Response(
+            requestOptions: options,
+            statusCode: 200,
+            data: const {'data': <dynamic>[]},
+          ));
+          return;
+        }
+        handler.resolve(Response(
+          requestOptions: options,
+          statusCode: 200,
+          data: const {'data': <String, dynamic>{}},
+        ));
+      }));
+    final apiClient = ApiClient(dio: dio, bindSession: false);
+    final task = TaskProvider(
+      planningApi: PlanningApi(client: apiClient, ownerId: 'ui11'),
+      calendarApi: CalendarApi(client: apiClient),
+      ownerId: 'ui11',
+    );
+    task.setTitle('Học Tiếng Anh');
+    await tester.runAsync(() => task.prepareDraftAndAnalyze());
+    addTearDown(task.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<TaskProvider>.value(
+        value: task,
+        child: MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const TaskSummaryScreen(),
+                  ),
+                ),
+                child: const Text('Open Summary'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Summary'));
+    await tester.pumpAndSettle();
+    await tester.dragUntilVisible(
+      find.text('Yêu cầu thêm (không bắt buộc)'),
+      find.byType(ListView),
+      const Offset(0, -180),
+    );
+    await tester.tap(find.text('Yêu cầu thêm (không bắt buộc)'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Yêu cầu của bạn'),
+      'Ưu tiên buổi sáng',
+    );
+    await tester.pump();
+
+    await Navigator.of(
+      tester.element(find.byType(TaskSummaryScreen)),
+    ).maybePop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open Summary'));
+    await tester.pumpAndSettle();
+    await tester.dragUntilVisible(
+      find.text('Yêu cầu thêm (không bắt buộc)'),
+      find.byType(ListView),
+      const Offset(0, -180),
+    );
+    await tester.tap(find.text('Yêu cầu thêm (không bắt buộc)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ưu tiên buổi sáng'), findsOneWidget);
+  });
+
+  testWidgets(
+      'UI-12: scheduleTaskDeleteWithUndo supports 5s Undo cancel and commits DELETE when expired',
+      (tester) async {
+    MelbelSnackBarGuard.resetForTest();
+    final api = _Feedback2ApiClient();
+    var hidden = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: MelbelTheme.themeFor(isDark: false),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Center(
+              child: ElevatedButton(
+                onPressed: () => scheduleTaskDeleteWithUndo(
+                  context,
+                  taskId: 'task_ui12',
+                  taskTitle: 'Viết ghi chú',
+                  taskRevision: 2,
+                  api: api,
+                  onOptimisticHide: () => hidden = true,
+                  onRestore: () => hidden = false,
+                ),
+                child: const Text('Delete UI12'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Delete UI12'));
+    await tester.pumpAndSettle();
+    expect(hidden, isTrue);
+    expect(
+      api.calls.where((c) => c.method == 'DELETE'),
+      isEmpty,
+    );
+
+    await tester.tap(find.text('Hoàn tác'));
+    await tester.pumpAndSettle();
+    expect(hidden, isFalse);
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(
+      api.calls.where((c) => c.method == 'DELETE'),
+      isEmpty,
+    );
+
+    await tester.tap(find.text('Delete UI12'));
+    await tester.pumpAndSettle();
+    expect(hidden, isTrue);
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(
+      api.calls.where((c) => c.method == 'DELETE' && c.path == '/tasks/task_ui12'),
+      hasLength(1),
+    );
+  });
+
+  test('UI-14: CalendarScreen light accent achieves >= 4.5:1 WCAG AA contrast on #F3E9FF',
+      () {
+    double luminance(Color c) {
+      double ch(double v) =>
+          v <= 0.03928 ? v / 12.92 : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
+      return 0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b);
+    }
+
+    final fg = luminance(const Color(0xFF6A3AB2));
+    final bg = luminance(const Color(0xFFF3E9FF));
+    final ratio = (math.max(fg, bg) + 0.05) / (math.min(fg, bg) + 0.05);
+    expect(ratio, greaterThanOrEqualTo(4.5));
   });
 }

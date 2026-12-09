@@ -43,25 +43,82 @@ String formatCalendarAccountLabel(
 /// Formats the backend `/calendar/connections/{id}/refresh` payload into a
 /// concise user-facing feedback sentence.
 String formatCalendarSyncSuccessMessage(Map<String, dynamic> result) {
+  int? parseInt(Object? raw) {
+    if (raw is num) return raw.toInt();
+    if (raw is String) return int.tryParse(raw.trim());
+    return null;
+  }
+
   int? readInt(String key) {
-    final direct = result[key];
-    if (direct is num) return direct.toInt();
+    final direct = parseInt(result[key]);
+    if (direct != null) return direct;
     final health = result['sync_health'];
-    if (health is Map && health[key] is num) {
-      return (health[key] as num).toInt();
+    if (health is Map) {
+      return parseInt(health[key]);
     }
     return null;
   }
 
-  final synced = readInt('synced_links');
+  String? readStr(String key) {
+    final direct = result[key];
+    if (direct is String && direct.trim().isNotEmpty) return direct.trim();
+    final health = result['sync_health'];
+    if (health is Map &&
+        health[key] is String &&
+        (health[key] as String).trim().isNotEmpty) {
+      return (health[key] as String).trim();
+    }
+    return null;
+  }
+
+  final status = readStr('status')?.toLowerCase();
+  final lastError = readStr('last_error_code');
+  final failed = readInt('failed_jobs');
+  final hasBadStatus = status != null &&
+      status != 'refreshed' &&
+      status != 'ok' &&
+      status != 'synced';
+  if ((lastError != null && lastError.isNotEmpty) ||
+      (failed != null && failed > 0) ||
+      hasBadStatus) {
+    if (failed != null && failed > 0) {
+      return 'Đồng bộ Google Calendar gặp lỗi ($failed tác vụ chưa đẩy được).';
+    }
+    return 'Đồng bộ Google Calendar chưa hoàn tất — vui lòng kiểm tra lại kết nối.';
+  }
+
+  final linksDiverged = readInt('links_diverged');
+  final linksDeletedExternally = readInt('links_deleted_externally');
+  final issues = (linksDiverged ?? 0) + (linksDeletedExternally ?? 0);
+  if (issues > 0) {
+    return 'Đã kiểm tra lịch Google (phát hiện $issues phiên bị thay đổi hoặc xóa ngoài lịch).';
+  }
+
   final enqueued = readInt('enqueued_jobs') ?? readInt('queued_jobs');
   if (enqueued != null && enqueued > 0) {
     return 'Đã gửi đồng bộ ($enqueued phiên đang chờ đẩy).';
   }
+
+  final jobsProcessed = readInt('jobs_processed');
+  if (jobsProcessed != null && jobsProcessed > 0) {
+    return 'Đã đồng bộ Google Calendar ($jobsProcessed phiên).';
+  }
+
+  final synced = readInt('synced_links');
   if (synced != null && synced > 0) {
     return 'Đã đồng bộ Google Calendar ($synced phiên).';
   }
-  return 'Đã đồng bộ lịch Google.';
+
+  final linksChecked = readInt('links_checked');
+  if (linksChecked != null && linksChecked > 0) {
+    return 'Đã kiểm tra $linksChecked phiên trên Google Calendar (không có thay đổi).';
+  }
+
+  if (jobsProcessed == 0 && (linksChecked == null || linksChecked == 0)) {
+    return 'Lịch Google đã ở trạng thái mới nhất (không có phiên chờ đồng bộ).';
+  }
+
+  return 'Đã làm mới kết nối Google Calendar.';
 }
 
 /// Một lịch trong tài khoản Google (Lịch chính, Lịch học, ...).

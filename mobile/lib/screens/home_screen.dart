@@ -62,6 +62,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _openingRecoveredCheckIn = false;
   String? _expiredNoticeRunId;
   bool _showingStreakCelebration = false;
+  final Set<String> _pendingDeleteTaskIds = {};
 
   @override
   void initState() {
@@ -943,7 +944,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 !(focus.stage == FocusStage.ended &&
                     session.sessionId == focus.session?.sessionId) &&
                 !(focus.isActiveRun &&
-                    session.sessionId == focus.session?.sessionId))
+                    session.sessionId == focus.session?.sessionId) &&
+                !(session.taskId != null &&
+                    _pendingDeleteTaskIds.contains(session.taskId)))
             .toList()
           ..sort(
             (a, b) => a.scheduledStart.compareTo(b.scheduledStart),
@@ -1217,16 +1220,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final title = session.taskTitle != 'Phiên tập trung'
         ? session.taskTitle
         : session.stepTitle;
-    final deleted = await confirmAndDeleteTask(
+    scheduleTaskDeleteWithUndo(
       context,
       taskId: taskId,
       taskTitle: title,
       taskRevision: session.taskRevision,
       api: _api,
+      onOptimisticHide: () {
+        if (!mounted) return;
+        setState(() => _pendingDeleteTaskIds.add(taskId));
+      },
+      onRestore: () {
+        if (!mounted) return;
+        setState(() => _pendingDeleteTaskIds.remove(taskId));
+      },
+      onCommitted: () {
+        if (!mounted) return;
+        setState(() => _pendingDeleteTaskIds.remove(taskId));
+        unawaited(_refreshAll());
+      },
     );
-    if (deleted && mounted) {
-      await _refreshAll();
-    }
   }
 
   Widget _sessionTile(

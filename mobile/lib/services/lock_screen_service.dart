@@ -25,9 +25,9 @@ class LockScreenService {
   Future<bool> isPinningEnabled() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getBool(_pinningPrefKey) ?? true;
+      return prefs.getBool(_pinningPrefKey) ?? false;
     } catch (_) {
-      return true;
+      return false;
     }
   }
 

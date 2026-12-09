@@ -35,9 +35,14 @@ class TaskSummaryScreen extends StatefulWidget {
 
   /// Bản tóm tắt đã đọc gần nhất: mở lại màn không đọc lặp.
   static String? _lastRecapKey;
+  static final Map<String, String> _unsentClarifications = {};
 
   @visibleForTesting
   static void debugResetRecap() => _lastRecapKey = null;
+
+  @visibleForTesting
+  static void debugClearUnsentClarifications() =>
+      _unsentClarifications.clear();
 
   @override
   State<TaskSummaryScreen> createState() => _TaskSummaryScreenState();
@@ -47,6 +52,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   late final TextEditingController _scopeController;
   late final TextEditingController _clarificationController;
   late final FocusNode _scopeFocusNode;
+  TaskProvider? _taskProvider;
+  final List<AvailabilitySlot> _pendingRemovedSlots = [];
   bool _isSubmitting = false;
   bool _editingTitle = false;
   String? _clarificationError;
@@ -190,18 +197,60 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     setState(() => _voiceBusy = false); // build sau → đọc lại bản mới
   }
 
+  String _clarificationCacheKey(TaskProvider task) =>
+      task.draft?.draftId ?? 'no_draft:${task.inputText.trim()}';
+
+  void _saveClarificationCache(TaskProvider task, String value) {
+    final key = _clarificationCacheKey(task);
+    if (value.trim().isEmpty) {
+      TaskSummaryScreen._unsentClarifications.remove(key);
+    } else {
+      TaskSummaryScreen._unsentClarifications[key] = value;
+    }
+  }
+
+  void _clearClarificationState(TaskProvider task) {
+    _clarificationController.clear();
+    TaskSummaryScreen._unsentClarifications.remove(_clarificationCacheKey(task));
+  }
+
+  void _clearPendingUndo() {
+    _pendingRemovedSlots.clear();
+    MelbelSnackBarGuard.invalidateOwner(
+      this,
+      messenger: ScaffoldMessenger.maybeOf(context),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
-    _initialDeadline = context.read<TaskProvider>().deadline;
-    _scopeController =
-        TextEditingController(text: context.read<TaskProvider>().scope);
-    _clarificationController = TextEditingController();
+    final task = context.read<TaskProvider>();
+    _taskProvider = task;
+    _initialDeadline = task.deadline;
+    _scopeController = TextEditingController(text: task.scope);
+    _clarificationController = TextEditingController(
+      text: TaskSummaryScreen
+              ._unsentClarifications[_clarificationCacheKey(task)] ??
+          '',
+    );
     _scopeFocusNode = FocusNode();
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _taskProvider = context.read<TaskProvider>();
+  }
+
+  @override
   void dispose() {
+    final task = _taskProvider;
+    if (task != null) {
+      _saveClarificationCache(task, _clarificationController.text);
+    }
+    _pendingRemovedSlots.clear();
+    MelbelSnackBarGuard.invalidateOwner(this);
     unawaited(_hush());
     final listener = _listenerInstance;
     if (listener != null) unawaited(listener.dispose().catchError((_) {}));
@@ -364,6 +413,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     bool keepAll = false,
   }) async {
     if (_isSubmitting || task.isApiBusy) return;
+    _clearPendingUndo();
     setState(() {
       _clarificationError = null;
       _isSubmitting = true;
@@ -378,7 +428,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
       }
       if (!mounted) return;
       _initialDeadline = task.deadline;
-      _clarificationController.clear();
+      _clearClarificationState(task);
       _showPendingPlanSnackBarIfNeeded(task);
       setState(() {});
     } on ApiException catch (error) {
@@ -394,6 +444,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     String message,
   ) async {
     if (_isSubmitting || task.isApiBusy) return;
+    _clearPendingUndo();
     setState(() {
       _clarificationError = null;
       _isSubmitting = true;
@@ -402,7 +453,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
       await task.submitClarification(message);
       if (!mounted) return;
       _initialDeadline = task.deadline;
-      _clarificationController.clear();
+      _clearClarificationState(task);
       _showPendingPlanSnackBarIfNeeded(task);
       setState(() {});
     } on ApiException catch (error) {
@@ -416,6 +467,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   Future<void> _continue({bool createCandidate = true}) async {
     unawaited(_hush());
     if (_isSubmitting) return;
+    _clearPendingUndo();
     final task = context.read<TaskProvider>();
     if (task.isApiBusy) return;
     final draft = task.draft;
@@ -487,7 +539,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
           fallbackMessage: answer,
         );
         _initialDeadline = task.deadline;
-        if (mounted) _clarificationController.clear();
+        if (mounted) _clearClarificationState(task);
       } else {
         final useAnswerAsAvailability = onlyAvailabilityIsBlocked &&
             answer.isNotEmpty &&
@@ -512,23 +564,23 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
               (optionalRequirement.isNotEmpty ||
                   useAnswerAsAvailability ||
                   task.canPlan)) {
-            _clarificationController.clear();
+            _clearClarificationState(task);
           }
           _initialDeadline = task.deadline;
           if (!task.canPlan && answer.isNotEmpty && !useAnswerAsScope) {
             await task.submitClarification(answer);
             _initialDeadline = task.deadline;
-            if (mounted) _clarificationController.clear();
+            if (mounted) _clearClarificationState(task);
           }
           if (mounted && useAnswerAsScope && task.scope.trim() == answer) {
             _scopeFocusNode.unfocus();
             _scopeController.text = task.scope;
-            _clarificationController.clear();
+            _clearClarificationState(task);
           }
         } else if (draft != null && !task.canPlan && answer.isNotEmpty) {
           await task.submitClarification(answer);
           _initialDeadline = task.deadline;
-          if (mounted) _clarificationController.clear();
+          if (mounted) _clearClarificationState(task);
         } else if (draft == null || !task.canPlan) {
           await task.prepareDraftAndAnalyze();
           _initialDeadline = task.deadline;
@@ -623,6 +675,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   Future<void> _saveDraft() async {
     final task = context.read<TaskProvider>();
     if (_isSubmitting || task.isApiBusy) return;
+    _clearPendingUndo();
+    _saveClarificationCache(task, _clarificationController.text);
     unawaited(_hush());
     setState(() => _isSubmitting = true);
     task.setScope(_scopeController.text.trim());
@@ -1103,12 +1157,30 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                                         : () {
                                             final removed = editableSlots[i];
                                             task.removeAvailabilitySlotAt(i);
+                                            if (!MelbelSnackBarGuard
+                                                .hasActiveUndo) {
+                                              _pendingRemovedSlots.clear();
+                                            }
+                                            _pendingRemovedSlots.add(removed);
+                                            final snapshot =
+                                                List<AvailabilitySlot>.from(
+                                              _pendingRemovedSlots,
+                                            );
+                                            final count = snapshot.length;
                                             showMelbelUndoSnackBar(
                                               context,
-                                              message:
-                                                  'Đã xóa khung ${removed.label}',
-                                              onUndo: () => task
-                                                  .addAvailabilitySlot(removed),
+                                              owner: this,
+                                              message: count == 1
+                                                  ? 'Đã xóa khung ${removed.label}'
+                                                  : 'Đã xóa $count khung giờ',
+                                              onUndo: () {
+                                                for (final slot in snapshot) {
+                                                  task.addAvailabilitySlot(
+                                                    slot,
+                                                  );
+                                                }
+                                                _pendingRemovedSlots.clear();
+                                              },
                                             );
                                           },
                                   ),
@@ -1175,6 +1247,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                                             }
                                             showMelbelUndoSnackBar(
                                               context,
+                                              owner: this,
                                               message:
                                                   'Đã xóa giờ rảnh khỏi bản nháp.',
                                               onUndo: () =>
@@ -1500,7 +1573,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                           errorText: _clarificationError,
                           errorMaxLines: 2,
                         ),
-                        onChanged: (_) {
+                        onChanged: (value) {
+                          _saveClarificationCache(task, value);
                           if (_clarificationError != null) {
                             setState(() => _clarificationError = null);
                           }
@@ -1524,6 +1598,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                         controller: _clarificationController,
                         minLines: 1,
                         maxLines: 3,
+                        onChanged: (value) =>
+                            _saveClarificationCache(task, value),
                         decoration:
                             const InputDecoration(labelText: 'Yêu cầu của bạn'),
                       ),

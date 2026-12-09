@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,14 +11,42 @@ import 'package:proplan_va/core/api_session.dart';
 import 'package:proplan_va/core/theme.dart';
 import 'package:proplan_va/models/focus_session_model.dart';
 import 'package:proplan_va/models/outbox_record.dart';
+import 'package:proplan_va/models/task_model.dart';
 import 'package:proplan_va/providers/focus_provider.dart';
 import 'package:proplan_va/providers/task_provider.dart';
 import 'package:proplan_va/repositories/local_database_manager.dart';
 import 'package:proplan_va/repositories/local_outbox_repository.dart';
 import 'package:proplan_va/repositories/local_run_repository.dart';
+import 'package:proplan_va/screens/focus_review_screens.dart';
 import 'package:proplan_va/screens/focus_screen.dart';
 import 'package:proplan_va/services/focus_native_controller.dart';
+import 'package:proplan_va/services/lock_screen_service.dart';
 import 'package:proplan_va/services/outbox_replay_worker.dart';
+import 'package:proplan_va/services/timer_service.dart';
+import 'package:proplan_va/services/voice_playback_service.dart';
+
+class _NoopVoiceSink implements VoiceAudioSink {
+  @override
+  Future<void> playBytes(Uint8List bytes, {String? mimeType}) async {}
+
+  @override
+  Future<void> stop() async {}
+}
+
+class _NoopDeviceSpeaker implements DeviceSpeaker {
+  @override
+  Future<bool> speak(String text) async => false;
+
+  @override
+  Future<void> stop() async {}
+}
+
+VoicePlaybackService _noopVoicePlayback() => VoicePlaybackService(
+      post: (_, __) async => <String, dynamic>{},
+      audioSink: _NoopVoiceSink(),
+      deviceSpeaker: _NoopDeviceSpeaker(),
+      cache: MemoryTtsAudioCache(),
+    );
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -910,4 +940,794 @@ void main() {
       await tester.pump();
     });
   });
+
+  group('Issue #36 & #38 regression tests', () {
+    test(
+        'FC-07: flushThoughtsBeforeSignOut flushes all >20 pending thoughts across batches',
+        () async {
+      final repo = InMemoryOutboxRepository();
+      final base = DateTime.now().toUtc();
+      for (var i = 0; i < 25; i++) {
+        await repo.enqueueOutboxRecord(
+          OutboxRecord(
+            clientEventId: 'thought_fc07_$i',
+            eventType: OutboxEventType.thoughtCapture,
+            endpoint: '/thoughts',
+            httpMethod: 'POST',
+            payload: {
+              'client_thought_id': 'thought_fc07_$i',
+              'input_type': 'text',
+              'text_content': 'Note $i',
+              'attempt_count': 1,
+              'capture_state': 'captured_only',
+            },
+            occurredAt: base.add(Duration(seconds: i)),
+            holdUntil: base.add(const Duration(seconds: 10)),
+          ),
+        );
+      }
+
+      var posted = 0;
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          if (options.path == '/thoughts') {
+            posted++;
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'data': {
+                  'thought_id': 'srv_thought_$posted',
+                  'thought_revision': 1,
+                },
+              },
+            ));
+          } else {
+            handler.reject(DioException(
+              requestOptions: options,
+              type: DioExceptionType.badResponse,
+              response: Response(requestOptions: options, statusCode: 404),
+            ));
+          }
+        }));
+
+      final worker = OutboxReplayWorker(
+        repository: repo,
+        apiClient: ApiClient(dio: dio),
+      );
+      addTearDown(worker.stopListening);
+
+      expect(await repo.getPendingThoughtCaptureCount(), 25);
+      final remaining = await worker.flushThoughtsBeforeSignOut(
+        timeout: const Duration(seconds: 5),
+      );
+      expect(remaining, 0);
+      expect(posted, 25);
+      expect(await repo.getPendingThoughtCaptureCount(), 0);
+    });
+
+    test(
+        'FC-01: syncRunEnd resolves 409 DEVICE_CONFLICT via optional /runs/active + /runs/{id} when already ended',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final fakeClock = FakeClock(DateTime.utc(2026, 12, 9, 10, 0, 0));
+      final nowUtc = fakeClock.now().toUtc();
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          if (options.path == '/capabilities') {
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {'data': {}},
+            ));
+          } else if (options.path == '/sessions/sess_fc01/start') {
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'data': {
+                  'run_id': 'run_fc01',
+                  'session_id': 'sess_fc01',
+                  'device_id': 'dev_1',
+                  'run_revision': 1,
+                  'run_state': 'running',
+                  'started_at': nowUtc.toIso8601String(),
+                  'planned_ends_at':
+                      nowUtc.add(const Duration(minutes: 25)).toIso8601String(),
+                },
+              },
+            ));
+          } else if (options.path == '/runs/run_fc01/end') {
+            handler.reject(DioException(
+              requestOptions: options,
+              response: Response(
+                requestOptions: options,
+                statusCode: 409,
+                data: {
+                  'error': {
+                    'code': 'DEVICE_CONFLICT',
+                    'message': 'Phiên đã kết thúc trên thiết bị khác.',
+                  },
+                },
+              ),
+            ));
+          } else if (options.path == '/runs/active') {
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {'data': null},
+            ));
+          } else if (options.path == '/runs/run_fc01' ||
+              options.path == '/runs/run_fc01/check-in') {
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'data': {
+                  'run_id': 'run_fc01',
+                  'session_id': 'sess_fc01',
+                  'device_id': 'dev_1',
+                  'run_revision': 2,
+                  'run_state': 'ended',
+                  'check_in': {
+                    'checkin_id': 'ci_fc01',
+                    'response_state': 'open',
+                    'response_revision': 1,
+                  },
+                },
+              },
+            ));
+          } else {
+            handler.reject(DioException(
+              requestOptions: options,
+              type: DioExceptionType.badResponse,
+              response: Response(requestOptions: options, statusCode: 404),
+            ));
+          }
+        }));
+
+      final provider = FocusProvider(
+        api: ApiClient(dio: dio),
+        repository: InMemoryRunRepository(),
+        clock: fakeClock,
+        voicePlayback: _noopVoicePlayback(),
+      );
+      addTearDown(provider.dispose);
+
+      await provider.startSession(
+        FocusSessionInfo(
+          sessionId: 'sess_fc01',
+          scheduleRevision: 1,
+          taskTitle: 'Task FC01',
+          stepTitle: 'Step FC01',
+          scheduledStart: nowUtc,
+          scheduledEnd: nowUtc.add(const Duration(minutes: 25)),
+          workSeconds: 1500,
+          restSeconds: 0,
+          microTaskText: 'Mở tài liệu',
+          segments: const [
+            SessionSegmentModel(
+              kind: 'work',
+              durationSeconds: 1500,
+              orderIndex: 0,
+            ),
+          ],
+        ),
+        skipReminder: true,
+      );
+      await provider.startRun();
+      expect(provider.isActiveRun, isTrue);
+
+      await provider.endEarly();
+      expect(provider.needsEndSync, isFalse);
+      expect(provider.isOffline, isFalse);
+      expect(provider.runError, isNull);
+      expect(provider.hasOpenCheckIn, isTrue);
+    });
+
+    test(
+        'FC-02: _adoptActiveRunData preserves segment_index and avoids double-counting work_elapsed_seconds',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final fakeClock = FakeClock(DateTime.utc(2026, 12, 9, 11, 0, 0));
+      final nowUtc = fakeClock.now().toUtc();
+      int? submittedWorkSeconds;
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          if (options.path == '/capabilities') {
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {'data': {}},
+            ));
+          } else if (options.path == '/runs/active') {
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'data': {
+                  'run_id': 'run_fc02',
+                  'session_id': 'sess_fc02',
+                  'device_id': 'dev_fc02',
+                  'run_revision': 1,
+                  'run_state': 'running',
+                  'segment_index': 1,
+                  'work_elapsed_seconds': 800,
+                  'started_at': nowUtc
+                      .subtract(const Duration(seconds: 800))
+                      .toIso8601String(),
+                  'planned_ends_at':
+                      nowUtc.add(const Duration(seconds: 400)).toIso8601String(),
+                  'segments': const [
+                    {'kind': 'work', 'duration_seconds': 600, 'order_index': 0},
+                    {'kind': 'work', 'duration_seconds': 600, 'order_index': 1},
+                  ],
+                },
+              },
+            ));
+          } else if (options.path == '/runs/run_fc02/end') {
+            final body = options.data as Map<String, dynamic>;
+            submittedWorkSeconds =
+                (body['work_elapsed_seconds'] as num?)?.toInt();
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'data': {
+                  'run_id': 'run_fc02',
+                  'session_id': 'sess_fc02',
+                  'device_id': 'dev_fc02',
+                  'run_revision': 2,
+                  'run_state': 'ended',
+                },
+              },
+            ));
+          } else {
+            handler.reject(DioException(
+              requestOptions: options,
+              type: DioExceptionType.badResponse,
+              response: Response(requestOptions: options, statusCode: 404),
+            ));
+          }
+        }));
+
+      final provider = FocusProvider(
+        api: ApiClient(dio: dio),
+        repository: InMemoryRunRepository(),
+        clock: fakeClock,
+        voicePlayback: _noopVoicePlayback(),
+      );
+      addTearDown(provider.dispose);
+
+      await provider.restore(recoverRemoteActiveRun: true);
+      expect(provider.segmentIndex, 1);
+      expect(provider.actualWorkSeconds, 800);
+
+      await provider.endEarly();
+      expect(provider.actualWorkSeconds, 800);
+      expect(submittedWorkSeconds, 800);
+    });
+
+    test(
+        'FC-08: restore on expired ended run skips duplicate /end outbox and flushes _pendingResponse skip',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final fakeClock = FakeClock(DateTime.utc(2026, 12, 9, 12, 0, 0));
+      final nowUtc = fakeClock.now().toUtc();
+      final runRepo = InMemoryRunRepository();
+      final outboxRepo = InMemoryOutboxRepository();
+      final session = FocusSessionInfo(
+        sessionId: 'sess_fc08',
+        scheduleRevision: 1,
+        taskTitle: 'Task FC08',
+        stepTitle: 'Step FC08',
+        scheduledStart: nowUtc.subtract(const Duration(minutes: 40)),
+        scheduledEnd: nowUtc.subtract(const Duration(minutes: 15)),
+        workSeconds: 1500,
+        restSeconds: 0,
+        microTaskText: 'Mở app',
+        segments: const [
+          SessionSegmentModel(
+            kind: 'work',
+            durationSeconds: 1500,
+            orderIndex: 0,
+          ),
+        ],
+      );
+      await runRepo.saveActiveRun({
+        'session': session.toJson(),
+        'server_run': {
+          'run_id': 'run_fc08',
+          'session_id': 'sess_fc08',
+          'device_id': 'dev_fc08',
+          'run_revision': 2,
+          'run_state': 'ended',
+          'check_in': {
+            'checkin_id': 'ci_fc08',
+            'response_state': 'open',
+            'response_revision': 1,
+          },
+        },
+        'pending_response': {
+          'expected_response_revision': 1,
+          'responded_at':
+              nowUtc.subtract(const Duration(minutes: 10)).toIso8601String(),
+          'session_outcome': 'skipped',
+          'skip_scope': 'this_session',
+        },
+        'run_ends_at':
+            nowUtc.subtract(const Duration(minutes: 10)).toIso8601String(),
+        'segments': session.effectiveSegments.map((s) => s.toJson()).toList(),
+        'segment_index': 1,
+        'actual_work_seconds': 1500,
+        'stage': FocusStage.ended.name,
+      });
+
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          handler.reject(DioException(
+            requestOptions: options,
+            type: DioExceptionType.connectionError,
+          ));
+        }));
+
+      final provider = FocusProvider(
+        api: ApiClient(dio: dio),
+        repository: runRepo,
+        outboxRepository: outboxRepo,
+        clock: fakeClock,
+      );
+      addTearDown(provider.dispose);
+
+      await provider.restore();
+      final pending = await outboxRepo.fetchPendingBatch(asOf: nowUtc);
+      expect(
+        pending.where((r) => r.eventType == OutboxEventType.runEventBatch),
+        isEmpty,
+      );
+      final checkins = pending
+          .where((r) => r.eventType == OutboxEventType.checkinResponse)
+          .toList();
+      expect(checkins.length, 1);
+      expect(checkins.first.endpoint, '/check-ins/ci_fc08/response');
+      expect(await runRepo.loadActiveRun(), isNull);
+    });
+  });
+
+  group('Issue #55 & #57 regression tests', () {
+    test(
+        'FC-02: FocusSessionInfo.fromSessionSnapshot hydrates task_id, task_title and is_last_session_of_step',
+        () {
+      final info = FocusSessionInfo.fromSessionSnapshot({
+        'session_id': 'sess_snap_fc02',
+        'task_id': 'task_snap_fc02',
+        'task_title': 'Viết luận văn',
+        'title': 'Chương 1',
+        'scheduled_start': '2026-12-09T10:00:00Z',
+        'scheduled_end': '2026-12-09T10:25:00Z',
+        'work_seconds': 1500,
+        'rest_seconds': 0,
+        'is_last_session_of_step': true,
+      });
+      expect(info.taskId, 'task_snap_fc02');
+      expect(info.taskTitle, 'Viết luận văn');
+      expect(info.isLastSessionOfStep, isTrue);
+    });
+
+    test(
+        'FC-03: slow restore does not overwrite newly started session and endBlockingActiveRun preserves local device_id',
+        () async {
+      SharedPreferences.setMockInitialValues({'focus_device_id': 'my-device-1'});
+      final fakeClock = FakeClock(DateTime.utc(2026, 12, 9, 13, 0, 0));
+      final nowUtc = fakeClock.now().toUtc();
+      final activeRunGate = Completer<void>();
+      var blockingEndCalls = 0;
+
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) async {
+          if (options.path == '/capabilities') {
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {'data': {}},
+            ));
+          } else if (options.path == '/runs/active') {
+            if (!activeRunGate.isCompleted) {
+              await activeRunGate.future;
+            }
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'data': {
+                  'run_id': 'run_old_remote',
+                  'session_id': 'sess_old_remote',
+                  'device_id': 'other-device-9',
+                  'run_revision': 2,
+                  'run_state': 'running',
+                  'started_at': nowUtc.toIso8601String(),
+                  'planned_ends_at':
+                      nowUtc.add(const Duration(minutes: 25)).toIso8601String(),
+                },
+              },
+            ));
+          } else if (options.path == '/sessions/sess_user_new/start') {
+            handler.reject(DioException(
+              requestOptions: options,
+              response: Response(
+                requestOptions: options,
+                statusCode: 409,
+                data: {
+                  'error': {
+                    'code': 'ACTIVE_RUN_EXISTS',
+                    'message': 'Đang có phiên khác đang chạy.',
+                  },
+                },
+              ),
+            ));
+          } else if (options.path == '/runs/run_old_remote/end') {
+            blockingEndCalls++;
+            if (blockingEndCalls == 1) {
+              handler.reject(DioException(
+                requestOptions: options,
+                response: Response(
+                  requestOptions: options,
+                  statusCode: 409,
+                  data: {
+                    'error': {
+                      'code': 'REVISION_CONFLICT',
+                      'message': 'Phiên đã thay đổi revision.',
+                    },
+                  },
+                ),
+              ));
+            } else {
+              handler.resolve(Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: {
+                  'data': {
+                    'run_id': 'run_old_remote',
+                    'run_state': 'ended',
+                    'run_revision': 3,
+                  },
+                },
+              ));
+            }
+          } else {
+            handler.reject(DioException(
+              requestOptions: options,
+              type: DioExceptionType.badResponse,
+              response: Response(requestOptions: options, statusCode: 404),
+            ));
+          }
+        }));
+
+      final provider = FocusProvider(
+        api: ApiClient(dio: dio),
+        repository: InMemoryRunRepository(),
+        clock: fakeClock,
+        voicePlayback: _noopVoicePlayback(),
+      );
+      addTearDown(provider.dispose);
+
+      final restoreFuture = provider.restore(recoverRemoteActiveRun: true);
+      await provider.startSession(
+        FocusSessionInfo(
+          sessionId: 'sess_user_new',
+          scheduleRevision: 1,
+          taskTitle: 'User Task',
+          stepTitle: 'User Step',
+          scheduledStart: nowUtc,
+          scheduledEnd: nowUtc.add(const Duration(minutes: 25)),
+          workSeconds: 1500,
+          restSeconds: 0,
+          microTaskText: 'Mở app',
+          segments: const [],
+        ),
+        skipReminder: true,
+      );
+      activeRunGate.complete();
+      await restoreFuture;
+      expect(provider.session?.sessionId, 'sess_user_new');
+
+      await provider.startRun();
+      expect(provider.hasBlockingActiveRun, isTrue);
+
+      final ended = await provider.endBlockingActiveRun();
+      expect(ended, isTrue);
+      expect(blockingEndCalls, 2);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('focus_device_id'), 'my-device-1');
+    });
+
+    test(
+        'FC-07: flushThoughtsBeforeSignOut renews token on 401 and finishes batch',
+        () async {
+      var renewCalled = 0;
+      ApiSession.current = ApiSession(
+        'owner_401',
+        token: 'expired_token',
+      )..renew = () async {
+          renewCalled++;
+          ApiSession.current = ApiSession(
+            'owner_401',
+            token: 'fresh_token',
+          );
+          return true;
+        };
+      final repo = InMemoryOutboxRepository();
+      final now = DateTime.now().toUtc();
+      await repo.enqueueOutboxRecord(
+        OutboxRecord(
+          clientEventId: 'th_401_1',
+          eventType: OutboxEventType.thoughtCapture,
+          endpoint: '/thoughts',
+          httpMethod: 'POST',
+          payload: {
+            'client_thought_id': 'th_401_1',
+            'input_type': 'text',
+            'text_content': 'Ghi chú trước khi đăng xuất',
+            'attempt_count': 1,
+            'capture_state': 'captured_only',
+          },
+          occurredAt: now,
+          holdUntil: now.add(const Duration(seconds: 5)),
+        ),
+      );
+
+      var attempt = 0;
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          attempt++;
+          if (attempt == 1) {
+            handler.reject(DioException(
+              requestOptions: options,
+              response: Response(requestOptions: options, statusCode: 401),
+            ));
+          } else {
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'data': {'thought_id': 'srv_401_1', 'thought_revision': 1},
+              },
+            ));
+          }
+        }));
+
+      final worker = OutboxReplayWorker(
+        repository: repo,
+        apiClient: ApiClient(dio: dio),
+      );
+      addTearDown(worker.stopListening);
+
+      final remaining = await worker.flushThoughtsBeforeSignOut(
+        timeout: const Duration(seconds: 5),
+      );
+      expect(renewCalled, 1);
+      expect(remaining, 0);
+      expect(await repo.getPendingThoughtCaptureCount(), 0);
+    });
+
+    test(
+        'FC-09: LockScreenService pinning defaults to false and recoverOnAppStart stops pinning when awaitingCheckIn',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      const channel = MethodChannel('proplan/device_state');
+      var stopLockTaskCalls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'stopFocusLockTask') {
+          stopLockTaskCalls++;
+          return true;
+        }
+        return null;
+      });
+      try {
+        final nowUtc = DateTime.now().toUtc();
+        SharedPreferences.setMockInitialValues({
+          'focus_active_run':
+              '{"run_id":"run_wait_ci","ends_at":"${nowUtc.subtract(const Duration(seconds: 10)).toIso8601String()}","step_title":"Test","phases":[]}',
+        });
+        expect(await LockScreenService.instance.isPinningEnabled(), isFalse);
+        final recovery =
+            await FocusNativeController.instance.recoverOnAppStart();
+        expect(recovery.state, FocusRecoveryState.awaitingCheckIn);
+        expect(stopLockTaskCalls, 1);
+      } finally {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
+    test(
+        'FC-06a: restAfterCheckIn releases focus mode even after continuation handoff sets stage to reminder',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      const channel = MethodChannel('proplan/device_state');
+      const notifChannel =
+          MethodChannel('dexterous.com/flutter/local_notifications');
+      var stopLockTaskCalls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'stopFocusLockTask') {
+          stopLockTaskCalls++;
+          return true;
+        }
+        return null;
+      });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(notifChannel, (call) async => null);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMessageHandler(
+        'dev.fluttercommunity.plus/android_alarm_manager',
+        (_) async => const JSONMethodCodec().encodeSuccessEnvelope(true),
+      );
+      FocusProvider? provider;
+      try {
+        final nowUtc = DateTime.now().toUtc();
+        final endedAt = nowUtc.subtract(const Duration(minutes: 1));
+        final session = FocusSessionInfo(
+          sessionId: 'sess_fc06_back',
+          scheduleRevision: 1,
+          taskTitle: 'Task FC06',
+          stepTitle: 'Step FC06',
+          scheduledStart: endedAt.subtract(const Duration(minutes: 25)),
+          scheduledEnd: endedAt,
+          workSeconds: 1500,
+          restSeconds: 0,
+          microTaskText: 'Mở vở',
+          segments: const [],
+        );
+        final activeRunJson =
+            '{"run_id":"run_fc06_prev","ends_at":"${endedAt.toIso8601String()}","step_title":"Step FC06","phases":[]}';
+        SharedPreferences.setMockInitialValues({
+          'focus_active_run': activeRunJson,
+        });
+        final runRepo = InMemoryRunRepository();
+        await runRepo.saveActiveRun({
+          'session': session.toJson(),
+          'server_run': {
+            'run_id': 'run_fc06_prev',
+            'session_id': 'sess_fc06_back',
+            'device_id': 'dev_fc06',
+            'run_revision': 2,
+            'run_state': 'ended',
+          },
+          'run_ends_at': endedAt.toIso8601String(),
+          'segments': session.effectiveSegments.map((s) => s.toJson()).toList(),
+          'segment_index': 1,
+          'actual_work_seconds': 1500,
+          'stage': FocusStage.ended.name,
+        });
+        provider = FocusProvider(
+          api: ApiClient(bindSession: false),
+          repository: runRepo,
+          voicePlayback: _noopVoicePlayback(),
+        );
+        await provider.restore();
+        expect(provider.stage, FocusStage.ended);
+
+        await provider.restAfterCheckIn();
+        expect(stopLockTaskCalls, greaterThanOrEqualTo(1));
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString('focus_active_run'), isNull);
+
+        // Failed continuation handoff also releases previous run lock/DND.
+        await prefs.setString('focus_active_run', activeRunJson);
+        final callsBeforeHandoff = stopLockTaskCalls;
+        await provider.startSession(
+          FocusSessionInfo(
+            sessionId: 'sess_fc06_next',
+            scheduleRevision: 1,
+            taskTitle: 'Task Next',
+            stepTitle: 'Step Next',
+            scheduledStart: DateTime.now(),
+            scheduledEnd: DateTime.now().add(const Duration(minutes: 25)),
+            workSeconds: 1500,
+            restSeconds: 0,
+            microTaskText: 'Mở vở',
+            segments: const [],
+          ),
+          continueImmediately: true,
+        );
+        expect(provider.stage, FocusStage.reminder);
+        await provider.restAfterCheckIn();
+        expect(stopLockTaskCalls, greaterThan(callsBeforeHandoff));
+        expect(prefs.getString('focus_active_run'), isNull);
+        expect(provider.stage, FocusStage.ended);
+      } finally {
+        provider?.dispose();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMessageHandler(
+          'dev.fluttercommunity.plus/android_alarm_manager',
+          null,
+        );
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(notifChannel, null);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
+    testWidgets(
+        'FC-06b: popping NextFocusActionScreen invokes restAfterCheckIn when Back pressed',
+        (tester) async {
+      final spyProvider = _SpyRestFocusProvider();
+      final session = FocusSessionInfo(
+        sessionId: 'sess_fc06_widget',
+        scheduleRevision: 1,
+        taskTitle: 'Task FC06 Widget',
+        stepTitle: 'Step FC06 Widget',
+        scheduledStart: DateTime.now().subtract(const Duration(minutes: 25)),
+        scheduledEnd: DateTime.now(),
+        workSeconds: 1500,
+        restSeconds: 0,
+        microTaskText: 'Mở vở',
+        segments: const [],
+      );
+      try {
+        await tester.pumpWidget(
+          ChangeNotifierProvider<FocusProvider>.value(
+            value: spyProvider,
+            child: MaterialApp(
+              theme: MelbelTheme.themeFor(isDark: false),
+              home: Builder(
+                builder: (context) => Scaffold(
+                  body: ElevatedButton(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              NextFocusActionScreen(session: session),
+                        ),
+                      );
+                    },
+                    child: const Text('Push Next'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Push Next'));
+        await tester.pumpAndSettle();
+        expect(find.byType(NextFocusActionScreen), findsOneWidget);
+
+        Navigator.of(
+          tester.element(find.byType(NextFocusActionScreen)),
+        ).pop();
+        await tester.pumpAndSettle();
+        expect(find.byType(NextFocusActionScreen), findsNothing);
+        expect(spyProvider.restAfterCheckInCalls, 1);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        spyProvider.dispose();
+      }
+    });
+  });
+}
+
+class _SpyRestFocusProvider extends FocusProvider {
+  _SpyRestFocusProvider()
+      : super(
+          api: ApiClient(bindSession: false),
+          repository: InMemoryRunRepository(),
+          voicePlayback: _noopVoicePlayback(),
+        );
+
+  int restAfterCheckInCalls = 0;
+
+  @override
+  bool get isActiveRun => false;
+
+  @override
+  Future<void> restAfterCheckIn() async {
+    restAfterCheckInCalls++;
+  }
 }

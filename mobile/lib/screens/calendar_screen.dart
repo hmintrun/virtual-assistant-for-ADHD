@@ -50,6 +50,18 @@ class _CalendarScreenState extends State<CalendarScreen> {
   bool _cached = false;
   String? _error;
   int _request = 0;
+  final Set<String> _pendingDeleteTaskIds = {};
+
+  List<Map<String, dynamic>> get _visibleSessions =>
+      _pendingDeleteTaskIds.isEmpty
+          ? _sessions
+          : _sessions
+              .where((s) => !_pendingDeleteTaskIds.contains(s['task_id']))
+              .toList(growable: false);
+
+  void _rebuildSessionIndex() {
+    _sessionsByDay = _indexSessionsByDay(_visibleSessions);
+  }
 
   @override
   void initState() {
@@ -99,7 +111,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
       if (mounted && request == _request) {
         setState(() {
           _sessions = sessions;
-          _sessionsByDay = _indexSessionsByDay(sessions);
+          _rebuildSessionIndex();
           _cached = service.usedCache;
         });
         final streak = StreakProvider.maybeOf(context, listen: false);
@@ -567,14 +579,36 @@ class _CalendarScreenState extends State<CalendarScreen> {
       return;
     }
     if (selected is _CalendarDeleteTaskRequest) {
-      final deleted = await confirmAndDeleteTask(
+      scheduleTaskDeleteWithUndo(
         context,
         taskId: selected.taskId,
         taskTitle: selected.taskTitle,
         taskRevision: selected.taskRevision,
         api: _api,
+        onOptimisticHide: () {
+          if (!mounted) return;
+          setState(() {
+            _pendingDeleteTaskIds.add(selected.taskId);
+            _rebuildSessionIndex();
+          });
+        },
+        onRestore: () {
+          if (!mounted) return;
+          setState(() {
+            _pendingDeleteTaskIds.remove(selected.taskId);
+            _rebuildSessionIndex();
+          });
+        },
+        onCommitted: () {
+          if (!mounted) return;
+          setState(() {
+            _pendingDeleteTaskIds.remove(selected.taskId);
+            _sessions.removeWhere((s) => s['task_id'] == selected.taskId);
+            _rebuildSessionIndex();
+          });
+          unawaited(_load());
+        },
       );
-      if (deleted && mounted) await _load();
       return;
     }
     if (selected is FocusSessionInfo) {
@@ -1261,16 +1295,16 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                         if (streak != null &&
                                             !_loading &&
                                             _error == null &&
-                                            _sessions.isNotEmpty)
+                                            _visibleSessions.isNotEmpty)
                                           const SizedBox(width: 6),
                                         if (!_loading &&
                                             _error == null &&
-                                            _sessions.isNotEmpty)
+                                            _visibleSessions.isNotEmpty)
                                           SizedBox(
                                             height: 32,
                                             child: MelbelStatusPill(
                                               label:
-                                                  '${_sessions.length} phiên',
+                                                  '${_visibleSessions.length} phiên',
                                               icon: Icons.event_note_outlined,
                                               tone: MelbelCardTone.sage,
                                             ),
@@ -1718,7 +1752,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
                       ],
                     ),
                   ],
-                  if (!_loading && _error == null && _sessions.isEmpty) ...[
+                  if (!_loading &&
+                      _error == null &&
+                      _visibleSessions.isEmpty) ...[
                     const SizedBox(height: 10),
                     Container(
                       decoration: BoxDecoration(
@@ -1859,7 +1895,7 @@ class _CalendarSurfaceTokens {
       hairline: Color(0xFFEBDDF5),
       ink: Color(0xFF351844),
       mutedInk: Color(0xFF6C5B7B),
-      accent: Color(0xFF8958CE),
+      accent: Color(0xFF6A3AB2),
       goldWash: Color(0xFFFDF2D8),
       goldInk: Color(0xFFC98B2B),
     );

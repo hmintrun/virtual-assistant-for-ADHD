@@ -21,6 +21,7 @@ void showCalendarFallbackSnackBar(
     'Chưa đọc được Google Calendar (mất quyền hoặc mất mạng). '
     'Kết nối lại trong Tài khoản, hoặc xếp theo giờ rảnh bạn đã nhập.',
     duration: const Duration(seconds: 10),
+    ignoreIfUndoActive: false,
     action: SnackBarAction(
       label: 'Dùng giờ rảnh nhập tay',
       onPressed: onUseManualAvailability,

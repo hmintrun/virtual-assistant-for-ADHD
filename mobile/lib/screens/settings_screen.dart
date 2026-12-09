@@ -53,7 +53,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool? _dndGranted;
   bool? _exactAlarmGranted;
   bool? _fullScreenGranted;
-  bool _focusPinningEnabled = true;
+  bool _focusPinningEnabled = false;
 
   bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;

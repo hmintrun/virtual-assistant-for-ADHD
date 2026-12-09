@@ -477,10 +477,16 @@ void main() {
         await tester.tap(find.text('Open'));
         await tester.pumpAndSettle();
 
-        expect(find.text('Nới hạn chót'), findsNothing);
+        expect(find.text('Nới hạn chót'), findsOneWidget);
         expect(find.text('Chọn hạn chót mới'), findsNothing);
         expect(
           find.widgetWithText(PrimaryCta, 'Thêm giờ rảnh trước hạn'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Nới hạn chót'));
+        await tester.pumpAndSettle();
+        expect(
+          find.widgetWithText(PrimaryCta, 'Chọn hạn chót mới'),
           findsOneWidget,
         );
         await tester.tap(find.text('Giảm phạm vi'));
@@ -490,15 +496,15 @@ void main() {
           findsOneWidget,
         );
         await tester.dragUntilVisible(
-          find.text('Giữ giờ rảnh hiện tại'),
+          find.text('Lưu phương án chưa chốt'),
           find.byType(ListView),
           const Offset(0, -150),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Giữ giờ rảnh hiện tại'));
+        await tester.tap(find.text('Lưu phương án chưa chốt'));
         await tester.pumpAndSettle();
 
-        await tester.tap(find.widgetWithText(PrimaryCta, 'Giữ giờ rảnh hiện tại'));
+        await tester.tap(find.widgetWithText(PrimaryCta, 'Lưu phương án chưa chốt'));
         await tester.pumpAndSettle();
         expect(popped, FeasibilityAdjustment.keepCurrent);
       },

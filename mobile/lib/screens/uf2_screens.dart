@@ -529,20 +529,35 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal> {
       );
 }
 
-enum FeasibilityAdjustment { deadline, availability, scope, keepCurrent }
+enum FeasibilityAdjustment {
+  deadline,
+  applySuggestedDeadline,
+  availability,
+  scope,
+  keepCurrent,
+}
 
 /// Bảng chọn nới hạn chót thống nhất cho UF1 (Đổi hạn chót) và UF2 (Nới hạn chót):
 /// 3 mức nhanh (+2 giờ, +1 ngày, +3 ngày) + chọn ngày & giờ cụ thể.
 Future<DateTime?> showMelbelExtendDeadlineSheet(
   BuildContext context, {
   DateTime? currentDeadline,
+  DateTime? suggestedDeadline,
   required String Function(DateTime?) formatDeadline,
 }) async {
   final now = DateTime.now();
   final base = (currentDeadline != null && currentDeadline.isAfter(now))
       ? currentDeadline.toLocal()
       : now;
-  final quickOptions = [
+  final quickOptions = <(String, DateTime, IconData)>[
+    if (suggestedDeadline != null &&
+        suggestedDeadline.isAfter(now) &&
+        (currentDeadline == null || suggestedDeadline.isAfter(currentDeadline)))
+      (
+        'Gợi ý đủ giờ',
+        suggestedDeadline.toLocal(),
+        Icons.auto_awesome_rounded,
+      ),
     ('Thêm 2 giờ', base.add(const Duration(hours: 2)), Icons.more_time_rounded),
     ('Thêm 1 ngày', base.add(const Duration(days: 1)), Icons.today_rounded),
     ('Thêm 3 ngày', base.add(const Duration(days: 3)), Icons.date_range_rounded),
@@ -654,6 +669,8 @@ class FeasibilityScreen extends StatefulWidget {
     this.breakdownSummaryLines = const [],
     this.earliestFeasibleEndAt,
     this.suggestedExtraFreeMinutesPerDay,
+    this.canConfirmPartial = false,
+    this.scheduledSessionCount = 0,
   });
 
   final int? deficitMinutes;
@@ -665,6 +682,8 @@ class FeasibilityScreen extends StatefulWidget {
   final List<String> breakdownSummaryLines;
   final DateTime? earliestFeasibleEndAt;
   final int? suggestedExtraFreeMinutesPerDay;
+  final bool canConfirmPartial;
+  final int scheduledSessionCount;
 
   @override
   State<FeasibilityScreen> createState() => _FeasibilityScreenState();
@@ -673,12 +692,26 @@ class FeasibilityScreen extends StatefulWidget {
 class _FeasibilityScreenState extends State<FeasibilityScreen> {
   FeasibilityAdjustment _choice = FeasibilityAdjustment.availability;
 
+  String get _keepCurrentLabel => widget.canConfirmPartial
+      ? 'Chốt phần đã xếp lịch'
+      : 'Lưu phương án chưa chốt';
+
   String get _ctaLabel => switch (_choice) {
         FeasibilityAdjustment.deadline => 'Chọn hạn chót mới',
+        FeasibilityAdjustment.applySuggestedDeadline => 'Áp dụng mốc gợi ý',
         FeasibilityAdjustment.availability => 'Thêm giờ rảnh trước hạn',
         FeasibilityAdjustment.scope => 'Sửa phạm vi cần làm',
-        FeasibilityAdjustment.keepCurrent => 'Giữ giờ rảnh hiện tại',
+        FeasibilityAdjustment.keepCurrent => _keepCurrentLabel,
       };
+
+  String _formatEarliest(DateTime dateTime) {
+    final local = dateTime.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    final dd = local.day.toString().padLeft(2, '0');
+    final mo = local.month.toString().padLeft(2, '0');
+    return '$hh:$mm $dd/$mo';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -686,7 +719,19 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
     final palette = context.melbel;
     final theme = Theme.of(context);
     final textTheme = theme.textTheme;
-    const options = [
+    final keepTitle = _keepCurrentLabel;
+    final keepSubtitle = widget.canConfirmPartial
+        ? (widget.scheduledSessionCount > 0
+            ? 'Chốt trước ${widget.scheduledSessionCount} phiên đã xếp được'
+            : 'Chốt trước các phiên đã xếp được')
+        : 'Giữ phương án hiện tại để điều chỉnh sau';
+    final options = [
+      (
+        FeasibilityAdjustment.deadline,
+        'Nới hạn chót',
+        'Lùi hạn để đủ giờ xếp lịch',
+        Icons.event_repeat_rounded,
+      ),
       (
         FeasibilityAdjustment.availability,
         'Bổ sung giờ rảnh',
@@ -701,8 +746,8 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
       ),
       (
         FeasibilityAdjustment.keepCurrent,
-        'Giữ giờ rảnh hiện tại',
-        'Giữ giờ rảnh này, chốt phần đã xếp',
+        keepTitle,
+        keepSubtitle,
         Icons.bookmark_outline_rounded,
       ),
     ];
@@ -730,10 +775,30 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-            child: PrimaryCta(
-              label: _ctaLabel,
-              icon: Icons.arrow_forward_rounded,
-              onPressed: () => Navigator.pop(context, _choice),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (widget.earliestFeasibleEndAt != null &&
+                    widget.earliestFeasibleEndAt!.isAfter(DateTime.now())) ...[
+                  SecondaryCta(
+                    key: const ValueKey('feasibility-apply-suggested-deadline'),
+                    label:
+                        'Áp dụng mốc gợi ý (${_formatEarliest(widget.earliestFeasibleEndAt!)})',
+                    icon: Icons.auto_fix_high_rounded,
+                    onPressed: () => Navigator.pop(
+                      context,
+                      FeasibilityAdjustment.applySuggestedDeadline,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                PrimaryCta(
+                  label: _ctaLabel,
+                  icon: Icons.arrow_forward_rounded,
+                  onPressed: () => Navigator.pop(context, _choice),
+                ),
+              ],
             ),
           ),
         ),

@@ -400,8 +400,16 @@ class _NextFocusActionScreenState extends State<NextFocusActionScreen> {
           final next = snapshot.data;
           final canStartNextNow = next != null &&
               next.scheduledStart.difference(DateTime.now()).inMinutes <= 15;
-          return FocusReviewPage(
-            title: 'Tiếp theo',
+          return PopScope(
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop) return;
+              final focus = context.read<FocusProvider>();
+              if (!focus.isActiveRun) {
+                unawaited(focus.restAfterCheckIn());
+              }
+            },
+            child: FocusReviewPage(
+              title: 'Tiếp theo',
             children: [
               const ReviewHeader('Đã ghi nhận phiên', null,
                   expression: CatExpression.happy),
@@ -461,6 +469,7 @@ class _NextFocusActionScreenState extends State<NextFocusActionScreen> {
                 ),
               ),
             ],
+            ),
           );
         },
       );

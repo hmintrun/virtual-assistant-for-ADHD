@@ -59,6 +59,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
 
   @override
   void dispose() {
+    MelbelSnackBarGuard.invalidateOwner(this);
     WidgetsBinding.instance.removeObserver(this);
     _linkSub?.cancel();
     super.dispose();
@@ -267,6 +268,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
       });
       showMelbelUndoSnackBar(
         context,
+        owner: this,
         message: 'Đã ngắt Google Calendar. Hoàn tác sẽ mở Google để cấp lại quyền.',
         onUndo: _undoDisconnect,
       );
@@ -283,6 +285,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
   }
 
   void _undoDisconnect() {
+    if (!mounted) return;
     unawaited(_connect());
   }
 

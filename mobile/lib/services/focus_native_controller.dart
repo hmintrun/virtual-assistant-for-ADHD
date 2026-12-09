@@ -251,8 +251,9 @@ class FocusNativeController {
     }
 
     if (now.isBefore(active.endsAt.add(checkInDndTimeout))) {
-      // Đang trong 5 phút hỏi Check-in: giữ nguyên DND. Cờ màn khóa do FocusScreen
-      // (hoặc native khi chuông mở app) quản lý.
+      // Đang trong 5 phút hỏi Check-in: giữ nguyên DND, nhả Screen Pinning để
+      // user không bị kẹt khóa app ngoài phiên đếm giờ.
+      await _lockScreen.stopFocusPinning();
       return FocusRecovery(
         FocusRecoveryState.awaitingCheckIn,
         runId: active.runId,
@@ -383,6 +384,9 @@ class FocusNativeController {
         List<FocusPhase> phases,
       })?> _loadActiveRun() async {
     final prefs = await SharedPreferences.getInstance();
+    try {
+      await prefs.reload();
+    } catch (_) {}
     final raw = prefs.getString(_activeRunKey);
     if (raw == null) return null;
     final data = jsonDecode(raw) as Map<String, dynamic>;

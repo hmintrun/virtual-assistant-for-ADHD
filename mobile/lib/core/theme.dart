@@ -724,6 +724,8 @@ class MelbelTheme {
           color: dark ? palette.onSurface : palette.surface,
         ),
         actionTextColor: palette.amber,
+        closeIconColor: dark ? palette.onSurface : palette.surface,
+        insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
         ),
