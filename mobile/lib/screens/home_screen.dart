@@ -25,6 +25,7 @@ import '../widgets/task_delete_sheet.dart';
 import 'focus_review_screens.dart';
 import 'focus_screen.dart';
 import 'candidate_review_screen.dart';
+import 'support_screens.dart';
 import 'task_entry_screen.dart';
 import 'task_summary_screen.dart';
 
@@ -506,7 +507,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 MelbelHabitatBanner(
                   fullBleed: true,
                   includeSafeTop: !resumeRun,
-                  compact: hasDraft || resumeRun,
+                  compact: false,
                   greeting: _greetingText,
                   compactDate: compactDate,
                   whisper: isActiveRun
@@ -566,16 +567,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
                     ],
                   ),
-                  onTapStreak: streak == null
-                      ? null
-                      : widget.onSwitchTab != null
-                          ? () => widget.onSwitchTab!(3)
-                          : () => showMelbelStreakSheet(context, streak),
                 ),
                 Padding(
                   padding: EdgeInsets.fromLTRB(
                     horizontalPad,
-                    8,
+                    12,
                     horizontalPad,
                     MelbelMetrics.pageBottom,
                   ),
@@ -821,6 +817,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             isDark: isDark,
                             compact:
                                 hasDraft || resumeRun || hasScheduledSessions,
+                            onAskSchedule: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) =>
+                                    const CalendarVoiceQuestionScreen(),
+                              ),
+                            ),
                             onOpenThoughts: () =>
                                 Navigator.of(context).pushNamed('/thoughts'),
                           );
@@ -1810,6 +1812,7 @@ class _HomeQuickDockCard extends StatelessWidget {
   const _HomeQuickDockCard({
     required this.palette,
     required this.isDark,
+    required this.onAskSchedule,
     required this.onOpenThoughts,
     this.compact = false,
   });
@@ -1817,6 +1820,7 @@ class _HomeQuickDockCard extends StatelessWidget {
   final MelbelPalette palette;
   final bool isDark;
   final bool compact;
+  final VoidCallback onAskSchedule;
   final VoidCallback onOpenThoughts;
 
   @override
@@ -1827,7 +1831,69 @@ class _HomeQuickDockCard extends StatelessWidget {
     final linkColor =
         isDark ? const Color(0xFFFAF5FF) : const Color(0xFF895EC7);
 
-    const label = 'Hộp suy nghĩ';
+    Widget buildAction({
+      required IconData icon,
+      required String label,
+      required VoidCallback onTap,
+    }) {
+      return Semantics(
+        label: label,
+        button: true,
+        child: Tooltip(
+          message: label,
+          child: Material(
+            type: MaterialType.transparency,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                onTap();
+              },
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 48),
+                padding: EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: compact ? 10 : 12,
+                ),
+                decoration: highContrast
+                    ? BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: palette.controlOutline,
+                          width: 1.5,
+                        ),
+                      )
+                    : null,
+                alignment: Alignment.center,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 20, color: linkColor),
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            Theme.of(context).textTheme.labelLarge?.copyWith(
+                                  color: linkColor,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1835,61 +1901,25 @@ class _HomeQuickDockCard extends StatelessWidget {
         const SizedBox(height: 6),
         Container(height: 1, color: hairlineColor),
         const SizedBox(height: 2),
-        Semantics(
-          label: label,
-          button: true,
-          child: Tooltip(
-            message: label,
-            child: Material(
-              type: MaterialType.transparency,
-              borderRadius: BorderRadius.circular(12),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  onOpenThoughts();
-                },
-                child: Container(
-                  constraints: const BoxConstraints(minHeight: 48),
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: compact ? 10 : 12,
-                  ),
-                  decoration: highContrast
-                      ? BoxDecoration(
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: palette.controlOutline,
-                            width: 1.5,
-                          ),
-                        )
-                      : null,
-                  alignment: Alignment.center,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.inbox_outlined, size: 20, color: linkColor),
-                      const SizedBox(width: 7),
-                      Flexible(
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style:
-                              Theme.of(context).textTheme.labelLarge?.copyWith(
-                                    color: linkColor,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: buildAction(
+                icon: Icons.mic_none_rounded,
+                label: 'Hỏi lịch',
+                onTap: onAskSchedule,
               ),
             ),
-          ),
+            Container(width: 1, height: 24, color: hairlineColor),
+            Expanded(
+              child: buildAction(
+                icon: Icons.inbox_outlined,
+                label: 'Hộp suy nghĩ',
+                onTap: onOpenThoughts,
+              ),
+            ),
+          ],
         ),
       ],
     );

@@ -767,8 +767,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Initially Home shows streak banner and hides redundant inline Thêm việc CTA.
-        expect(find.text('Mở chuỗi tập trung'), findsOneWidget);
+        // Initially Home hides locked streak prompt and hides redundant inline Thêm việc CTA.
+        expect(find.text('Mở chuỗi tập trung'), findsNothing);
+        expect(find.byIcon(Icons.local_fire_department_rounded), findsNothing);
         expect(find.byTooltip('Thêm việc'), findsOneWidget);
         // Bottom navigation bar renders icons only (no visible text labels).
         for (final label
@@ -793,7 +794,8 @@ void main() {
         // Switch back to Hôm nay cleanly.
         await tester.tap(find.byTooltip('Hôm nay'));
         await tester.pumpAndSettle();
-        expect(find.text('Mở chuỗi tập trung'), findsOneWidget);
+        expect(find.text('Mở chuỗi tập trung'), findsNothing);
+        expect(find.byKey(const ValueKey('melbel_room_scene')), findsOneWidget);
 
         // Open Tài khoản tab and confirm streamlined view without repeated items.
         await tester.tap(find.byTooltip('Tài khoản'));

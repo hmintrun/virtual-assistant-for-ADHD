@@ -1215,19 +1215,6 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                 onPressed: _loading ? null : _showToday,
                               ),
                               const SizedBox(width: 8),
-                              _quickHeaderPill(
-                                icon: Icons.mic_none_rounded,
-                                tooltip: 'Hỏi lịch',
-                                bg: surface.goldWash,
-                                fg: surface.goldInk,
-                                onPressed: () => Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) =>
-                                        const CalendarVoiceQuestionScreen(),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
                               Expanded(
                                 child: Align(
                                   alignment: Alignment.centerRight,

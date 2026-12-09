@@ -893,7 +893,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Mở chuỗi tập trung'), findsOneWidget);
+        expect(find.text('Mở chuỗi tập trung'), findsNothing);
+        expect(find.byIcon(Icons.local_fire_department_rounded), findsNothing);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       } finally {
@@ -1393,18 +1394,22 @@ void main() {
       expect((roomRectLight.top - 100.0).abs(), lessThanOrEqualTo(1.0));
 
       expect(find.text('Chuỗi 5 ngày'), findsOneWidget);
-      expect(find.text('5 / 7'), findsOneWidget);
-
-      final streakFill = tester.widget<FractionallySizedBox>(
+      expect(find.byIcon(Icons.local_fire_department_rounded), findsOneWidget);
+      expect(find.text('5 / 7'), findsNothing);
+      expect(
         find.descendant(
-          of: find.descendant(
-            of: find.byType(MelbelHabitatBanner),
-            matching: find.byType(ClipRRect),
-          ),
-          matching: find.byType(FractionallySizedBox),
+          of: find.byType(MelbelHabitatBanner),
+          matching: find.byIcon(Icons.chevron_right_rounded),
         ),
+        findsNothing,
       );
-      expect((streakFill.widthFactor! - (5 / 7)).abs(), lessThan(0.001));
+      expect(
+        find.ancestor(
+          of: find.text('Chuỗi 5 ngày'),
+          matching: find.byType(InkWell),
+        ),
+        findsNothing,
+      );
 
       final navRect = tester.getRect(find.byType(MelbelFloatingNavBar));
       expect(navRect.width, 390.0);
@@ -2446,6 +2451,7 @@ void main() {
           expect(find.text('Thẻ nhịp tập trung ở Trang chủ'), findsOneWidget);
           expect(find.byTooltip('Tăng Tập trung'), findsOneWidget);
           expect(find.byTooltip('Giảm Tập trung'), findsOneWidget);
+          expect(find.text('Giao diện'), findsNothing);
           expect(assetImageFinder(MelbelAssets.clockAndCat), findsOneWidget);
           expect(tester.takeException(), isNull);
         }

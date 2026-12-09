@@ -2,14 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 import 'package:record/record.dart';
 
 import '../core/api_client.dart';
 import '../core/theme.dart';
 import '../core/responsive_layout.dart';
 import '../providers/streak_provider.dart';
-import '../providers/theme_provider.dart';
 import '../services/adaptation_api.dart';
 import '../services/alarm_service.dart';
 import '../services/dnd_service.dart';
@@ -748,7 +746,6 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   @override
   Widget build(BuildContext context) {
-    final theme = context.watch<ThemeProvider>();
     final streak = StreakProvider.maybeOf(context);
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
@@ -1206,41 +1203,6 @@ class _SettingsScreenState extends State<SettingsScreen>
         ],
         const SizedBox(height: 6),
         _buildPermissionsSection(palette, textTheme),
-        const SizedBox(height: 8),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const MelbelSectionHeader(
-              'Giao diện',
-              icon: Icons.contrast_rounded,
-              padding: EdgeInsets.fromLTRB(4, 6, 4, 8),
-            ),
-            MelbelMorphSegmentedControl<String>(
-              options: const [
-                (
-                  value: 'light',
-                  label: 'Sáng',
-                  icon: Icons.wb_sunny_outlined,
-                ),
-                (
-                  value: 'dark',
-                  label: 'Tối',
-                  icon: Icons.nightlight_outlined,
-                ),
-                (
-                  value: 'system',
-                  label: 'Tự động',
-                  icon: Icons.brightness_auto_outlined,
-                ),
-              ],
-              selected:
-                  (theme.appearance == 'light' || theme.appearance == 'dark')
-                      ? theme.appearance
-                      : 'system',
-              onChanged: theme.setAppearance,
-            ),
-          ],
-        ),
         if (_preferences != null && _changes.isNotEmpty) ...[
           const SizedBox(height: 16),
           PrimaryCta(

@@ -472,7 +472,7 @@ void main() {
       expect(find.text('Google Calendar'), findsOneWidget);
       expect(find.text('Thêm việc'), findsOneWidget);
       expect(find.byTooltip('Xem hôm nay'), findsOneWidget);
-      expect(find.byTooltip('Hỏi lịch'), findsOneWidget);
+      expect(find.byTooltip('Hỏi lịch'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
@@ -961,7 +961,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('HomeScreen keeps Hộp suy nghĩ quick link and removes redundant Lịch tuần and Sổ nhịp',
+  testWidgets('HomeScreen shows Hỏi lịch and Hộp suy nghĩ quick links and removes redundant Lịch tuần and Sổ nhịp',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -996,6 +996,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.byTooltip('Hỏi lịch'), findsOneWidget);
+      expect(find.text('Hỏi lịch'), findsOneWidget);
       expect(find.byTooltip('Hộp suy nghĩ'), findsOneWidget);
       expect(find.byTooltip('Lịch tuần'), findsNothing);
       expect(find.text('Lịch tuần'), findsNothing);
@@ -1097,7 +1099,7 @@ void main() {
   });
 
   testWidgets(
-      'CalendarScreen aligns Xem hôm nay, Hỏi lịch, streak, and session pills on one 32dp row at 320px',
+      'CalendarScreen aligns Xem hôm nay, streak, and session pills on one 32dp row at 320px',
       (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;
@@ -1121,17 +1123,14 @@ void main() {
     await tester.pumpAndSettle();
 
     final todayFinder = find.byTooltip('Xem hôm nay');
-    final voiceFinder = find.byTooltip('Hỏi lịch');
+    expect(find.byTooltip('Hỏi lịch'), findsNothing);
     final streakFinder = find.byType(MelbelStatusPill).first;
 
     final todayRect = tester.getRect(todayFinder);
-    final voiceRect = tester.getRect(voiceFinder);
     final streakRect = tester.getRect(streakFinder);
 
-    expect((todayRect.center.dy - voiceRect.center.dy).abs(), lessThan(2.0));
     expect((todayRect.center.dy - streakRect.center.dy).abs(), lessThan(2.0));
     expect(todayRect.height, 32.0);
-    expect(voiceRect.height, 32.0);
     expect(streakRect.height, 32.0);
     expect(find.byTooltip('Tài khoản'), findsNothing);
     expect(tester.takeException(), isNull);

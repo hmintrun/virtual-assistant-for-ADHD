@@ -9,7 +9,7 @@ import 'melbel_ui.dart';
 /// Living habitat hero displaying the Handoff v1.0 header strip (optional
 /// [topOverlay]), exact `630:333` clean [RoomScene] room artwork with smooth
 /// 240ms Day/Night crossfade, a live interactive [MelbelMascot], live speech
-/// bubble, and the interactive [StreakCard] strip.
+/// bubble, and an optional static streak pill once unlocked.
 class MelbelHabitatBanner extends StatelessWidget {
   const MelbelHabitatBanner({
     required this.greeting,
@@ -94,8 +94,9 @@ class MelbelHabitatBanner extends StatelessWidget {
       onPetted: onPetted,
     );
 
-    final showStreakFooter =
-        currentStreak != null && !currentStreak.introDismissed;
+    final showStreakFooter = currentStreak != null &&
+        !currentStreak.introDismissed &&
+        currentStreak.isUnlocked;
 
     final habitatContent = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -104,13 +105,11 @@ class MelbelHabitatBanner extends StatelessWidget {
         wallHeader,
         roomScene,
         if (showStreakFooter)
-          _HabitatRhythmFooter(
+          _HabitatStreakBadge(
             streak: currentStreak,
             isDark: isDark,
             highContrast: highContrast,
-            reducedMotion: reducedMotion,
             fullBleed: fullBleed,
-            onTap: onTapStreak,
           ),
       ],
     );
@@ -348,217 +347,74 @@ class _RoomBubbleTailPainter extends CustomPainter {
       oldDelegate.color != color;
 }
 
-class _HabitatRhythmFooter extends StatelessWidget {
-  const _HabitatRhythmFooter({
+class _HabitatStreakBadge extends StatelessWidget {
+  const _HabitatStreakBadge({
     required this.streak,
     required this.isDark,
     required this.highContrast,
-    required this.reducedMotion,
     required this.fullBleed,
-    this.onTap,
   });
 
   final StreakProvider streak;
   final bool isDark;
   final bool highContrast;
-  final bool reducedMotion;
   final bool fullBleed;
-  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
-    final animDuration =
-        reducedMotion ? Duration.zero : const Duration(milliseconds: 240);
     final days = streak.effectiveDisplayStreak;
-    final unlocked = streak.isUnlocked;
-    final tier = streak.currentTier;
+    final flameColor =
+        isDark ? const Color(0xFFF4D68E) : const Color(0xFFD97706);
 
-    final double progress;
-    final String label;
-    final String ratioText;
-    if (!unlocked) {
-      progress = (days / StreakProvider.unlockDays).clamp(0.0, 1.0).toDouble();
-      label = 'Mở chuỗi tập trung';
-      ratioText = '$days / ${StreakProvider.unlockDays}';
-    } else if (days >= 100) {
-      progress = 1.0;
-      label = 'Chuỗi $days ngày';
-      ratioText = 'Bền vững';
-    } else {
-      progress = (days / tier.nextTarget).clamp(0.0, 1.0).toDouble();
-      label = 'Chuỗi $days ngày';
-      ratioText = '$days / ${tier.nextTarget}';
-    }
-
-    final fgColor =
-        isDark ? const Color(0xFFFAF5FF) : const Color(0xFF352044);
-    final subColor =
-        isDark ? const Color(0xFFC1AFD1) : const Color(0xFF857197);
-    final cardSurface =
-        isDark ? const Color(0xFF2B2139) : const Color(0xFFFEFAF7);
-    final gold = isDark ? const Color(0xFFF4D68E) : const Color(0xFFFFDF80);
-    final iconColor =
-        isDark ? const Color(0xFF382345) : const Color(0xFF806216);
-    final trackColor = highContrast
-        ? palette.controlOutline.withValues(alpha: 0.3)
-        : (isDark ? const Color(0xFF6B557C) : const Color(0xFFEDE2FB));
-    final hairlineColor =
-        isDark ? const Color(0xFF695672) : const Color(0xFFE4D7ED);
-
-    final rowContent = Material(
-      color: fullBleed ? Colors.transparent : MelbelFinchColors.surface(isDark),
-      shape: fullBleed
-          ? null
-          : RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20),
-              side: highContrast
-                  ? BorderSide(color: palette.controlOutline, width: 1.5)
-                  : BorderSide.none,
+    final pill = Semantics(
+      label: 'Chuỗi tập trung $days ngày',
+      excludeSemantics: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: palette.amberSoft,
+          borderRadius: BorderRadius.circular(999),
+          border: highContrast
+              ? Border.all(color: palette.controlOutline, width: 1.5)
+              : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.local_fire_department_rounded,
+              size: 17,
+              color: flameColor,
             ),
-      clipBehavior: fullBleed ? Clip.none : Clip.antiAlias,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(fullBleed ? 16 : 20),
-        onTap: onTap == null
-            ? null
-            : () {
-                HapticFeedback.selectionClick();
-                onTap!();
-              },
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: fullBleed ? 60 : 64),
-          child: Padding(
-            padding: fullBleed
-                ? const EdgeInsets.symmetric(horizontal: 16, vertical: 12)
-                : const EdgeInsets.fromLTRB(12, 12, 12, 12),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: gold,
-                    shape: BoxShape.circle,
-                  ),
-                  alignment: Alignment.center,
-                  child: Icon(
-                    streak.todayDone
-                        ? Icons.check_circle_rounded
-                        : Icons.calendar_today_rounded,
-                    size: 19,
-                    color: iconColor,
-                  ),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                'Chuỗi $days ngày',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.labelLarge?.copyWith(
+                  fontSize: 13.5,
+                  height: 18 / 13.5,
+                  color: palette.onAmberSoft,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: textTheme.titleMedium?.copyWith(
-                                fontSize: 16.5,
-                                height: 22 / 16.5,
-                                color: fgColor,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            ratioText,
-                            style: textTheme.labelMedium?.copyWith(
-                              fontSize: 14.5,
-                              height: 18 / 14.5,
-                              color: subColor,
-                              fontWeight: FontWeight.w600,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 18,
-                            color: subColor,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Padding(
-                        padding: const EdgeInsets.only(right: 4),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(999),
-                          child: SizedBox(
-                            height: 9,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                DecoratedBox(
-                                  decoration: BoxDecoration(color: trackColor),
-                                ),
-                                FractionallySizedBox(
-                                  alignment: Alignment.centerLeft,
-                                  widthFactor: progress,
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      color: gold,
-                                      borderRadius: BorderRadius.circular(999),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
 
-    if (fullBleed) {
-      return ColoredBox(
-        color: cardSurface,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 2),
-            rowContent,
-            Container(
-              height: 1,
-              margin: const EdgeInsets.symmetric(horizontal: 16),
-              color: hairlineColor,
-            ),
-          ],
-        ),
-      );
-    }
-
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-      child: AnimatedContainer(
-        duration: animDuration,
-        curve: Curves.easeInOut,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(20),
-          boxShadow: MelbelFinchColors.specShadow(highContrast: highContrast),
-        ),
-        child: rowContent,
+      padding: fullBleed
+          ? const EdgeInsets.fromLTRB(16, 10, 16, 0)
+          : const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: pill,
       ),
     );
   }
