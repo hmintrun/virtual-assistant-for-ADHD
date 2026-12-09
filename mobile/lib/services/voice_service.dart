@@ -386,7 +386,8 @@ class Uf1VoiceRecorderService {
 class OnDeviceSpeechService {
   OnDeviceSpeechService({
     SpeechToText? speech,
-    this.silenceTimeout = const Duration(milliseconds: 2200),
+    // Cùng mức với mic ghi âm UF1 (3,8s): người ADHD-I hay ngừng 2–3s để nghĩ.
+    this.silenceTimeout = Uf1VoiceRecorderService.defaultSilenceTimeout,
     this.noSpeechTimeout = const Duration(seconds: 7),
   }) : _speech = speech ?? SpeechToText();
 

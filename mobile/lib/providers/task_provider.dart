@@ -791,7 +791,9 @@ class TaskProvider extends ChangeNotifier {
           current.summaryConfirmedRevision != current.summaryRevision) {
         current = await _confirmDraftSummaryInApi(current, revision);
       }
-      final proposal = stepProposal?.trim();
+      final carried =
+          stepProposal == null ? _takeCarriedStepProposal(current.draftId) : null;
+      final proposal = (stepProposal ?? carried)?.trim();
       if (proposal != null && proposal.isNotEmpty) {
         current = await _accept(
           _planningApi.updateStepProposal(draft: current, proposal: proposal),
@@ -818,6 +820,9 @@ class TaskProvider extends ChangeNotifier {
         revision,
       );
       _candidate = generated;
+      // Chỉ bỏ bản bước mang theo khi đã tạo phương án thành công (lỗi/thử lại
+      // vẫn giữ được các bước người dùng đã duyệt).
+      if (carried != null) _carriedStepProposal = null;
       _markCandidateFresh();
       await _persist();
     });
@@ -904,11 +909,13 @@ class TaskProvider extends ChangeNotifier {
 
   /// UF2 bằng giọng: câu đổi HẠN CHÓT / GIỜ RẢNH ("nới hạn thêm 1 ngày",
   /// "thêm giờ rảnh 7 giờ sáng mai") thuộc bản tóm tắt UF1 → gửi cho AI sửa
-  /// tóm tắt (Python tính ngày giờ), rồi xếp lại lịch GIỮ NGUYÊN các bước cũ.
+  /// tóm tắt (Python tính ngày giờ). KHÔNG tự xác nhận tóm tắt hay tạo lại
+  /// phương án (Project.md §7.1): màn UF2 đưa người dùng về Tóm tắt để duyệt.
   ///
-  /// Trả null khi đã có phương án mới; ngược lại trả câu để Melbel nói (AI cần
-  /// hỏi thêm / câu nói không đổi được gì).
-  Future<String?> reviseDraftByInstruction(String instruction) async {
+  /// `changed`: tóm tắt đã đổi → về màn Tóm tắt. Không đổi → giữ phương án cũ,
+  /// `question` là câu AI cần hỏi thêm (nếu có).
+  Future<({bool changed, String? question})> reviseDraftByInstruction(
+      String instruction) async {
     final before = _draft;
     final previous = _candidate;
     if (before == null) throw const ApiException('Chưa có bản nháp để sửa.');
@@ -934,29 +941,49 @@ class TaskProvider extends ChangeNotifier {
       }
     }
     final changed = fingerprint(after) != beforeKey;
-    if (!changed || !canPlan) {
-      // Không đổi gì → vẫn phải xếp lại vì bản tóm tắt đã sang revision mới.
-      if (canPlan) await _regenerateKeepingSteps(previous);
-      if (!canPlan) _restoreCandidate(previous);
-      return question ?? (changed ? null : 'no_change');
+    if (!changed) {
+      _restoreCandidate(previous);
+      return (changed: false, question: question);
     }
-    await _regenerateKeepingSteps(previous);
-    return null;
+    // Giữ các bước (kèm thời lượng) người dùng đã duyệt cho lần tạo phương án
+    // kế tiếp từ màn Tóm tắt, để sửa hạn không làm mất chỉnh sửa bước.
+    final proposal = stepProposalFrom(previous);
+    if (proposal != null && after != null) {
+      _carriedStepProposal = (draftId: after.draftId, text: proposal);
+    }
+    return (changed: true, question: question);
   }
 
-  Future<void> _regenerateKeepingSteps(PlanCandidateModel? previous) async {
-    final titles = (previous?.steps ?? const [])
-        .map((step) => (step['title'] as String? ?? '').trim())
-        .where((title) => title.isNotEmpty)
-        .toList();
-    await generateCandidateOnBackend(
-      stepProposal: titles.isEmpty
-          ? null
-          : [
-              for (var i = 0; i < titles.length; i++)
-                'Bước ${i + 1}: ${titles[i]}',
-            ].join('\n'),
-    );
+  /// Bước của phương án trước, chờ dùng lại khi tạo phương án mới cho đúng
+  /// bản nháp này (sau khi sửa hạn/giờ rảnh bằng giọng ở UF2).
+  ({String draftId, String text})? _carriedStepProposal;
+
+  @visibleForTesting
+  String? get carriedStepProposal => _carriedStepProposal?.text;
+
+  String? _takeCarriedStepProposal(String draftId) {
+    final carried = _carriedStepProposal;
+    if (carried == null || carried.draftId != draftId) return null;
+    return carried.text;
+  }
+
+  /// "Bước 1: Đọc chương 1 (khoảng 50 phút) — đầu ra: tóm tắt 1 trang" — gửi
+  /// kèm thời lượng gốc (chưa nhân hệ số đệm) và đầu ra để AI giữ đúng các
+  /// bước người dùng đã duyệt, kể cả bước chưa được xếp phiên.
+  static String? stepProposalFrom(PlanCandidateModel? candidate) {
+    if (candidate == null) return null;
+    final lines = <String>[];
+    for (final step in candidate.steps) {
+      final title = (step['title'] as String? ?? '').trim();
+      if (title.isEmpty) continue;
+      final baseSeconds = (step['estimated_base_seconds'] as num?)?.toInt() ?? 0;
+      final minutes = (baseSeconds / 60).round();
+      final output = (step['expected_output'] as String? ?? '').trim();
+      lines.add('Bước ${lines.length + 1}: $title'
+          '${minutes > 0 ? ' (khoảng $minutes phút)' : ''}'
+          '${output.isNotEmpty ? ' — đầu ra: $output' : ''}');
+    }
+    return lines.isEmpty ? null : lines.join('\n');
   }
 
   void _restoreCandidate(PlanCandidateModel? previous) {

@@ -44,11 +44,17 @@ class TaskSummaryScreen extends StatefulWidget {
   static void debugClearUnsentClarifications() =>
       _unsentClarifications.clear();
 
+  /// Số màn Tóm tắt đang nằm trong ngăn xếp: màn Kế hoạch dùng để biết nên
+  /// quay lại (pop) hay mở mới khi cần người dùng duyệt lại tóm tắt.
+  static int _openCount = 0;
+  static bool get isOpenBelow => _openCount > 0;
+
   @override
   State<TaskSummaryScreen> createState() => _TaskSummaryScreenState();
 }
 
-class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
+class _TaskSummaryScreenState extends State<TaskSummaryScreen>
+    with WidgetsBindingObserver {
   late final TextEditingController _scopeController;
   late final TextEditingController _clarificationController;
   late final FocusNode _scopeFocusNode;
@@ -69,6 +75,37 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   VoidCallback? _finishListening;
   VoidCallback? _primaryVoiceAction;
   String _recap = '';
+
+  /// Tăng khi mở mic / rời màn / app vào nền → kết quả STT tới muộn bị bỏ.
+  int _voiceToken = 0;
+
+  bool get _isCurrentRoute => ModalRoute.of(context)?.isCurrent ?? true;
+
+  void _invalidateVoice() {
+    _voiceToken++;
+    final wasListening = _listening || _finishListening != null;
+    _finishListening = null;
+    if (!wasListening) return;
+    unawaited(_listener.stop().catchError((_) {}));
+    if (mounted) {
+      setState(() {
+        _listening = false;
+        _heard = '';
+      });
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      final task = _taskProvider;
+      if (task != null) {
+        _saveClarificationCache(task, _clarificationController.text);
+      }
+      unawaited(_hush());
+      _invalidateVoice();
+    }
+  }
 
   PlanSpeaker get _speaker => _speakerInstance ??=
       widget.speaker ?? CandidateReviewScreen.defaultSpeaker;
@@ -112,20 +149,22 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
       return;
     }
     if (_voiceBusy) return;
+    // Token lấy trước khi chờ loa dừng: vào nền giữa chừng → không bật mic.
+    final token = ++_voiceToken;
     await _hush();
-    if (!mounted) return;
+    if (!mounted || token != _voiceToken || !_isCurrentRoute) return;
     setState(() {
       _listening = true;
       _heard = '';
     });
     var finished = false;
+    bool stale() => token != _voiceToken || !mounted;
     void finish({bool process = true}) {
-      if (finished) return;
+      if (finished || stale()) return;
       finished = true;
       _finishListening = null;
-      if (!mounted) return;
       setState(() => _listening = false);
-      if (process) unawaited(_handleVoice(_heard));
+      if (process) unawaited(_handleVoice(_heard, token: token));
     }
 
     _finishListening = finish;
@@ -133,21 +172,25 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     try {
       started = await _listener.start(
         onWords: (words, isFinal) {
-          if (!mounted || finished) return;
+          if (finished || stale()) return;
+          if (!_isCurrentRoute) {
+            _invalidateVoice();
+            return;
+          }
           setState(() => _heard = words);
           if (isFinal) finish();
         },
         onError: (_) {
-          if (finished) return;
+          if (finished || stale()) return;
           finish(process: false);
-          unawaited(_say(PlanVoiceSummary.unclearPrompt));
+          if (_isCurrentRoute) unawaited(_say(PlanVoiceSummary.unclearPrompt));
         },
         onDone: finish,
       );
     } catch (_) {
       started = false;
     }
-    if (!started && !finished) {
+    if (!started && !finished && !stale()) {
       finish(process: false);
       if (mounted) showMelbelSnackBar(context, 'Chưa bật được mic trên máy này.');
     }
@@ -155,8 +198,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
 
   /// "ok / tạo phương án" → đi tiếp; "để sau" → lưu nháp; câu khác → gửi AI
   /// sửa bản tóm tắt (Python tính ngày giờ) rồi Melbel đọc lại bản mới.
-  Future<void> _handleVoice(String transcript) async {
+  Future<void> _handleVoice(String transcript, {int? token}) async {
     if (!mounted) return;
+    if (token != null && token != _voiceToken) return;
+    if (!_isCurrentRoute) return;
     final task = context.read<TaskProvider>();
     switch (PlanVoiceIntentParser.classify(transcript)) {
       case PlanVoiceIntent.confirm:
@@ -225,6 +270,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   @override
   void initState() {
     super.initState();
+    TaskSummaryScreen._openCount++;
+    WidgetsBinding.instance.addObserver(this);
     final task = context.read<TaskProvider>();
     _taskProvider = task;
     _initialDeadline = task.deadline;
@@ -245,6 +292,9 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
 
   @override
   void dispose() {
+    TaskSummaryScreen._openCount--;
+    WidgetsBinding.instance.removeObserver(this);
+    _voiceToken++;
     final task = _taskProvider;
     if (task != null) {
       _saveClarificationCache(task, _clarificationController.text);
@@ -273,7 +323,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     });
   }
 
+  /// Trước khi mở sheet/màn khác: tắt mic + Melbel im, bỏ câu nói tới muộn.
+  void _pauseVoiceForOverlay() {
+    _invalidateVoice();
+    unawaited(_hush());
+  }
+
   Future<void> _pickAvailability(TaskProvider task) async {
+    _pauseVoiceForOverlay();
     final picked = await showMelbelAvailabilityRangeSheet(
       context: context,
       deadline: task.deadline,
@@ -465,6 +522,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   }
 
   Future<void> _continue({bool createCandidate = true}) async {
+    _invalidateVoice();
     unawaited(_hush());
     if (_isSubmitting) return;
     _clearPendingUndo();
@@ -643,6 +701,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   }
 
   Future<void> _pickSummaryDeadline(TaskProvider task) async {
+    _pauseVoiceForOverlay();
     final now = DateTime.now();
     final current = task.deadline;
     final initial = current != null && current.isAfter(now)
@@ -677,6 +736,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     if (_isSubmitting || task.isApiBusy) return;
     _clearPendingUndo();
     _saveClarificationCache(task, _clarificationController.text);
+    _invalidateVoice();
     unawaited(_hush());
     setState(() => _isSubmitting = true);
     task.setScope(_scopeController.text.trim());
@@ -798,14 +858,12 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     final editableSlots = task.editableAvailabilitySlots;
     final canUseQuickDefaults = !task.canPlan &&
         (scopeText.isEmpty || task.deadline == null || !task.hasAvailability);
-    String? reviewQuestion;
-    for (final issue in blockers) {
-      final text = (issue['question'] ?? issue['message'])?.toString().trim();
-      if (text != null && text.isNotEmpty) {
-        reviewQuestion = text;
-        break;
-      }
-    }
+    final spokenQuestions = [
+      for (final issue in blockers)
+        if ((issue['question'] ?? issue['message'])?.toString().trim()
+            case final String text when text.isNotEmpty)
+          text,
+    ];
     _recapIfFresh(
       task,
       PlanVoiceSummary.draftRecap(
@@ -815,7 +873,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
         slots: [
           for (final slot in editableSlots) (start: slot.start, end: slot.end),
         ],
-        reviewQuestion: reviewQuestion,
+        hasAvailability: task.hasAvailability,
+        reviewQuestions: spokenQuestions,
       ),
     );
 
@@ -1414,6 +1473,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                   onPressed: _isSubmitting || task.isApiBusy
                       ? null
                       : () async {
+                          _pauseVoiceForOverlay();
                           final editAvailability = await Navigator.push<bool>(
                             context,
                             MaterialPageRoute<bool>(
@@ -1689,7 +1749,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                         padding: const EdgeInsets.only(bottom: 8),
                         child: Text(
                           _heard.isEmpty
-                              ? 'Đang nghe… nói xong im 2 giây là được'
+                              ? 'Đang nghe… nói xong im vài giây là được'
                               : 'Bạn nói: “$_heard”',
                           key: const ValueKey('summary-voice-heard'),
                           textAlign: TextAlign.center,

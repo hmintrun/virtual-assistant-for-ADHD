@@ -223,6 +223,17 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   /// Hành động của nút chính hiện tại — nói "ok/chốt" = bấm nút này.
   VoidCallback? _primaryAction;
 
+  /// Nút chính đang là "chốt kế hoạch" (ghi lịch chính thức) chứ không phải
+  /// mở sheet nới hạn → chốt bằng giọng phải có Hoàn tác 5 giây.
+  bool _primaryWritesSchedule = false;
+
+  /// Chốt bằng giọng đang chờ hết 5 giây Hoàn tác mới gửi Backend.
+  Timer? _pendingVoiceConfirm;
+
+  /// Tăng mỗi lần mở mic / rời màn / app vào nền → callback STT tới muộn của
+  /// lượt cũ bị bỏ qua, không sửa hay chốt nhầm phương án.
+  int _voiceToken = 0;
+
   /// Đang sửa bằng giọng → không đọc lại cả kế hoạch, chỉ đọc phần thay đổi.
   bool _suppressAnnouncement = false;
 
@@ -245,6 +256,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _voiceToken++;
+    _pendingVoiceConfirm?.cancel();
+    MelbelSnackBarGuard.invalidateOwner(this);
     final speaker = _speaker;
     if (speaker != null) unawaited(speaker.stop().catchError((_) {}));
     final listener = _commandListener;
@@ -256,7 +270,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
       unawaited(_stopSpeaking());
-      if (_listening) unawaited(_stopListening(process: false));
+      // Đóng app không phải là đồng ý: bỏ lệnh chốt bằng giọng đang chờ.
+      _cancelPendingVoiceConfirm();
+      _invalidateVoice();
     }
   }
 
@@ -296,24 +312,68 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   // Lệnh giọng nói
   // ---------------------------------------------------------------------------
 
+  bool get _isCurrentRoute => ModalRoute.of(context)?.isCurrent ?? true;
+
+  /// Phương án mà câu nói đang nhắm tới (đổi revision → lệnh cũ hết hiệu lực).
+  static String? _candidateKey(PlanCandidateModel? candidate) =>
+      candidate == null ? null : '${candidate.candidateId}:${candidate.raw['review_revision']}';
+
+  /// Dừng mic ngay, bỏ mọi kết quả STT còn tới muộn (rời màn, mở sheet, nền).
+  void _invalidateVoice() {
+    _voiceToken++;
+    final wasListening = _listening || _finishListening != null;
+    _finishListening = null;
+    if (wasListening) {
+      unawaited(_listener.stop().catchError((_) {}));
+      if (mounted) {
+        setState(() {
+          _listening = false;
+          _heard = '';
+        });
+      }
+    }
+  }
+
+  void _cancelPendingVoiceConfirm() {
+    _pendingVoiceConfirm?.cancel();
+    _pendingVoiceConfirm = null;
+    MelbelSnackBarGuard.invalidateOwner(
+      this,
+      messenger: mounted ? ScaffoldMessenger.maybeOf(context) : null,
+    );
+  }
+
+  /// Trước khi mở sheet/màn khác lên trên: tắt mic, bỏ lệnh chốt bằng giọng
+  /// đang chờ (đóng sheet quay lại không được tự chốt), Melbel im.
+  void _pauseVoiceForOverlay() {
+    _cancelPendingVoiceConfirm();
+    _invalidateVoice();
+    unawaited(_stopSpeaking());
+  }
+
   Future<void> _toggleListening() async {
     if (_listening) return _stopListening();
     if (_applyingVoice) return;
+    _cancelPendingVoiceConfirm();
+    // Lấy token TRƯỚC khi chờ loa dừng: app vào nền lúc đang chờ sẽ đổi token
+    // → không bật mic khi app đã ở nền.
+    final token = ++_voiceToken;
     // Mic và loa không chạy chồng: Melbel im trước khi nghe.
     await _stopSpeaking();
-    if (!mounted) return;
+    if (!mounted || token != _voiceToken || !_isCurrentRoute) return;
+    final target = _candidateKey(context.read<TaskProvider>().candidate);
     setState(() {
       _listening = true;
       _heard = '';
     });
     var finished = false;
+    bool stale() => token != _voiceToken || !mounted;
     void finish({bool process = true}) {
-      if (finished) return;
+      if (finished || stale()) return;
       finished = true;
       _finishListening = null;
-      if (!mounted) return;
       setState(() => _listening = false);
-      if (process) unawaited(_handleCommand(_heard));
+      if (process) unawaited(_handleCommand(_heard, token: token, target: target));
     }
 
     _finishListening = finish;
@@ -321,21 +381,26 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     try {
       started = await _listener.start(
         onWords: (words, isFinal) {
-          if (!mounted || finished) return;
+          if (finished || stale()) return;
+          if (!_isCurrentRoute) {
+            // Đã mở sheet/màn khác lên trên → không nghe tiếp cho màn này.
+            _invalidateVoice();
+            return;
+          }
           setState(() => _heard = words);
           if (isFinal) finish();
         },
         onError: (_) {
-          if (finished) return;
+          if (finished || stale()) return;
           finish(process: false);
-          unawaited(_speak(PlanVoiceSummary.unclearPrompt));
+          if (_isCurrentRoute) unawaited(_speak(PlanVoiceSummary.unclearPrompt));
         },
         onDone: finish,
       );
     } catch (_) {
       started = false;
     }
-    if (!started && !finished) {
+    if (!started && !finished && !stale()) {
       finish(process: false);
       if (mounted) {
         showMelbelSnackBar(context, 'Chưa bật được mic trên máy này.');
@@ -361,18 +426,25 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
 
   /// Hiểu câu vừa nói rồi làm luôn: chốt (có Hoàn tác 5s), để sau, hoặc gửi
   /// câu sửa cho AI. Câu đồng ý/để sau không tốn lượt AI.
-  Future<void> _handleCommand(String transcript) async {
+  Future<void> _handleCommand(String transcript,
+      {int? token, String? target}) async {
     if (!mounted) return;
+    // Câu tới muộn sau khi rời màn / mở sheet / phương án đã đổi → bỏ qua.
+    if (token != null && token != _voiceToken) return;
+    if (!_isCurrentRoute) return;
     final task = context.read<TaskProvider>();
     final candidate = task.candidate;
     if (candidate == null) return;
+    if (target != null && _candidateKey(candidate) != target) return;
     switch (PlanVoiceIntentParser.classify(transcript)) {
       case PlanVoiceIntent.confirm:
-        // Như tự bấm nút chính ("Ổn rồi, chốt kế hoạch" / "Nới hạn…"),
-        // không hiện thông báo hay đếm ngược.
+        // Như tự bấm nút chính. Nếu nút đó ghi lịch chính thức → chốt sau
+        // 5 giây, có Hoàn tác (AGENTS.md §4), không đếm ngược.
         final action = _primaryAction;
         if (action == null) {
           await _speak(PlanVoiceSummary.cannotConfirmPrompt);
+        } else if (_primaryWritesSchedule) {
+          _confirmByVoiceWithUndo(action);
         } else {
           action();
         }
@@ -387,7 +459,37 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     }
   }
 
+  /// Nói "chốt" → hiện "Melbel chốt kế hoạch nhé · Hoàn tác". Hết 5 giây mà
+  /// không Hoàn tác, vẫn ở màn này và phương án chưa đổi thì mới gửi Backend.
+  void _confirmByVoiceWithUndo(VoidCallback action) {
+    _cancelPendingVoiceConfirm();
+    final target = _candidateKey(context.read<TaskProvider>().candidate);
+    const window = Duration(seconds: 5);
+    showMelbelUndoSnackBar(
+      context,
+      owner: this,
+      message: 'Melbel chốt kế hoạch nhé',
+      duration: window,
+      onUndo: _cancelPendingVoiceConfirm,
+    );
+    _pendingVoiceConfirm = Timer(window, () {
+      _pendingVoiceConfirm = null;
+      if (!mounted) return;
+      // Gỡ SnackBar trước khi ghi lịch: nút "Hoàn tác" không còn bấm được sau
+      // khi đã chốt (kể cả khi TalkBack giữ SnackBar lâu hơn 5 giây).
+      ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+      MelbelSnackBarGuard.clearUndo();
+      if (!_isCurrentRoute) return;
+      if (_candidateKey(context.read<TaskProvider>().candidate) != target) {
+        return;
+      }
+      _primaryAction?.call();
+    });
+  }
+
   void _saveForLater(TaskProvider task) {
+    _cancelPendingVoiceConfirm();
+    _invalidateVoice();
     unawaited(_stopSpeaking());
     task.savePlanForLater();
     Navigator.push(
@@ -434,11 +536,21 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     setState(() => _applyingVoice = true);
     _suppressAnnouncement = true;
     String? reply;
+    var backToSummary = false;
     try {
       final regenerate = before.stale ||
           CandidateReviewScreen.hasPastSession(before, DateTime.now());
+      Future<void> reviseSummary() async {
+        final result = await task.reviseDraftByInstruction(instruction);
+        if (result.changed) {
+          backToSummary = true;
+        } else {
+          reply = result.question ?? 'no_change';
+        }
+      }
+
       if (PlanVoiceIntentParser.touchesDraft(instruction)) {
-        reply = await task.reviseDraftByInstruction(instruction);
+        await reviseSummary();
       } else if (regenerate) {
         await task.generateCandidateOnBackend(stepProposal: instruction);
       } else {
@@ -446,7 +558,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
           await task.adjustCandidateByInstruction(instruction);
         } on ApiException catch (error) {
           if (error.code != 'DRAFT_UPDATE_REQUIRED') rethrow;
-          reply = await task.reviseDraftByInstruction(instruction);
+          await reviseSummary();
         }
       }
     } on ApiException catch (error) {
@@ -462,6 +574,12 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     _suppressAnnouncement = false;
     if (!mounted) return;
     setState(() => _applyingVoice = false);
+    if (backToSummary) {
+      // Tóm tắt đã đổi (hạn/giờ rảnh) → người dùng duyệt lại ở màn Tóm tắt;
+      // Melbel ở đó đọc lại bản mới và mời "Tạo phương án".
+      _openSummaryForReview();
+      return;
+    }
     final after = task.candidate;
     if (after != null) task.takeCandidateAnnouncement(after);
     if (reply == 'no_change') {
@@ -486,6 +604,19 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     );
     _deadlineBefore = task.deadline;
     unawaited(_speak(summary));
+  }
+
+  void _openSummaryForReview() {
+    _invalidateVoice();
+    unawaited(_stopSpeaking());
+    final navigator = Navigator.of(context);
+    if (TaskSummaryScreen.isOpenBelow && navigator.canPop()) {
+      navigator.pop();
+    } else {
+      navigator.pushReplacement(MaterialPageRoute<void>(
+        builder: (_) => const TaskSummaryScreen(),
+      ));
+    }
   }
 
   static DateTime? _start(Map<String, dynamic> session) =>
@@ -932,6 +1063,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
           : null;
     }
     _primaryAction = primaryAction;
+    _primaryWritesSchedule = feasible;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -952,7 +1084,13 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                 key: const ValueKey('plan-primary-action'),
                 label: primaryLabel,
                 icon: primaryIcon,
-                onPressed: primaryAction,
+                onPressed: primaryAction == null
+                    ? null
+                    : () {
+                        // Bấm tay trong lúc lệnh chốt bằng giọng đang chờ → chỉ chạy 1 lần.
+                        _cancelPendingVoiceConfirm();
+                        primaryAction?.call();
+                      },
               ),
               const SizedBox(height: 8),
               if (_listening || _heard.isNotEmpty || _applyingVoice)
@@ -962,7 +1100,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                     _applyingVoice
                         ? 'Melbel đang xếp lại theo lời bạn…'
                         : _heard.isEmpty
-                            ? 'Đang nghe… nói xong im 2 giây là được'
+                            ? 'Đang nghe… nói xong im vài giây là được'
                             : 'Bạn nói: “$_heard”',
                     key: const ValueKey('plan-voice-heard'),
                     textAlign: TextAlign.center,
@@ -1190,6 +1328,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     Map<String, dynamic> step, {
     Iterable<Map<String, dynamic>> sessions = const [],
   }) async {
+    _pauseVoiceForOverlay();
     final task = context.read<TaskProvider>();
     final rationale = CandidateReviewScreen.formatStepEstimateLine(
       step,
@@ -1369,6 +1508,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     BuildContext context, {
     bool allowPartial = false,
   }) async {
+    _pauseVoiceForOverlay();
     final task = context.read<TaskProvider>();
     try {
       await task.confirmCandidateOnBackend(allowPartial: allowPartial);
@@ -1388,7 +1528,11 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     Map<String, dynamic> feasibility, {
     List<String> unscheduledStepTitles = const [],
   }) async {
+    _pauseVoiceForOverlay();
     final task = context.read<TaskProvider>();
+    // Khóa phương án lúc mở sheet: đổi revision trong lúc sheet mở thì lựa
+    // chọn cũ không được áp lên phương án mới.
+    final openedOn = _candidateKey(task.candidate);
     final deficitSeconds = (feasibility['deficit_seconds'] as num?)?.toInt();
     final requiredSeconds = (feasibility['required_seconds'] as num?)?.toInt();
     final availableSeconds =
@@ -1445,6 +1589,10 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       ),
     );
     if (choice == null || !context.mounted) return;
+    if (_candidateKey(context.read<TaskProvider>().candidate) != openedOn) {
+      showMelbelSnackBar(context, 'Phương án vừa được cập nhật, bạn xem lại nhé.');
+      return;
+    }
     if (choice == FeasibilityAdjustment.keepCurrent) {
       final task = context.read<TaskProvider>();
       final currentCandidate = task.candidate;

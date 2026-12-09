@@ -148,6 +148,35 @@ void main() {
     });
   });
 
+  group('PlanVoiceSummary.draftRecap — red-team UI-13', () {
+    final now = DateTime(2026, 12, 9, 20);
+    test('có lịch rảnh hằng tuần (không có khung sửa tay) → không báo thiếu giờ rảnh',
+        () {
+      final text = PlanVoiceSummary.draftRecap(
+        title: 'Ôn bài',
+        scope: 'Chương 1',
+        deadline: DateTime(2026, 12, 12, 21),
+        hasAvailability: true,
+        now: now,
+      );
+      expect(text, contains('Giờ rảnh lấy theo lịch rảnh của bạn.'));
+      expect(text, isNot(contains('còn thiếu')));
+    });
+
+    test('nhiều câu hỏi chặn → đọc đủ (tối đa 3), không lặp', () {
+      final text = PlanVoiceSummary.draftRecap(
+        title: 'Ôn bài',
+        scope: 'Chương 1',
+        deadline: DateTime(2026, 12, 12, 21),
+        hasAvailability: true,
+        reviewQuestions: const ['Câu A?', 'Câu B?', 'Câu A?', 'Câu C?', 'Câu D?'],
+        now: now,
+      );
+      expect(text, contains('Câu A? Câu B? Câu C?'));
+      expect(text, isNot(contains('Câu D?')));
+    });
+  });
+
   group('TaskSummaryScreen — giọng Melbel', () {
     testWidgets('mở màn → Melbel đọc lại 1 lần, nêu phần còn thiếu',
         (tester) async {

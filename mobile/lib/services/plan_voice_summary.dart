@@ -118,7 +118,9 @@ class PlanVoiceSummary {
     required String scope,
     DateTime? deadline,
     List<({DateTime start, DateTime end})> slots = const [],
+    bool hasAvailability = false,
     String? reviewQuestion,
+    List<String> reviewQuestions = const [],
     DateTime? now,
   }) {
     final clock = now ?? DateTime.now();
@@ -138,10 +140,13 @@ class PlanVoiceSummary {
           ? ', và ${slots.length - maxSlots} khung nữa'
           : '';
       parts.add('Giờ rảnh ${spoken.join(', ')}$more.');
+    } else if (hasAvailability) {
+      // Giờ rảnh đến từ lịch hằng tuần / Google Calendar, không có khung sửa tay.
+      parts.add('Giờ rảnh lấy theo lịch rảnh của bạn.');
     }
     final missing = [
       if (cleanScope.isEmpty) 'phạm vi',
-      if (slots.isEmpty) 'giờ rảnh',
+      if (slots.isEmpty && !hasAvailability) 'giờ rảnh',
       if (deadline == null) 'hạn chót',
     ];
     if (missing.isNotEmpty) {
@@ -150,9 +155,13 @@ class PlanVoiceSummary {
           : '${missing.sublist(0, missing.length - 1).join(', ')} và ${missing.last}';
       parts.add('Bạn còn thiếu $list.');
     }
-    final question = reviewQuestion?.trim() ?? '';
-    if (question.isNotEmpty) parts.add(question);
-    parts.add(missing.isEmpty && question.isEmpty
+    // Đọc đủ các câu hỏi đang chặn (gộp 1 vòng như UF1), tối đa 3 câu cho ngắn.
+    final questions = <String>{
+      for (final q in [reviewQuestion ?? '', ...reviewQuestions])
+        if (q.trim().isNotEmpty) q.trim(),
+    }.take(3).toList();
+    parts.addAll(questions);
+    parts.add(missing.isEmpty && questions.isEmpty
         ? 'Đủ rồi nè. Bạn bấm Tạo phương án, hoặc chạm Chỉnh sửa rồi nói thêm với mình nhé.'
         : 'Bạn sửa tay ở trên, hoặc chạm Chỉnh sửa rồi nói với mình nhé.');
     return parts.join(' ');
