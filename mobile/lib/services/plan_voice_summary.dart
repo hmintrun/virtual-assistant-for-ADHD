@@ -111,6 +111,144 @@ class PlanVoiceSummary {
     return parts.join(' ');
   }
 
+  /// Màn "Tóm tắt công việc" (UF1): Melbel đọc lại những gì đã ghi nhận,
+  /// nói rõ còn thiếu gì, và nhắc có thể sửa tay hoặc nói.
+  static String draftRecap({
+    required String title,
+    required String scope,
+    DateTime? deadline,
+    List<({DateTime start, DateTime end})> slots = const [],
+    String? reviewQuestion,
+    DateTime? now,
+  }) {
+    final clock = now ?? DateTime.now();
+    final parts = <String>['Mình ghi nhận được như này nè.'];
+    final cleanTitle = title.trim();
+    if (cleanTitle.isNotEmpty) parts.add('Việc $cleanTitle.');
+    final cleanScope = scope.trim();
+    if (cleanScope.isNotEmpty) parts.add('Phạm vi, $cleanScope.');
+    if (deadline != null) parts.add('Hạn chót ${spokenMoment(deadline, clock)}.');
+    if (slots.isNotEmpty) {
+      const maxSlots = 3;
+      final spoken = [
+        for (final slot in slots.take(maxSlots))
+          '${spokenTime(slot.start)} đến ${spokenTime(slot.end)} ${spokenDay(slot.start, clock)}',
+      ];
+      final more = slots.length > maxSlots
+          ? ', và ${slots.length - maxSlots} khung nữa'
+          : '';
+      parts.add('Giờ rảnh ${spoken.join(', ')}$more.');
+    }
+    final missing = [
+      if (cleanScope.isEmpty) 'phạm vi',
+      if (slots.isEmpty) 'giờ rảnh',
+      if (deadline == null) 'hạn chót',
+    ];
+    if (missing.isNotEmpty) {
+      final list = missing.length == 1
+          ? missing.single
+          : '${missing.sublist(0, missing.length - 1).join(', ')} và ${missing.last}';
+      parts.add('Bạn còn thiếu $list.');
+    }
+    final question = reviewQuestion?.trim() ?? '';
+    if (question.isNotEmpty) parts.add(question);
+    parts.add(missing.isEmpty && question.isEmpty
+        ? 'Đủ rồi nè. Bạn bấm Tạo phương án, hoặc chạm Chỉnh sửa rồi nói thêm với mình nhé.'
+        : 'Bạn sửa tay ở trên, hoặc chạm Chỉnh sửa rồi nói với mình nhé.');
+    return parts.join(' ');
+  }
+
+  static const String draftNeedsDetailPrompt =
+      'Bạn muốn sửa thông tin nào? Ví dụ, hạn chót là 9 giờ tối thứ bảy.';
+
+  /// Câu không bao giờ đổi → Backend/app cache được, không tốn thêm lượt Gemini.
+  static const String unclearPrompt =
+      'Mình chưa nghe rõ, bạn chạm mic nói lại nhé.';
+  static const String needsDetailPrompt =
+      'Bạn muốn sửa chỗ nào? Ví dụ, dời bước hai sang tối mai.';
+  static const String adjustFailedPrompt =
+      'Mình chưa sửa được theo ý này. Bạn nói cách khác, hoặc chạm bút chì để sửa bước nhé.';
+  static const String noDraftChangePrompt =
+      'Muốn làm sớm hơn thì bạn cho mình thêm giờ rảnh sớm hơn nhé. Ví dụ, thêm giờ rảnh 7 giờ đến 9 giờ sáng mai.';
+  static const String cannotConfirmPrompt =
+      'Lịch này chưa chốt được. Bạn chạm nút ở dưới để nới hạn hoặc thêm giờ rảnh nhé.';
+
+  /// Lời Melbel sau khi sửa bằng giọng: CHỈ đọc phần thay đổi, không đọc lại
+  /// cả kế hoạch. [before]/[after] theo thứ tự bước hiện trên màn.
+  static String changes({
+    required List<({String key, String title, DateTime? start, int minutes})>
+        before,
+    required List<({String key, String title, DateTime? start, int minutes})>
+        after,
+    required bool feasible,
+    int? deficitMinutes,
+    DateTime? deadline,
+    DateTime? previousDeadline,
+    DateTime? now,
+  }) {
+    final clock = now ?? DateTime.now();
+    final old = {for (final step in before) step.key: step};
+    // Xếp lại sau khi đổi hạn/giờ rảnh → bước có key mới nhưng cùng tên.
+    String norm(String title) => title.trim().toLowerCase();
+    final oldByTitle = {for (final step in before) norm(step.title): step};
+    final changed = <String>[];
+    for (var i = 0; i < after.length; i++) {
+      final step = after[i];
+      final label = i < _ordinals.length ? _ordinals[i] : '${i + 1}';
+      final title =
+          step.title.trim().isEmpty ? 'bước chưa có tên' : step.title.trim();
+      final at = step.start == null
+          ? ''
+          : ', lúc ${spokenMoment(step.start!, clock)}';
+      final previous = old[step.key] ?? oldByTitle[norm(step.title)];
+      if (previous == null) {
+        changed.add('Thêm bước $label, $title$at.');
+        continue;
+      }
+      final moved = previous.start != step.start;
+      final resized = previous.minutes != step.minutes && step.minutes > 0;
+      final renamed = previous.title.trim() != step.title.trim();
+      if (!moved && !resized && !renamed) continue;
+      final detail = StringBuffer('Bước $label, $title');
+      if (resized) detail.write(', làm ${step.minutes} phút');
+      if (moved) detail.write(at);
+      detail.write('.');
+      changed.add(detail.toString());
+    }
+    final removed = before
+        .where((s) => !after.any(
+            (n) => n.key == s.key || norm(n.title) == norm(s.title)))
+        .length;
+    final deadlineMoved = deadline != null &&
+        previousDeadline != null &&
+        !deadline.isAtSameMomentAs(previousDeadline);
+    if (changed.isEmpty && removed == 0 && !deadlineMoved) {
+      return 'Mình chưa thấy kế hoạch thay đổi. $needsDetailPrompt';
+    }
+    final parts = <String>['Mình sửa xong rồi nè.'];
+    if (deadlineMoved) {
+      parts.add('Hạn mới là ${spokenMoment(deadline, clock)}.');
+    }
+    if (removed > 0) parts.add('Đã bỏ $removed bước.');
+    if (before.length != after.length) {
+      parts.add('Giờ kế hoạch có ${after.length} bước.');
+    }
+    const maxSpoken = 3;
+    parts.addAll(changed.take(maxSpoken));
+    if (changed.length > maxSpoken) {
+      parts.add('Và ${changed.length - maxSpoken} chỗ khác ở bên dưới.');
+    }
+    if (feasible) {
+      parts.add('Bạn thấy ổn không?');
+    } else {
+      final deficit = deficitMinutes ?? 0;
+      parts.add(deficit > 0
+          ? 'Còn thiếu khoảng $deficit phút trước hạn, mình nới hạn hoặc thêm giờ rảnh nhé?'
+          : 'Mình chưa chắc lịch này vừa trước hạn, mình cùng kiểm tra lại nhé?');
+    }
+    return parts.join(' ');
+  }
+
   /// Bước đầu đọc kèm ngày; các bước sau chỉ thêm ngày khi khác ngày bước đầu.
   static String _spokenStepTime(DateTime start, DateTime now,
       {required bool first}) {

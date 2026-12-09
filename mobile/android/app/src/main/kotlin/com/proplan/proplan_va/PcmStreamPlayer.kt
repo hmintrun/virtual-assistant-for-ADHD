@@ -3,6 +3,8 @@ package com.proplan.proplan_va
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.PlaybackParams
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -17,7 +19,8 @@ import java.util.concurrent.LinkedBlockingQueue
  * và khóa chung giữa luồng phát với lệnh feed → loa cạn dữ liệu, nghe rè.
  * Ở đây: bộ đệm ~0,5 s, luồng ghi riêng ưu tiên âm thanh, hàng đợi không khóa chung.
  *
- * Dart: setup(sampleRate) → feed(bytes)… → end() → nhận "onDrained" → release().
+ * Dart: setup(sampleRate, speed) → feed(bytes)… → end() → nhận "onDrained" → release().
+ * speed < 1 đọc chậm lại nhưng giữ nguyên cao độ (time-stretch của AudioTrack).
  */
 class PcmStreamPlayer(messenger: BinaryMessenger) : MethodChannel.MethodCallHandler {
     private val channel = MethodChannel(messenger, "proplan/pcm_player")
@@ -35,7 +38,8 @@ class PcmStreamPlayer(messenger: BinaryMessenger) : MethodChannel.MethodCallHand
         when (call.method) {
             "setup" -> {
                 val rate = call.argument<Int>("sampleRate") ?: 24000
-                result.success(setup(rate))
+                val speed = (call.argument<Double>("speed") ?: 1.0).toFloat()
+                result.success(setup(rate, speed))
             }
             "feed" -> {
                 val bytes = call.argument<ByteArray>("bytes")
@@ -54,7 +58,7 @@ class PcmStreamPlayer(messenger: BinaryMessenger) : MethodChannel.MethodCallHand
         }
     }
 
-    private fun setup(sampleRate: Int): Boolean {
+    private fun setup(sampleRate: Int, speed: Float): Boolean {
         release()
         val minSize = AudioTrack.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
@@ -82,6 +86,13 @@ class PcmStreamPlayer(messenger: BinaryMessenger) : MethodChannel.MethodCallHand
         if (newTrack.state != AudioTrack.STATE_INITIALIZED) {
             newTrack.release()
             return false
+        }
+        if (speed in 0.5f..2.0f && speed != 1.0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                newTrack.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1.0f)
+            } catch (_: IllegalArgumentException) {
+                // Máy không hỗ trợ đổi tốc độ → đọc tốc độ gốc, vẫn có tiếng.
+            }
         }
         track = newTrack
         queue.clear()

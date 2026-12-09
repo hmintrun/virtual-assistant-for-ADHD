@@ -1,9 +1,15 @@
-// Phát giọng đọc cho UF5 (Voice Check-in) và các câu nhắc ngắn (MOB-05, W4-10).
+// Giọng Melbel DÙNG CHUNG cho cả app: UF2 đọc kế hoạch, UF5 Voice Check-in,
+// màn hỏi lịch bằng giọng và các câu nhắc ngắn (MOB-05, W4-10).
 //
+// Tầng 0: Gemini TTS stream giọng Sulafat (`POST /voice/tts/stream`, Android) —
+//          giọng chính, phát sau ~1–2s. Không có mẩu đầu kịp → xuống tầng 1.
 // Tầng 1: Backend Edge-TTS (`POST /voice/tts`, `POST /voice/uf5-checkin-prompt`).
 // Tầng 2: `flutter_tts` trên máy khi Backend trả 503/504, chậm quá mốc hedge,
 //          mất mạng, hoặc trả `fallback_to_device_tts = true`.
 // Tầng 3: Chỉ hiện chữ khi máy không có giọng đọc tiếng Việt.
+//
+// Cả 3 giọng đọc cùng nhịp [kMelbelSpeechSpeed] (Gemini chỉnh ở loa native,
+// Edge chỉnh `rate` ở Backend, flutter_tts chỉnh `setSpeechRate`).
 //
 // Tối ưu thời gian (đo 23/11: Edge-TTS ~0,6s/câu nhưng có đợt chậm 4–10s khi bị gọi dồn dập):
 // - Cache audio trên máy theo (giọng, câu) → câu đã nghe phát ngay, cả khi offline.
@@ -25,6 +31,9 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:path_provider/path_provider.dart';
+
+import 'melbel_voice.dart';
+import 'streaming_tts_service.dart';
 
 import '../core/api_client.dart';
 
@@ -295,9 +304,11 @@ class VoicePlaybackService {
     VoiceAudioSink? audioSink,
     DeviceSpeaker? deviceSpeaker,
     TtsAudioCache? cache,
+    StreamingTtsPlayer? streaming,
     this.backendTimeout = const Duration(milliseconds: 2500),
     this.promptCacheTtl = const Duration(minutes: 30),
-  })  : _post = post ??
+  })  : _streaming = streaming ?? MelbelVoice.sharedStreaming,
+        _post = post ??
             ((path, body) => (api ?? ApiClient())
                 .postData(path, data: body, idempotent: false)),
         _sink = audioSink ?? AudioPlayersSink(),
@@ -315,6 +326,8 @@ class VoicePlaybackService {
   /// Giọng mặc định của Backend (`vi-VN-HoaiMyNeural`) — dùng làm khóa cache.
   static const String defaultVoiceKey = 'default';
 
+  /// Giọng chính Gemini (null trên web/iOS/test → bắt đầu từ Edge-TTS).
+  final StreamingTtsPlayer? _streaming;
   final VoicePost _post;
   final VoiceAudioSink _sink;
   final DeviceSpeaker _device;
@@ -336,7 +349,7 @@ class VoicePlaybackService {
 
   /// Khóa cache ổn định giữa các lần mở app (FNV-1a 64-bit, không cần thư viện).
   static String cacheKey(String text, {String? voice}) {
-    final input = utf8.encode('v1|${voice ?? defaultVoiceKey}|$text');
+    final input = utf8.encode('v2|${voice ?? defaultVoiceKey}|$text');
     var hash = BigInt.parse('cbf29ce484222325', radix: 16);
     final prime = BigInt.parse('100000001b3', radix: 16);
     final mask = (BigInt.one << 64) - BigInt.one;
@@ -362,6 +375,8 @@ class VoicePlaybackService {
     }
     final generation = await _beginTurn();
     try {
+      final gemini = await _speakGemini(generation, cleaned);
+      if (gemini != null) return gemini;
       final cached = await _cache.get(cacheKey(cleaned, voice: voice));
       if (generation != _generation) return _cancelled(cleaned);
       if (cached != null) {
@@ -387,6 +402,12 @@ class VoicePlaybackService {
   Future<bool> prefetchText(String text, {String? voice}) async {
     final cleaned = normalizeText(text);
     if (cleaned.isEmpty) return false;
+    final streaming = _streaming;
+    if (streaming != null) {
+      // Gemini là giọng chính → chỉ tải sẵn Gemini, không đốt thêm lượt Edge.
+      streaming.prefetch(cleaned);
+      return true;
+    }
     if (await _cache.get(cacheKey(cleaned, voice: voice)) != null) return true;
     try {
       return await _fetchTts(cleaned, voice: voice) != null;
@@ -419,6 +440,7 @@ class VoicePlaybackService {
     try {
       final entry = await _fetchPrompt(body);
       if (entry == null) return false;
+      _streaming?.prefetch(entry.text);
       if (entry.deviceOnly) return true;
       return await _cache.get(cacheKey(entry.text, voice: voice)) != null ||
           await prefetchText(entry.text, voice: voice);
@@ -459,9 +481,14 @@ class VoicePlaybackService {
       if (entry == null) {
         return CheckInPromptPlayback(
           prompt: const {},
-          playback: await _speakOnDevice(generation, fallback,
-              reason: 'empty_prompt'),
+          playback: await _speakGemini(generation, fallback) ??
+              await _speakOnDevice(generation, fallback,
+                  reason: 'empty_prompt'),
         );
+      }
+      final gemini = await _speakGemini(generation, entry.text);
+      if (gemini != null) {
+        return CheckInPromptPlayback(prompt: entry.prompt, playback: gemini);
       }
       if (entry.deviceOnly) {
         return CheckInPromptPlayback(
@@ -492,11 +519,12 @@ class VoicePlaybackService {
     } catch (error) {
       final playback = generation != _generation
           ? _cancelled(fallback)
-          : await _speakOnDevice(
-              generation,
-              fallback,
-              reason: _reasonOf(error),
-            );
+          : await _speakGemini(generation, fallback) ??
+              await _speakOnDevice(
+                generation,
+                fallback,
+                reason: _reasonOf(error),
+              );
       return CheckInPromptPlayback(prompt: const {}, playback: playback);
     } finally {
       if (generation == _generation) _speaking = false;
@@ -519,15 +547,44 @@ class VoicePlaybackService {
   Future<int> _beginTurn() async {
     final generation = ++_generation;
     _speaking = true;
+    // Cả app chỉ 1 giọng Melbel tại một thời điểm: màn khác đang đọc thì dừng.
+    final previous = _active;
+    _active = this;
+    if (previous != null && !identical(previous, this)) {
+      await previous.stop();
+    }
     await _stopOutputs();
     return generation;
   }
+
+  static VoicePlaybackService? _active;
 
   Future<void> _stopOutputs() async {
     await Future.wait([
       _sink.stop().catchError((_) {}),
       _device.stop().catchError((_) {}),
+      if (_streaming != null) _streaming.stop().catchError((_) {}),
     ]);
+  }
+
+  /// Đọc bằng Gemini (giọng chính). null → Gemini không kịp/không có, người gọi
+  /// rơi xuống Edge-TTS → giọng máy.
+  Future<VoicePlaybackResult?> _speakGemini(int generation, String text) async {
+    final streaming = _streaming;
+    if (streaming == null || text.isEmpty) return null;
+    bool played;
+    try {
+      played = await streaming.play(text);
+    } catch (_) {
+      played = false;
+    }
+    if (generation != _generation) return _cancelled(text);
+    if (!played) return null;
+    return VoicePlaybackResult(
+      VoicePlaybackSource.backend,
+      text: text,
+      reason: 'gemini',
+    );
   }
 
   /// Gọi `/voice/tts` 1 lần cho mỗi câu (dùng chung giữa prefetch và speak),
@@ -765,6 +822,8 @@ class FlutterTtsSpeaker implements DeviceSpeaker {
       if (await _tts.isLanguageAvailable(language) != true) return false;
       await _tts.setLanguage(language);
       await _tts.awaitSpeakCompletion(true);
+      // flutter_tts: 0,5 = tốc độ thường → cùng nhịp với giọng Gemini/Edge.
+      await _tts.setSpeechRate(0.5 * kMelbelSpeechSpeed);
       _configured = true;
     }
     final result = await _tts.speak(text);

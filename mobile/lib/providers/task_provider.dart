@@ -883,6 +883,88 @@ class TaskProvider extends ChangeNotifier {
     });
   }
 
+  /// UF2: sửa phương án theo câu người dùng nói/gõ ("dời bước 2 sang tối mai").
+  Future<void> adjustCandidateByInstruction(String instruction) async {
+    final current = _candidate;
+    if (current == null) throw const ApiException('Chưa có phương án để sửa.');
+    final cleaned = instruction.trim();
+    if (cleaned.isEmpty) throw const ApiException('Cần nội dung yêu cầu điều chỉnh.');
+    await _runApi((revision) async {
+      _candidate = await _accept(
+        _planningApi.updateCandidateByInstruction(
+          candidate: current,
+          instruction: cleaned,
+        ),
+        revision,
+      );
+      _markCandidateFresh();
+      await _persist();
+    });
+  }
+
+  /// UF2 bằng giọng: câu đổi HẠN CHÓT / GIỜ RẢNH ("nới hạn thêm 1 ngày",
+  /// "thêm giờ rảnh 7 giờ sáng mai") thuộc bản tóm tắt UF1 → gửi cho AI sửa
+  /// tóm tắt (Python tính ngày giờ), rồi xếp lại lịch GIỮ NGUYÊN các bước cũ.
+  ///
+  /// Trả null khi đã có phương án mới; ngược lại trả câu để Melbel nói (AI cần
+  /// hỏi thêm / câu nói không đổi được gì).
+  Future<String?> reviseDraftByInstruction(String instruction) async {
+    final before = _draft;
+    final previous = _candidate;
+    if (before == null) throw const ApiException('Chưa có bản nháp để sửa.');
+    String fingerprint(PlanningDraftModel? draft) => jsonEncode([
+          draft?.summary['time_constraint'],
+          draft?.summary['availability'],
+          draft?.summary['scope'],
+        ]);
+    final beforeKey = fingerprint(before);
+    try {
+      await submitClarification(instruction);
+    } catch (_) {
+      _restoreCandidate(previous);
+      rethrow;
+    }
+    final after = _draft;
+    String? question;
+    for (final issue in after?.clarificationIssues ?? const <JsonMap>[]) {
+      final text = (issue['question'] ?? issue['message'])?.toString().trim();
+      if (text != null && text.isNotEmpty) {
+        question = text;
+        break;
+      }
+    }
+    final changed = fingerprint(after) != beforeKey;
+    if (!changed || !canPlan) {
+      // Không đổi gì → vẫn phải xếp lại vì bản tóm tắt đã sang revision mới.
+      if (canPlan) await _regenerateKeepingSteps(previous);
+      if (!canPlan) _restoreCandidate(previous);
+      return question ?? (changed ? null : 'no_change');
+    }
+    await _regenerateKeepingSteps(previous);
+    return null;
+  }
+
+  Future<void> _regenerateKeepingSteps(PlanCandidateModel? previous) async {
+    final titles = (previous?.steps ?? const [])
+        .map((step) => (step['title'] as String? ?? '').trim())
+        .where((title) => title.isNotEmpty)
+        .toList();
+    await generateCandidateOnBackend(
+      stepProposal: titles.isEmpty
+          ? null
+          : [
+              for (var i = 0; i < titles.length; i++)
+                'Bước ${i + 1}: ${titles[i]}',
+            ].join('\n'),
+    );
+  }
+
+  void _restoreCandidate(PlanCandidateModel? previous) {
+    if (_candidate != null || previous == null) return;
+    _candidate = previous;
+    notifyListeners();
+  }
+
   Future<void> confirmCandidateOnBackend({bool allowPartial = false}) async {
     final candidate = _candidate, draft = _draft;
     if (candidate == null || draft == null)

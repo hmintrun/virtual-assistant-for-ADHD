@@ -10,21 +10,20 @@ import '../core/theme.dart';
 import '../models/planning_models.dart';
 import '../providers/task_provider.dart';
 import '../services/auth_service.dart';
+import '../services/plan_voice_intent.dart';
 import '../services/plan_voice_summary.dart';
 import '../services/pre_session_reminder_sync.dart';
-import '../services/streaming_tts_service.dart';
 import '../services/voice_playback_service.dart';
+import '../services/voice_service.dart' show OnDeviceSpeechService;
 import '../widgets/calendar_fallback.dart';
 import '../widgets/melbel_ui.dart';
 import 'task_summary_screen.dart';
 import 'uf2_screens.dart'
     show
-        DecompositionChoiceScreen,
         FeasibilityAdjustment,
         FeasibilityScreen,
         PlanLockedScreen,
         UnconfirmedPlanScreen,
-        VoiceAssistantModal,
         showMelbelExtendDeadlineSheet;
 
 /// Đọc to lời Melbel. Tách interface để test thay bằng bản giả (không phát tiếng).
@@ -36,7 +35,8 @@ abstract class PlanSpeaker {
   Future<void> prefetch(String text);
 }
 
-/// Mặc định: Edge-TTS qua Backend, quá 2,5s thì đọc bằng `flutter_tts` trên máy.
+/// Giọng Melbel dùng chung cả app ([VoicePlaybackService]): Gemini stream →
+/// Edge-TTS → giọng máy, cùng nhịp đọc với UF5 Check-in và màn hỏi lịch.
 class VoicePlaybackPlanSpeaker implements PlanSpeaker {
   VoicePlaybackPlanSpeaker._()
       : _voice =
@@ -62,49 +62,54 @@ class VoicePlaybackPlanSpeaker implements PlanSpeaker {
   Future<void> stop() => _voice.stop();
 }
 
-/// Giọng chính: Gemini TTS stream (tự nhiên, phát sau ~1–2s). Không có mẩu đầu
-/// kịp (hết quota / mất mạng / Gemini tắt) → [fallback] (Edge-TTS → giọng máy).
-class StreamingPlanSpeaker implements PlanSpeaker {
-  StreamingPlanSpeaker({StreamingTtsPlayer? player, PlanSpeaker? fallback})
-      : _player = player ?? StreamingTtsPlayer(),
-        _fallback = fallback ?? VoicePlaybackPlanSpeaker.shared;
+/// Nghe lệnh giọng nói ngắn ở màn duyệt ("chốt", "dời bước 2 sang tối mai").
+/// Tách interface để test giả lập câu nói, không cần mic thật.
+abstract class PlanCommandListener {
+  /// Trả false nếu không bật được mic/nhận diện tiếng Việt.
+  Future<bool> start({
+    required void Function(String words, bool isFinal) onWords,
+    required void Function(String message) onError,
+    required void Function() onDone,
+  });
+  Future<void> stop();
+  Future<void> dispose();
+}
 
-  static final StreamingPlanSpeaker shared = StreamingPlanSpeaker();
-
-  final StreamingTtsPlayer _player;
-  final PlanSpeaker _fallback;
-
-  @override
-  Future<void> speak(String text) async {
-    final played = await _player.play(text);
-    if (!played) await _fallback.speak(text);
-  }
-
-  @override
-  Future<void> prefetch(String text) async => _player.prefetch(text);
+/// Nhận diện trên máy (`speech_to_text`): hiện chữ ngay khi nói, im ~2s tự
+/// dừng, không tốn lượt STT của Backend (lệnh chỉ dài vài từ).
+class OnDevicePlanCommandListener implements PlanCommandListener {
+  final OnDeviceSpeechService _speech = OnDeviceSpeechService();
 
   @override
-  Future<void> stop() async {
-    await _player.stop();
-    await _fallback.stop();
-  }
+  Future<bool> start({
+    required void Function(String words, bool isFinal) onWords,
+    required void Function(String message) onError,
+    required void Function() onDone,
+  }) =>
+      _speech.start(onWords: onWords, onError: onError, onDone: onDone);
+
+  @override
+  Future<void> stop() => _speech.stop();
+
+  @override
+  Future<void> dispose() => _speech.dispose();
 }
 
 class CandidateReviewScreen extends StatefulWidget {
-  const CandidateReviewScreen({super.key, this.speaker});
+  const CandidateReviewScreen({super.key, this.speaker, this.listener});
 
-  /// null → [defaultSpeaker] (Edge-TTS dùng chung).
+  /// null → [defaultSpeaker] (giọng Melbel dùng chung).
   final PlanSpeaker? speaker;
+
+  /// null → nghe bằng nhận diện giọng nói trên máy.
+  final PlanCommandListener? listener;
 
   /// Bộ đọc mặc định; test thay bằng bản giả để không phát tiếng / gọi mạng.
   @visibleForTesting
   static PlanSpeaker? debugDefaultSpeaker;
 
   static PlanSpeaker get defaultSpeaker =>
-      debugDefaultSpeaker ??
-      (!kIsWeb && defaultTargetPlatform == TargetPlatform.android
-          ? StreamingPlanSpeaker.shared
-          : VoicePlaybackPlanSpeaker.shared);
+      debugDefaultSpeaker ?? VoicePlaybackPlanSpeaker.shared;
 
   /// Gọi ngay sau khi AI trả phương án, TRƯỚC khi chuyển sang màn duyệt:
   /// tải sẵn audio lời Melbel trong lúc màn hình đang chuyển cảnh.
@@ -209,6 +214,24 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   bool _showEstimationRationale = false;
   int _speakTurn = 0;
 
+  // Lệnh giọng nói ("chốt", "dời bước 2 sang tối mai").
+  PlanCommandListener? _commandListener;
+  bool _listening = false;
+  bool _applyingVoice = false;
+  String _heard = '';
+  VoidCallback? _finishListening;
+  /// Hành động của nút chính hiện tại — nói "ok/chốt" = bấm nút này.
+  VoidCallback? _primaryAction;
+
+  /// Đang sửa bằng giọng → không đọc lại cả kế hoạch, chỉ đọc phần thay đổi.
+  bool _suppressAnnouncement = false;
+
+  /// Hạn chót trước lần sửa bằng giọng → báo "đã nới hạn sang …".
+  DateTime? _deadlineBefore;
+
+  PlanCommandListener get _listener => _commandListener ??=
+      widget.listener ?? OnDevicePlanCommandListener();
+
   PlanSpeaker get _voice =>
       _speaker ??= widget.speaker ?? CandidateReviewScreen.defaultSpeaker;
 
@@ -216,6 +239,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _deadlineBefore = context.read<TaskProvider>().deadline;
   }
 
   @override
@@ -223,12 +247,17 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     WidgetsBinding.instance.removeObserver(this);
     final speaker = _speaker;
     if (speaker != null) unawaited(speaker.stop().catchError((_) {}));
+    final listener = _commandListener;
+    if (listener != null) unawaited(listener.dispose().catchError((_) {}));
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) unawaited(_stopSpeaking());
+    if (state == AppLifecycleState.paused) {
+      unawaited(_stopSpeaking());
+      if (_listening) unawaited(_stopListening(process: false));
+    }
   }
 
   Future<void> _speak(String text) async {
@@ -255,11 +284,208 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
 
   /// Phương án vừa tạo/tính lại → tự đọc to đúng 1 lần (sau khung hình đầu).
   void _announceIfFresh(TaskProvider task, String speech) {
+    if (_suppressAnnouncement) return;
     final candidate = task.candidate;
     if (candidate == null || !task.takeCandidateAnnouncement(candidate)) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_speak(speech));
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Lệnh giọng nói
+  // ---------------------------------------------------------------------------
+
+  Future<void> _toggleListening() async {
+    if (_listening) return _stopListening();
+    if (_applyingVoice) return;
+    // Mic và loa không chạy chồng: Melbel im trước khi nghe.
+    await _stopSpeaking();
+    if (!mounted) return;
+    setState(() {
+      _listening = true;
+      _heard = '';
+    });
+    var finished = false;
+    void finish({bool process = true}) {
+      if (finished) return;
+      finished = true;
+      _finishListening = null;
+      if (!mounted) return;
+      setState(() => _listening = false);
+      if (process) unawaited(_handleCommand(_heard));
+    }
+
+    _finishListening = finish;
+    bool started;
+    try {
+      started = await _listener.start(
+        onWords: (words, isFinal) {
+          if (!mounted || finished) return;
+          setState(() => _heard = words);
+          if (isFinal) finish();
+        },
+        onError: (_) {
+          if (finished) return;
+          finish(process: false);
+          unawaited(_speak(PlanVoiceSummary.unclearPrompt));
+        },
+        onDone: finish,
+      );
+    } catch (_) {
+      started = false;
+    }
+    if (!started && !finished) {
+      finish(process: false);
+      if (mounted) {
+        showMelbelSnackBar(context, 'Chưa bật được mic trên máy này.');
+      }
+    }
+  }
+
+  Future<void> _stopListening({bool process = true}) async {
+    final finish = _finishListening;
+    try {
+      await _listener.stop();
+    } catch (_) {}
+    if (finish != null) {
+      // Dừng tay → xử lý phần đã nghe được (OnDevice không gọi onDone khi stop).
+      if (process) {
+        finish();
+      } else {
+        _finishListening = null;
+        if (mounted) setState(() => _listening = false);
+      }
+    }
+  }
+
+  /// Hiểu câu vừa nói rồi làm luôn: chốt (có Hoàn tác 5s), để sau, hoặc gửi
+  /// câu sửa cho AI. Câu đồng ý/để sau không tốn lượt AI.
+  Future<void> _handleCommand(String transcript) async {
+    if (!mounted) return;
+    final task = context.read<TaskProvider>();
+    final candidate = task.candidate;
+    if (candidate == null) return;
+    switch (PlanVoiceIntentParser.classify(transcript)) {
+      case PlanVoiceIntent.confirm:
+        // Như tự bấm nút chính ("Ổn rồi, chốt kế hoạch" / "Nới hạn…"),
+        // không hiện thông báo hay đếm ngược.
+        final action = _primaryAction;
+        if (action == null) {
+          await _speak(PlanVoiceSummary.cannotConfirmPrompt);
+        } else {
+          action();
+        }
+      case PlanVoiceIntent.later:
+        _saveForLater(task);
+      case PlanVoiceIntent.adjust:
+        await _adjustByVoiceCommand(transcript.trim());
+      case PlanVoiceIntent.needsDetail:
+        await _speak(PlanVoiceSummary.needsDetailPrompt);
+      case PlanVoiceIntent.unclear:
+        await _speak(PlanVoiceSummary.unclearPrompt);
+    }
+  }
+
+  void _saveForLater(TaskProvider task) {
+    unawaited(_stopSpeaking());
+    task.savePlanForLater();
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(builder: (_) => const UnconfirmedPlanScreen()),
+    );
+  }
+
+  static List<({String key, String title, DateTime? start, int minutes})>
+      _spokenSteps(PlanCandidateModel candidate) => [
+            for (final step in candidate.steps)
+              (
+                key: step['client_step_key'] as String? ?? '',
+                title: step['title'] as String? ?? '',
+                start: (candidate.sessions
+                        .where((s) =>
+                            s['client_step_key'] == step['client_step_key'])
+                        .map(_start)
+                        .whereType<DateTime>()
+                        .toList()
+                      ..sort())
+                    .firstOrNull,
+                minutes: _minutes(candidate.sessions
+                    .where(
+                        (s) => s['client_step_key'] == step['client_step_key'])
+                    .fold<int>(
+                        0,
+                        (sum, s) =>
+                            sum + ((s['work_seconds'] as num?)?.toInt() ?? 0))),
+              ),
+          ];
+
+  /// Sửa bằng giọng rồi CHỈ đọc phần thay đổi (không hiện thông báo — muốn
+  /// đổi nữa thì nói tiếp).
+  /// - Đổi hạn chót / giờ rảnh / làm sớm-muộn hơn → sửa bản tóm tắt UF1 rồi
+  ///   xếp lại, giữ nguyên các bước.
+  /// - Sửa bước (tách, gộp, đổi thời lượng…) → AI sửa phương án
+  ///   (`user_instruction`); Backend báo cần sửa tóm tắt → chuyển nhánh trên.
+  /// - Phương án đã cũ / có phiên qua giờ → tạo lại theo câu nói.
+  Future<void> _adjustByVoiceCommand(String instruction) async {
+    final task = context.read<TaskProvider>();
+    final before = task.candidate;
+    if (before == null || task.isApiBusy) return;
+    setState(() => _applyingVoice = true);
+    _suppressAnnouncement = true;
+    String? reply;
+    try {
+      final regenerate = before.stale ||
+          CandidateReviewScreen.hasPastSession(before, DateTime.now());
+      if (PlanVoiceIntentParser.touchesDraft(instruction)) {
+        reply = await task.reviseDraftByInstruction(instruction);
+      } else if (regenerate) {
+        await task.generateCandidateOnBackend(stepProposal: instruction);
+      } else {
+        try {
+          await task.adjustCandidateByInstruction(instruction);
+        } on ApiException catch (error) {
+          if (error.code != 'DRAFT_UPDATE_REQUIRED') rethrow;
+          reply = await task.reviseDraftByInstruction(instruction);
+        }
+      }
+    } on ApiException catch (error) {
+      reply = const {
+        'ADJUSTMENT_REQUIRES_CLARIFICATION',
+        'UNSUPPORTED_CANDIDATE_CHANGE',
+      }.contains(error.code) && error.message.trim().isNotEmpty
+          ? error.message.trim()
+          : PlanVoiceSummary.adjustFailedPrompt;
+    } catch (_) {
+      reply = PlanVoiceSummary.adjustFailedPrompt;
+    }
+    _suppressAnnouncement = false;
+    if (!mounted) return;
+    setState(() => _applyingVoice = false);
+    final after = task.candidate;
+    if (after != null) task.takeCandidateAnnouncement(after);
+    if (reply == 'no_change') {
+      reply = PlanVoiceSummary.noDraftChangePrompt;
+    }
+    if (reply != null || after == null) {
+      unawaited(_speak(reply ?? PlanVoiceSummary.adjustFailedPrompt));
+      return;
+    }
+    final now = DateTime.now();
+    final deficitSeconds = after.feasibility['deficit_seconds'] as int?;
+    final summary = PlanVoiceSummary.changes(
+      before: _spokenSteps(before),
+      after: _spokenSteps(after),
+      feasible: after.isFeasible &&
+          !CandidateReviewScreen.hasPastSession(after, now),
+      deficitMinutes:
+          deficitSeconds == null ? null : (deficitSeconds / 60).ceil(),
+      deadline: task.deadline,
+      previousDeadline: _deadlineBefore,
+      now: now,
+    );
+    _deadlineBefore = task.deadline;
+    unawaited(_speak(summary));
   }
 
   static DateTime? _start(Map<String, dynamic> session) =>
@@ -377,7 +603,6 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
           canConfirm: canConfirm,
           feasible: candidate.isFeasible,
           hasRemainder: hasRemainder,
-          hasSteps: candidate.steps.isNotEmpty,
           feasibility: feasibility,
           unscheduledStepTitles: stepsWithoutFullSchedule,
         ),
@@ -460,8 +685,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                   padding: const EdgeInsets.all(12),
                   child: Text(
                     candidate.stale
-                        ? 'Thông tin vừa đổi · Bấm "Sửa một chút" để tạo lại.'
-                        : 'Có phiên đã qua giờ · Bấm "Sửa một chút" để xếp lại.',
+                        ? 'Thông tin vừa đổi · Chạm mic và nói "xếp lại" để tạo lại.'
+                        : 'Có phiên đã qua giờ · Chạm mic và nói "xếp lại" để xếp lại.',
                     style: textTheme.bodyMedium?.copyWith(
                       color: palette.onAmberSoft,
                       fontWeight: FontWeight.w600,
@@ -671,7 +896,6 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     required bool canConfirm,
     required bool feasible,
     required bool hasRemainder,
-    required bool hasSteps,
     required Map<String, dynamic> feasibility,
     required List<String> unscheduledStepTitles,
   }) {
@@ -707,6 +931,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
             }
           : null;
     }
+    _primaryAction = primaryAction;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -730,41 +955,54 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                 onPressed: primaryAction,
               ),
               const SizedBox(height: 8),
+              if (_listening || _heard.isNotEmpty || _applyingVoice)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    _applyingVoice
+                        ? 'Melbel đang xếp lại theo lời bạn…'
+                        : _heard.isEmpty
+                            ? 'Đang nghe… nói xong im 2 giây là được'
+                            : 'Bạn nói: “$_heard”',
+                    key: const ValueKey('plan-voice-heard'),
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: context.melbel.onSurfaceVariant,
+                        ),
+                  ),
+                ),
               Row(
                 children: [
                   Expanded(
+                    flex: 3,
                     child: SecondaryCta(
-                      key: const ValueKey('plan-customize'),
-                      label: 'Sửa một chút',
-                      icon: Icons.edit_outlined,
+                      key: const ValueKey('plan-voice-command'),
+                      label: _listening
+                          ? 'Đang nghe…'
+                          : _applyingVoice
+                              ? 'Đang xếp lại…'
+                              : 'Chỉnh sửa',
+                      icon: _listening
+                          ? Icons.graphic_eq_rounded
+                          : Icons.mic_none_rounded,
                       height: 48,
-                      onPressed: busy
-                          ? null
-                          : () {
-                              unawaited(_stopSpeaking());
-                              _openCustomizeSheet(context, hasSteps: hasSteps);
-                            },
+                      onPressed:
+                          (busy && !_listening) || _applyingVoice
+                              ? null
+                              : () => unawaited(_toggleListening()),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
+                    flex: 2,
                     child: SecondaryCta(
                       key: const ValueKey('plan-later'),
                       label: 'Để sau',
                       icon: Icons.schedule_outlined,
                       height: 48,
-                      onPressed: busy
-                          ? null
-                          : () {
-                              unawaited(_stopSpeaking());
-                              task.savePlanForLater();
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute<void>(
-                                  builder: (_) => const UnconfirmedPlanScreen(),
-                                ),
-                              );
-                            },
+                      onPressed: busy ? null : () => _saveForLater(task),
                     ),
                   ),
                 ],
@@ -1124,107 +1362,6 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       if (context.mounted) {
         showMelbelSnackBar(context, 'Chưa sửa được phương án: $error');
       }
-    }
-  }
-
-  Future<void> _openCustomizeSheet(
-    BuildContext context, {
-    required bool hasSteps,
-  }) async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) {
-        final palette = sheetContext.melbel;
-        final textTheme = Theme.of(sheetContext).textTheme;
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  child: Text(
-                    'Tùy chỉnh kế hoạch',
-                    style: textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: palette.onSurface,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                ListTile(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  leading: Icon(Icons.tune_rounded, color: palette.accentInk),
-                  title: const Text('Tùy chỉnh theo ý tôi'),
-                  subtitle: Text(
-                    'Chọn cách chia bước hoặc thời lượng phiên',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: palette.onSurfaceVariant,
-                    ),
-                  ),
-                  onTap: () => Navigator.pop(sheetContext, 'manual'),
-                ),
-                  if (hasSteps)
-                  ListTile(
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    leading: Icon(
-                      Icons.keyboard_voice_outlined,
-                      color: palette.accentInk,
-                    ),
-                    title: const Text('Gõ hoặc nói yêu cầu chỉnh'),
-                    subtitle: Text(
-                      'Nhập bàn phím hoặc dùng mic để AI xếp lại nhanh',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: palette.onSurfaceVariant,
-                      ),
-                    ),
-                    onTap: () => Navigator.pop(sheetContext, 'voice'),
-                  ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-    if (choice == null || !context.mounted) return;
-    if (choice == 'manual') {
-      await Navigator.push<void>(
-        context,
-        MaterialPageRoute<void>(
-          builder: (_) => const DecompositionChoiceScreen(
-            returnToReview: true,
-          ),
-        ),
-      );
-    } else if (choice == 'voice') {
-      await _adjustByVoice(context);
-    }
-  }
-
-  Future<void> _adjustByVoice(BuildContext context) async {
-    final task = context.read<TaskProvider>();
-    final request = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (sheetContext) => VoiceAssistantModal(
-        onApply: (value) => Navigator.pop(sheetContext, value),
-      ),
-    );
-    if (request == null || !context.mounted || task.isApiBusy) return;
-    try {
-      await task.generateCandidateOnBackend(stepProposal: request);
-    } catch (_) {
-      if (!context.mounted) return;
-      showMelbelSnackBar(context, 'Chưa tạo được phương án mới.');
     }
   }
 

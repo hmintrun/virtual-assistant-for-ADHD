@@ -8,6 +8,8 @@ import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../models/planning_models.dart';
 import '../providers/task_provider.dart';
+import '../services/plan_voice_intent.dart';
+import '../services/plan_voice_summary.dart';
 import '../widgets/calendar_fallback.dart';
 import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
@@ -16,9 +18,26 @@ import 'drafts_screen.dart';
 import 'uf2_screens.dart';
 
 class TaskSummaryScreen extends StatefulWidget {
-  const TaskSummaryScreen({super.key, this.returnToReview = false});
+  const TaskSummaryScreen({
+    super.key,
+    this.returnToReview = false,
+    this.speaker,
+    this.listener,
+  });
 
   final bool returnToReview;
+
+  /// null → giọng Melbel dùng chung (cùng giọng/nhịp với màn kế hoạch).
+  final PlanSpeaker? speaker;
+
+  /// null → nhận diện giọng nói trên máy.
+  final PlanCommandListener? listener;
+
+  /// Bản tóm tắt đã đọc gần nhất: mở lại màn không đọc lặp.
+  static String? _lastRecapKey;
+
+  @visibleForTesting
+  static void debugResetRecap() => _lastRecapKey = null;
 
   @override
   State<TaskSummaryScreen> createState() => _TaskSummaryScreenState();
@@ -34,6 +53,143 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
 
   DateTime? _initialDeadline;
 
+  // Giọng Melbel: đọc lại thông tin + nghe lệnh "Chỉnh sửa".
+  PlanSpeaker? _speakerInstance;
+  PlanCommandListener? _listenerInstance;
+  bool _listening = false;
+  bool _voiceBusy = false;
+  String _heard = '';
+  VoidCallback? _finishListening;
+  VoidCallback? _primaryVoiceAction;
+  String _recap = '';
+
+  PlanSpeaker get _speaker => _speakerInstance ??=
+      widget.speaker ?? CandidateReviewScreen.defaultSpeaker;
+  PlanCommandListener get _listener => _listenerInstance ??=
+      widget.listener ?? OnDevicePlanCommandListener();
+
+  Future<void> _say(String text) async {
+    try {
+      await _speaker.speak(text);
+    } catch (_) {}
+  }
+
+  Future<void> _hush() async {
+    final speaker = _speakerInstance;
+    if (speaker == null) return;
+    try {
+      await speaker.stop();
+    } catch (_) {}
+  }
+
+  /// Bản tóm tắt mới (vừa phân tích / vừa sửa) → Melbel đọc lại 1 lần.
+  void _recapIfFresh(TaskProvider task, String recap) {
+    _recap = recap;
+    final draft = task.draft;
+    if (draft == null || task.isApiBusy || _isSubmitting || _voiceBusy) return;
+    final key = '${draft.draftId}:${draft.summaryRevision}';
+    if (TaskSummaryScreen._lastRecapKey == key) return;
+    TaskSummaryScreen._lastRecapKey = key;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_listening) unawaited(_say(recap));
+    });
+  }
+
+  Future<void> _toggleListening() async {
+    if (_listening) {
+      final finish = _finishListening;
+      try {
+        await _listener.stop();
+      } catch (_) {}
+      finish?.call();
+      return;
+    }
+    if (_voiceBusy) return;
+    await _hush();
+    if (!mounted) return;
+    setState(() {
+      _listening = true;
+      _heard = '';
+    });
+    var finished = false;
+    void finish({bool process = true}) {
+      if (finished) return;
+      finished = true;
+      _finishListening = null;
+      if (!mounted) return;
+      setState(() => _listening = false);
+      if (process) unawaited(_handleVoice(_heard));
+    }
+
+    _finishListening = finish;
+    bool started;
+    try {
+      started = await _listener.start(
+        onWords: (words, isFinal) {
+          if (!mounted || finished) return;
+          setState(() => _heard = words);
+          if (isFinal) finish();
+        },
+        onError: (_) {
+          if (finished) return;
+          finish(process: false);
+          unawaited(_say(PlanVoiceSummary.unclearPrompt));
+        },
+        onDone: finish,
+      );
+    } catch (_) {
+      started = false;
+    }
+    if (!started && !finished) {
+      finish(process: false);
+      if (mounted) showMelbelSnackBar(context, 'Chưa bật được mic trên máy này.');
+    }
+  }
+
+  /// "ok / tạo phương án" → đi tiếp; "để sau" → lưu nháp; câu khác → gửi AI
+  /// sửa bản tóm tắt (Python tính ngày giờ) rồi Melbel đọc lại bản mới.
+  Future<void> _handleVoice(String transcript) async {
+    if (!mounted) return;
+    final task = context.read<TaskProvider>();
+    switch (PlanVoiceIntentParser.classify(transcript)) {
+      case PlanVoiceIntent.confirm:
+        final action = _primaryVoiceAction;
+        if (action == null) {
+          await _say(_recap);
+        } else {
+          action();
+        }
+        return;
+      case PlanVoiceIntent.later:
+        await _saveDraft();
+        return;
+      case PlanVoiceIntent.unclear:
+        await _say(PlanVoiceSummary.unclearPrompt);
+        return;
+      case PlanVoiceIntent.needsDetail:
+        await _say(PlanVoiceSummary.draftNeedsDetailPrompt);
+        return;
+      case PlanVoiceIntent.adjust:
+        break;
+    }
+    if (task.isApiBusy) return;
+    setState(() => _voiceBusy = true);
+    final spokenScope = PlanVoiceIntentParser.scopeFrom(transcript);
+    if (spokenScope != null) _scopeController.text = spokenScope;
+    task.setScope(_scopeController.text.trim());
+    try {
+      await task.submitClarification(transcript.trim());
+    } catch (_) {
+      if (mounted) {
+        setState(() => _voiceBusy = false);
+        unawaited(_say(PlanVoiceSummary.adjustFailedPrompt));
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _voiceBusy = false); // build sau → đọc lại bản mới
+  }
+
   @override
   void initState() {
     super.initState();
@@ -46,6 +202,9 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
 
   @override
   void dispose() {
+    unawaited(_hush());
+    final listener = _listenerInstance;
+    if (listener != null) unawaited(listener.dispose().catchError((_) {}));
     _scopeController.dispose();
     _clarificationController.dispose();
     _scopeFocusNode.dispose();
@@ -255,6 +414,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   }
 
   Future<void> _continue({bool createCandidate = true}) async {
+    unawaited(_hush());
     if (_isSubmitting) return;
     final task = context.read<TaskProvider>();
     if (task.isApiBusy) return;
@@ -463,6 +623,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
   Future<void> _saveDraft() async {
     final task = context.read<TaskProvider>();
     if (_isSubmitting || task.isApiBusy) return;
+    unawaited(_hush());
     setState(() => _isSubmitting = true);
     task.setScope(_scopeController.text.trim());
     task.saveDraft();
@@ -583,6 +744,26 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
     final editableSlots = task.editableAvailabilitySlots;
     final canUseQuickDefaults = !task.canPlan &&
         (scopeText.isEmpty || task.deadline == null || !task.hasAvailability);
+    String? reviewQuestion;
+    for (final issue in blockers) {
+      final text = (issue['question'] ?? issue['message'])?.toString().trim();
+      if (text != null && text.isNotEmpty) {
+        reviewQuestion = text;
+        break;
+      }
+    }
+    _recapIfFresh(
+      task,
+      PlanVoiceSummary.draftRecap(
+        title: displayTitle,
+        scope: scopeText,
+        deadline: task.deadline,
+        slots: [
+          for (final slot in editableSlots) (start: slot.start, end: slot.end),
+        ],
+        reviewQuestion: reviewQuestion,
+      ),
+    );
 
     return MelbelPageBackdrop(
       showTopCloud: false,
@@ -1410,21 +1591,66 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen> {
                                     missingRequiredQuestions.isNotEmpty),
                           ),
                 );
+                _primaryVoiceAction = primaryBtn.onPressed;
+                final voiceBtn = SecondaryCta(
+                  key: const ValueKey('summary-voice-command'),
+                  height: 50,
+                  label: _listening
+                      ? 'Đang nghe…'
+                      : _voiceBusy
+                          ? 'Đang sửa…'
+                          : 'Chỉnh sửa',
+                  icon: _listening
+                      ? Icons.graphic_eq_rounded
+                      : Icons.mic_none_rounded,
+                  onPressed: _voiceBusy ||
+                          (!_listening && (_isSubmitting || task.isApiBusy))
+                      ? null
+                      : () => unawaited(_toggleListening()),
+                );
+                final heardLine = _listening || _heard.isNotEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          _heard.isEmpty
+                              ? 'Đang nghe… nói xong im 2 giây là được'
+                              : 'Bạn nói: “$_heard”',
+                          key: const ValueKey('summary-voice-heard'),
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.bodySmall?.copyWith(
+                            color: palette.onSurfaceVariant,
+                          ),
+                        ),
+                      )
+                    : const SizedBox.shrink();
                 if (constraints.maxWidth < 300) {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      heardLine,
                       primaryBtn,
+                      const SizedBox(height: 8),
+                      voiceBtn,
                       const SizedBox(height: 8),
                       saveDraftBtn,
                     ],
                   );
                 }
-                return Row(
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    saveDraftBtn,
-                    const SizedBox(width: 10),
-                    Expanded(child: primaryBtn),
+                    heardLine,
+                    primaryBtn,
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(child: voiceBtn),
+                        const SizedBox(width: 10),
+                        Expanded(child: saveDraftBtn),
+                      ],
+                    ),
                   ],
                 );
               }),
