@@ -432,7 +432,7 @@ async def _get_unscheduled_pending_steps_with_work(
                 .where(
                     StepRow.user_id == owner,
                     StepRow.task_id == task_id,
-                    StepRow.status == "pending",
+                    StepRow.status.in_(("pending", "in_progress")),
                     StepRow.remaining_base_seconds > 0,
                 )
                 .order_by(StepRow.order_index.asc())
