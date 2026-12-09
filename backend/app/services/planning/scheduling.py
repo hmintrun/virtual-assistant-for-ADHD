@@ -446,9 +446,10 @@ def compute_time_budget_breakdown(
     deduction_parts: list[str] = []
     if cal_deducted_secs > 0:
         deduction_parts.append(f"trừ {_format_ceil_minutes_vi(cal_deducted_secs)} lịch bận Google/nhập tay")
+    gap_label = _format_ceil_minutes_vi(min_gap_seconds) if min_gap_seconds > 0 else "0 phút"
     if fixed_deducted_secs > 0:
         deduction_parts.append(
-            f"trừ {_format_ceil_minutes_vi(fixed_deducted_secs)} việc đã chốt khác (gồm đệm 15 phút)"
+            f"trừ {_format_ceil_minutes_vi(fixed_deducted_secs)} việc đã chốt khác (gồm đệm {gap_label})"
         )
     if deduction_parts:
         summary_lines.append(
@@ -466,19 +467,30 @@ def compute_time_budget_breakdown(
             "bạn có thể nới hạn chót hoặc mở thêm khung giờ rảnh."
         )
     elif status == "search_inconclusive" or unscheduled_seconds > 0:
-        if fragmented_unusable_secs > 0:
+        if eff_buffered > net_avail_secs:
+            summary_lines.append(
+                f"Khối lượng cần xếp ({_format_ceil_minutes_vi(eff_buffered)}) vượt quá quỹ giờ rảnh thực tế "
+                f"trong phạm vi này ({_format_ceil_minutes_vi(net_avail_secs)})."
+            )
+        elif fragmented_unusable_secs > 0:
             summary_lines.append(
                 f"Tổng quỹ rảnh lý thuyết đủ, nhưng có {_format_ceil_minutes_vi(fragmented_unusable_secs)} "
                 "bị chia vụn hoặc vượt giới hạn làm việc mỗi ngày nên chưa xếp kín được."
             )
         else:
             summary_lines.append(
-                "Tổng quỹ rảnh lý thuyết đủ nhưng các khe trống hiện chưa khớp liên tục với cấu hình phiên và khoảng nghỉ 15 phút."
+                f"Tổng quỹ rảnh lý thuyết đủ nhưng các khe trống hiện chưa khớp liên tục với cấu hình phiên và khoảng nghỉ {gap_label}."
             )
     elif status == "infeasible":
-        summary_lines.append(
-            "Tổng quỹ rảnh lý thuyết đủ, nhưng một số khung giờ được chọn đang vướng ràng buộc lịch bận, thứ tự bước hoặc thời hạn."
-        )
+        if eff_buffered > net_avail_secs:
+            summary_lines.append(
+                f"Khối lượng cần xếp ({_format_ceil_minutes_vi(eff_buffered)}) vượt quá quỹ giờ rảnh thực tế "
+                f"trong phạm vi này ({_format_ceil_minutes_vi(net_avail_secs)})."
+            )
+        else:
+            summary_lines.append(
+                "Tổng quỹ rảnh lý thuyết đủ, nhưng một số khung giờ được chọn đang vướng ràng buộc lịch bận, thứ tự bước hoặc thời hạn."
+            )
     else:
         summary_lines.append("Quỹ giờ rảnh hiện tại đáp ứng đủ toàn bộ các phiên dự kiến.")
 
@@ -512,6 +524,7 @@ def _build_slot_rationale(
     fixed_session_intervals: Sequence[tuple[datetime, datetime]],
     local_tz: ZoneInfo,
     from_preferred_window: bool,
+    capped_by_daily_limit: bool = False,
 ) -> str:
     """Sinh lý do cắt phiên và chọn ô giờ 100% bằng Python (<= 180 ký tự)."""
     w_min = max(1, math.ceil(work_seconds / 60))
@@ -520,6 +533,8 @@ def _build_slot_rationale(
 
     if work_seconds == remaining_before and work_seconds <= pref.work_interval_seconds:
         part1 = f"Gói gọn {w_min}p vừa đủ phần việc bước này"
+    elif capped_by_daily_limit:
+        part1 = f"Chia phiên {w_min}p theo giới hạn làm việc mỗi ngày"
     elif capacity_seconds < remaining_before and work_seconds < pref.work_interval_seconds:
         end_hm = slot_end.astimezone(local_tz).strftime("%H:%M")
         part1 = f"Chia phiên {w_min}p cho vừa khe trống trước {end_hm}"
@@ -618,11 +633,14 @@ def _run_schedule_pass(
                 continue
             target_work = remaining[key]
             local_day = left.astimezone(local_tz).date()
+            capped_daily = False
             if constraints.max_daily_work_seconds is not None:
                 used_today = daily_work.get(local_day, 0)
                 daily_remaining = constraints.max_daily_work_seconds - used_today
                 if daily_remaining <= 0:
                     continue
+                if daily_remaining < remaining[key]:
+                    capped_daily = True
                 target_work = min(remaining[key], daily_remaining)
                 if target_work < remaining[key] and target_work < min_chunk:
                     continue
@@ -649,6 +667,7 @@ def _run_schedule_pass(
                 fixed_session_intervals=fixed_session_intervals,
                 local_tz=local_tz,
                 from_preferred_window=from_preferred_window,
+                capped_by_daily_limit=(capped_daily and work < pref.work_interval_seconds),
             )
             scheduled.append(
                 CandidateSession(

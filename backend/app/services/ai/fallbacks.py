@@ -524,6 +524,11 @@ class AIFallbackBase(AIHedgingBase):
                         estimation_rationale=(
                             f"Ước lượng {est_min} phút gốc theo danh sách bước bạn đề xuất."
                         ),
+                        complexity_tier=classify_task_complexity(
+                            task_title=cleaned_title,
+                            scope=scope,
+                            total_project_days=eff_days,
+                        ).tier,
                     )
                     for idx, (step_title, est_min) in enumerate(parsed_items[:20])
                 ]

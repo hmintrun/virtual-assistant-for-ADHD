@@ -154,13 +154,14 @@ def extract_external_calendar_and_manual_busy(
                 b_e = ev.end_at.astimezone(UTC)
                 if b_e > b_s:
                     busy_list.append((b_s, b_e))
-            # Nạp bổ sung các mục manual trong busy_intervals (chưa có trong event_snapshots)
-            for busy_item in calendar_context.busy_intervals or []:
-                if busy_item.source and busy_item.source.kind == "manual":
-                    b_s = busy_item.start_at.astimezone(UTC)
-                    b_e = busy_item.end_at.astimezone(UTC)
-                    if b_e > b_s:
-                        busy_list.append((b_s, b_e))
+            # Chỉ fallback sang busy_intervals kind=='manual' khi manual_busy_intervals rỗng
+            if not (calendar_context.manual_busy_intervals or []):
+                for busy_item in calendar_context.busy_intervals or []:
+                    if busy_item.source and busy_item.source.kind == "manual":
+                        b_s = busy_item.start_at.astimezone(UTC)
+                        b_e = busy_item.end_at.astimezone(UTC)
+                        if b_e > b_s:
+                            busy_list.append((b_s, b_e))
         elif calendar_context.busy_intervals:
             for busy_item in calendar_context.busy_intervals:
                 src = busy_item.source

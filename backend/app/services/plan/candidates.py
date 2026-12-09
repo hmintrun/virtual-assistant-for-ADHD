@@ -444,12 +444,12 @@ def _reschedule(
                 ]
                 fallback_unscheduled = report.unscheduled_seconds
                 fallback_unscheduled_keys = report.unscheduled_step_keys
-                all_base = sum(s.remaining_base_seconds for s in ordered_steps)
-                all_buffered = sum(
-                    calculate_buffered_work(s.remaining_base_seconds, s.buffer_multiplier)
-                    if s.remaining_base_seconds
+                step1 = ordered_steps[0]
+                step1_base = step1.remaining_base_seconds
+                step1_buffered = (
+                    calculate_buffered_work(step1.remaining_base_seconds, step1.buffer_multiplier)
+                    if step1.remaining_base_seconds
                     else 0
-                    for s in ordered_steps
                 )
                 fallback_breakdown = compute_time_budget_breakdown(
                     raw_free_intervals=raw_14d,
@@ -459,8 +459,8 @@ def _reschedule(
                     work_interval_seconds=source.preferences.work_interval_seconds,
                     constraints=constraints_obj,
                     local_tz=local_tz,
-                    base_work_seconds=all_base,
-                    buffered_work_seconds=all_buffered,
+                    base_work_seconds=step1_base,
+                    buffered_work_seconds=step1_buffered,
                     buffer_multiplier=source.preferences.buffer_multiplier,
                     deficit_seconds=0,
                     unscheduled_seconds=fallback_unscheduled or 0,
@@ -475,6 +475,24 @@ def _reschedule(
                 fallback_unscheduled = full_report.unscheduled_seconds
                 fallback_unscheduled_keys = full_report.unscheduled_step_keys
                 fallback_breakdown = full_report.breakdown
+                if (
+                    fallback_breakdown is not None
+                    and full_end > horizon.end_at
+                    and fallback_breakdown.net_available_seconds != report.available_seconds
+                ):
+                    horizon_scope_note = (
+                        "Số liệu phân rã quỹ giờ ở trên tính trên toàn bộ kỳ hạn, "
+                        "còn quỹ khả dụng tức thời giữ theo chặng 14 ngày đầu."
+                    )
+                    if horizon_scope_note not in fallback_breakdown.summary_lines:
+                        fallback_breakdown = fallback_breakdown.model_copy(
+                            update={
+                                "summary_lines": [
+                                    *fallback_breakdown.summary_lines,
+                                    horizon_scope_note,
+                                ]
+                            }
+                        )
             report = report.model_copy(
                 update={
                     "status": fallback_status,
@@ -985,13 +1003,17 @@ def _review_feasibility(candidate: PlanCandidate, source: PlanningSources) -> Pl
             )
 
         reviewed_breakdown = candidate.feasibility.breakdown
+        old_blocking_msgs = {r.message for r in candidate.feasibility.blocking_reasons}
         if reviewed_breakdown is not None and candidate.feasibility.status != "feasible":
             base_lines = [
                 line
                 for line in reviewed_breakdown.summary_lines
-                if not line.startswith("Còn thiếu ít nhất")
+                if line not in old_blocking_msgs
+                and not line.startswith("Còn thiếu ít nhất")
                 and not line.startswith("Tổng quỹ rảnh lý thuyết đủ")
                 and not line.startswith("Quỹ giờ rảnh hiện tại đáp ứng đủ")
+                and not line.startswith("Khối lượng cần xếp")
+                and not line.startswith("Phương án hiện chưa thỏa mãn")
             ]
             base_lines.append("Quỹ giờ rảnh hiện tại đáp ứng đủ toàn bộ các phiên dự kiến.")
             reviewed_breakdown = reviewed_breakdown.model_copy(
@@ -1051,21 +1073,26 @@ def _review_feasibility(candidate: PlanCandidate, source: PlanningSources) -> Pl
         new_status = candidate.feasibility.status
 
     reviewed_breakdown = candidate.feasibility.breakdown
+    old_blocking_msgs = {r.message for r in candidate.feasibility.blocking_reasons}
     if reviewed_breakdown is not None:
         base_lines = [
             line
             for line in reviewed_breakdown.summary_lines
-            if not line.startswith("Quỹ giờ rảnh hiện tại đáp ứng đủ")
+            if line not in old_blocking_msgs
+            and not line.startswith("Còn thiếu ít nhất")
+            and not line.startswith("Tổng quỹ rảnh lý thuyết đủ")
+            and not line.startswith("Quỹ giờ rảnh hiện tại đáp ứng đủ")
+            and not line.startswith("Khối lượng cần xếp")
+            and not line.startswith("Phương án hiện chưa thỏa mãn")
         ]
-        if len(base_lines) != len(reviewed_breakdown.summary_lines) or not base_lines:
-            primary_msg = merged_reasons[0].message if merged_reasons else (
-                "Phương án hiện chưa thỏa mãn toàn bộ ràng buộc lịch biểu."
-            )
-            if primary_msg not in base_lines:
-                base_lines.append(primary_msg)
-            reviewed_breakdown = reviewed_breakdown.model_copy(
-                update={"summary_lines": base_lines}
-            )
+        primary_msg = merged_reasons[0].message if merged_reasons else (
+            "Phương án hiện chưa thỏa mãn toàn bộ ràng buộc lịch biểu."
+        )
+        if primary_msg not in base_lines:
+            base_lines.append(primary_msg)
+        reviewed_breakdown = reviewed_breakdown.model_copy(
+            update={"summary_lines": base_lines}
+        )
 
     report = candidate.feasibility.model_copy(
         update={
