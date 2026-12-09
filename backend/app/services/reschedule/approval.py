@@ -1646,7 +1646,14 @@ async def approve_proposal(
                 select(TaskRow).where(TaskRow.id == exp_tid, TaskRow.user_id == owner)
             )
             if exp_task is not None:
-                remaining_pending = await _get_unscheduled_pending_steps(db, owner, exp_tid)
+                exp_default_buf = (
+                    float(pref_row.buffer_multiplier)
+                    if pref_row is not None and pref_row.buffer_multiplier > 0
+                    else 1.2
+                )
+                remaining_pending = await _get_unscheduled_pending_steps(
+                    db, owner, exp_tid, default_buffer=exp_default_buf
+                )
                 has_unexpanded = bool(
                     exp_task.unexpanded_scope and exp_task.unexpanded_scope.strip()
                 )

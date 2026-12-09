@@ -417,38 +417,75 @@ async def _extend_planning_context_if_needed(
         if db.in_transaction():
             await db.rollback()
 
-async def _get_unscheduled_pending_steps(
-    db: AsyncSession, owner: UUID, task_id: UUID
-) -> list[StepRow]:
-    """Lấy các Step của task vẫn đang pending, còn khối lượng và chưa có phiên hoạt động."""
-    steps = (
-        await db.scalars(
-            select(StepRow)
-            .where(
-                StepRow.user_id == owner,
-                StepRow.task_id == task_id,
-                StepRow.status == "pending",
-                StepRow.remaining_base_seconds > 0,
-            )
-            .order_by(StepRow.order_index.asc())
-            .execution_options(populate_existing=True)
-        )
-    ).all()
-    if not steps:
-        return []
-    step_ids = [st.id for st in steps]
-    active_step_ids = set(
+async def _get_unscheduled_pending_steps_with_work(
+    db: AsyncSession,
+    owner: UUID,
+    task_id: UUID,
+    *,
+    default_buffer: float = 1.2,
+) -> list[tuple[StepRow, int]]:
+    """Lấy các Step pending còn khối lượng chưa xếp kèm số giây làm việc (đã buffer) còn thiếu."""
+    steps = list(
         (
             await db.scalars(
-                select(SessionRow.step_id).where(
-                    SessionRow.user_id == owner,
-                    SessionRow.step_id.in_(step_ids),
-                    SessionRow.status.notin_(("cancelled", "skipped")),
+                select(StepRow)
+                .where(
+                    StepRow.user_id == owner,
+                    StepRow.task_id == task_id,
+                    StepRow.status.in_(("pending", "in_progress")),
+                    StepRow.remaining_base_seconds > 0,
                 )
+                .order_by(StepRow.order_index.asc())
+                .execution_options(populate_existing=True)
             )
         ).all()
     )
-    return [st for st in steps if st.id not in active_step_ids]
+    if not steps:
+        return []
+    step_ids = [st.id for st in steps]
+    scheduled_rows = (
+        await db.execute(
+            select(SessionRow.step_id, func.coalesce(func.sum(SessionRow.work_seconds), 0))
+            .where(
+                SessionRow.user_id == owner,
+                SessionRow.step_id.in_(step_ids),
+                SessionRow.status.notin_(("cancelled", "skipped")),
+            )
+            .group_by(SessionRow.step_id)
+        )
+    ).all()
+    scheduled_by_step: dict[UUID, int] = {
+        sid: int(total or 0) for sid, total in scheduled_rows
+    }
+    eff_default_buf = default_buffer if default_buffer > 0 else 1.2
+    result: list[tuple[StepRow, int]] = []
+    for st in steps:
+        eff_buf = (
+            float(st.buffer_multiplier)
+            if st.buffer_multiplier and st.buffer_multiplier > 0
+            else eff_default_buf
+        )
+        expected_buffered = calculate_buffered_work(st.remaining_base_seconds, eff_buf)
+        unscheduled_work = expected_buffered - scheduled_by_step.get(st.id, 0)
+        if unscheduled_work > 0:
+            result.append((st, unscheduled_work))
+    return result
+
+
+async def _get_unscheduled_pending_steps(
+    db: AsyncSession,
+    owner: UUID,
+    task_id: UUID,
+    *,
+    default_buffer: float = 1.2,
+) -> list[StepRow]:
+    """Lấy các Step của task vẫn đang pending và còn khối lượng chưa được lên lịch."""
+    return [
+        st
+        for st, _ in await _get_unscheduled_pending_steps_with_work(
+            db, owner, task_id, default_buffer=default_buffer
+        )
+    ]
 
 
 async def _build_normal_proposal_plan(
@@ -527,7 +564,7 @@ async def _build_normal_proposal_plan(
     if manual_edits is not None and manual_edits.availability_override is not None:
         effective_override_availability = manual_edits.availability_override.model_dump(mode="json")
 
-    pending_unscheduled_steps: list[StepRow] = []
+    pending_unscheduled_steps: list[tuple[StepRow, int]] = []
     if trigger_reason == "expand_next_horizon":
         if target_row is None:
             candidate_tasks = (
@@ -544,14 +581,14 @@ async def _build_normal_proposal_plan(
                 if allowed_task_ids and str(cand_t.id) not in allowed_task_ids:
                     continue
                 cand_unexpanded = bool(cand_t.unexpanded_scope and cand_t.unexpanded_scope.strip())
-                cand_pending = await _get_unscheduled_pending_steps(db, owner, cand_t.id)
+                cand_pending = await _get_unscheduled_pending_steps_with_work(db, owner, cand_t.id)
                 if cand_unexpanded or cand_pending:
                     target_row = cand_t
                     target_uuid = cand_t.id
                     pending_unscheduled_steps = cand_pending
                     break
         else:
-            pending_unscheduled_steps = await _get_unscheduled_pending_steps(
+            pending_unscheduled_steps = await _get_unscheduled_pending_steps_with_work(
                 db, owner, target_row.id
             )
         has_unexpanded = bool(
@@ -627,7 +664,7 @@ async def _build_normal_proposal_plan(
             )
     if trigger_reason == "expand_next_horizon" and target_row is not None:
         # C2: Sau _extend_planning_context_if_needed (có thể gọi db.rollback()), phải nạp lại pending_unscheduled_steps
-        pending_unscheduled_steps = await _get_unscheduled_pending_steps(
+        pending_unscheduled_steps = await _get_unscheduled_pending_steps_with_work(
             db, owner, target_row.id
         )
 
@@ -2536,15 +2573,7 @@ async def _build_normal_proposal_plan(
             horizon_from_dt = next_start
             horizon_to_dt = next_end
             step_cursor = next_start
-            for idx_p, st_row in enumerate(pending_unscheduled_steps):
-                eff_st_buf = (
-                    float(st_row.buffer_multiplier)
-                    if st_row.buffer_multiplier and st_row.buffer_multiplier > 0
-                    else new_buffer
-                )
-                target_work = calculate_buffered_work(
-                    st_row.remaining_base_seconds, eff_st_buf
-                )
+            for idx_p, (st_row, target_work) in enumerate(pending_unscheduled_steps):
                 micro_text = f"Mở tài liệu và bắt đầu 2 phút cho: {st_row.title[:80]}"
                 micro_secs = new_micro_sec if new_micro_sec > 0 else 120
                 st_id_str = str(st_row.id)
@@ -2578,15 +2607,7 @@ async def _build_normal_proposal_plan(
                         )
                     )
                     if t_deadline is not None and window_limit >= t_deadline:
-                        for st_rem in pending_unscheduled_steps[idx_p + 1 :]:
-                            rem_st_buf = (
-                                float(st_rem.buffer_multiplier)
-                                if st_rem.buffer_multiplier and st_rem.buffer_multiplier > 0
-                                else new_buffer
-                            )
-                            rem_target_work = calculate_buffered_work(
-                                st_rem.remaining_base_seconds, rem_st_buf
-                            )
+                        for st_rem, rem_target_work in pending_unscheduled_steps[idx_p + 1 :]:
                             unplaced_work_items.append(
                                 (
                                     st_rem.id,
