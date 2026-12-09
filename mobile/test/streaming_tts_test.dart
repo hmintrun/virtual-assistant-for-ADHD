@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:proplan_va/screens/candidate_review_screen.dart';
 import 'package:proplan_va/services/streaming_tts_service.dart';
+import 'package:proplan_va/services/voice_playback_service.dart';
 
 class _FakeSource implements PcmStreamSource {
   _FakeSource({this.error});
@@ -46,14 +46,23 @@ class _FakeSink implements PcmSink {
   Future<void> release() async => released = true;
 }
 
-class _RecordingSpeaker implements PlanSpeaker {
+class _FakeDevice implements DeviceSpeaker {
   final List<String> spoken = [];
+  int stops = 0;
 
   @override
-  Future<void> speak(String text) async => spoken.add(text);
+  Future<bool> speak(String text) async {
+    spoken.add(text);
+    return true;
+  }
 
   @override
-  Future<void> prefetch(String text) async {}
+  Future<void> stop() async => stops++;
+}
+
+class _FakeAudioSink implements VoiceAudioSink {
+  @override
+  Future<void> playBytes(Uint8List bytes, {String? mimeType}) async {}
 
   @override
   Future<void> stop() async {}
@@ -133,18 +142,91 @@ void main() {
     expect(sink.released, isTrue);
   });
 
-  test('StreamingPlanSpeaker: Gemini không kịp → đọc bằng giọng dự phòng',
-      () async {
-    final fallback = _RecordingSpeaker();
-    final speaker = StreamingPlanSpeaker(
-      player: StreamingTtsPlayer(
-        source: _FakeSource(error: Exception('quota')),
-        sinkFactory: _FakeSink.new,
-      ),
-      fallback: fallback,
-    );
-    await speaker.speak('Chào bạn!');
-    expect(fallback.spoken, ['Chào bạn!']);
+  group('Giọng Melbel dùng chung (VoicePlaybackService)', () {
+    test('Gemini đọc được → không gọi Edge, không dùng giọng máy', () async {
+      final source = _FakeSource();
+      final posts = <String>[];
+      final device = _FakeDevice();
+      final service = VoicePlaybackService(
+        post: (path, body) async {
+          posts.add(path);
+          return {};
+        },
+        audioSink: _FakeAudioSink(),
+        deviceSpeaker: device,
+        cache: MemoryTtsAudioCache(),
+        streaming:
+            StreamingTtsPlayer(source: source, sinkFactory: _FakeSink.new),
+      );
+      final speaking = service.speakText('Chào bạn');
+      await pumpEventQueue();
+      source.last!.add(_b([1, 0]));
+      await source.last!.close();
+      final result = await speaking;
+      expect(result.source, VoicePlaybackSource.backend);
+      expect(result.reason, 'gemini');
+      expect(posts, isEmpty);
+      expect(device.spoken, isEmpty);
+    });
+
+    test('Gemini lỗi (hết quota) → Edge → giọng máy, vẫn có tiếng', () async {
+      final device = _FakeDevice();
+      final service = VoicePlaybackService(
+        post: (path, body) async => throw Exception('edge down'),
+        audioSink: _FakeAudioSink(),
+        deviceSpeaker: device,
+        cache: MemoryTtsAudioCache(),
+        streaming: StreamingTtsPlayer(
+          source: _FakeSource(error: Exception('quota')),
+          sinkFactory: _FakeSink.new,
+        ),
+      );
+      final result = await service.speakText('Chào bạn!');
+      expect(result.source, VoicePlaybackSource.device);
+      expect(device.spoken, ['Chào bạn!']);
+    });
+
+    test('Check-in UF5 cũng đọc bằng Gemini (cùng giọng với UF2)', () async {
+      final source = _FakeSource();
+      final service = VoicePlaybackService(
+        post: (path, body) async => {
+          'prompt': {'prompt_text': 'Phiên vừa rồi thế nào?'},
+        },
+        audioSink: _FakeAudioSink(),
+        deviceSpeaker: _FakeDevice(),
+        cache: MemoryTtsAudioCache(),
+        streaming:
+            StreamingTtsPlayer(source: source, sinkFactory: _FakeSink.new),
+      );
+      final speaking =
+          service.speakCheckInPrompt(fallbackText: 'Bạn thấy sao?');
+      await pumpEventQueue();
+      source.last!.add(_b([1, 0]));
+      await source.last!.close();
+      final result = await speaking;
+      expect(result.playback.reason, 'gemini');
+      expect(result.promptText, 'Phiên vừa rồi thế nào?');
+    });
+
+    test('màn khác bắt đầu đọc → câu đang đọc ở màn trước dừng', () async {
+      final device = _FakeDevice();
+      final first = VoicePlaybackService(
+        post: (path, body) async => throw Exception('x'),
+        audioSink: _FakeAudioSink(),
+        deviceSpeaker: device,
+        cache: MemoryTtsAudioCache(),
+      );
+      final second = VoicePlaybackService(
+        post: (path, body) async => throw Exception('x'),
+        audioSink: _FakeAudioSink(),
+        deviceSpeaker: _FakeDevice(),
+        cache: MemoryTtsAudioCache(),
+      );
+      await first.speakText('A');
+      final stopsBefore = device.stops;
+      await second.speakText('B');
+      expect(device.stops, greaterThan(stopsBefore));
+    });
   });
 
   test('chỉ tải sẵn mà Backend lỗi → không ném lỗi "unhandled"', () async {

@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 
 import '../core/api_client.dart';
+import 'melbel_voice.dart';
 
 /// Nguồn PCM: mở stream Gemini TTS ở Backend (`POST /voice/tts/stream`).
 /// Ném lỗi nếu Backend trả JSON lỗi (hết quota, tắt Gemini…) → người gọi đổi giọng dự phòng.
@@ -76,8 +77,10 @@ class NativePcmSink implements PcmSink {
     _active = this;
     _drained = Completer<void>();
     _fed = 0;
-    final ok =
-        await _channel.invokeMethod<bool>('setup', {'sampleRate': sampleRate});
+    final ok = await _channel.invokeMethod<bool>('setup', {
+      'sampleRate': sampleRate,
+      'speed': kMelbelSpeechSpeed,
+    });
     if (ok != true) throw StateError('pcm_setup_failed');
   }
 
