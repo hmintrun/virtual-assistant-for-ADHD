@@ -961,7 +961,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('HomeScreen removes Sổ nhịp quick tile while keeping Lịch tuần and Suy nghĩ',
+  testWidgets('HomeScreen keeps Hộp suy nghĩ quick link and removes redundant Lịch tuần and Sổ nhịp',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -996,8 +996,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byTooltip('Lịch tuần'), findsOneWidget);
       expect(find.byTooltip('Hộp suy nghĩ'), findsOneWidget);
+      expect(find.byTooltip('Lịch tuần'), findsNothing);
+      expect(find.text('Lịch tuần'), findsNothing);
       expect(find.byTooltip('Sổ nhịp'), findsNothing);
       expect(find.text('Sổ nhịp'), findsNothing);
       expect(tester.takeException(), isNull);

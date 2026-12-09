@@ -1736,13 +1736,11 @@ class _MelbelPressScaleState extends State<_MelbelPressScale>
         child: widget.child,
         builder: (context, child) {
           final t = active ? Curves.easeOutCubic.transform(_press.value) : 0.0;
-          if (t <= 0.001) return child!;
           final s = 1.0 - 0.015 * t;
           return Transform.translate(
             offset: Offset(0, widget.pressTranslateY * t),
-            child: Transform(
-              alignment: Alignment.center,
-              transform: Matrix4.diagonal3Values(s, s, 1.0),
+            child: Transform.scale(
+              scale: s,
               child: child,
             ),
           );

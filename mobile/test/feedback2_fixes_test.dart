@@ -1142,4 +1142,72 @@ void main() {
     expect(find.byIcon(Icons.offline_bolt_outlined), findsNothing);
     expect(find.byIcon(Icons.bolt_rounded), findsNothing);
   });
+
+  testWidgets(
+      'PrimaryCta, SecondaryCta, MelbelCard, and MelbelFloatingNavBar + button fire reliably across real 60ms touch dwell',
+      (tester) async {
+    var primaryHits = 0;
+    var secondaryHits = 0;
+    var cardHits = 0;
+    var addTabHits = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: MelbelTheme.themeFor(isDark: false),
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PrimaryCta(
+                  key: const ValueKey('press-primary'),
+                  label: 'Bắt đầu · 36p',
+                  onPressed: () => primaryHits++,
+                ),
+                const SizedBox(height: 12),
+                SecondaryCta(
+                  key: const ValueKey('press-secondary'),
+                  label: 'Sửa một chút',
+                  onPressed: () => secondaryHits++,
+                ),
+                const SizedBox(height: 12),
+                MelbelCard(
+                  key: const ValueKey('press-card'),
+                  onTap: () => cardHits++,
+                  child: const Text('Thẻ bấm được'),
+                ),
+              ],
+            ),
+          ),
+          bottomNavigationBar: MelbelFloatingNavBar(
+            selectedIndex: 0,
+            onSelected: (index) {
+              if (index == 2) addTabHits++;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> realisticTap(Finder target) async {
+      final center = tester.getCenter(target);
+      final gesture = await tester.startGesture(center);
+      // Real finger dwell (~60ms) triggers _MelbelPressScale animation mid-press.
+      await tester.pump(const Duration(milliseconds: 60));
+      await gesture.up();
+      await tester.pumpAndSettle();
+    }
+
+    await realisticTap(find.byKey(const ValueKey('press-primary')));
+    await realisticTap(find.byKey(const ValueKey('press-secondary')));
+    await realisticTap(find.byKey(const ValueKey('press-card')));
+    await realisticTap(find.byTooltip('Thêm việc'));
+
+    expect(primaryHits, 1);
+    expect(secondaryHits, 1);
+    expect(cardHits, 1);
+    expect(addTabHits, 1);
+  });
 }
