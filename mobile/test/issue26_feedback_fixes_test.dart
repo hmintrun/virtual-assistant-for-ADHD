@@ -677,10 +677,11 @@ void main() {
         expect(find.text('Trang chủ'), findsNothing);
         expect(find.text('Suy nghĩ'), findsNothing);
         expect(find.text('Kết thúc'), findsNothing);
-        expect(find.byTooltip('Về trang chủ'), findsOneWidget);
+        // Issue #65: đang tập trung chỉ còn nút giữ để kết thúc.
+        expect(find.byTooltip('Về trang chủ'), findsNothing);
         expect(find.byTooltip('Khóa màn hình tập trung'), findsNothing);
-        expect(find.byTooltip('Mở hộp suy nghĩ'), findsOneWidget);
-        expect(find.byTooltip('Kết thúc phiên sớm'), findsOneWidget);
+        expect(find.byTooltip('Mở hộp suy nghĩ'), findsNothing);
+        expect(find.byKey(const ValueKey('focus-hold-to-end')), findsOneWidget);
         expect(find.byKey(const ValueKey('focus-quick-type-thought')),
             findsOneWidget);
         expect(tester.takeException(), isNull);
