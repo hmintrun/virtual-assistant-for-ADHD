@@ -791,9 +791,9 @@ class TaskProvider extends ChangeNotifier {
           current.summaryConfirmedRevision != current.summaryRevision) {
         current = await _confirmDraftSummaryInApi(current, revision);
       }
-      final proposal =
-          (stepProposal ?? _takeCarriedStepProposal(current.draftId))?.trim();
-      if (stepProposal == null) _carriedStepProposal = null;
+      final carried =
+          stepProposal == null ? _takeCarriedStepProposal(current.draftId) : null;
+      final proposal = (stepProposal ?? carried)?.trim();
       if (proposal != null && proposal.isNotEmpty) {
         current = await _accept(
           _planningApi.updateStepProposal(draft: current, proposal: proposal),
@@ -820,6 +820,9 @@ class TaskProvider extends ChangeNotifier {
         revision,
       );
       _candidate = generated;
+      // Chỉ bỏ bản bước mang theo khi đã tạo phương án thành công (lỗi/thử lại
+      // vẫn giữ được các bước người dùng đã duyệt).
+      if (carried != null) _carriedStepProposal = null;
       _markCandidateFresh();
       await _persist();
     });
@@ -964,21 +967,21 @@ class TaskProvider extends ChangeNotifier {
     return carried.text;
   }
 
-  /// "Bước 1: Đọc chương 1 (khoảng 50 phút)" — gửi kèm thời lượng để AI giữ
-  /// đúng thời lượng/thứ tự người dùng đã sửa.
+  /// "Bước 1: Đọc chương 1 (khoảng 50 phút) — đầu ra: tóm tắt 1 trang" — gửi
+  /// kèm thời lượng gốc (chưa nhân hệ số đệm) và đầu ra để AI giữ đúng các
+  /// bước người dùng đã duyệt, kể cả bước chưa được xếp phiên.
   static String? stepProposalFrom(PlanCandidateModel? candidate) {
     if (candidate == null) return null;
     final lines = <String>[];
     for (final step in candidate.steps) {
       final title = (step['title'] as String? ?? '').trim();
       if (title.isEmpty) continue;
-      final key = step['client_step_key'];
-      final seconds = candidate.sessions
-          .where((s) => s['client_step_key'] == key)
-          .fold<int>(0, (sum, s) => sum + ((s['work_seconds'] as num?)?.toInt() ?? 0));
-      final minutes = (seconds / 60).round();
+      final baseSeconds = (step['estimated_base_seconds'] as num?)?.toInt() ?? 0;
+      final minutes = (baseSeconds / 60).round();
+      final output = (step['expected_output'] as String? ?? '').trim();
       lines.add('Bước ${lines.length + 1}: $title'
-          '${minutes > 0 ? ' (khoảng $minutes phút)' : ''}');
+          '${minutes > 0 ? ' (khoảng $minutes phút)' : ''}'
+          '${output.isNotEmpty ? ' — đầu ra: $output' : ''}');
     }
     return lines.isEmpty ? null : lines.join('\n');
   }

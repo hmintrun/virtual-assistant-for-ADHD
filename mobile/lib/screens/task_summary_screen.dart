@@ -138,9 +138,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       return;
     }
     if (_voiceBusy) return;
-    await _hush();
-    if (!mounted) return;
+    // Token lấy trước khi chờ loa dừng: vào nền giữa chừng → không bật mic.
     final token = ++_voiceToken;
+    await _hush();
+    if (!mounted || token != _voiceToken || !_isCurrentRoute) return;
     setState(() {
       _listening = true;
       _heard = '';
@@ -171,7 +172,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         onError: (_) {
           if (finished || stale()) return;
           finish(process: false);
-          unawaited(_say(PlanVoiceSummary.unclearPrompt));
+          if (_isCurrentRoute) unawaited(_say(PlanVoiceSummary.unclearPrompt));
         },
         onDone: finish,
       );
@@ -269,7 +270,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     });
   }
 
+  /// Trước khi mở sheet/màn khác: tắt mic + Melbel im, bỏ câu nói tới muộn.
+  void _pauseVoiceForOverlay() {
+    _invalidateVoice();
+    unawaited(_hush());
+  }
+
   Future<void> _pickAvailability(TaskProvider task) async {
+    _pauseVoiceForOverlay();
     final picked = await showMelbelAvailabilityRangeSheet(
       context: context,
       deadline: task.deadline,
@@ -637,6 +645,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   }
 
   Future<void> _pickSummaryDeadline(TaskProvider task) async {
+    _pauseVoiceForOverlay();
     final now = DateTime.now();
     final current = task.deadline;
     final initial = current != null && current.isAfter(now)
@@ -1387,6 +1396,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                   onPressed: _isSubmitting || task.isApiBusy
                       ? null
                       : () async {
+                          _pauseVoiceForOverlay();
                           final editAvailability = await Navigator.push<bool>(
                             context,
                             MaterialPageRoute<bool>(

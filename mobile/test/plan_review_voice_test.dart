@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -89,6 +91,25 @@ class _FakeListener implements PlanCommandListener {
 
   @override
   Future<void> dispose() async {}
+}
+
+/// Loa dừng chậm: [stop] chỉ xong khi test gọi [finishStop].
+class _SlowStopSpeaker extends _FakeSpeaker {
+  Completer<void>? pending;
+
+  void finishStop() {
+    final p = pending;
+    if (p != null && !p.isCompleted) p.complete();
+  }
+
+  @override
+  Future<void> stop() {
+    stops++;
+    final current = pending;
+    // Mọi lần gọi stop() trong lúc đang dừng chờ chung một lần dừng.
+    if (current != null && !current.isCompleted) return current.future;
+    return (pending = Completer<void>()).future;
+  }
 }
 
 class _FakeSpeaker implements PlanSpeaker {
@@ -257,6 +278,89 @@ void main() {
       expectIntent('chốt đi mà', PlanVoiceIntent.confirm);
     });
 
+    test('review PR #53: xưng hô/viết tắt cuối câu, từ nối, phủ định có từ đệm',
+        () {
+      for (final text in [
+        'chốt hả bạn',
+        'chốt à bạn',
+        'có chốt được k',
+        'để sau có được không bạn',
+        'xếp được không nhé',
+      ]) {
+        expect(PlanVoiceIntentParser.classify(text),
+            isNot(anyOf(PlanVoiceIntent.confirm, PlanVoiceIntent.later)),
+            reason: text);
+      }
+      for (final text in [
+        'xếp lịch đi mà đổi hạn sang thứ sáu',
+        'xếp lịch đi rồi sửa bước 2',
+        'ok nếu còn chỗ',
+        'để sau và sửa lại',
+      ]) {
+        expectIntent(text, PlanVoiceIntent.adjust);
+      }
+      for (final text in [
+        'đừng vội chốt',
+        'không phải để sau',
+        'chớ để sau',
+        'đừng tạo phương án',
+        'chưa tiếp tục',
+      ]) {
+        expect(PlanVoiceIntentParser.classify(text),
+            isNot(anyOf(PlanVoiceIntent.confirm, PlanVoiceIntent.later)),
+            reason: text);
+      }
+      expect(PlanVoiceIntentParser.classify('liệu có ổn'),
+          isNot(PlanVoiceIntent.confirm));
+      expect(PlanVoiceIntentParser.classify('có nên chốt không'),
+          isNot(PlanVoiceIntent.confirm));
+      expectIntent('mai tính', PlanVoiceIntent.later);
+      expectIntent('vâng', PlanVoiceIntent.confirm);
+      expectIntent('dạ được', PlanVoiceIntent.confirm);
+      // Không làm hỏng câu đồng ý/để sau bình thường.
+      expectIntent('đúng rồi, chốt đi', PlanVoiceIntent.confirm);
+      expectIntent('ổn rồi chốt luôn nha', PlanVoiceIntent.confirm);
+      expectIntent('để mai tính', PlanVoiceIntent.later);
+    });
+
+    test('bảng hồi quy ~60 câu nói thật (khóa hành vi parser)', () {
+      const table = <String, PlanVoiceIntent>{
+        'ok': PlanVoiceIntent.confirm,
+        'oke luôn': PlanVoiceIntent.confirm,
+        'chốt luôn đi bạn': PlanVoiceIntent.confirm,
+        'ừ chốt': PlanVoiceIntent.confirm,
+        'ok chốt đi bạn ơi': PlanVoiceIntent.confirm,
+        'xác nhận giúp mình': PlanVoiceIntent.confirm,
+        'thôi chốt đi': PlanVoiceIntent.confirm,
+        'quá ổn': PlanVoiceIntent.confirm,
+        'tạo phương án đi': PlanVoiceIntent.confirm,
+        'để tối tính': PlanVoiceIntent.later,
+        'thôi để sau đi': PlanVoiceIntent.later,
+        'lúc khác nhé': PlanVoiceIntent.later,
+        'xem sau nhé': PlanVoiceIntent.later,
+        'chốt chưa': PlanVoiceIntent.unclear,
+        'ok không': PlanVoiceIntent.unclear,
+        'ổn không bạn': PlanVoiceIntent.unclear,
+        'được chưa nhỉ': PlanVoiceIntent.unclear,
+        'chốt luôn được ko': PlanVoiceIntent.unclear,
+        'không chốt': PlanVoiceIntent.needsDetail,
+        'đừng chốt vội': PlanVoiceIntent.needsDetail,
+        'không cần': PlanVoiceIntent.needsDetail,
+        'chưa ổn lắm': PlanVoiceIntent.needsDetail,
+        'chốt đi nhưng bước 2 ngắn lại': PlanVoiceIntent.adjust,
+        'ok mà dời bước 1': PlanVoiceIntent.adjust,
+        'ok trừ bước 3': PlanVoiceIntent.adjust,
+        'chốt sau khi sửa bước 2': PlanVoiceIntent.adjust,
+        'cho mình làm buổi sáng': PlanVoiceIntent.adjust,
+        'thêm nghỉ giữa giờ': PlanVoiceIntent.adjust,
+        'gộp bước 1 và 2': PlanVoiceIntent.adjust,
+        'tạo phương án nhưng thêm giờ rảnh tối nay': PlanVoiceIntent.adjust,
+        'hả': PlanVoiceIntent.unclear,
+        'alo': PlanVoiceIntent.unclear,
+      };
+      table.forEach(expectIntent);
+    });
+
     test('rỗng / quá ngắn → chưa rõ', () {
       expectIntent('', PlanVoiceIntent.unclear);
       expectIntent('  à ', PlanVoiceIntent.unclear);
@@ -266,9 +370,24 @@ void main() {
   test('sửa hạn bằng giọng giữ các bước KÈM thời lượng cho lần tạo lại (UI-04)', () {
     expect(
       TaskProvider.stepProposalFrom(_candidate()),
-      'Bước 1: Đọc đề (khoảng 25 phút)\nBước 2: Làm bài',
+      'Bước 1: Đọc đề (khoảng 25 phút)\nBước 2: Làm bài (khoảng 25 phút)',
     );
     expect(TaskProvider.stepProposalFrom(null), isNull);
+    final withOutput = PlanCandidateModel.fromJson({
+      ..._candidate().raw,
+      'steps': [
+        {
+          'client_step_key': 's1',
+          'title': 'Viết mở bài',
+          'estimated_base_seconds': 1200,
+          'expected_output': '1 đoạn 5 câu',
+        },
+      ],
+      'sessions': const [],
+    });
+    expect(TaskProvider.stepProposalFrom(withOutput),
+        'Bước 1: Viết mở bài (khoảng 20 phút) — đầu ra: 1 đoạn 5 câu',
+        reason: 'lấy thời lượng gốc (không cần đã xếp phiên) + giữ đầu ra');
   });
 
   group('PlanVoiceSummary.changes', () {
@@ -498,6 +617,82 @@ void main() {
       await tester.tap(find.text('Hoàn tác'));
       await tester.pump(const Duration(seconds: 6));
       expect(task.confirms, 0);
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('đang chờ chốt bằng giọng mà mở sheet sửa bước → không tự chốt '
+        'khi quay lại (review PR #53)', (tester) async {
+      final task = _FreshTask(_candidate(), fresh: false);
+      addTearDown(task.dispose);
+      final listener = _FakeListener();
+      await _pump(tester, task, _FakeSpeaker(), listener: listener);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('plan-voice-command')));
+      await tester.pump();
+      listener.say('chốt');
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.ensureVisible(find.byKey(const ValueKey('plan-step-edit-0')));
+      await tester.tap(find.byKey(const ValueKey('plan-step-edit-0')));
+      await tester.pumpAndSettle();
+      Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 6));
+      expect(task.confirms, 0);
+    });
+
+    testWidgets('hết 5 giây → gỡ SnackBar Hoàn tác rồi mới chốt (cả khi bật '
+        'TalkBack, SnackBar có nút không tự tắt)', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(accessibleNavigation: true);
+      addTearDown(
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final task = _FreshTask(_candidate(), fresh: false);
+      addTearDown(task.dispose);
+      final listener = _FakeListener();
+      await _pump(tester, task, _FakeSpeaker(), listener: listener);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('plan-voice-command')));
+      await tester.pump();
+      listener.say('chốt');
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(seconds: 5));
+      expect(task.confirms, 1);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Melbel chốt kế hoạch nhé'), findsNothing,
+          reason: 'không còn nút Hoàn tác sau khi đã chốt');
+      // Lưu ý: _FreshTask.confirm ném lỗi nên SnackBar lỗi cũng thay chỗ
+      // SnackBar Hoàn tác; test này khóa hành vi cuối, không cô lập riêng
+      // lệnh hideCurrentSnackBar().
+    });
+
+    testWidgets('app vào nền trong lúc chờ loa dừng → không bật mic', (tester) async {
+      final task = _FreshTask(_candidate(), fresh: false);
+      addTearDown(task.dispose);
+      final speaker = _SlowStopSpeaker();
+      final listener = _FakeListener();
+      await _pump(tester, task, speaker, listener: listener);
+      await tester.pumpAndSettle();
+      // Tạo loa (Melbel đang đọc) để bước "chờ loa dừng" thật sự phải chờ.
+      await tester.tap(find.byKey(const ValueKey('plan-voice-toggle')));
+      await tester.pump();
+      speaker.finishStop();
+      await tester.pump();
+
+      await tester.tap(find.byKey(const ValueKey('plan-voice-command')));
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      speaker.finishStop();
+      speaker.finishStop();
+      await tester.pump();
+      expect(listener.starts, 0, reason: 'không mở mic khi app đã ở nền');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      speaker.finishStop();
       await tester.pumpAndSettle();
     });
 
