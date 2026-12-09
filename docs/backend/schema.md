@@ -2365,6 +2365,9 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
               "session": {
                 "session_id": "55555555-5555-4555-8555-555555555555",
                 "step_id": "step-1",
+                "task_id": null,
+                "task_title": null,
+                "is_last_session_of_step": null,
                 "scheduled_start": "2026-11-20T03:00:00Z",
                 "scheduled_end": "2026-11-20T03:30:00Z",
                 "title": null,
@@ -2445,6 +2448,9 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
               "session": {
                 "session_id": "55555555-5555-4555-8555-555555555555",
                 "step_id": "step-1",
+                "task_id": null,
+                "task_title": null,
+                "is_last_session_of_step": null,
                 "scheduled_start": "2026-11-20T03:00:00Z",
                 "scheduled_end": "2026-11-20T03:30:00Z",
                 "title": null,

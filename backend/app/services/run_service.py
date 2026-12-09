@@ -137,6 +137,38 @@ def _checkin_to_schema(checkin: CheckIn) -> CheckInData:
     )
 
 
+async def resolve_session_snapshot_context(
+    db: AsyncSession,
+    owner_uuid: UUID,
+    session: SessionRow,
+) -> tuple[str | None, str | None, bool]:
+    """Nạp task_id, task_title và cờ is_last_session_of_step cho SessionSnapshot."""
+    step_row = await db.scalar(
+        select(StepRow).where(StepRow.id == session.step_id, StepRow.user_id == owner_uuid)
+    )
+    task_id_str: str | None = None
+    task_title_str: str | None = None
+    if step_row is not None:
+        task_row = await db.scalar(
+            select(TaskRow).where(TaskRow.id == step_row.task_id, TaskRow.user_id == owner_uuid)
+        )
+        if task_row is not None:
+            task_id_str = str(task_row.id)
+            task_title_str = task_row.title
+
+    other_remaining_id = await db.scalar(
+        select(SessionRow.id)
+        .where(
+            SessionRow.user_id == owner_uuid,
+            SessionRow.step_id == session.step_id,
+            SessionRow.id != session.id,
+            SessionRow.status.in_(("scheduled", "in_progress")),
+        )
+        .limit(1)
+    )
+    return task_id_str, task_title_str, other_remaining_id is None
+
+
 async def _resolve_settings_snapshot(
     db: AsyncSession,
     run: SessionRun,
@@ -146,7 +178,43 @@ async def _resolve_settings_snapshot(
     if isinstance(raw, dict) and "effective_revision" in raw and isinstance(raw.get("session"), dict):
         try:
             clean_raw = {k: v for k, v in raw.items() if not k.startswith("_")}
-            return SettingsSnapshot.model_validate(clean_raw)
+            validated = SettingsSnapshot.model_validate(clean_raw)
+            snap_cur = validated.session
+            if (
+                snap_cur.task_id is None
+                or snap_cur.task_title is None
+                or snap_cur.is_last_session_of_step is None
+            ):
+                sess_backfill = session_override or await db.scalar(
+                    select(SessionRow).where(
+                        SessionRow.id == run.session_id,
+                        SessionRow.user_id == run.user_id,
+                    )
+                )
+                if sess_backfill is not None:
+                    b_task_id, b_task_title, b_is_last = await resolve_session_snapshot_context(
+                        db, run.user_id, sess_backfill
+                    )
+                    validated = validated.model_copy(
+                        update={
+                            "session": snap_cur.model_copy(
+                                update={
+                                    "task_id": snap_cur.task_id
+                                    if snap_cur.task_id is not None
+                                    else b_task_id,
+                                    "task_title": snap_cur.task_title
+                                    if snap_cur.task_title is not None
+                                    else b_task_title,
+                                    "is_last_session_of_step": (
+                                        snap_cur.is_last_session_of_step
+                                        if snap_cur.is_last_session_of_step is not None
+                                        else b_is_last
+                                    ),
+                                }
+                            )
+                        }
+                    )
+            return validated
         except Exception:
             pass
 
@@ -169,6 +237,9 @@ async def _resolve_settings_snapshot(
                 CalendarEventLink.is_current.is_(True),
             )
         )
+        task_id_str, task_title_str, is_last_of_step = await resolve_session_snapshot_context(
+            db, run.user_id, session
+        )
         due_at: datetime = session.start_decision_due_at or (
             session.scheduled_start + timedelta(seconds=START_GRACE_SECONDS)
         )
@@ -176,6 +247,9 @@ async def _resolve_settings_snapshot(
         snap = SessionSnapshot(
             session_id=str(session.id),
             step_id=str(session.step_id),
+            task_id=task_id_str,
+            task_title=task_title_str,
+            is_last_session_of_step=is_last_of_step,
             scheduled_start=session.scheduled_start,
             scheduled_end=session.scheduled_end,
             title=session.title,
@@ -200,6 +274,9 @@ async def _resolve_settings_snapshot(
         snap = SessionSnapshot(
             session_id=str(run.session_id),
             step_id=str(run.session_id),
+            task_id=None,
+            task_title=None,
+            is_last_session_of_step=None,
             scheduled_start=started,
             scheduled_end=ended,
             title=None,
@@ -1046,10 +1123,16 @@ async def start_session_run(
         )
     )
     segments = [SessionSegment.model_validate(seg) for seg in session.segments]
+    task_id_str, task_title_str, is_last_of_step = await resolve_session_snapshot_context(
+        db, user_uuid, session
+    )
 
     session_snapshot = SessionSnapshot(
         session_id=str(session.id),
         step_id=str(session.step_id),
+        task_id=task_id_str,
+        task_title=task_title_str,
+        is_last_session_of_step=is_last_of_step,
         scheduled_start=session.scheduled_start,
         scheduled_end=session.scheduled_end,
         title=session.title,
