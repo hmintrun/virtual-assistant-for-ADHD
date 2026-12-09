@@ -625,13 +625,6 @@ async def patch_candidate(
             task_title_text = draft.summary.title or draft.summary.description or ""
             extra_requirements = list(draft.summary.extra_requirements or [])
             full_end = max(snapshot.planning_horizon.end_at, _full_project_end(draft))
-            initial_user_selected = (
-                list(row.feasibility["_user_selected_step_keys"])
-                if isinstance(row.feasibility, dict)
-                and isinstance(row.feasibility.get("_user_selected_step_keys"), list)
-                and row.feasibility["_user_selected_step_keys"]
-                else None
-            )
             await db.rollback()
 
         assert full_end is not None
@@ -705,13 +698,20 @@ async def patch_candidate(
                 raise _error("SOURCE_CHANGED", "Nguồn lập lịch đã đổi; cần tạo phương án mới.")
             if candidate.stale:
                 raise _error("SOURCE_CHANGED", "Phương án cũ cần tạo lại theo hợp đồng mới.")
+            existing_user_selected = (
+                list(row.feasibility["_user_selected_step_keys"])
+                if isinstance(row.feasibility, dict)
+                and isinstance(row.feasibility.get("_user_selected_step_keys"), list)
+                and row.feasibility["_user_selected_step_keys"]
+                else None
+            )
             row.previous_snapshot = _make_undo_snapshot(row)
             updated = tentative.model_copy(update={"can_undo": True})
             for name, value in _candidate_values(
                 updated,
                 new_micro_tasks,
                 user_selected_step_keys=(
-                    list(selected) if initial_user_selected is not None else None
+                    list(selected) if existing_user_selected is not None else None
                 ),
             ).items():
                 setattr(row, name, value)
