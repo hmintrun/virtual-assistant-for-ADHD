@@ -11,19 +11,27 @@ from typing import Any
 from uuid import uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.errors import AppError
+from app.models.calendar import PlanningContext as PlanningContextRow
 from app.models.planning import PlanCandidate as CandidateRow
+from app.models.planning import PlanningDraft as DraftRow
+from app.schemas.calendar import CalendarContext
 from app.schemas.common import (
     BlockingReason,
+    CalendarContextRef,
     CandidateRef,
     FieldError,
+    SourceRevisions,
     TimeConstraint,
+    TimeInterval,
 )
 from app.schemas.draft import PlanningDraft
 from app.schemas.planning import (
+    ApplyDeadlineSuggestionRequest,
     CandidateStep,
     CandidateVerificationScope,
     FeasibilityReport,
@@ -40,6 +48,7 @@ from app.services.plan._facade import (
     get_concrete_issues_fn,
     get_sources_fn,
 )
+from app.services.plan.contexts import _context_row
 from app.services.plan.enrichment import _enrich_candidate_sessions
 from app.services.plan.helpers import (
     PlanningSources,
@@ -65,6 +74,7 @@ from app.services.scheduler_engine import (
     compute_raw_free_intervals,
     compute_time_budget_breakdown,
     extract_external_calendar_and_manual_busy,
+    ingest_calendar_sources,
     schedule_candidate_sessions,
     subtract_fixed_session_gaps,
 )
@@ -87,9 +97,10 @@ def _extract_feasibility_and_reasoning(
     *,
     existing_reasoning: str | None = None,
 ) -> tuple[dict[str, Any], str | None]:
-    """Tách khóa nội bộ `_plan_reasoning` khỏi feasibility JSON mà không làm mất replay CommandReceipt (BUG-01)."""
+    """Tách khóa nội bộ `_plan_reasoning` và `_user_selected_step_keys` khỏi feasibility JSON mà không làm mất replay CommandReceipt (BUG-01)."""
     clean_feas = dict(raw_feasibility) if isinstance(raw_feasibility, dict) else {}
     popped = clean_feas.pop("_plan_reasoning", None)
+    clean_feas.pop("_user_selected_step_keys", None)
     popped_str = popped if isinstance(popped, str) else None
     resolved = existing_reasoning if existing_reasoning is not None else popped_str
     return clean_feas, resolved
@@ -228,11 +239,18 @@ def _micro_tasks(row: CandidateRow) -> dict[str, str]:
     }
 
 
-def _candidate_values(candidate: PlanCandidate, micro_tasks: dict[str, str]) -> dict[str, Any]:
+def _candidate_values(
+    candidate: PlanCandidate,
+    micro_tasks: dict[str, str],
+    *,
+    user_selected_step_keys: list[str] | None = None,
+) -> dict[str, Any]:
     data = candidate.model_dump(mode="json")
     feasibility_json = dict(data["feasibility"])
     if candidate.plan_reasoning is not None:
         feasibility_json["_plan_reasoning"] = candidate.plan_reasoning
+    if user_selected_step_keys is not None:
+        feasibility_json["_user_selected_step_keys"] = list(user_selected_step_keys)
     return {
         "source_summary_revision": candidate.source_summary_revision,
         "source_planning_input_revision": candidate.source_planning_input_revision,
@@ -270,6 +288,45 @@ def _selection(steps: list[CandidateStep], selected: list[str] | None) -> list[s
     if result != ordered[: len(result)]:
         raise _invalid("Các bước tuần tự; phải chọn từ bước đầu.", "selected_step_keys")
     return result
+
+
+def _resolve_candidate_step_selection(
+    cand_row: CandidateRow,
+    candidate: PlanCandidate,
+    *,
+    original_full_end: datetime,
+) -> tuple[list[str], list[str] | None]:
+    """Khôi phục đúng phạm vi bước do người dùng chọn, tách bạch với lát cắt rolling horizon."""
+    all_keys = [
+        step.client_step_key
+        for step in sorted(candidate.steps, key=lambda step: step.order_index)
+    ]
+    raw_feas = cand_row.feasibility if isinstance(cand_row.feasibility, dict) else {}
+    stored_user_sel = raw_feas.get("_user_selected_step_keys")
+    if isinstance(stored_user_sel, list) and stored_user_sel:
+        selected = _selection(candidate.steps, [str(key) for key in stored_user_sel])
+        return selected, selected
+
+    scope = candidate.feasibility.verification_scope
+    scope_keys = (
+        list(scope.client_step_keys)
+        if isinstance(scope, CandidateVerificationScope)
+        else list(all_keys)
+    )
+    unscheduled = set(candidate.feasibility.unscheduled_step_keys or [])
+    was_horizon_sliced = (
+        original_full_end > candidate.planning_horizon.end_at
+        and not candidate.unexpanded_scope
+        and len(scope_keys) < len(all_keys)
+        and (
+            candidate.feasibility.extension_candidate_at is not None
+            or bool(unscheduled - set(scope_keys))
+        )
+    )
+    if scope_keys and len(scope_keys) < len(all_keys) and not was_horizon_sliced:
+        selected = _selection(candidate.steps, scope_keys)
+        return selected, selected
+    return all_keys, None
 
 
 def _reschedule(
@@ -545,6 +602,8 @@ def _reschedule(
             input_timezone=source.availability.timezone,
             skip_deadline_extension=horizon_only_overflow,
             proactive_event_ids=source.proactive_event_ids,
+            first_horizon_days=settings.DEFAULT_PLANNING_HORIZON_DAYS,
+            require_all_within_first_horizon=(not allow_horizon_slice),
         )
         report = report.model_copy(
             update={
@@ -611,6 +670,7 @@ async def create_candidate(
     total_free_hours = round(total_free_seconds / 3600.0, 2)
     previous = None
     plan_reasoning: str | None = None
+    explicit_user_selected: list[str] | None = None
     if payload.selected_step_keys is not None:
         previous = await db.scalar(
             select(CandidateRow)
@@ -640,6 +700,42 @@ async def create_candidate(
             old.unexpanded_scope,
         )
         selected = _selection(steps, payload.selected_step_keys)
+        explicit_user_selected = list(selected)
+    elif payload.reuse_candidate_id is not None:
+        previous = await db.scalar(
+            select(CandidateRow)
+            .where(
+                CandidateRow.id == _uuid(payload.reuse_candidate_id),
+                CandidateRow.user_id == draft_service.resolve_user_uuid(user_id),
+                CandidateRow.draft_id == draft_service.resolve_draft_uuid(draft_id),
+                CandidateRow.schema_version == 2,
+            )
+            .limit(1)
+        )
+        if previous is None:
+            raise _error(
+                "RESOURCE_NOT_FOUND",
+                "Không tìm thấy phương án nguồn để tái sử dụng.",
+                status=404,
+                action="reload",
+            )
+        old = _candidate_schema(previous, draft_id)
+        plan_reasoning = old.plan_reasoning
+        steps = [
+            _with_step_buffer_fields(
+                step.model_copy(update={"buffer_multiplier": source.preferences.buffer_multiplier})
+            )
+            for step in old.steps
+        ]
+        micro_tasks, tier, unexpanded = (
+            _micro_tasks(previous),
+            previous.generation_tier,
+            old.unexpanded_scope,
+        )
+        prev_full_end = max(old.planning_horizon.end_at, full_end)
+        selected, explicit_user_selected = _resolve_candidate_step_selection(
+            previous, old, original_full_end=prev_full_end
+        )
     await db.rollback()
     if payload.manual_steps is not None:
         plan_reasoning = None
@@ -779,6 +875,7 @@ async def create_candidate(
         user_step_proposal=draft.user_step_proposal,
         plan_reasoning=plan_reasoning,
     )
+    allow_slice_flag = explicit_user_selected is None and not unexpanded
     tentative = _reschedule(
         tentative,
         source,
@@ -786,9 +883,21 @@ async def create_candidate(
         selected,
         full_end=full_end,
         extra_requirements=draft.summary.extra_requirements,
-        allow_horizon_slice=(payload.selected_step_keys is None and not unexpanded),
+        allow_horizon_slice=allow_slice_flag,
+    )
+    tentative = await _refine_recovery_with_extended_calendar(
+        db=db,
+        user_id=user_id,
+        candidate=tentative,
+        source=source,
+        selected=selected,
+        full_end=full_end,
+        extra_requirements=draft.summary.extra_requirements,
+        allow_horizon_slice=allow_slice_flag,
     )
     tentative = await _enrich_candidate_sessions(tentative, draft_title_text)
+    if db.in_transaction():
+        await db.rollback()
     async with db.begin():
         await _lock_user(db, user_id)
         saved = await _receipt(db, user_id, idempotency_key, digest)
@@ -818,7 +927,11 @@ async def create_candidate(
                 user_id=draft_service.resolve_user_uuid(user_id),
                 draft_id=draft_row.id,
                 generation_tier=tier,
-                **_candidate_values(candidate, micro_tasks),
+                **_candidate_values(
+                    candidate,
+                    micro_tasks,
+                    user_selected_step_keys=explicit_user_selected,
+                ),
             )
         )
         await db.flush()
@@ -1114,3 +1227,498 @@ def _review_feasibility(candidate: PlanCandidate, source: PlanningSources) -> Pl
         }
     )
     return candidate.model_copy(update={"feasibility": report})
+
+
+async def _refine_recovery_with_extended_calendar(
+    *,
+    db: AsyncSession,
+    user_id: str,
+    candidate: PlanCandidate,
+    source: PlanningSources,
+    selected: list[str],
+    full_end: datetime,
+    extra_requirements: Sequence[str] | None,
+    allow_horizon_slice: bool,
+) -> PlanCandidate:
+    """Nạp lịch bận Google ngoài cửa sổ Context hiện tại để tinh chỉnh mốc nới hạn chót."""
+    feas = candidate.feasibility
+    if (
+        feas.fully_scheduled
+        or feas.earliest_feasible_end_at is None
+        or not source.context.selected_calendar_sources
+    ):
+        return candidate
+    ctx_end = source.context.query_start_end.end_at.astimezone(UTC)
+    horizon = candidate.planning_horizon
+    horizon_start = horizon.start_at.astimezone(UTC)
+    if feas.earliest_feasible_end_at.astimezone(UTC) <= ctx_end:
+        return candidate
+
+    unverified_candidate = candidate.model_copy(
+        update={"feasibility": feas.model_copy(update={"earliest_feasible_end_at": None})}
+    )
+    ext_end = min(
+        horizon_start + timedelta(days=90),
+        max(
+            feas.earliest_feasible_end_at.astimezone(UTC) + timedelta(days=14),
+            horizon_start + timedelta(days=30),
+        ),
+    )
+    if ext_end <= ctx_end:
+        return unverified_candidate
+
+    try:
+        ext_res = await ingest_calendar_sources(
+            db,
+            user_id,
+            selected_sources=list(source.context.selected_calendar_sources),
+            excluded_sources=list(source.context.excluded_sources),
+            query_start=ctx_end,
+            query_end=ext_end,
+            manual_busy_intervals=list(source.context.manual_busy_intervals),
+            user_tz_name=source.availability.timezone,
+        )
+    except Exception:
+        return unverified_candidate
+    finally:
+        await db.rollback()
+
+    if ext_res.coverage_state not in {"complete", "manual_fallback"}:
+        return unverified_candidate
+
+    merged_ctx = source.context.model_copy(
+        update={
+            "query_start_end": TimeInterval(
+                start_at=source.context.query_start_end.start_at,
+                end_at=ext_end,
+            ),
+            "event_snapshots": list(source.context.event_snapshots) + list(ext_res.event_snapshots),
+            "busy_intervals": list(source.context.busy_intervals) + list(ext_res.busy_intervals),
+        }
+    )
+    steps = [item for item in candidate.steps if item.client_step_key in selected]
+    recovery_end = max(horizon.end_at, full_end)
+    refined_end, refined_extra = compute_feasibility_recovery(
+        feas,
+        steps,
+        source.availability,
+        source.fixed_sessions,
+        horizon.start_at,
+        recovery_end,
+        source.preferences,
+        calendar_context=merged_ctx,
+        manual_busy=merged_ctx.manual_busy_intervals,
+        min_gap_seconds=candidate.min_inter_session_gap_seconds,
+        extra_requirements=extra_requirements,
+        input_timezone=source.availability.timezone,
+        skip_deadline_extension=False,
+        proactive_event_ids=source.proactive_event_ids,
+        first_horizon_days=settings.DEFAULT_PLANNING_HORIZON_DAYS,
+        require_all_within_first_horizon=(not allow_horizon_slice),
+    )
+    if refined_end is not None and refined_end > ext_end:
+        refined_end = None
+    return candidate.model_copy(
+        update={
+            "feasibility": feas.model_copy(
+                update={
+                    "earliest_feasible_end_at": refined_end,
+                    "suggested_extra_free_seconds_per_day": refined_extra,
+                }
+            )
+        }
+    )
+
+
+async def apply_candidate_deadline(
+    *,
+    user_id: str,
+    candidate_id: str,
+    idempotency_key: str,
+    payload: ApplyDeadlineSuggestionRequest,
+    db: AsyncSession,
+) -> PlanCandidate:
+    """Áp dụng hạn chót đề xuất, giữ nguyên Steps đã chia (không gọi lại LLM) và tính lại lịch tức thì."""
+    digest = _hash("apply_candidate_deadline", candidate_id, payload.model_dump(mode="json"))
+    saved = await _receipt(db, user_id, idempotency_key, digest)
+    if saved is not None:
+        return PlanCandidate.model_validate(_candidate_payload(saved))
+
+    cand_row, draft, candidate = await _read_candidate(db, user_id, candidate_id)
+    _require_draft(
+        draft, candidate.source_summary_revision, candidate.source_planning_input_revision
+    )
+    if payload.expected_review_revision != candidate.review_revision:
+        raise _error("REVISION_CONFLICT", "Phiên bản phương án đã thay đổi.")
+    if candidate.stale:
+        raise _error("SOURCE_CHANGED", "Phương án cũ cần tạo lại theo hợp đồng mới.")
+
+    target_deadline = payload.deadline_at or candidate.feasibility.earliest_feasible_end_at
+    if target_deadline is None:
+        raise _error(
+            "NO_DEADLINE_SUGGESTION",
+            "Phương án hiện không có mốc hạn chót khả thi đề xuất.",
+            action="review_feasibility",
+        )
+    tc = draft.summary.time_constraint
+    if tc is None:
+        raise _invalid("Thiếu ràng buộc thời gian.")
+    target_utc = target_deadline.astimezone(UTC)
+    if target_utc <= tc.start_at.astimezone(UTC) or target_utc <= datetime_cls().now(UTC):
+        raise _invalid(
+            "Hạn chót mới phải nằm sau mốc bắt đầu và thời điểm hiện tại.",
+            "deadline_at",
+        )
+
+    new_tc = (
+        tc.model_copy(update={"deadline_at": target_deadline})
+        if tc.kind == "deadline"
+        else tc.model_copy(update={"finish_by_at": target_deadline})
+    )
+    next_summary_rev = draft.summary_revision + 1
+    updated_draft = draft.model_copy(
+        update={
+            "summary": draft.summary.model_copy(update={"time_constraint": new_tc}),
+            "summary_revision": next_summary_rev,
+            "summary_confirmed_revision": next_summary_rev,
+        }
+    )
+    new_horizon = _horizon(updated_draft, None)
+    new_full_end = max(new_horizon.end_at, _full_project_end(updated_draft))
+
+    micro_tasks = _micro_tasks(cand_row)
+    tier = cand_row.generation_tier
+    prev_ctx_ref = candidate.source_revisions.calendar_context
+    unexpanded = candidate.unexpanded_scope
+    plan_reasoning = candidate.plan_reasoning
+    draft_title_text = updated_draft.summary.title or updated_draft.summary.description or ""
+    cand_steps = list(candidate.steps)
+    original_full_end = max(candidate.planning_horizon.end_at, _full_project_end(draft))
+    _, explicit_user_selected = _resolve_candidate_step_selection(
+        cand_row, candidate, original_full_end=original_full_end
+    )
+    allow_slice_flag = explicit_user_selected is None and not unexpanded
+
+    initial_source = await get_sources_fn()(
+        db,
+        user_id,
+        draft,
+        candidate.planning_horizon,
+        context_ref=prev_ctx_ref,
+        read_only=True,
+    )
+    await db.rollback()
+
+    context_window = initial_source.context.query_start_end
+    refreshed_ctx_model: CalendarContext | None = None
+    if prev_ctx_ref is not None and (
+        updated_draft.summary.availability is not None
+        or context_window.end_at.astimezone(UTC) < new_horizon.end_at.astimezone(UTC)
+        or context_window.start_at.astimezone(UTC) > new_horizon.start_at.astimezone(UTC)
+    ):
+        prev_selected_sources = list(initial_source.context.selected_calendar_sources)
+        prev_excluded = list(initial_source.context.excluded_sources)
+        prev_manual_busy = list(initial_source.context.manual_busy_intervals)
+        if prev_selected_sources:
+            ing = await ingest_calendar_sources(
+                db,
+                user_id,
+                selected_sources=prev_selected_sources,
+                excluded_sources=prev_excluded,
+                query_start=new_horizon.start_at,
+                query_end=new_horizon.end_at,
+                manual_busy_intervals=prev_manual_busy,
+                user_tz_name=initial_source.availability.timezone,
+            )
+            await db.rollback()
+            if ing.coverage_state == "degraded":
+                raise _error(
+                    "CALENDAR_UNAVAILABLE",
+                    "Không thể đọc một hoặc nhiều nguồn lịch đã chọn cho hạn chót mới.",
+                    503,
+                    "retry_or_review_calendar_sources",
+                )
+            busy_iv = ing.busy_intervals
+            ev_snaps = ing.event_snapshots
+            cal_errs = ing.calendar_errors
+            cov_state = ing.coverage_state
+        else:
+            from app.schemas.calendar import BusyInterval, BusyIntervalSource
+            from app.services.planning.calendar_ingestion import (
+                clip_busy_interval,
+                merge_busy_intervals,
+            )
+
+            q_s_utc = new_horizon.start_at.astimezone(UTC)
+            q_e_utc = new_horizon.end_at.astimezone(UTC)
+            man_ivs = []
+            for mb in prev_manual_busy:
+                clipped = clip_busy_interval(mb.start_at, mb.end_at, q_s_utc, q_e_utc)
+                if clipped:
+                    man_ivs.append(
+                        BusyInterval(
+                            start_at=clipped[0],
+                            end_at=clipped[1],
+                            source=BusyIntervalSource(
+                                kind="manual", client_interval_id=mb.client_interval_id
+                            ),
+                        )
+                    )
+            busy_iv = merge_busy_intervals(man_ivs)
+            ev_snaps = []
+            cal_errs = []
+            cov_state = "manual_only"
+
+        refreshed_ctx_model = CalendarContext(
+            context_id=str(uuid4()),
+            revision=1,
+            availability_ref=(
+                initial_source.context.availability_ref
+                if updated_draft.summary.availability is None
+                else None
+            ),
+            source_draft_id=(
+                updated_draft.draft_id if updated_draft.summary.availability is not None else None
+            ),
+            source_summary_revision=(
+                next_summary_rev if updated_draft.summary.availability is not None else None
+            ),
+            availability_snapshot=updated_draft.summary.availability,
+            query_start_end=new_horizon,
+            fetched_at=datetime_cls().now(UTC),
+            selected_calendar_ids=[s.google_calendar_id for s in prev_selected_sources],
+            selected_calendar_sources=prev_selected_sources,
+            busy_intervals=busy_iv,
+            event_snapshots=ev_snaps,
+            manual_busy_intervals=prev_manual_busy,
+            excluded_sources=prev_excluded,
+            calendar_errors=cal_errs,
+            sync_state="valid",
+            coverage_state=cov_state,
+        )
+
+    plan_context = refreshed_ctx_model or initial_source.context
+    plan_source_revs = SourceRevisions(
+        availability=initial_source.revisions.availability,
+        preferences=initial_source.revisions.preferences,
+        schedule=initial_source.revisions.schedule,
+        calendar_context=CalendarContextRef(
+            context_id=plan_context.context_id,
+            revision=plan_context.revision,
+        ),
+    )
+    plan_sources = PlanningSources(
+        availability=initial_source.availability,
+        preferences=initial_source.preferences,
+        context=plan_context,
+        revisions=plan_source_revs,
+        fixed_sessions=initial_source.fixed_sessions,
+        proactive_event_ids=initial_source.proactive_event_ids,
+    )
+
+    steps = [
+        _with_step_buffer_fields(
+            step.model_copy(update={"buffer_multiplier": plan_sources.preferences.buffer_multiplier})
+        )
+        for step in cand_steps
+    ]
+    selected = (
+        _selection(steps, explicit_user_selected)
+        if explicit_user_selected is not None
+        else _selection(steps, None)
+    )
+    tentative = PlanCandidate(
+        candidate_id=str(uuid4()),
+        draft_id=updated_draft.draft_id,
+        source_summary_revision=next_summary_rev,
+        source_planning_input_revision=updated_draft.planning_input_revision,
+        review_revision=1,
+        decomposition_state="partial" if unexpanded else "complete",
+        unexpanded_scope=unexpanded,
+        steps=steps,
+        sessions=[],
+        planning_horizon=new_horizon,
+        source_revisions=plan_source_revs,
+        min_inter_session_gap_seconds=900,
+        feasibility=FeasibilityReport(
+            status="not_checked",
+            fully_scheduled=False,
+            verification_scope=CandidateVerificationScope(
+                client_step_keys=selected, planning_horizon=new_horizon
+            ),
+        ),
+        stale=False,
+        user_step_proposal=updated_draft.user_step_proposal,
+        plan_reasoning=plan_reasoning,
+    )
+    tentative = _reschedule(
+        tentative,
+        plan_sources,
+        micro_tasks,
+        selected,
+        full_end=new_full_end,
+        extra_requirements=updated_draft.summary.extra_requirements,
+        allow_horizon_slice=allow_slice_flag,
+    )
+    concrete_issues = get_concrete_issues_fn()(tentative, plan_sources)
+    if (
+        tentative.feasibility.status != "feasible"
+        or not tentative.feasibility.fully_scheduled
+        or concrete_issues
+    ):
+        tentative = await _refine_recovery_with_extended_calendar(
+            db=db,
+            user_id=user_id,
+            candidate=tentative,
+            source=plan_sources,
+            selected=selected,
+            full_end=new_full_end,
+            extra_requirements=updated_draft.summary.extra_requirements,
+            allow_horizon_slice=allow_slice_flag,
+        )
+        earliest = tentative.feasibility.earliest_feasible_end_at
+        deficit_mins = (
+            max(1, math.ceil((tentative.feasibility.deficit_seconds or 0) / 60))
+            if (tentative.feasibility.deficit_seconds or 0) > 0
+            else 0
+        )
+        local_tz = _resolve_tz(plan_sources.availability.timezone)
+        if earliest is not None:
+            msg = (
+                f"Hạn chót {target_utc.astimezone(local_tz).strftime('%d/%m/%Y %H:%M')} "
+                "vẫn chưa đủ thời gian cho phạm vi bước đã chọn; "
+                f"mốc khả thi sớm nhất là {earliest.astimezone(local_tz).strftime('%d/%m/%Y %H:%M')}."
+            )
+        elif deficit_mins > 0:
+            msg = (
+                f"Hạn chót mới vẫn còn thiếu khoảng {deficit_mins} phút "
+                "để xếp đủ phạm vi bước đã chọn."
+            )
+        elif concrete_issues:
+            msg = concrete_issues[0].message
+        else:
+            msg = (
+                "Hạn chót mới chưa đủ thời gian khả dụng "
+                "để xếp đủ lịch trong phạm vi bước đã chọn."
+            )
+        raise _error("DEADLINE_INFEASIBLE", msg, 409, "review_feasibility")
+
+    tentative = await _enrich_candidate_sessions(tentative, draft_title_text)
+
+    owner_uuid = draft_service.resolve_user_uuid(user_id)
+    if db.in_transaction():
+        await db.rollback()
+    async with db.begin():
+        await _lock_user(db, user_id)
+        saved = await _receipt(db, user_id, idempotency_key, digest)
+        if saved is not None:
+            return PlanCandidate.model_validate(_candidate_payload(saved))
+        live_cand_row, live_draft, live_candidate = await _read_candidate(db, user_id, candidate_id)
+        if live_candidate.stale:
+            raise _error("SOURCE_CHANGED", "Phương án cũ cần tạo lại theo hợp đồng mới.")
+        _require_draft(
+            live_draft,
+            live_candidate.source_summary_revision,
+            live_candidate.source_planning_input_revision,
+        )
+        if payload.expected_review_revision != live_candidate.review_revision:
+            raise _error("REVISION_CONFLICT", "Phiên bản phương án đã thay đổi.")
+        if (
+            live_draft.summary_revision != draft.summary_revision
+            or live_draft.planning_input_revision != draft.planning_input_revision
+        ):
+            raise _error("SOURCE_CHANGED", "Nguồn đổi trong lúc tính lại lịch; cần thử lại.")
+        live_source = await get_sources_fn()(
+            db,
+            user_id,
+            live_draft,
+            live_candidate.planning_horizon,
+            context_ref=initial_source.revisions.calendar_context,
+        )
+        if live_source.revisions.schedule != initial_source.revisions.schedule:
+            raise _error("SOURCE_CHANGED", "Lịch chính thức đã thay đổi; cần tạo lại phương án.")
+        if live_source.revisions != initial_source.revisions:
+            raise _error("SOURCE_CHANGED", "Nguồn lập lịch đã đổi; cần tạo lại phương án.")
+
+        final_ctx_ref = plan_source_revs.calendar_context
+        if refreshed_ctx_model is not None:
+            if updated_draft.summary.availability is not None:
+                await db.execute(
+                    update(PlanningContextRow)
+                    .where(
+                        PlanningContextRow.user_id == owner_uuid,
+                        PlanningContextRow.source_draft_id
+                        == draft_service.resolve_draft_uuid(updated_draft.draft_id),
+                        PlanningContextRow.query_start < new_horizon.end_at,
+                        PlanningContextRow.query_end > new_horizon.start_at,
+                        PlanningContextRow.sync_state == "valid",
+                    )
+                    .values(sync_state="superseded")
+                )
+            db.add(_context_row(user_id, refreshed_ctx_model))
+            await db.flush()
+            final_ctx_ref = CalendarContextRef(
+                context_id=refreshed_ctx_model.context_id,
+                revision=refreshed_ctx_model.revision,
+            )
+
+        final_source_revs = SourceRevisions(
+            availability=initial_source.revisions.availability,
+            preferences=initial_source.revisions.preferences,
+            schedule=initial_source.revisions.schedule,
+            calendar_context=final_ctx_ref,
+        )
+        new_candidate = tentative.model_copy(update={"source_revisions": final_source_revs})
+        db.add(
+            CandidateRow(
+                id=_uuid(new_candidate.candidate_id),
+                user_id=owner_uuid,
+                draft_id=live_cand_row.draft_id,
+                generation_tier=tier,
+                **_candidate_values(
+                    new_candidate,
+                    micro_tasks,
+                    user_selected_step_keys=explicit_user_selected,
+                ),
+            )
+        )
+        await db.flush()
+
+        draft_row_db, _ = await _read_draft(db, user_id, str(live_cand_row.draft_id))
+        final_draft = updated_draft.model_copy(
+            update={
+                "candidate_ref": CandidateRef(
+                    candidate_id=new_candidate.candidate_id, review_revision=1
+                ),
+                "stage": "candidate_review",
+            }
+        )
+        changed = await db.scalar(
+            update(DraftRow)
+            .where(
+                DraftRow.id == draft_row_db.id,
+                DraftRow.user_id == owner_uuid,
+                DraftRow.revision == draft_row_db.revision,
+            )
+            .values(
+                summary=draft_service._serialize_summary_payload(final_draft),
+                summary_revision=next_summary_rev,
+                summary_confirmed_revision=next_summary_rev,
+                stage=final_draft.stage,
+                revision=DraftRow.revision + 1,
+            )
+            .returning(DraftRow.id)
+            .execution_options(synchronize_session=False)
+        )
+        if changed is None:
+            raise _error("REVISION_CONFLICT", "Bản nháp đã thay đổi trong lúc xử lý.")
+        _record(
+            db,
+            user_id,
+            idempotency_key,
+            digest,
+            "apply_candidate_deadline",
+            new_candidate,
+            candidate_id=new_candidate.candidate_id,
+        )
+    return new_candidate

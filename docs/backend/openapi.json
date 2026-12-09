@@ -2327,6 +2327,79 @@
         }
       }
     },
+    "/api/v1/candidates/{candidate_id}/apply-deadline": {
+      "post": {
+        "tags": [
+          "planning"
+        ],
+        "summary": "Apply Candidate Deadline",
+        "description": "Áp dụng hạn chót khả thi đề xuất, giữ nguyên bước đã chia và tính lại lịch tức thì (UF2).",
+        "operationId": "apply_candidate_deadline_api_v1_candidates__candidate_id__apply_deadline_post",
+        "security": [
+          {
+            "AppBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "candidate_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Mã phương án lịch cần áp dụng mốc hạn chót khả thi đề xuất (UF2).",
+              "title": "Candidate Id"
+            },
+            "description": "Mã phương án lịch cần áp dụng mốc hạn chót khả thi đề xuất (UF2)."
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Mã chống gửi lặp cho lệnh áp dụng hạn chót đề xuất.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Mã chống gửi lặp cho lệnh áp dụng hạn chót đề xuất."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyDeadlineSuggestionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope_PlanCandidate_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tasks": {
       "get": {
         "tags": [
@@ -5805,6 +5878,34 @@
         "additionalProperties": false,
         "type": "object",
         "title": "AppliedExtraConstraints"
+      },
+      "ApplyDeadlineSuggestionRequest": {
+        "properties": {
+          "expected_review_revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Review Revision"
+          },
+          "deadline_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_review_revision"
+        ],
+        "title": "ApplyDeadlineSuggestionRequest",
+        "description": "Áp dụng hạn chót mới (mặc định là earliest_feasible_end_at) giữ nguyên bước đã chia (UF2)."
       },
       "ApprovalEnvelope": {
         "properties": {
@@ -9937,6 +10038,18 @@
               }
             ],
             "title": "Unexpanded Scope"
+          },
+          "reuse_candidate_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reuse Candidate Id"
           }
         },
         "additionalProperties": false,

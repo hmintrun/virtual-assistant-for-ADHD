@@ -972,6 +972,8 @@ def find_earliest_feasible_end_at(
     task_priority_map: dict[str, tuple] | None = None,
     step_to_task_map: dict[str, str] | None = None,
     proactive_event_ids: Collection[str] | None = None,
+    first_horizon_days: int | None = None,
+    require_all_within_first_horizon: bool = False,
 ) -> datetime | None:
     """Tìm mốc kết thúc khả thi sớm nhất bằng cách tìm kiếm mở rộng trong tối đa 365 ngày (U2-BE-05)."""
     if start_at.utcoffset() is None:
@@ -984,6 +986,8 @@ def find_earliest_feasible_end_at(
         return None
 
     search_days = max(1, min(365, max_search_days))
+    if require_all_within_first_horizon and first_horizon_days is not None and first_horizon_days > 0:
+        search_days = min(search_days, first_horizon_days)
     start_utc = start_at.astimezone(UTC)
     search_end_utc = start_utc + timedelta(days=search_days)
     fixed_list = list(fixed_sessions)
@@ -1021,16 +1025,62 @@ def find_earliest_feasible_end_at(
     scheduled, remaining = _run_two_pass_schedule(
         ordered, free, pref, gap, constraints, local_tz
     )
-    if scheduled and sum(remaining.values()) == 0:
-        earliest_end = scheduled[-1].scheduled_end
-        if constraints.min_contiguous_slot_seconds is not None:
-            earliest_end = max(
-                earliest_end,
-                scheduled[-1].scheduled_start
-                + timedelta(seconds=constraints.min_contiguous_slot_seconds),
-            )
-        return earliest_end
-    return None
+    if not (scheduled and sum(remaining.values()) == 0):
+        return None
+
+    earliest_end = scheduled[-1].scheduled_end
+    if constraints.min_contiguous_slot_seconds is not None:
+        earliest_end = max(
+            earliest_end,
+            scheduled[-1].scheduled_start
+            + timedelta(seconds=constraints.min_contiguous_slot_seconds),
+        )
+
+    # Làm tròn lên phút tròn gần nhất (tránh UI HH:MM cắt giây làm fail khi áp dụng lại)
+    # mà vẫn giữ chặt Proof-of-Feasibility (rút 1 phút luôn < scheduled_end thực).
+    if earliest_end.second > 0 or earliest_end.microsecond > 0:
+        earliest_end = earliest_end.replace(second=0, microsecond=0) + timedelta(minutes=1)
+
+    # Kiểm chứng Rolling Horizon: nếu mốc vượt chặng 14 ngày đầu mà Bước 1 cũng vượt chặng 14 ngày
+    # (hoặc bắt buộc tất cả bước phải nằm trong 14 ngày), nới hạn sẽ không thể chốt được.
+    if first_horizon_days is not None and first_horizon_days > 0:
+        horizon_limit_dt = start_utc + timedelta(days=first_horizon_days)
+        if earliest_end > horizon_limit_dt:
+            if require_all_within_first_horizon:
+                return None
+            first_step_key = ordered[0].client_step_key
+            first_step_sessions = [s for s in scheduled if s.client_step_key == first_step_key]
+            if not first_step_sessions or first_step_sessions[-1].scheduled_end > horizon_limit_dt:
+                return None
+
+    # Kiểm chứng khép kín: cắt quỹ rảnh đúng tới earliest_end phải xếp lại được 100% khối lượng.
+    clipped_free = [(a, min(b, earliest_end)) for a, b in free if a < earliest_end]
+    verify_sched, verify_rem = _run_two_pass_schedule(
+        ordered, clipped_free, pref, gap, constraints, local_tz
+    )
+    if not (verify_sched and sum(verify_rem.values()) == 0):
+        containing_end = next(
+            (b for a, b in free if a <= scheduled[-1].scheduled_start and b >= earliest_end),
+            search_end_utc,
+        )
+        if containing_end.second > 0 or containing_end.microsecond > 0:
+            containing_end = containing_end.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        clipped_retry = [(a, min(b, containing_end)) for a, b in free if a < containing_end]
+        retry_sched, retry_rem = _run_two_pass_schedule(
+            ordered, clipped_retry, pref, gap, constraints, local_tz
+        )
+        if not (retry_sched and sum(retry_rem.values()) == 0):
+            return None
+        earliest_end = containing_end
+        if (
+            require_all_within_first_horizon
+            and first_horizon_days is not None
+            and first_horizon_days > 0
+            and earliest_end > start_utc + timedelta(days=first_horizon_days)
+        ):
+            return None
+
+    return earliest_end
 
 
 def estimate_extra_free_seconds_per_day(
@@ -1077,6 +1127,8 @@ def compute_feasibility_recovery(
     skip_deadline_extension: bool = False,
     task_id: str | None = None,
     proactive_event_ids: Collection[str] | None = None,
+    first_horizon_days: int | None = None,
+    require_all_within_first_horizon: bool = False,
 ) -> tuple[datetime | None, int | None]:
     """Tính gợi ý nới deadline và mở thêm giờ rảnh/ngày cho phương án chưa khả thi (U2-BE-05/06)."""
     if report.fully_scheduled or not steps:
@@ -1126,5 +1178,7 @@ def compute_feasibility_recovery(
             input_timezone=resolved_tz,
             task_id=task_id,
             proactive_event_ids=proactive_event_ids,
+            first_horizon_days=first_horizon_days,
+            require_all_within_first_horizon=require_all_within_first_horizon,
         )
     return (earliest_end, extra_per_day)

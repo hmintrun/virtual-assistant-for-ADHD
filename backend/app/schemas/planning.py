@@ -196,6 +196,7 @@ class GenerateCandidateRequest(ApiModel):
     calendar_context_ref: CalendarContextRef | None = None
     manual_steps: list[ManualStepInput] | None = Field(default=None, min_length=1)
     unexpanded_scope: str | None = None
+    reuse_candidate_id: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -211,6 +212,14 @@ class GenerateCandidateRequest(ApiModel):
 
     @model_validator(mode="after")
     def valid_manual_source(self) -> Self:
+        if self.reuse_candidate_id is not None:
+            self.reuse_candidate_id = self.reuse_candidate_id.strip() or None
+            if self.reuse_candidate_id is not None and (
+                self.manual_steps is not None or self.selected_step_keys is not None
+            ):
+                raise ValueError(
+                    "Không kết hợp reuse_candidate_id với manual_steps hoặc selected_step_keys"
+                )
         if self.manual_steps is None:
             if self.unexpanded_scope is not None:
                 raise ValueError("unexpanded_scope chỉ gửi cùng manual_steps")
@@ -402,6 +411,19 @@ class ConfirmCandidateRequest(ApiModel):
     expected_planning_input_revision: int = Field(ge=0)
     expected_source_revisions: SourceRevisions
     allow_partial: bool = False
+
+
+class ApplyDeadlineSuggestionRequest(ApiModel):
+    """Áp dụng hạn chót mới (mặc định là earliest_feasible_end_at) giữ nguyên bước đã chia (UF2)."""
+
+    expected_review_revision: int = Field(ge=0)
+    deadline_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def valid_deadline(self) -> Self:
+        if self.deadline_at is not None and self.deadline_at.utcoffset() is None:
+            raise ValueError("Hạn chót đề xuất phải có múi giờ")
+        return self
 
 
 # Giữ bí danh tương thích

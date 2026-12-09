@@ -698,9 +698,22 @@ async def patch_candidate(
                 raise _error("SOURCE_CHANGED", "Nguồn lập lịch đã đổi; cần tạo phương án mới.")
             if candidate.stale:
                 raise _error("SOURCE_CHANGED", "Phương án cũ cần tạo lại theo hợp đồng mới.")
+            existing_user_selected = (
+                list(row.feasibility["_user_selected_step_keys"])
+                if isinstance(row.feasibility, dict)
+                and isinstance(row.feasibility.get("_user_selected_step_keys"), list)
+                and row.feasibility["_user_selected_step_keys"]
+                else None
+            )
             row.previous_snapshot = _make_undo_snapshot(row)
             updated = tentative.model_copy(update={"can_undo": True})
-            for name, value in _candidate_values(updated, new_micro_tasks).items():
+            for name, value in _candidate_values(
+                updated,
+                new_micro_tasks,
+                user_selected_step_keys=(
+                    list(selected) if existing_user_selected is not None else None
+                ),
+            ).items():
                 setattr(row, name, value)
             await db.flush()
             draft_row, current = await _read_draft(db, user_id, draft.draft_id)
@@ -792,9 +805,18 @@ async def patch_candidate(
             ) from exc
         # Kiểm lại lịch cụ thể, không suy khả thi chỉ từ tổng phút.
         updated = _review_feasibility(updated, source)
+        existing_user_selected = (
+            list(row.feasibility["_user_selected_step_keys"])
+            if isinstance(row.feasibility, dict)
+            and isinstance(row.feasibility.get("_user_selected_step_keys"), list)
+            and row.feasibility["_user_selected_step_keys"]
+            else None
+        )
         row.previous_snapshot = _make_undo_snapshot(row)
         updated = updated.model_copy(update={"can_undo": True})
-        for name, value in _candidate_values(updated, micro_tasks).items():
+        for name, value in _candidate_values(
+            updated, micro_tasks, user_selected_step_keys=existing_user_selected
+        ).items():
             setattr(row, name, value)
         await db.flush()
         draft_row, current = await _read_draft(db, user_id, draft.draft_id)
@@ -900,8 +922,19 @@ async def undo_candidate_edit(
         )
         restored = _review_feasibility(restored, source)
         restored = restored.model_copy(update={"can_undo": False})
+        restored_user_selected = (
+            list(snap["feasibility"]["_user_selected_step_keys"])
+            if isinstance(snap.get("feasibility"), dict)
+            and isinstance(snap["feasibility"].get("_user_selected_step_keys"), list)
+            and snap["feasibility"]["_user_selected_step_keys"]
+            else None
+        )
         row.previous_snapshot = None
-        for name, value in _candidate_values(restored, restored_micro_tasks).items():
+        for name, value in _candidate_values(
+            restored,
+            restored_micro_tasks,
+            user_selected_step_keys=restored_user_selected,
+        ).items():
             setattr(row, name, value)
         await db.flush()
         draft_row, current = await _read_draft(db, user_id, draft.draft_id)

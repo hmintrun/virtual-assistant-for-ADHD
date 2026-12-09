@@ -6,6 +6,7 @@ from fastapi import APIRouter, Header, Path
 from app.api.deps import CurrentUserDep, DbSessionDep
 from app.schemas.common import SuccessEnvelope, build_response_meta
 from app.schemas.planning import (
+    ApplyDeadlineSuggestionRequest,
     ConfirmCandidateRequest,
     ConfirmCandidateResult,
     GenerateCandidateRequest,
@@ -187,6 +188,44 @@ async def undo_candidate(
 ) -> SuccessEnvelope[PlanCandidate]:
     """Hoàn tác 1 bước chỉnh sửa gần nhất trên Candidate trước khi Confirm (UF2)."""
     candidate = await plan_service.undo_candidate_edit(
+        user_id=current_user.user_id,
+        db=db,
+        candidate_id=candidate_id,
+        idempotency_key=idempotency_key,
+        payload=payload,
+    )
+    return SuccessEnvelope(
+        data=candidate,
+        meta=build_response_meta(),
+    )
+
+
+@router.post(
+    "/candidates/{candidate_id}/apply-deadline",
+    response_model=SuccessEnvelope[PlanCandidate],
+)
+async def apply_candidate_deadline(
+    candidate_id: Annotated[
+        str,
+        Path(
+            min_length=1,
+            description="Mã phương án lịch cần áp dụng mốc hạn chót khả thi đề xuất (UF2).",
+        ),
+    ],
+    payload: ApplyDeadlineSuggestionRequest,
+    idempotency_key: Annotated[
+        str,
+        Header(
+            alias="Idempotency-Key",
+            min_length=1,
+            description="Mã chống gửi lặp cho lệnh áp dụng hạn chót đề xuất.",
+        ),
+    ],
+    current_user: CurrentUserDep,
+    db: DbSessionDep,
+) -> SuccessEnvelope[PlanCandidate]:
+    """Áp dụng hạn chót khả thi đề xuất, giữ nguyên bước đã chia và tính lại lịch tức thì (UF2)."""
+    candidate = await plan_service.apply_candidate_deadline(
         user_id=current_user.user_id,
         db=db,
         candidate_id=candidate_id,
