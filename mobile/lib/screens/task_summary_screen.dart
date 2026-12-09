@@ -66,20 +66,24 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   bool _voiceBusy = false;
   String _heard = '';
   VoidCallback? _finishListening;
-  VoidCallback? _primaryVoiceAction;
+  Future<void> Function({bool fromVoice})? _primaryAction;
   String _recap = '';
+  late final _routeCover = MelbelRouteCoverSubscription(_pauseVoiceForOverlay);
 
   /// Tăng khi mở mic / rời màn / app vào nền → kết quả STT tới muộn bị bỏ.
   int _voiceToken = 0;
 
   bool get _isCurrentRoute => ModalRoute.of(context)?.isCurrent ?? true;
 
+  bool _canRespondToVoice(int token) =>
+      mounted && token == _voiceToken && _isCurrentRoute;
+
   void _invalidateVoice() {
     _voiceToken++;
     final wasListening = _listening || _finishListening != null;
     _finishListening = null;
     if (!wasListening) return;
-    unawaited(_listener.stop().catchError((_) {}));
+    unawaited(_listener.cancel().catchError((_) {}));
     if (mounted) {
       setState(() {
         _listening = false;
@@ -90,10 +94,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) {
-      unawaited(_hush());
-      _invalidateVoice();
-    }
+    if (state != AppLifecycleState.resumed) _pauseVoiceForOverlay();
   }
 
   PlanSpeaker get _speaker => _speakerInstance ??=
@@ -119,14 +120,24 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   void _recapIfFresh(TaskProvider task, String recap) {
     _recap = recap;
     final draft = task.draft;
-    if (draft == null || task.isApiBusy || _isSubmitting || _voiceBusy) return;
-    final key = '${draft.draftId}:${draft.summaryRevision}';
+    if (draft == null ||
+        task.isApiBusy ||
+        _isSubmitting ||
+        _voiceBusy ||
+        !_isCurrentRoute) {
+      return;
+    }
+    final key = _recapKey(draft);
     if (TaskSummaryScreen._lastRecapKey == key) return;
     TaskSummaryScreen._lastRecapKey = key;
+    final token = _voiceToken;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_listening) unawaited(_say(recap));
+      if (_canRespondToVoice(token) && !_listening) unawaited(_say(recap));
     });
   }
+
+  String _recapKey(PlanningDraftModel draft) =>
+      '${draft.draftId}:${draft.summaryRevision}';
 
   Future<void> _toggleListening() async {
     if (_listening) {
@@ -141,7 +152,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     // Token lấy trước khi chờ loa dừng: vào nền giữa chừng → không bật mic.
     final token = ++_voiceToken;
     await _hush();
-    if (!mounted || token != _voiceToken || !_isCurrentRoute) return;
+    if (!_canRespondToVoice(token)) return;
     setState(() {
       _listening = true;
       _heard = '';
@@ -187,22 +198,20 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
 
   /// "ok / tạo phương án" → đi tiếp; "để sau" → lưu nháp; câu khác → gửi AI
   /// sửa bản tóm tắt (Python tính ngày giờ) rồi Melbel đọc lại bản mới.
-  Future<void> _handleVoice(String transcript, {int? token}) async {
-    if (!mounted) return;
-    if (token != null && token != _voiceToken) return;
-    if (!_isCurrentRoute) return;
+  Future<void> _handleVoice(String transcript, {required int token}) async {
+    if (!_canRespondToVoice(token)) return;
     final task = context.read<TaskProvider>();
     switch (PlanVoiceIntentParser.classify(transcript)) {
       case PlanVoiceIntent.confirm:
-        final action = _primaryVoiceAction;
+        final action = _primaryAction;
         if (action == null) {
           await _say(_recap);
         } else {
-          action();
+          await action(fromVoice: true);
         }
         return;
       case PlanVoiceIntent.later:
-        await _saveDraft();
+        await _saveDraft(fromVoice: true);
         return;
       case PlanVoiceIntent.unclear:
         await _say(PlanVoiceSummary.unclearPrompt);
@@ -221,14 +230,18 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     try {
       await task.submitClarification(transcript.trim());
     } catch (_) {
-      if (mounted) {
-        setState(() => _voiceBusy = false);
+      if (_canRespondToVoice(token)) {
         unawaited(_say(PlanVoiceSummary.adjustFailedPrompt));
       }
       return;
+    } finally {
+      if (mounted) setState(() => _voiceBusy = false);
     }
-    if (!mounted) return;
-    setState(() => _voiceBusy = false); // build sau → đọc lại bản mới
+    final draft = task.draft;
+    if (mounted && !_canRespondToVoice(token) && draft != null) {
+      // Giữ dữ liệu mới và bỏ lượt đọc lại của lệnh đã bị gián đoạn.
+      TaskSummaryScreen._lastRecapKey = _recapKey(draft);
+    }
   }
 
   @override
@@ -244,7 +257,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeCover.bind(ModalRoute.of(context));
+  }
+
+  @override
   void dispose() {
+    _routeCover.dispose();
     TaskSummaryScreen._openCount--;
     WidgetsBinding.instance.removeObserver(this);
     _voiceToken++;
@@ -466,8 +486,13 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     }
   }
 
-  Future<void> _continue({bool createCandidate = true}) async {
+  Future<void> _continue({
+    bool createCandidate = true,
+    bool fromVoice = false,
+  }) async {
     _invalidateVoice();
+    final token = _voiceToken;
+    bool voiceInterrupted() => fromVoice && !_canRespondToVoice(token);
     unawaited(_hush());
     if (_isSubmitting) return;
     final task = context.read<TaskProvider>();
@@ -588,7 +613,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
           _initialDeadline = task.deadline;
         }
       }
-      if (!mounted) return;
+      if (!mounted || voiceInterrupted()) return;
       if (!task.canPlan) {
         _showPendingPlanSnackBarIfNeeded(task);
         setState(() {});
@@ -596,9 +621,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       }
       if (!createCandidate) return;
       await task.confirmDraftSummaryOnBackend();
+      if (!mounted || voiceInterrupted()) return;
       creatingCandidate = true;
       await task.generateCandidateOnBackend();
-      if (!mounted) return;
+      if (!mounted || voiceInterrupted()) return;
       CandidateReviewScreen.prefetchVoice(context);
       if (widget.returnToReview) {
         Navigator.pop(context, true);
@@ -610,7 +636,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
             builder: (_) => const CandidateReviewScreen(),
           ));
     } on ApiException catch (error) {
-      if (!mounted) return;
+      if (!mounted || voiceInterrupted()) return;
       _showDraftErrorSnackBar(
         task,
         error,
@@ -675,10 +701,12 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     task.setDeadline(deadline);
   }
 
-  Future<void> _saveDraft() async {
+  Future<void> _saveDraft({bool fromVoice = false}) async {
     final task = context.read<TaskProvider>();
     if (_isSubmitting || task.isApiBusy) return;
     _invalidateVoice();
+    final token = _voiceToken;
+    bool voiceInterrupted() => fromVoice && !_canRespondToVoice(token);
     unawaited(_hush());
     setState(() => _isSubmitting = true);
     task.setScope(_scopeController.text.trim());
@@ -687,10 +715,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       try {
         await task.saveDraftToBackend();
       } catch (_) {
-        if (!mounted) return;
+        if (!mounted || voiceInterrupted()) return;
         showMelbelSnackBar(context, 'Chưa lưu được bản nháp. Thử lại nhé.');
       }
-      if (!mounted) return;
+      if (!mounted || voiceInterrupted()) return;
       await Navigator.push(context,
           MaterialPageRoute<void>(builder: (_) => const DraftSavedScreen()));
     } finally {
@@ -1622,6 +1650,16 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                   icon: const Icon(Icons.drafts_outlined, size: 18),
                   label: const Text('Lưu nháp'),
                 );
+                final primaryAction = _isSubmitting || task.isApiBusy
+                    ? null
+                    : ({bool fromVoice = false}) => _continue(
+                          createCandidate: task.canPlan ||
+                              locallyReadyToPlan ||
+                              (reviewQuestions.isEmpty &&
+                                  missingRequiredQuestions.isNotEmpty),
+                          fromVoice: fromVoice,
+                        );
+                _primaryAction = primaryAction;
                 final primaryBtn = PrimaryCta(
                   height: 50,
                   label: task.canPlan ||
@@ -1638,16 +1676,9 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                               missingRequiredQuestions.isNotEmpty)
                       ? Icons.arrow_forward
                       : null,
-                  onPressed: _isSubmitting || task.isApiBusy
-                      ? null
-                      : () => _continue(
-                            createCandidate: task.canPlan ||
-                                locallyReadyToPlan ||
-                                (reviewQuestions.isEmpty &&
-                                    missingRequiredQuestions.isNotEmpty),
-                          ),
+                  onPressed:
+                      primaryAction == null ? null : () => primaryAction(),
                 );
-                _primaryVoiceAction = primaryBtn.onPressed;
                 final voiceBtn = SecondaryCta(
                   key: const ValueKey('summary-voice-command'),
                   height: 50,

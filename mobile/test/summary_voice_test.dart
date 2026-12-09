@@ -1,19 +1,28 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:proplan_va/core/api_client.dart';
 import 'package:proplan_va/models/planning_models.dart';
 import 'package:proplan_va/providers/task_provider.dart';
 import 'package:proplan_va/screens/candidate_review_screen.dart';
 import 'package:proplan_va/screens/task_summary_screen.dart';
 import 'package:proplan_va/services/plan_voice_summary.dart';
+import 'package:proplan_va/widgets/undo_snackbar.dart';
 
 /// Bản tóm tắt UF1 giả: [submitClarification] mô phỏng AI điền hạn chót.
 class _VoiceSummaryTask extends TaskProvider {
   _VoiceSummaryTask();
 
   bool withDeadline = false;
+  bool readyToPlan = false;
   int revision = 1;
+  int confirms = 0;
+  int generations = 0;
   final List<String> messages = [];
+  Completer<void>? clarificationResponse;
+  Completer<void>? generationResponse;
 
   @override
   String get title => 'Ôn bài';
@@ -28,17 +37,17 @@ class _VoiceSummaryTask extends TaskProvider {
   List<AvailabilitySlot> get editableAvailabilitySlots => const [];
 
   @override
-  bool get hasAvailability => false;
+  bool get hasAvailability => readyToPlan;
 
   @override
   PlanningDraftModel? get draft => PlanningDraftModel(
         draftId: 'draft-voice',
         stage: 'summary',
-        summary: const {
+        summary: {
           'title': 'Ôn bài',
           'scope': 'Chương 1 và 2',
-          'can_plan': false,
-          'clarification_issues': [],
+          'can_plan': readyToPlan,
+          'clarification_issues': const [],
         },
         summaryRevision: revision,
         planningInputRevision: revision,
@@ -46,7 +55,7 @@ class _VoiceSummaryTask extends TaskProvider {
       );
 
   @override
-  bool get canPlan => false;
+  bool get canPlan => readyToPlan;
 
   @override
   bool get isApiBusy => false;
@@ -54,9 +63,22 @@ class _VoiceSummaryTask extends TaskProvider {
   @override
   Future<void> submitClarification(String message) async {
     messages.add(message);
+    await clarificationResponse?.future;
     withDeadline = true;
     revision++;
     notifyListeners();
+  }
+
+  @override
+  Future<void> confirmDraftSummaryOnBackend() async => confirms++;
+
+  @override
+  Future<void> generateCandidateOnBackend({
+    String? stepProposal,
+    bool useManualAvailability = false,
+  }) async {
+    generations++;
+    await generationResponse?.future;
   }
 }
 
@@ -74,10 +96,13 @@ class _FakeSpeaker implements PlanSpeaker {
   Future<void> stop() async => stops++;
 }
 
-class _FakeListener implements PlanCommandListener {
-  void Function(String words, bool isFinal)? _onWords;
+class _FakeListener extends PlanCommandListener {
+  final sessions = <void Function(String words, bool isFinal)>[];
+  int stops = 0;
 
-  void say(String words) => _onWords?.call(words, true);
+  void say(String words) {
+    if (sessions.isNotEmpty) sessions.last(words, true);
+  }
 
   @override
   Future<bool> start({
@@ -85,32 +110,104 @@ class _FakeListener implements PlanCommandListener {
     required void Function(String message) onError,
     required void Function() onDone,
   }) async {
-    _onWords = onWords;
+    sessions.add(onWords);
     return true;
   }
 
   @override
-  Future<void> stop() async {}
+  Future<void> stop() async => stops++;
 
   @override
   Future<void> dispose() async {}
 }
 
+class _CancelTrackingListener extends _FakeListener {
+  int cancels = 0;
+
+  @override
+  Future<void> cancel() async => cancels++;
+}
+
 Future<void> _open(WidgetTester tester, TaskProvider task, PlanSpeaker speaker,
-    PlanCommandListener listener) async {
+    PlanCommandListener listener,
+    {bool observeNavigation = false, bool usePageRouteBuilder = false}) async {
   tester.view.physicalSize = const Size(900, 2000);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
   addTearDown(task.dispose);
   TaskSummaryScreen.debugResetRecap();
+  final screen = TaskSummaryScreen(speaker: speaker, listener: listener);
   await tester.pumpWidget(ChangeNotifierProvider<TaskProvider>.value(
     value: task,
     child: MaterialApp(
-      home: TaskSummaryScreen(speaker: speaker, listener: listener),
+      navigatorObservers: [
+        if (observeNavigation) MelbelSnackBarDismissObserver(),
+      ],
+      home: usePageRouteBuilder ? null : screen,
+      onGenerateRoute: usePageRouteBuilder
+          ? (_) => PageRouteBuilder<void>(pageBuilder: (_, __, ___) => screen)
+          : null,
     ),
   ));
   await tester.pumpAndSettle();
+}
+
+Future<void> _startSummaryMic(WidgetTester tester) async {
+  final mic = find.byKey(const ValueKey('summary-voice-command'));
+  await tester.ensureVisible(mic);
+  await tester.tap(mic);
+  await tester.pump();
+}
+
+Future<void> _coverSummary(WidgetTester tester, {required bool sheet}) async {
+  final context = tester.element(find.byType(TaskSummaryScreen));
+  const content = Text('External overlay');
+  if (sheet) {
+    unawaited(showModalBottomSheet<void>(
+      context: context,
+      builder: (_) => content,
+    ));
+  } else {
+    unawaited(Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => const Scaffold(body: content),
+    )));
+  }
+  await tester.pump();
+}
+
+Future<void> _closeExternalOverlay(WidgetTester tester) async {
+  Navigator.of(tester.element(find.text('External overlay'))).pop();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+}
+
+enum _InstantOverlay { page, pageWithSecondaryAnimation, sheet, dialog }
+
+void _pushAndPopSummaryOverlay(WidgetTester tester, _InstantOverlay overlay) {
+  final context = tester.element(find.byType(TaskSummaryScreen));
+  final navigator = Navigator.of(context);
+  const content = Text('Instant external overlay');
+  switch (overlay) {
+    case _InstantOverlay.page:
+    case _InstantOverlay.pageWithSecondaryAnimation:
+      unawaited(navigator.push(PageRouteBuilder<void>(
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+        pageBuilder: (_, __, ___) => const Scaffold(body: content),
+      )));
+    case _InstantOverlay.sheet:
+      unawaited(showModalBottomSheet<void>(
+        context: context,
+        builder: (_) => content,
+      ));
+    case _InstantOverlay.dialog:
+      unawaited(showDialog<void>(
+        context: context,
+        builder: (_) => const Dialog(child: content),
+      ));
+  }
+  navigator.pop();
 }
 
 void main() {
@@ -178,6 +275,173 @@ void main() {
   });
 
   group('TaskSummaryScreen — giọng Melbel', () {
+    testWidgets('Summary stops on a mic tap and cancels an abandoned turn',
+        (tester) async {
+      final task = _VoiceSummaryTask();
+      final listener = _CancelTrackingListener();
+      await _open(tester, task, _FakeSpeaker(), listener);
+
+      await _startSummaryMic(tester);
+      const command = 'hạn chót 9 giờ tối thứ bảy';
+      listener.sessions.single(command, false);
+      await tester.pump();
+      await _startSummaryMic(tester);
+      expect(listener.stops, 1);
+      expect(listener.cancels, 0);
+      expect(task.messages, [command]);
+
+      await _startSummaryMic(tester);
+      await _coverSummary(tester, sheet: true);
+      expect(listener.cancels, 1);
+      expect(listener.stops, 1);
+      await tester.pumpAndSettle();
+      await _closeExternalOverlay(tester);
+
+      await _startSummaryMic(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      expect(listener.cancels, 2);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      listener.say('sửa hạn chót');
+      await tester.pumpAndSettle();
+      expect(task.messages, [command]);
+      expect(listener.stops, 1);
+    });
+
+    for (final sheet in [false, true]) {
+      final overlay = sheet ? 'sheet' : 'route';
+      testWidgets('external $overlay stops the Summary mic and drops stale STT',
+          (tester) async {
+        final task = _VoiceSummaryTask()..readyToPlan = true;
+        final listener = _FakeListener();
+        await _open(tester, task, _FakeSpeaker(), listener);
+        await _startSummaryMic(tester);
+        expect(find.text('Đang nghe…'), findsOneWidget);
+
+        await _coverSummary(tester, sheet: sheet);
+        expect(listener.stops, 1, reason: 'no STT callback has fired');
+        await tester.pumpAndSettle();
+        await _closeExternalOverlay(tester);
+        listener.say('ok');
+        await tester.pumpAndSettle();
+        expect(task.confirms, 0);
+        expect(task.messages, isEmpty);
+        expect(find.text('Đang nghe…'), findsNothing);
+      });
+    }
+
+    for (final overlay in _InstantOverlay.values) {
+      testWidgets('same-frame external ${overlay.name} drops stale Summary '
+          'commands and a fresh confirmation works', (tester) async {
+        final response = Completer<void>();
+        final task = _VoiceSummaryTask()
+          ..readyToPlan = true
+          ..withDeadline = true
+          ..generationResponse = response;
+        final listener = _FakeListener();
+        final useSecondaryAnimation =
+            overlay == _InstantOverlay.pageWithSecondaryAnimation;
+        await _open(
+          tester,
+          task,
+          _FakeSpeaker(),
+          listener,
+          observeNavigation: !useSecondaryAnimation,
+          usePageRouteBuilder: useSecondaryAnimation,
+        );
+
+        for (var turn = 0; turn < 2; turn++) {
+          await _startSummaryMic(tester);
+          _pushAndPopSummaryOverlay(tester, overlay);
+          expect(listener.stops, turn + 1);
+          await tester.pumpAndSettle();
+        }
+        await _startSummaryMic(tester);
+        expect(listener.sessions, hasLength(3));
+        for (final staleSession in listener.sessions.take(2)) {
+          staleSession('chốt kế hoạch', true);
+        }
+        await tester.pump();
+        expect(task.confirms, 0);
+        expect(task.generations, 0);
+        expect(task.messages, isEmpty);
+
+        listener.say('chốt kế hoạch');
+        await tester.pump();
+        expect(task.confirms, 1);
+        expect(task.generations, 1);
+        response.completeError(const ApiException('test cleanup'));
+        await tester.pumpAndSettle();
+        expect(task.confirms, 1);
+      });
+    }
+
+    testWidgets('late Summary adjustment failure is silent over an external sheet',
+        (tester) async {
+      final response = Completer<void>();
+      final task = _VoiceSummaryTask()..clarificationResponse = response;
+      final speaker = _FakeSpeaker();
+      final listener = _FakeListener();
+      await _open(tester, task, speaker, listener);
+      await _startSummaryMic(tester);
+      listener.say('hạn chót 9 giờ tối thứ bảy');
+      await tester.pump();
+      expect(task.messages, ['hạn chót 9 giờ tối thứ bảy']);
+
+      await _coverSummary(tester, sheet: true);
+      response.completeError(StateError('transient failure'));
+      await tester.pumpAndSettle();
+      expect(find.text('External overlay'), findsOneWidget);
+      expect(speaker.spoken, hasLength(1));
+    });
+
+    testWidgets('late Summary adjustment success after pop does not speak',
+        (tester) async {
+      final response = Completer<void>();
+      final task = _VoiceSummaryTask()..clarificationResponse = response;
+      final speaker = _FakeSpeaker();
+      final listener = _FakeListener();
+      await _open(tester, task, speaker, listener);
+      await _startSummaryMic(tester);
+      listener.say('hạn chót 9 giờ tối thứ bảy');
+      await tester.pump();
+      expect(task.messages, ['hạn chót 9 giờ tối thứ bảy']);
+
+      await _coverSummary(tester, sheet: false);
+      await tester.pumpAndSettle();
+      await _closeExternalOverlay(tester);
+      response.complete();
+      await tester.pumpAndSettle();
+      expect(task.withDeadline, isTrue);
+      expect(speaker.spoken, hasLength(1));
+      expect(find.text('Đang sửa…'), findsNothing);
+    });
+
+    testWidgets('late voice-confirmed generation does not navigate from Summary',
+        (tester) async {
+      final response = Completer<void>();
+      final task = _VoiceSummaryTask()
+        ..readyToPlan = true
+        ..withDeadline = true
+        ..generationResponse = response;
+      final listener = _FakeListener();
+      await _open(tester, task, _FakeSpeaker(), listener);
+      await _startSummaryMic(tester);
+      listener.say('ok');
+      await tester.pump();
+      expect(task.confirms, 1);
+      expect(task.generations, 1);
+
+      await _coverSummary(tester, sheet: true);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('External overlay'), findsOneWidget);
+      await _closeExternalOverlay(tester);
+      response.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(TaskSummaryScreen), findsOneWidget);
+      expect(find.byType(CandidateReviewScreen), findsNothing);
+    });
+
     testWidgets('mở màn → Melbel đọc lại 1 lần, nêu phần còn thiếu',
         (tester) async {
       final task = _VoiceSummaryTask();

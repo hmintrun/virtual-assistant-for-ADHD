@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:proplan_va/models/planning_models.dart';
 import 'package:proplan_va/providers/task_provider.dart';
 import 'package:proplan_va/screens/candidate_review_screen.dart';
@@ -10,6 +13,7 @@ import 'package:proplan_va/screens/task_summary_screen.dart';
 import 'package:proplan_va/core/api_client.dart';
 import 'package:proplan_va/services/plan_voice_intent.dart';
 import 'package:proplan_va/services/plan_voice_summary.dart';
+import 'package:proplan_va/widgets/undo_snackbar.dart';
 
 /// Phương án vừa tạo: [fresh] = true → màn duyệt được phép tự đọc 1 lần.
 class _FreshTask extends TaskProvider {
@@ -23,6 +27,8 @@ class _FreshTask extends TaskProvider {
   final List<String> draftInstructions = [];
   PlanCandidateModel? nextCandidate;
   Object? adjustError;
+  Completer<void>? adjustmentResponse;
+  Completer<void>? confirmResponse;
   String? draftReply;
   DateTime? nextDeadline;
 
@@ -48,6 +54,7 @@ class _FreshTask extends TaskProvider {
   @override
   Future<void> adjustCandidateByInstruction(String instruction) async {
     instructions.add(instruction);
+    await adjustmentResponse?.future;
     if (adjustError != null) throw adjustError!;
     if (nextCandidate != null) candidate = nextCandidate!;
     fresh = true;
@@ -57,6 +64,7 @@ class _FreshTask extends TaskProvider {
   @override
   Future<void> confirmCandidateOnBackend({bool allowPartial = false}) async {
     confirms++;
+    await confirmResponse?.future;
     throw const ApiException('giả lập: không chuyển màn');
   }
 
@@ -69,11 +77,14 @@ class _FreshTask extends TaskProvider {
 }
 
 /// Giả lập mic: test gọi [say] để "nói" một câu.
-class _FakeListener implements PlanCommandListener {
-  void Function(String words, bool isFinal)? _onWords;
+class _FakeListener extends PlanCommandListener {
+  final sessions = <void Function(String words, bool isFinal)>[];
   int starts = 0;
+  int stops = 0;
 
-  void say(String words) => _onWords?.call(words, true);
+  void say(String words) {
+    if (sessions.isNotEmpty) sessions.last(words, true);
+  }
 
   @override
   Future<bool> start({
@@ -82,12 +93,12 @@ class _FakeListener implements PlanCommandListener {
     required void Function() onDone,
   }) async {
     starts++;
-    _onWords = onWords;
+    sessions.add(onWords);
     return true;
   }
 
   @override
-  Future<void> stop() async {}
+  Future<void> stop() async => stops++;
 
   @override
   Future<void> dispose() async {}
@@ -166,16 +177,80 @@ PlanCandidateModel _candidate({bool feasible = true, int deficit = 0}) {
 
 Future<void> _pump(
     WidgetTester tester, TaskProvider task, PlanSpeaker speaker,
-    {PlanCommandListener? listener}) {
+    {PlanCommandListener? listener,
+    bool observeNavigation = false,
+    bool usePageRouteBuilder = false}) {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
+  final screen = CandidateReviewScreen(speaker: speaker, listener: listener);
   return tester.pumpWidget(ChangeNotifierProvider<TaskProvider>.value(
     value: task,
     child: MaterialApp(
-        home: CandidateReviewScreen(speaker: speaker, listener: listener)),
+      navigatorObservers: [
+        if (observeNavigation) MelbelSnackBarDismissObserver(),
+      ],
+      home: usePageRouteBuilder ? null : screen,
+      onGenerateRoute: usePageRouteBuilder
+          ? (_) => PageRouteBuilder<void>(pageBuilder: (_, __, ___) => screen)
+          : null,
+    ),
   ));
+}
+
+Future<void> _startPlanMic(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('plan-voice-command')));
+  await tester.pump();
+}
+
+Future<void> _coverPlan(WidgetTester tester, {required bool sheet}) async {
+  final context = tester.element(find.byType(CandidateReviewScreen));
+  const content = Text('External overlay');
+  if (sheet) {
+    unawaited(showModalBottomSheet<void>(
+      context: context,
+      builder: (_) => content,
+    ));
+  } else {
+    unawaited(Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => const Scaffold(body: content),
+    )));
+  }
+  await tester.pump();
+}
+
+Future<void> _closeExternalOverlay(WidgetTester tester) async {
+  Navigator.of(tester.element(find.text('External overlay'))).pop();
+  await tester.pumpAndSettle();
+}
+
+enum _InstantOverlay { page, pageWithSecondaryAnimation, sheet, dialog }
+
+void _pushAndPopPlanOverlay(WidgetTester tester, _InstantOverlay overlay) {
+  final context = tester.element(find.byType(CandidateReviewScreen));
+  final navigator = Navigator.of(context);
+  const content = Text('Instant external overlay');
+  switch (overlay) {
+    case _InstantOverlay.page:
+    case _InstantOverlay.pageWithSecondaryAnimation:
+      unawaited(navigator.push(PageRouteBuilder<void>(
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+        pageBuilder: (_, __, ___) => const Scaffold(body: content),
+      )));
+    case _InstantOverlay.sheet:
+      unawaited(showModalBottomSheet<void>(
+        context: context,
+        builder: (_) => content,
+      ));
+    case _InstantOverlay.dialog:
+      unawaited(showDialog<void>(
+        context: context,
+        builder: (_) => const Dialog(child: content),
+      ));
+  }
+  navigator.pop();
 }
 
 void main() {
@@ -620,51 +695,320 @@ void main() {
       await tester.pumpAndSettle();
     });
 
-    testWidgets('đang chờ chốt bằng giọng mà mở sheet sửa bước → không tự chốt '
-        'khi quay lại (review PR #53)', (tester) async {
+    testWidgets('accessible Undo is removed when opening the edit sheet',
+        (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(accessibleNavigation: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
       final task = _FreshTask(_candidate(), fresh: false);
       addTearDown(task.dispose);
       final listener = _FakeListener();
       await _pump(tester, task, _FakeSpeaker(), listener: listener);
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('plan-voice-command')));
-      await tester.pump();
+      final edit = find.byKey(const ValueKey('plan-step-edit-0'));
+      await tester.ensureVisible(edit);
+      await _startPlanMic(tester);
       listener.say('chốt');
       await tester.pump(const Duration(milliseconds: 500));
-      await tester.ensureVisible(find.byKey(const ValueKey('plan-step-edit-0')));
-      await tester.tap(find.byKey(const ValueKey('plan-step-edit-0')));
+      expect(find.text('Hoàn tác').hitTestable(), findsOneWidget);
+      await tester.tap(edit);
+      await tester.pump();
+      expect(find.text('Hoàn tác', skipOffstage: false), findsNothing);
       await tester.pumpAndSettle();
       Navigator.of(tester.element(find.byType(BottomSheet))).pop();
       await tester.pumpAndSettle();
+      expect(find.text('Hoàn tác').hitTestable(), findsNothing);
       await tester.pump(const Duration(seconds: 6));
       expect(task.confirms, 0);
     });
 
-    testWidgets('hết 5 giây → gỡ SnackBar Hoàn tác rồi mới chốt (cả khi bật '
-        'TalkBack, SnackBar có nút không tự tắt)', (tester) async {
-      tester.platformDispatcher.accessibilityFeaturesTestValue =
-          const FakeAccessibilityFeatures(accessibleNavigation: true);
-      addTearDown(
-          tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    for (final accessible in [false, true]) {
+      testWidgets('Undo disappears at 5.0s during a slow confirm '
+          '(accessibleNavigation: $accessible)', (tester) async {
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            FakeAccessibilityFeatures(accessibleNavigation: accessible);
+        addTearDown(
+            tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+        final response = Completer<void>();
+        final task = _FreshTask(_candidate(), fresh: false)
+          ..confirmResponse = response;
+        addTearDown(task.dispose);
+        final listener = _FakeListener();
+        await _pump(tester, task, _FakeSpeaker(), listener: listener);
+        await tester.pumpAndSettle();
+
+        await _startPlanMic(tester);
+        listener.say('chốt');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 4999));
+        expect(task.confirms, 0);
+        expect(find.text('Hoàn tác').hitTestable(), findsOneWidget);
+
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(task.confirms, 1);
+        expect(response.isCompleted, isFalse);
+        expect(find.text('Hoàn tác').hitTestable(), findsNothing);
+        response.complete();
+        await tester.pumpAndSettle();
+      });
+    }
+
+    for (final sheet in [false, true]) {
+      final overlay = sheet ? 'sheet' : 'route';
+      testWidgets('external $overlay stops the plan mic and drops stale STT',
+          (tester) async {
+        final task = _FreshTask(_candidate(), fresh: false);
+        addTearDown(task.dispose);
+        final listener = _FakeListener();
+        await _pump(tester, task, _FakeSpeaker(), listener: listener);
+        await tester.pumpAndSettle();
+        await _startPlanMic(tester);
+        expect(listener.starts, 1);
+
+        await _coverPlan(tester, sheet: sheet);
+        expect(listener.stops, 1, reason: 'no STT callback has fired');
+        await tester.pumpAndSettle();
+        await _closeExternalOverlay(tester);
+        listener.say('chốt');
+        await tester.pump(const Duration(seconds: 5));
+        expect(find.text('Đang nghe…'), findsNothing);
+        expect(find.text('Hoàn tác').hitTestable(), findsNothing);
+        expect(task.confirms, 0);
+      });
+
+      testWidgets('external $overlay cancels pending plan confirmation',
+          (tester) async {
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(accessibleNavigation: true);
+        addTearDown(
+            tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+        final task = _FreshTask(_candidate(), fresh: false);
+        addTearDown(task.dispose);
+        final listener = _FakeListener();
+        await _pump(tester, task, _FakeSpeaker(), listener: listener);
+        await tester.pumpAndSettle();
+        await _startPlanMic(tester);
+        listener.say('chốt');
+        await tester.pumpAndSettle();
+        expect(find.text('Hoàn tác').hitTestable(), findsOneWidget);
+
+        await _coverPlan(tester, sheet: sheet);
+        await tester.pump();
+        expect(find.text('Hoàn tác').hitTestable(), findsNothing);
+        await tester.pumpAndSettle();
+        expect(find.text('Hoàn tác', skipOffstage: false), findsNothing);
+        await _closeExternalOverlay(tester);
+        await tester.pump(const Duration(seconds: 5));
+        expect(find.text('Hoàn tác').hitTestable(), findsNothing);
+        expect(task.confirms, 0);
+      });
+    }
+
+    for (final overlay in _InstantOverlay.values) {
+      testWidgets('same-frame external ${overlay.name} cancels STT and Undo '
+          'and a fresh voice confirmation still commits', (tester) async {
+        final task = _FreshTask(_candidate(), fresh: false);
+        addTearDown(task.dispose);
+        final listener = _FakeListener();
+        final useSecondaryAnimation =
+            overlay == _InstantOverlay.pageWithSecondaryAnimation;
+        await _pump(
+          tester,
+          task,
+          _FakeSpeaker(),
+          listener: listener,
+          observeNavigation: !useSecondaryAnimation,
+          usePageRouteBuilder: useSecondaryAnimation,
+        );
+        await tester.pumpAndSettle();
+
+        await _startPlanMic(tester);
+        final staleSession = listener.sessions.single;
+        _pushAndPopPlanOverlay(tester, overlay);
+        expect(listener.stops, 1, reason: 'the push stops STT before any pump');
+        await tester.pumpAndSettle();
+
+        await _startPlanMic(tester);
+        staleSession('chốt kế hoạch', true);
+        await tester.pump();
+        final undo = find.text('Hoàn tác').hitTestable();
+        expect(undo, findsNothing);
+        listener.say('chốt kế hoạch');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(undo, findsOneWidget);
+
+        _pushAndPopPlanOverlay(tester, overlay);
+        await tester.pumpAndSettle();
+        expect(undo, findsNothing);
+        await tester.pump(const Duration(seconds: 5));
+        expect(task.confirms, 0);
+
+        await _startPlanMic(tester);
+        expect(listener.sessions, hasLength(3));
+        listener.say('chốt kế hoạch');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 4999));
+        expect(undo, findsOneWidget);
+        expect(task.confirms, 0);
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(undo, findsNothing);
+        expect(task.confirms, 1);
+        await tester.pump(const Duration(seconds: 5));
+        expect(task.confirms, 1);
+      });
+    }
+
+    testWidgets(
+        'native STT cancels on both abandoned sessions and manual mic stop '
+        'while processing partial words', (tester) async {
+      const channel = MethodChannel('plugin.csdcorp.com/speech_to_text');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final micCalls = <String>[];
+      var listening = false;
+      var hasTrailingResult = false;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'initialize':
+            return true;
+          case 'locales':
+            return ['vi_VN:Tiếng Việt'];
+          case 'listen':
+            micCalls.add('listen');
+            listening = true;
+            return true;
+          case 'stop':
+            micCalls.add('stop');
+            listening = false;
+            hasTrailingResult = true;
+          case 'cancel':
+            micCalls.add('cancel');
+            // Android trả false nếu stop đã tắt cờ listening.
+            if (!listening) return false;
+            listening = false;
+            hasTrailingResult = false;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      Future<void> sendWords(ResultType type) {
+        final result = SpeechRecognitionResult.init(
+          const [SpeechRecognitionWords('chốt kế hoạch', null, 1)],
+          type,
+        );
+        return messenger.handlePlatformMessage(
+          channel.name,
+          channel.codec.encodeMethodCall(
+            MethodCall('textRecognition', jsonEncode(result.toJson())),
+          ),
+          (_) {},
+        );
+      }
+
       final task = _FreshTask(_candidate(), fresh: false);
       addTearDown(task.dispose);
-      final listener = _FakeListener();
-      await _pump(tester, task, _FakeSpeaker(), listener: listener);
+      await _pump(tester, task, _FakeSpeaker(), observeNavigation: true);
+      await tester.pumpAndSettle();
+      await _startPlanMic(tester);
+      expect(micCalls, ['listen']);
+
+      await _coverPlan(tester, sheet: false);
+      await tester.pumpAndSettle();
+      await _closeExternalOverlay(tester);
+      await _startPlanMic(tester);
+      if (hasTrailingResult) await sendWords(ResultType.finalResult);
+      await tester.pump();
+      final undo = find.text('Hoàn tác');
+      expect(undo, findsNothing);
+      expect(micCalls, ['listen', 'cancel', 'listen']);
+
+      await sendWords(ResultType.partial);
+      await tester.pump();
+      await _startPlanMic(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(undo.hitTestable(), findsOneWidget);
+      expect(tester.widget<SnackBar>(find.byType(SnackBar)).duration,
+          const Duration(seconds: 5));
+      await tester.tap(undo);
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('plan-voice-command')));
+      await _startPlanMic(tester);
+      if (hasTrailingResult) await sendWords(ResultType.finalResult);
       await tester.pump();
-      listener.say('chốt');
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.pump(const Duration(seconds: 5));
-      expect(task.confirms, 1);
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.text('Melbel chốt kế hoạch nhé'), findsNothing,
-          reason: 'không còn nút Hoàn tác sau khi đã chốt');
-      // Lưu ý: _FreshTask.confirm ném lỗi nên SnackBar lỗi cũng thay chỗ
-      // SnackBar Hoàn tác; test này khóa hành vi cuối, không cô lập riêng
-      // lệnh hideCurrentSnackBar().
+      expect(undo, findsNothing);
+      expect(hasTrailingResult, isFalse);
+      expect(micCalls, ['listen', 'cancel', 'listen', 'cancel', 'listen']);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      expect(micCalls.last, 'cancel');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await _startPlanMic(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(micCalls, [
+        'listen',
+        'cancel',
+        'listen',
+        'cancel',
+        'listen',
+        'cancel',
+        'listen',
+        'cancel',
+      ]);
+      expect(task.confirms, 0);
+    });
+
+    testWidgets('late plan adjustment failure stays silent over the edit sheet',
+        (tester) async {
+      final response = Completer<void>();
+      final task = _FreshTask(_candidate(), fresh: false)
+        ..adjustmentResponse = response
+        ..adjustError = const ApiException('transient failure');
+      addTearDown(task.dispose);
+      final speaker = _FakeSpeaker();
+      final listener = _FakeListener();
+      await _pump(tester, task, speaker, listener: listener);
+      await tester.pumpAndSettle();
+
+      final edit = find.byKey(const ValueKey('plan-step-edit-0'));
+      await tester.ensureVisible(edit);
+      await _startPlanMic(tester);
+      listener.say('sửa bước hai');
+      await tester.pump();
+      expect(task.instructions, ['sửa bước hai']);
+      await tester.tap(edit);
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+
+      response.complete();
+      await tester.pumpAndSettle();
+      expect(speaker.spoken, isEmpty);
+    });
+
+    testWidgets('late plan adjustment success after pop stays silent',
+        (tester) async {
+      final response = Completer<void>();
+      final task = _FreshTask(_candidate(), fresh: false);
+      task.adjustmentResponse = response;
+      addTearDown(task.dispose);
+      final speaker = _FakeSpeaker();
+      final listener = _FakeListener();
+      await _pump(tester, task, speaker, listener: listener);
+      await tester.pumpAndSettle();
+
+      await _startPlanMic(tester);
+      listener.say('sửa bước hai');
+      await tester.pump();
+      expect(task.instructions, ['sửa bước hai']);
+      await _coverPlan(tester, sheet: false);
+      await tester.pumpAndSettle();
+      await _closeExternalOverlay(tester);
+
+      response.complete();
+      await tester.pumpAndSettle();
+      expect(speaker.spoken, isEmpty);
+      expect(find.text('Melbel đang xếp lại theo lời bạn…'), findsNothing);
     });
 
     testWidgets('app vào nền trong lúc chờ loa dừng → không bật mic', (tester) async {
