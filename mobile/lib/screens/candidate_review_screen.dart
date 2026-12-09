@@ -1079,7 +1079,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                     _applyingVoice
                         ? 'Melbel đang xếp lại theo lời bạn…'
                         : _heard.isEmpty
-                            ? 'Đang nghe… nói xong im 2 giây là được'
+                            ? 'Đang nghe… nói xong im vài giây là được'
                             : 'Bạn nói: “$_heard”',
                     key: const ValueKey('plan-voice-heard'),
                     textAlign: TextAlign.center,

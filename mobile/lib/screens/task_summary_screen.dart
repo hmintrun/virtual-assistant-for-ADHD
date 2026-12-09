@@ -1659,7 +1659,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                         padding: const EdgeInsets.only(bottom: 8),
                         child: Text(
                           _heard.isEmpty
-                              ? 'Đang nghe… nói xong im 2 giây là được'
+                              ? 'Đang nghe… nói xong im vài giây là được'
                               : 'Bạn nói: “$_heard”',
                           key: const ValueKey('summary-voice-heard'),
                           textAlign: TextAlign.center,
