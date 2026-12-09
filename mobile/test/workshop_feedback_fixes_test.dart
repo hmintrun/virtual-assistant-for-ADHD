@@ -704,8 +704,8 @@ void main() {
       expect(find.text('15:00'), findsOneWidget);
       expect(find.text('Kết thúc'), findsNothing);
       expect(find.text('Suy nghĩ'), findsNothing);
-      expect(find.byTooltip('Kết thúc phiên sớm'), findsOneWidget);
-      expect(find.byTooltip('Mở hộp suy nghĩ'), findsOneWidget);
+      expect(find.byKey(const ValueKey('focus-hold-to-end')), findsOneWidget);
+      expect(find.byTooltip('Mở hộp suy nghĩ'), findsNothing);
       expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(
@@ -724,7 +724,7 @@ void main() {
 
       expect(find.text('Đã khôi phục phiên'), findsOneWidget);
       expect(find.text('Quay lại phiên đang làm'), findsOneWidget);
-      expect(find.text('Mở hộp suy nghĩ đã cất'), findsOneWidget);
+      expect(find.text('Mở hộp suy nghĩ đã cất'), findsNothing);
       expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(
@@ -2689,7 +2689,7 @@ void main() {
             expect(find.byType(MelbelFocusTimerRing), findsOneWidget);
             if (stage == FocusStage.recovery) {
               expect(find.text('Quay lại phiên đang làm'), findsOneWidget);
-              expect(find.text('Mở hộp suy nghĩ đã cất'), findsOneWidget);
+              expect(find.text('Mở hộp suy nghĩ đã cất'), findsNothing);
             }
             expect(tester.takeException(), isNull);
             await tester.pumpWidget(const SizedBox.shrink());

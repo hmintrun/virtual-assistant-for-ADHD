@@ -387,7 +387,7 @@ void main() {
   });
 
   testWidgets(
-      'FocusScreen active focus uses 2-step inline early end (no AlertDialog), shows Home, and exposes quick keyboard thought',
+      'FocusScreen active focus uses hold-to-end (no AlertDialog, no Home) and exposes quick keyboard thought',
       (tester) async {
     final now = DateTime.now();
     final session = FocusSessionInfo(
@@ -437,28 +437,28 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byTooltip('Về trang chủ'), findsOneWidget);
-    expect(find.byTooltip('Kết thúc phiên sớm'), findsOneWidget);
+    // Issue #65: đang tập trung chỉ còn nút giữ để kết thúc, không về Trang chủ.
+    expect(find.byTooltip('Về trang chủ'), findsNothing);
+    expect(find.byKey(const ValueKey('focus-hold-to-end')), findsOneWidget);
     expect(find.byKey(const ValueKey('focus-quick-type-thought')),
         findsOneWidget);
     expect(find.byTooltip('Nhập bằng bàn phím'), findsOneWidget);
     expect(find.text('Nhập bằng bàn phím'), findsOneWidget);
     expect(find.text('Gõ phím'), findsNothing);
 
-    await tester.tap(find.byTooltip('Kết thúc phiên sớm'));
+    // Chạm nhanh: không kết thúc, chỉ nhắc giữ 2 giây; không có hộp thoại.
+    await tester.tap(find.byKey(const ValueKey('focus-hold-to-end')));
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
-    expect(find.text('Chạm lần nữa để kết thúc'), findsOneWidget);
+    expect(find.byKey(const ValueKey('focus-hold-hint')), findsOneWidget);
     expect(focus.endEarlyCalls, 0);
 
-    await tester.tap(find.byKey(const ValueKey('focus-dismiss-end-early')));
-    await tester.pumpAndSettle();
-    expect(find.text('Chạm lần nữa để kết thúc'), findsNothing);
-    expect(focus.endEarlyCalls, 0);
-
-    await tester.tap(find.byTooltip('Kết thúc phiên sớm'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('focus-confirm-end-early')));
+    // Giữ đủ 2 giây → kết thúc.
+    final hold = await tester.startGesture(
+        tester.getCenter(find.byKey(const ValueKey('focus-hold-to-end'))));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 2100));
+    await hold.up();
     await tester.pumpAndSettle();
     expect(focus.endEarlyCalls, 1);
 

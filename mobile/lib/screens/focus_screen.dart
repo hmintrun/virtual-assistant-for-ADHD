@@ -30,6 +30,7 @@ import 'focus_review_screens.dart';
 import 'main_shell_screen.dart';
 import 'task_entry_screen.dart';
 import 'task_summary_screen.dart';
+import '../widgets/hold_to_end_button.dart';
 
 /// Phán đoán lựa chọn Check-in UF5 từ lời nói tiếng Việt.
 String? parseCheckInVoiceOutcome(String transcript) {
@@ -83,8 +84,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   FocusProvider? _observedFocus;
   bool _pinningRequested = false;
   bool _isPinned = false;
-  bool _confirmingEndEarly = false;
-  Timer? _endEarlyResetTimer;
   bool _awaitingStepCompletionConfirm = false;
   String? _spokenCheckInRunId;
   bool _speakingCheckIn = false;
@@ -216,10 +215,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   void _syncFocusPinning(FocusProvider focus, bool shouldPin) {
     if (shouldPin == _pinningRequested) return;
     _pinningRequested = shouldPin;
-    if (!shouldPin && _confirmingEndEarly) {
-      _endEarlyResetTimer?.cancel();
-      _confirmingEndEarly = false;
-    }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       if (shouldPin) {
@@ -238,7 +233,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    _endEarlyResetTimer?.cancel();
     FocusScreen._openCount--;
     // Rời màn Focus → các màn khác của app không được hiện trên màn khóa.
     if (FocusScreen._openCount == 0 &&
@@ -552,7 +546,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         if (!didPop && lockedWork && MelbelTapDebounce.allow()) {
           showMelbelSnackBar(
             context,
-            'Phiên đang chạy. Dùng nút "Về trang chủ" nếu bạn muốn tạm ẩn xuống nền.',
+            'Phiên đang chạy. Giữ nút "Kết thúc phiên" 2 giây nếu bạn cần dừng sớm.',
           );
         }
       },
@@ -1533,9 +1527,20 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     final highContrast = MediaQuery.highContrastOf(context);
     final isBreak = focus.stage == FocusStage.breakTime;
 
+    // Đang tập trung (1-Step UI, issue #65): bỏ cả thanh thao tác — không lối
+    // về Trang chủ, không mở danh sách suy nghĩ (UF4 cấm đọc suy nghĩ trong
+    // phiên). Chỉ còn nút Kết thúc phải giữ 2 giây; nút Cất suy nghĩ vẫn ở giữa màn.
+    if (!isBreak) {
+      return SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: HoldToEndButton(onConfirmed: () => _endEarly(context, focus)),
+        ),
+      );
+    }
+
     void goHome() {
-      _endEarlyResetTimer?.cancel();
-      _confirmingEndEarly = false;
       _pinningRequested = false;
       _isPinned = false;
       unawaited(LockScreenService.instance.stopFocusPinning());
@@ -1620,71 +1625,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (_confirmingEndEarly && !isBreak)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: palette.amberSoft,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(
-                        color: palette.amber.withValues(alpha: 0.45),
-                      ),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.timer_off_outlined,
-                                size: 18,
-                                color: palette.amberInk,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'Chạm lần nữa để kết thúc · Phiên ${focusMinutes(focus.session?.workSeconds ?? 1500)}p vẫn đang chạy.',
-                                  style: text.bodySmall?.copyWith(
-                                    color: palette.onAmberSoft,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Wrap(
-                            alignment: WrapAlignment.end,
-                            spacing: 8,
-                            runSpacing: 6,
-                            children: [
-                              TextButton(
-                                key: const ValueKey('focus-dismiss-end-early'),
-                                onPressed: () {
-                                  _endEarlyResetTimer?.cancel();
-                                  setState(() => _confirmingEndEarly = false);
-                                },
-                                child: const Text('Giữ tiếp'),
-                              ),
-                              FilledButton.tonal(
-                                key: const ValueKey('focus-confirm-end-early'),
-                                onPressed: () => _endEarly(context, focus),
-                                child: const Text('Chạm lần nữa để kết thúc'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
               DecoratedBox(
                 decoration: BoxDecoration(
                   color:
@@ -1715,20 +1655,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                         badgeCount: focus.thoughts.length,
                         onPressed: () => _showThoughts(context, focus),
                       ),
-                      if (!isBreak) ...[
-                        const SizedBox(width: 4),
-                        actionTile(
-                          icon: _confirmingEndEarly
-                              ? Icons.warning_amber_rounded
-                              : Icons.stop_circle_outlined,
-                          tooltip: 'Kết thúc phiên sớm',
-                          tint: palette.amberInk,
-                          fill: _confirmingEndEarly
-                              ? palette.amberSoft.withValues(alpha: 0.75)
-                              : null,
-                          onPressed: () => _endEarly(context, focus),
-                        ),
-                      ],
                     ],
                   ),
                 ),
@@ -2008,13 +1934,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             icon: Icons.play_arrow_rounded,
             onPressed: focus.resumeRecoveredRun,
           ),
-          const SizedBox(height: 6),
-          Center(
-            child: TextButton(
-              onPressed: () => _showThoughts(context, focus),
-              child: const Text('Mở hộp suy nghĩ đã cất'),
-            ),
-          ),
+          // Không mở Hộp suy nghĩ trong phiên (UF4: không đọc/sửa suy nghĩ
+          // khi phiên còn chạy) — xem lại sau khi kết thúc phiên.
         ],
       ),
     );
@@ -2726,18 +2647,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     Navigator.of(context).pop();
   }
 
+  /// Gọi sau khi người dùng đã giữ nút Kết thúc đủ 2 giây ([HoldToEndButton]).
   Future<void> _endEarly(BuildContext context, FocusProvider focus) async {
-    if (!_confirmingEndEarly) {
-      HapticFeedback.mediumImpact();
-      _endEarlyResetTimer?.cancel();
-      setState(() => _confirmingEndEarly = true);
-      _endEarlyResetTimer = Timer(const Duration(seconds: 4), () {
-        if (mounted) setState(() => _confirmingEndEarly = false);
-      });
-      return;
-    }
-    _endEarlyResetTimer?.cancel();
-    setState(() => _confirmingEndEarly = false);
     _pinningRequested = false;
     _isPinned = false;
     unawaited(LockScreenService.instance.stopFocusPinning());
