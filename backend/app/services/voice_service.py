@@ -37,6 +37,7 @@ from functools import lru_cache
 from pathlib import Path, PurePath
 from typing import Any, Literal, Protocol
 
+import anyio
 import edge_tts
 import httpx
 from google import genai
@@ -2796,9 +2797,10 @@ class GeminiTtsStreamer:
         if not callable(aclose):
             return
         try:
-            res = aclose()
-            if inspect.isawaitable(res):
-                await res
+            with anyio.CancelScope(shield=True):
+                res = aclose()
+                if inspect.isawaitable(res):
+                    await res
         except BaseException:
             logger.debug("Bỏ qua lỗi khi đóng Gemini TTS stream iterator.", exc_info=True)
 
@@ -2894,35 +2896,56 @@ class GeminiTtsStreamer:
             self._model,
             self._voice,
         )
-        return self._continue(key, first, iterator, started), False
+        return _GeminiTtsStream(self, key, first, iterator, started), False
 
     async def _replay(self, pcm: bytes, chunk_size: int = 9600) -> AsyncIterator[bytes]:
         for offset in range(0, len(pcm), chunk_size):
             yield pcm[offset : offset + chunk_size]
 
-    async def _continue(
+
+class _GeminiTtsStream(AsyncIterator[bytes]):
+    """Bọc stream PCM Gemini TTS để luôn đóng upstream dù hủy trước hay giữa lúc đọc body."""
+
+    def __init__(
         self,
+        owner: GeminiTtsStreamer,
         key: str,
         first: list[bytes],
         iterator: AsyncIterator[Any],
         started: float,
-    ) -> AsyncIterator[bytes]:
-        collected = list(first)
-        completed = False
+    ) -> None:
+        self._owner = owner
+        self._key = key
+        self._pending = list(first)
+        self._collected = list(first)
+        self._iterator = iterator
+        self._started = started
+        self._completed = False
+        self._closed = False
+
+    def __aiter__(self) -> _GeminiTtsStream:
+        return self
+
+    async def __anext__(self) -> bytes:
+        if self._closed:
+            raise StopAsyncIteration
+        if self._pending:
+            return self._pending.pop(0)
         try:
-            for chunk in first:
-                yield chunk
             while True:
-                remaining = started + self._total_timeout - time.perf_counter()
+                remaining = self._started + self._owner._total_timeout - time.perf_counter()
                 if remaining <= 0:
                     raise TimeoutError("total_timeout")
                 try:
-                    response = await asyncio.wait_for(iterator.__anext__(), timeout=remaining)
+                    response = await asyncio.wait_for(
+                        self._iterator.__anext__(), timeout=remaining
+                    )
                 except StopAsyncIteration:
-                    completed = True
-                    break
-                finish_reason = self._extract_finish_reason(response)
-                if self._is_abnormal_finish_reason(finish_reason):
+                    self._completed = True
+                    await self.aclose()
+                    raise
+                finish_reason = self._owner._extract_finish_reason(response)
+                if self._owner._is_abnormal_finish_reason(finish_reason):
                     logger.warning(
                         "Gemini TTS stream bị cắt cụt giữa chừng: finish_reason=%s",
                         finish_reason,
@@ -2931,20 +2954,31 @@ class GeminiTtsStreamer:
                         TtsErrorCode.PROVIDER_ERROR,
                         f"truncated_{(finish_reason or 'unknown').lower()}",
                     )
-                for chunk in self._pcm_chunks(response):
-                    collected.append(chunk)
-                    yield chunk
-        except Exception as exc:
-            # Không nuốt lỗi thành EOF sạch và không lưu audio dở vào cache (BE-05/BE-06).
-            logger.warning("Gemini TTS stream lỗi giữa chừng: %s", type(exc).__name__)
+                chunks = self._owner._pcm_chunks(response)
+                if chunks:
+                    self._collected.extend(chunks)
+                    self._pending.extend(chunks[1:])
+                    return chunks[0]
+        except StopAsyncIteration:
             raise
-        finally:
-            await self._aclose_iterator(iterator)
-            if completed and self._cache_size > 0:
-                self._cache[key] = b"".join(collected)
-                self._cache.move_to_end(key)
-                while len(self._cache) > self._cache_size:
-                    self._cache.popitem(last=False)
+        except BaseException as exc:
+            # Không nuốt lỗi thành EOF sạch và không lưu audio dở vào cache (BE-05/BE-06).
+            if isinstance(exc, Exception):
+                logger.warning("Gemini TTS stream lỗi giữa chừng: %s", type(exc).__name__)
+            await self.aclose()
+            raise
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._pending.clear()
+        await self._owner._aclose_iterator(self._iterator)
+        if self._completed and self._owner._cache_size > 0:
+            self._owner._cache[self._key] = b"".join(self._collected)
+            self._owner._cache.move_to_end(self._key)
+            while len(self._owner._cache) > self._owner._cache_size:
+                self._owner._cache.popitem(last=False)
 
 
 @lru_cache(maxsize=1)
