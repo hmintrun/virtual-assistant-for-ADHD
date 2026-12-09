@@ -16,6 +16,7 @@ from app.core.database import get_db, make_engine, session_factory
 from app.core.errors import register_exception_handlers
 from app.models import Base, Session, Task
 from app.models.planning import PlanCandidate as CandidateRow
+from app.models.settings import Availability
 from app.models.user import User, UserPreference
 from app.schemas.draft import DraftAnalyzeRequest
 from app.schemas.task import (
@@ -166,6 +167,71 @@ async def test_provider_failure_generates_c01_candidate_without_saving_official_
         assert row.generation_tier == "tier_3_rule_based"
         assert await db.scalar(select(func.count()).select_from(Task)) == 0
         assert await db.scalar(select(func.count()).select_from(Session)) == 0
+
+
+@pytest.mark.asyncio
+async def test_apply_deadline_with_saved_availability_extends_context_and_confirms(env, payload):
+    summary = payload["summary"]
+    start = datetime.fromisoformat(summary["time_constraint"]["start_at"])
+    summary["time_constraint"]["deadline_at"] = (start + timedelta(hours=1)).isoformat()
+    async with env["db"].begin() as db:
+        availability = Availability(
+            user_id=env["owner"],
+            source="user_confirmed",
+            confirmed_at=datetime.now(UTC),
+            **summary.pop("availability"),
+        )
+        db.add(availability)
+        await db.flush()
+        summary["availability_ref"] = {
+            "availability_id": str(availability.id),
+            "revision": availability.revision,
+        }
+
+    draft = await ready(env, payload)
+    created = await env["client"].post(
+        f"/api/v1/drafts/{draft['draft_id']}/candidates",
+        headers=headers(),
+        json={
+            "source_summary_revision": draft["summary_revision"],
+            "source_planning_input_revision": draft["planning_input_revision"],
+            "manual_steps": [
+                {
+                    "order_index": 0,
+                    "title": "Viết báo cáo",
+                    "expected_output": "Bản báo cáo hoàn chỉnh",
+                    "estimated_base_seconds": 3600,
+                }
+            ],
+        },
+    )
+    assert created.status_code == 201, created.text
+    candidate = created.json()["data"]
+    assert candidate["feasibility"]["status"] == "infeasible"
+    assert candidate["feasibility"]["earliest_feasible_end_at"] is not None
+
+    applied = await env["client"].post(
+        f"/api/v1/candidates/{candidate['candidate_id']}/apply-deadline",
+        headers=headers(),
+        json={"expected_review_revision": candidate["review_revision"]},
+    )
+    assert applied.status_code == 200, applied.text
+    result = applied.json()["data"]
+    assert result["feasibility"]["fully_scheduled"] is True
+    old_context = candidate["source_revisions"]["calendar_context"]
+    assert result["source_revisions"]["calendar_context"] != old_context
+
+    confirmed = await env["client"].post(
+        f"/api/v1/candidates/{result['candidate_id']}/confirm",
+        headers=headers(),
+        json={
+            "expected_review_revision": result["review_revision"],
+            "expected_summary_revision": result["source_summary_revision"],
+            "expected_planning_input_revision": result["source_planning_input_revision"],
+            "expected_source_revisions": result["source_revisions"],
+        },
+    )
+    assert confirmed.status_code == 201, confirmed.text
 
 
 @pytest.mark.asyncio

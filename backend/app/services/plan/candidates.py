@@ -1395,19 +1395,6 @@ async def apply_candidate_deadline(
     )
     allow_slice_flag = explicit_user_selected is None and not unexpanded
 
-    prev_ctx_row = (
-        await db.scalar(
-            select(PlanningContextRow)
-            .where(
-                PlanningContextRow.id == _uuid(prev_ctx_ref.context_id),
-                PlanningContextRow.user_id == draft_service.resolve_user_uuid(user_id),
-            )
-            .execution_options(populate_existing=True)
-        )
-        if prev_ctx_ref is not None
-        else None
-    )
-
     initial_source = await get_sources_fn()(
         db,
         user_id,
@@ -1418,14 +1405,12 @@ async def apply_candidate_deadline(
     )
     await db.rollback()
 
-    def _as_utc(dt: datetime) -> datetime:
-        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
-
+    context_window = initial_source.context.query_start_end
     refreshed_ctx_model: CalendarContext | None = None
-    if prev_ctx_row is not None and (
+    if prev_ctx_ref is not None and (
         updated_draft.summary.availability is not None
-        or _as_utc(prev_ctx_row.query_end) < _as_utc(new_horizon.end_at)
-        or _as_utc(prev_ctx_row.query_start) > _as_utc(new_horizon.start_at)
+        or context_window.end_at.astimezone(UTC) < new_horizon.end_at.astimezone(UTC)
+        or context_window.start_at.astimezone(UTC) > new_horizon.start_at.astimezone(UTC)
     ):
         prev_selected_sources = list(initial_source.context.selected_calendar_sources)
         prev_excluded = list(initial_source.context.excluded_sources)
