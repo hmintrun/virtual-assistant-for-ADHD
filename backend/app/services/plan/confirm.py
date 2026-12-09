@@ -195,7 +195,11 @@ async def confirm_candidate(
     payload: ConfirmCandidateRequest,
     db: AsyncSession,
 ) -> ConfirmCandidateResult:
-    digest = _hash("confirm_candidate", candidate_id, payload.model_dump(mode="json"))
+    digest_payload = payload.model_dump(
+        mode="json",
+        exclude={"allow_partial"} if not payload.allow_partial else None,
+    )
+    digest = _hash("confirm_candidate", candidate_id, digest_payload)
     await db.rollback()
     async with db.begin():
         await _lock_user(db, user_id)
