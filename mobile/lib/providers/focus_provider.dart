@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -409,6 +410,7 @@ class FocusProvider extends ChangeNotifier {
       _skipUndoUntil = null;
       _pendingResponse = null;
       _runError = 'Chưa lưu được lựa chọn. Hãy thử lại.';
+      _runErrorCode = 'CHECKIN_SAVE_FAILED';
     } finally {
       _runCommandBusy = false;
       _notify();
@@ -445,13 +447,264 @@ class FocusProvider extends ChangeNotifier {
   }
 
   Map<String, dynamic>? _startRequest;
+  Map<String, dynamic>? _blockingActiveRun;
   bool _runCommandBusy = false;
   String? _runError;
+  String? _runErrorCode;
 
   bool get runCommandBusy => _runCommandBusy;
   String? get runError => _runError;
+  String? get runErrorCode => _runErrorCode;
+  bool get hasBlockingActiveRun => _blockingActiveRun != null;
+  String? get blockingActiveRunTitle {
+    final snapshot = _blockingActiveRun?['settings_snapshot'];
+    final snapSession = snapshot is Map ? snapshot['session'] : null;
+    final title =
+        snapSession is Map ? (snapSession['title'] as String?)?.trim() : null;
+    return (title != null && title.isNotEmpty) ? title : null;
+  }
+
   bool get startRequiresReplan => _runError != null && _startRequiresReplan;
   bool _startRequiresReplan = false;
+
+  void _clearRunError({bool clearBlockingRun = false}) {
+    _runError = null;
+    _runErrorCode = null;
+    _startRequiresReplan = false;
+    if (clearBlockingRun) {
+      _blockingActiveRun = null;
+    }
+  }
+
+  String _codeForApiError(ApiException error) =>
+      error.code ??
+      (error.statusCode == null ? 'OFFLINE_SYNC_PENDING' : 'API_ERROR');
+
+  Future<void> _adoptServerDeviceId(Map<String, dynamic> run) async {
+    final serverDeviceId = (run['device_id'] as String?)?.trim();
+    if (serverDeviceId == null || serverDeviceId.isEmpty) return;
+    _deviceId = Future.value(serverDeviceId);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('focus_device_id', serverDeviceId);
+    } catch (_) {}
+  }
+
+  FocusSessionInfo _sessionInfoFromActiveRun(Map<String, dynamic> run) {
+    final now = _clock.now();
+    final sessionId = (run['session_id'] as String?)?.trim() ?? '';
+    final settingsSnapshot = run['settings_snapshot'];
+    final snapSession =
+        settingsSnapshot is Map ? settingsSnapshot['session'] : null;
+    if (snapSession is Map) {
+      final snapMap = Map<String, dynamic>.from(snapSession);
+      if ((snapMap['session_id'] as String?)?.trim().isEmpty ?? true) {
+        snapMap['session_id'] = sessionId;
+      }
+      final startOk = DateTime.tryParse(
+            snapMap['scheduled_start'] as String? ?? '',
+          ) !=
+          null;
+      final endOk = DateTime.tryParse(
+            snapMap['scheduled_end'] as String? ?? '',
+          ) !=
+          null;
+      if (startOk && endOk) {
+        return FocusSessionInfo.fromSessionSnapshot(
+          snapMap,
+          taskId: snapMap['task_id'] as String?,
+          taskTitle: snapMap['task_title'] as String?,
+        );
+      }
+    }
+
+    final startedAt =
+        DateTime.tryParse(run['started_at'] as String? ?? '')?.toLocal() ?? now;
+    final plannedEndsAt =
+        DateTime.tryParse(run['planned_ends_at'] as String? ?? '')?.toLocal() ??
+            startedAt.add(const Duration(minutes: 25));
+    final segments = (run['segments'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((e) => SessionSegmentModel.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+    final workSeconds = segments.where((s) => s.kind == 'work').fold<int>(
+          0,
+          (sum, s) => sum + s.durationSeconds,
+        );
+    final restSeconds = segments.where((s) => s.kind == 'rest').fold<int>(
+          0,
+          (sum, s) => sum + s.durationSeconds,
+        );
+    final totalPlanned = (run['total_planned_seconds'] as num?)?.toInt();
+    return FocusSessionInfo(
+      sessionId: sessionId,
+      taskTitle: 'Phiên tập trung',
+      stepTitle: 'Phiên đang chạy',
+      scheduledStart: startedAt,
+      scheduledEnd: plannedEndsAt,
+      workSeconds: workSeconds > 0 ? workSeconds : (totalPlanned ?? 1500),
+      restSeconds: restSeconds,
+      microTaskText: 'Mở tài liệu cần làm',
+      segments: segments,
+    );
+  }
+
+  Future<bool> _adoptActiveRunData(
+    Map<String, dynamic> activeRunData, {
+    bool preserveCurrentSession = false,
+  }) async {
+    await _adoptServerDeviceId(activeRunData);
+    _serverRun = activeRunData;
+    _startRequest = null;
+    _clearRunError(clearBlockingRun: true);
+    final activeSessionId = activeRunData['session_id'] as String?;
+    if (!preserveCurrentSession ||
+        _session == null ||
+        (activeSessionId != null && _session!.sessionId != activeSessionId)) {
+      _session = _sessionInfoFromActiveRun(activeRunData);
+    }
+    _applyServerRunMetadata(activeRunData);
+    final effective = _session?.effectiveSegments ?? const <SessionSegmentModel>[];
+    if (effective.isNotEmpty) {
+      _segments = effective
+          .where((segment) => segment.durationSeconds > 0)
+          .toList(growable: false);
+    } else {
+      final rawSegments = (activeRunData['segments'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => SessionSegmentModel.fromJson(Map<String, dynamic>.from(e)))
+          .where((segment) => segment.durationSeconds > 0)
+          .toList(growable: false);
+      _segments = rawSegments.isNotEmpty
+          ? rawSegments
+          : [
+              SessionSegmentModel(
+                kind: 'work',
+                durationSeconds: math.max(60, _session?.workSeconds ?? 1500),
+                orderIndex: 0,
+              ),
+            ];
+    }
+    final rawIndex = (activeRunData['segment_index'] as num?)?.toInt() ?? 0;
+    _segmentIndex = _segments.isEmpty
+        ? 0
+        : rawIndex.clamp(0, _segments.length - 1);
+    _actualWorkSeconds =
+        (activeRunData['work_elapsed_seconds'] as num?)?.toInt() ?? 0;
+
+    final nowUtc = _clockSync?.nowAdjusted() ?? _clock.now().toUtc();
+    final runEndUtc = _runEndsAt?.toUtc();
+    if (runEndUtc != null && !nowUtc.isBefore(runEndUtc)) {
+      final totalWork = _segments
+          .where((segment) => segment.kind == 'work')
+          .fold<int>(0, (total, segment) => total + segment.durationSeconds);
+      _actualWorkSeconds = math.max(_actualWorkSeconds, totalWork);
+      _segmentIndex = _segments.length;
+      final secondsSinceEnd = nowUtc.difference(runEndUtc).inSeconds;
+      await _finishLocalRun(awaitCheckIn: secondsSinceEnd < 300);
+      return true;
+    }
+
+    await _beginLocalRun();
+    return true;
+  }
+
+  Future<void> _recoverActiveRunFromServerOnRestore() async {
+    try {
+      final activeRunData = await _api.getData('/runs/active');
+      if (_disposed) return;
+      final runId = activeRunData['run_id'] as String?;
+      final sessionId = activeRunData['session_id'] as String?;
+      final runState = activeRunData['run_state'] as String?;
+      if (runId == null ||
+          runId.isEmpty ||
+          sessionId == null ||
+          sessionId.isEmpty) {
+        return;
+      }
+      if (runState != 'running' && runState != 'paused') {
+        return;
+      }
+      await _adoptActiveRunData(activeRunData);
+    } catch (_) {
+      // Không có phiên đang chạy hoặc offline: giữ trạng thái rảnh như bình thường.
+    }
+  }
+
+  Future<bool> adoptBlockingActiveRun() async {
+    final activeRunData = _blockingActiveRun;
+    if (activeRunData == null || _runCommandBusy) return false;
+    _runCommandBusy = true;
+    _clearRunError();
+    _notify();
+    try {
+      return await _adoptActiveRunData(activeRunData);
+    } on ApiException catch (error) {
+      _runError = error.message;
+      _runErrorCode = _codeForApiError(error);
+      return false;
+    } finally {
+      _runCommandBusy = false;
+      _notify();
+    }
+  }
+
+  Future<bool> endBlockingActiveRun() async {
+    final activeRunData = _blockingActiveRun;
+    final runId = activeRunData?['run_id'] as String?;
+    if (activeRunData == null ||
+        runId == null ||
+        runId.isEmpty ||
+        _runCommandBusy) {
+      return false;
+    }
+    _runCommandBusy = true;
+    _clearRunError();
+    _notify();
+    try {
+      await _adoptServerDeviceId(activeRunData);
+      final device = (activeRunData['device_id'] as String?)?.trim();
+      final effectiveDevice =
+          (device != null && device.isNotEmpty) ? device : await _getDeviceId();
+      final revision = (activeRunData['run_revision'] as num?)?.toInt() ?? 1;
+      final workElapsed =
+          (activeRunData['work_elapsed_seconds'] as num?)?.toInt() ?? 0;
+      final restElapsed =
+          (activeRunData['rest_elapsed_seconds'] as num?)?.toInt() ?? 0;
+      final nowUtc = (_clockSync?.nowAdjusted() ?? _clock.now().toUtc()).toUtc();
+      final startedAt =
+          DateTime.tryParse(activeRunData['started_at'] as String? ?? '')
+              ?.toUtc();
+      final endedUtc = (startedAt != null && nowUtc.isBefore(startedAt))
+          ? startedAt
+          : nowUtc;
+      final payload = {
+        'device_id': effectiveDevice,
+        'expected_run_revision': revision,
+        'event_id': ApiClient.newIdempotencyKey('end'),
+        'ended_at': endedUtc.toIso8601String(),
+        'end_reason': 'user_stopped',
+        'work_elapsed_seconds': workElapsed,
+        'rest_elapsed_seconds': restElapsed,
+      };
+      await _api.postData(
+        '/runs/${Uri.encodeComponent(runId)}/end',
+        data: payload,
+        idempotencyKey: payload['event_id'] as String,
+      );
+      _blockingActiveRun = null;
+      _clearRunError();
+      _scheduleSyncRevision++;
+      return true;
+    } on ApiException catch (error) {
+      _runError = error.message;
+      _runErrorCode = _codeForApiError(error);
+      return false;
+    } finally {
+      _runCommandBusy = false;
+      _notify();
+    }
+  }
   bool get supportsDnd => _usesNativeFocus;
   bool get needsEndSync => _pendingEnd != null;
   String? get serverRunId => _serverRun?['run_id'] as String?;
@@ -628,7 +881,7 @@ class FocusProvider extends ChangeNotifier {
           _stage == FocusStage.textFallback ||
           _stage == FocusStage.thoughtSaved);
 
-  Future<void> restore() async {
+  Future<void> restore({bool recoverRemoteActiveRun = false}) async {
     await _loadThoughts();
     if (_outboxWorker != null) {
       unawaited(_outboxWorker.triggerReplay());
@@ -655,6 +908,9 @@ class FocusProvider extends ChangeNotifier {
       }
       if (_thoughts.any((thought) => thought.isPendingSync)) {
         _ensureOfflineProbe();
+      }
+      if (recoverRemoteActiveRun) {
+        await _recoverActiveRunFromServerOnRestore();
       }
       return;
     }
@@ -855,7 +1111,7 @@ class FocusProvider extends ChangeNotifier {
     _checkInDeadline?.cancel();
     _serverRun = null;
     _startRequest = null;
-    _runError = null;
+    _clearRunError(clearBlockingRun: true);
     _awaitingCheckIn = false;
     _checkInExpired = false;
     _session = session;
@@ -924,8 +1180,7 @@ class FocusProvider extends ChangeNotifier {
     final session = _session;
     if (session == null || _runCommandBusy || isActiveRun) return;
     _runCommandBusy = true;
-    _runError = null;
-    _startRequiresReplan = false;
+    _clearRunError(clearBlockingRun: true);
     _notify();
     try {
       final device = await _getDeviceId();
@@ -949,11 +1204,14 @@ class FocusProvider extends ChangeNotifier {
           try {
             final activeRunData = await _api.getData('/runs/active');
             if (activeRunData['session_id'] == session.sessionId) {
-              _serverRun = activeRunData;
-              _applyServerRunMetadata(activeRunData);
-              _startRequest = null;
-              await _beginLocalRun();
+              await _adoptActiveRunData(
+                activeRunData,
+                preserveCurrentSession: true,
+              );
               return;
+            }
+            if (activeRunData['run_id'] is String) {
+              _blockingActiveRun = activeRunData;
             }
           } catch (_) {
             // Nếu gọi active run thất bại, giữ nguyên xử lý lỗi cũ
@@ -975,11 +1233,13 @@ class FocusProvider extends ChangeNotifier {
         _isOffline = true;
         _runError =
             'Phiên đang chạy trên thiết bị. Chưa xác nhận được với máy chủ.';
+        _runErrorCode = 'OFFLINE_SYNC_PENDING';
       }
       await _beginLocalRun();
     } on ApiException catch (error) {
       _startRequiresReplan = error.code == 'START_REQUIRES_REPLAN';
       _runError = error.message;
+      _runErrorCode = _codeForApiError(error);
     } finally {
       _runCommandBusy = false;
       _notify();
@@ -1181,20 +1441,32 @@ class FocusProvider extends ChangeNotifier {
     }
     _stage = FocusStage.ended;
     await _restoreFocusMode(preserveCheckIn: awaitCheckIn);
-    final endedAt = awaitCheckIn ? _runEndsAt ?? _clock.now() : _clock.now();
+    final nowUtc = (_clockSync?.nowAdjusted() ?? _clock.now().toUtc()).toUtc();
+    var endedAt = awaitCheckIn ? _runEndsAt ?? _clock.now() : _clock.now();
+    if (endedAt.toUtc().isAfter(nowUtc)) {
+      endedAt = nowUtc;
+    }
+    final startedAt =
+        DateTime.tryParse(_serverRun?['started_at'] as String? ?? '')?.toUtc();
+    if (startedAt != null && endedAt.toUtc().isBefore(startedAt)) {
+      endedAt = startedAt;
+    }
     _lastRunEndsAt = awaitCheckIn ? endedAt : null;
     _runEndsAt = null;
     // Káº¿t thÃºc Ä‘áº¿m giá» cá»¥c bá»™ KHÃ”NG tá»± Ä‘á»™ng Ä‘Ã¡nh dáº¥u hoÃ n thÃ nh Session/Step/Task (UF5).
     final run = _serverRun;
     if (run != null) {
+      final serverWork = (run['work_elapsed_seconds'] as num?)?.toInt() ?? 0;
+      final serverRest = (run['rest_elapsed_seconds'] as num?)?.toInt() ?? 0;
+      final device = (run['device_id'] as String?) ?? await _getDeviceId();
       _pendingEnd = {
-        'device_id': run['device_id'],
-        'expected_run_revision': run['run_revision'],
+        'device_id': device,
+        'expected_run_revision': (run['run_revision'] as num?)?.toInt() ?? 1,
         'event_id': ApiClient.newIdempotencyKey('end'),
         'ended_at': endedAt.toUtc().toIso8601String(),
         'end_reason': awaitCheckIn ? 'timer_elapsed' : 'user_stopped',
-        'work_elapsed_seconds': _actualWorkSeconds,
-        'rest_elapsed_seconds': restElapsed,
+        'work_elapsed_seconds': math.max(_actualWorkSeconds, serverWork),
+        'rest_elapsed_seconds': math.max(restElapsed, serverRest),
       };
       await _persistRun();
       await syncRunEnd();
@@ -1215,20 +1487,50 @@ class FocusProvider extends ChangeNotifier {
     final pending = _pendingEnd;
     if (pending == null || _runCommandBusy) return;
     _runCommandBusy = true;
-    _runError = null;
+    _clearRunError();
     _notify();
     try {
-      _serverRun = await _api.postData(
-        '/runs/${_serverRun!['run_id']}/end',
-        data: pending,
-        idempotencyKey: pending['event_id'] as String,
-      );
+      final runId = _serverRun!['run_id'] as String;
+      try {
+        _serverRun = await _api.postData(
+          '/runs/$runId/end',
+          data: pending,
+          idempotencyKey: pending['event_id'] as String,
+        );
+      } on ApiException catch (error) {
+        if (error.code == 'DEVICE_CONFLICT' ||
+            error.code == 'REVISION_CONFLICT') {
+          final activeRunData = await _api.getData('/runs/active');
+          if (activeRunData['run_id'] == runId) {
+            await _adoptServerDeviceId(activeRunData);
+            _serverRun = activeRunData;
+            final updatedPending = <String, dynamic>{
+              ...pending,
+              if (activeRunData['device_id'] is String)
+                'device_id': activeRunData['device_id'],
+              if (activeRunData['run_revision'] is int)
+                'expected_run_revision': activeRunData['run_revision'],
+            };
+            _pendingEnd = updatedPending;
+            _serverRun = await _api.postData(
+              '/runs/$runId/end',
+              data: updatedPending,
+              idempotencyKey: updatedPending['event_id'] as String,
+            );
+          } else {
+            rethrow;
+          }
+        } else {
+          rethrow;
+        }
+      }
       _pendingEnd = null;
       _scheduleSyncRevision++;
       await _persistRun();
       _watchCheckInDeadline();
     } on ApiException catch (error) {
       _runError = error.message;
+      _runErrorCode = _codeForApiError(error);
       if (error.statusCode == null) _ensureOfflineProbe();
     } finally {
       _runCommandBusy = false;
@@ -1380,6 +1682,7 @@ class FocusProvider extends ChangeNotifier {
       return;
     if (outcome == 'skipped' && (skipScope == null || skipScope.isEmpty)) {
       _runError = 'Hãy chọn phạm vi bỏ qua cho phiên này.';
+      _runErrorCode = 'VALIDATION_ERROR';
       _notify();
       return;
     }
@@ -1387,7 +1690,7 @@ class FocusProvider extends ChangeNotifier {
     _checkInExpiryTicker?.cancel();
     _checkInExpiryTicker = null;
     _runCommandBusy = true;
-    _runError = null;
+    _clearRunError();
     _notify();
     final effectiveSkipScope = outcome == 'skipped' ? skipScope : null;
     try {
@@ -1459,6 +1762,7 @@ class FocusProvider extends ChangeNotifier {
         await _persistRun();
       }
       _runError = error.message;
+      _runErrorCode = _codeForApiError(error);
       if (_pendingResponse != null) _ensureOfflineProbe();
     } finally {
       _runCommandBusy = false;
@@ -1486,7 +1790,7 @@ class FocusProvider extends ChangeNotifier {
       return false;
     }
     _runCommandBusy = true;
-    _runError = null;
+    _clearRunError();
     _notify();
     try {
       final initialRevision = (_serverRun?['run_revision'] as int?) ?? 1;
@@ -1539,6 +1843,7 @@ class FocusProvider extends ChangeNotifier {
       return true;
     } on ApiException catch (error) {
       _runError = error.message;
+      _runErrorCode = _codeForApiError(error);
       return false;
     } finally {
       _runCommandBusy = false;

@@ -1,13 +1,20 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:proplan_va/core/api_client.dart';
 import 'package:proplan_va/core/api_session.dart';
+import 'package:proplan_va/core/theme.dart';
 import 'package:proplan_va/models/focus_session_model.dart';
 import 'package:proplan_va/models/outbox_record.dart';
 import 'package:proplan_va/providers/focus_provider.dart';
+import 'package:proplan_va/providers/task_provider.dart';
 import 'package:proplan_va/repositories/local_database_manager.dart';
 import 'package:proplan_va/repositories/local_outbox_repository.dart';
 import 'package:proplan_va/repositories/local_run_repository.dart';
+import 'package:proplan_va/screens/focus_screen.dart';
 import 'package:proplan_va/services/focus_native_controller.dart';
 import 'package:proplan_va/services/outbox_replay_worker.dart';
 
@@ -601,6 +608,306 @@ void main() {
       await expectLater(manager.closeCurrentDatabase(), completes);
       expect(manager.currentDatabase, isNull);
       expect(manager.currentOwnerId, isNull);
+    });
+  });
+
+  group('Test Case 6: Reinstall Device Recovery & Focus Error Titles', () {
+    test(
+        'restore() recovers server active run and adopts old device_id after reinstall',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      SharedPreferences.setMockInitialValues({
+        'focus_device_id': 'fresh-reinstalled-device',
+      });
+      String? endedDeviceId;
+      final now = DateTime.now().toUtc();
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          if (options.path == '/runs/active') {
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'data': {
+                  'run_id': 'run_reinstalled_1',
+                  'session_id': 'session_reinstalled_1',
+                  'device_id': 'old-device-id',
+                  'run_revision': 3,
+                  'run_state': 'running',
+                  'active_phase': 'work',
+                  'segment_index': 0,
+                  'work_elapsed_seconds': 0,
+                  'rest_elapsed_seconds': 0,
+                  'started_at': now.subtract(const Duration(minutes: 2)).toIso8601String(),
+                  'planned_ends_at': now.add(const Duration(minutes: 23)).toIso8601String(),
+                  'settings_snapshot': {
+                    'session': {
+                      'session_id': 'session_reinstalled_1',
+                      'title': 'Ôn thi sau khi cài lại',
+                      'scheduled_start': now.subtract(const Duration(minutes: 2)).toIso8601String(),
+                      'scheduled_end': now.add(const Duration(minutes: 23)).toIso8601String(),
+                      'work_seconds': 1500,
+                      'rest_seconds': 0,
+                      'micro_task_text': 'Mở đề',
+                      'segments': [
+                        {'kind': 'work', 'duration_seconds': 1500, 'order_index': 0},
+                      ],
+                    },
+                  },
+                },
+              },
+            ));
+          } else if (options.path == '/runs/run_reinstalled_1/end') {
+            final body = Map<String, dynamic>.from(options.data as Map);
+            endedDeviceId = body['device_id'] as String?;
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'data': {
+                  'run_id': 'run_reinstalled_1',
+                  'session_id': 'session_reinstalled_1',
+                  'device_id': 'old-device-id',
+                  'run_revision': 4,
+                  'run_state': 'ended',
+                  'check_in': {
+                    'checkin_id': 'chk_1',
+                    'response_state': 'open',
+                    'response_revision': 0,
+                  },
+                },
+              },
+            ));
+          } else {
+            handler.reject(DioException(
+              requestOptions: options,
+              type: DioExceptionType.badResponse,
+              response: Response(requestOptions: options, statusCode: 404),
+            ));
+          }
+        }));
+
+      final provider = FocusProvider(
+        api: ApiClient(dio: dio),
+        repository: InMemoryRunRepository(),
+      );
+      addTearDown(provider.dispose);
+
+      await provider.restore(recoverRemoteActiveRun: true);
+      expect(provider.isActiveRun, isTrue);
+      expect(provider.serverRunId, 'run_reinstalled_1');
+      expect(provider.session?.stepTitle, 'Ôn thi sau khi cài lại');
+
+      await provider.endEarly();
+      expect(endedDeviceId, 'old-device-id');
+      expect(provider.runError, isNull);
+    });
+
+    test(
+        '409 ACTIVE_RUN_EXISTS on different session exposes blocking run and ends with server device_id',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      SharedPreferences.setMockInitialValues({
+        'focus_device_id': 'new-device-id',
+      });
+      String? endedDeviceId;
+      final now = DateTime.now().toUtc();
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          if (options.path == '/sessions/session_b/start') {
+            handler.reject(DioException(
+              requestOptions: options,
+              response: Response(
+                requestOptions: options,
+                statusCode: 409,
+                data: {
+                  'error': {
+                    'code': 'ACTIVE_RUN_EXISTS',
+                    'message': 'Đang có phiên chính khác chạy. Hãy mở lại phiên đó hoặc kết thúc hợp lệ trước.',
+                  }
+                },
+              ),
+            ));
+          } else if (options.path == '/runs/active') {
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'data': {
+                  'run_id': 'run_old_a',
+                  'session_id': 'session_a',
+                  'device_id': 'old-device-id',
+                  'run_revision': 2,
+                  'run_state': 'running',
+                  'work_elapsed_seconds': 30,
+                  'rest_elapsed_seconds': 0,
+                  'started_at': now.subtract(const Duration(minutes: 1)).toIso8601String(),
+                  'planned_ends_at': now.add(const Duration(minutes: 24)).toIso8601String(),
+                },
+              },
+            ));
+          } else if (options.path == '/runs/run_old_a/end') {
+            final body = Map<String, dynamic>.from(options.data as Map);
+            endedDeviceId = body['device_id'] as String?;
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'data': {
+                  'run_id': 'run_old_a',
+                  'session_id': 'session_a',
+                  'device_id': 'old-device-id',
+                  'run_revision': 3,
+                  'run_state': 'ended',
+                },
+              },
+            ));
+          } else {
+            handler.reject(DioException(
+              requestOptions: options,
+              type: DioExceptionType.badResponse,
+              response: Response(requestOptions: options, statusCode: 404),
+            ));
+          }
+        }));
+
+      final provider = FocusProvider(
+        api: ApiClient(dio: dio),
+        repository: InMemoryRunRepository(),
+      );
+      addTearDown(provider.dispose);
+
+      await provider.startSession(FocusSessionInfo(
+        sessionId: 'session_b',
+        scheduleRevision: 1,
+        taskTitle: 'Công việc B',
+        stepTitle: 'Bước B',
+        scheduledStart: DateTime.now(),
+        scheduledEnd: DateTime.now().add(const Duration(minutes: 25)),
+        workSeconds: 1500,
+        restSeconds: 0,
+        microTaskText: 'Mở tài liệu',
+        segments: const [],
+      ));
+
+      await provider.startRun();
+      expect(provider.isActiveRun, isFalse);
+      expect(provider.runErrorCode, 'ACTIVE_RUN_EXISTS');
+      expect(provider.hasBlockingActiveRun, isTrue);
+
+      final ended = await provider.endBlockingActiveRun();
+      expect(ended, isTrue);
+      expect(endedDeviceId, 'old-device-id');
+      expect(provider.hasBlockingActiveRun, isFalse);
+      expect(provider.runError, isNull);
+    });
+
+    testWidgets(
+        'FocusScreen maps START_REQUIRES_REPLAN and ACTIVE_RUN_EXISTS titles instead of Lưu ý đồng bộ',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      var failWith = 'START_REQUIRES_REPLAN';
+      final now = DateTime.now().toUtc();
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          if (options.path.contains('/start')) {
+            handler.reject(DioException(
+              requestOptions: options,
+              response: Response(
+                requestOptions: options,
+                statusCode: 409,
+                data: {
+                  'error': {
+                    'code': failWith,
+                    'message': failWith == 'START_REQUIRES_REPLAN'
+                        ? 'Vi phạm khoảng nghỉ 15 phút với phiên kế tiếp.'
+                        : 'Đang có phiên khác đang chạy.',
+                  }
+                },
+              ),
+            ));
+          } else if (options.path == '/runs/active') {
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'data': {
+                  'run_id': 'run_other',
+                  'session_id': 'session_other',
+                  'device_id': 'old-device',
+                  'run_revision': 1,
+                  'run_state': 'running',
+                  'started_at': now.toIso8601String(),
+                  'planned_ends_at': now.add(const Duration(minutes: 25)).toIso8601String(),
+                },
+              },
+            ));
+          } else {
+            handler.reject(DioException(
+              requestOptions: options,
+              type: DioExceptionType.badResponse,
+              response: Response(requestOptions: options, statusCode: 404),
+            ));
+          }
+        }));
+
+      final task = TaskProvider();
+      final provider = FocusProvider(
+        api: ApiClient(dio: dio),
+        repository: InMemoryRunRepository(),
+      );
+      addTearDown(task.dispose);
+      addTearDown(provider.dispose);
+
+      await tester.runAsync(
+        () => provider.startSession(
+          FocusSessionInfo(
+            sessionId: 'session_screen_err',
+            scheduleRevision: 1,
+            taskTitle: 'Ôn thi',
+            stepTitle: 'Làm bài tập',
+            scheduledStart: DateTime.now(),
+            scheduledEnd: DateTime.now().add(const Duration(minutes: 25)),
+            workSeconds: 1500,
+            restSeconds: 0,
+            microTaskText: 'Mở vở',
+            segments: const [],
+          ),
+          skipReminder: true,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<TaskProvider>.value(value: task),
+            ChangeNotifierProvider<FocusProvider>.value(value: provider),
+          ],
+          child: MaterialApp(
+            theme: MelbelTheme.themeFor(isDark: false),
+            home: const FocusScreen(),
+          ),
+        ),
+      );
+
+      await tester.runAsync(() => provider.startRun());
+      await tester.pump();
+      expect(find.text('Chưa thể bắt đầu ngay'), findsOneWidget);
+      expect(find.text('Lưu ý đồng bộ'), findsNothing);
+      expect(find.text('Mở đề xuất xếp lại lịch'), findsOneWidget);
+
+      failWith = 'ACTIVE_RUN_EXISTS';
+      await tester.runAsync(() => provider.startRun());
+      await tester.pump();
+      expect(find.text('Đang có phiên khác hoạt động'), findsOneWidget);
+      expect(find.text('Lưu ý đồng bộ'), findsNothing);
+      expect(find.text('Mở phiên đang chạy'), findsOneWidget);
+      expect(find.text('Kết thúc phiên cũ'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     });
   });
 }

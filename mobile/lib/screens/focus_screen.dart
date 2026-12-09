@@ -91,6 +91,39 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   bool _checkInOnDeviceOnly = false;
   String? _checkInVoiceHint;
 
+  ({String title, IconData icon}) _runErrorBannerMeta(FocusProvider focus) {
+    return switch (focus.runErrorCode) {
+      'START_REQUIRES_REPLAN' => (
+          title: 'Chưa thể bắt đầu ngay',
+          icon: Icons.schedule_rounded,
+        ),
+      'ACTIVE_RUN_EXISTS' => (
+          title: 'Đang có phiên khác hoạt động',
+          icon: Icons.play_circle_outline_rounded,
+        ),
+      'DEVICE_CONFLICT' => (
+          title: 'Phiên đang chạy trên thiết bị khác',
+          icon: Icons.devices_outlined,
+        ),
+      'OFFLINE_START_NOT_SUPPORTED' => (
+          title: 'Chưa có kết nối mạng',
+          icon: Icons.cloud_off_outlined,
+        ),
+      'REVISION_CONFLICT' => (
+          title: 'Lịch vừa có thay đổi',
+          icon: Icons.sync_problem_rounded,
+        ),
+      'OFFLINE_SYNC_PENDING' => (
+          title: 'Lưu ý đồng bộ',
+          icon: Icons.cloud_off_outlined,
+        ),
+      _ => (
+          title: 'Không thể thực hiện',
+          icon: Icons.error_outline_rounded,
+        ),
+    };
+  }
+
   @override
   void initState() {
     super.initState();
@@ -580,11 +613,16 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                             if (focus.runError != null)
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 12),
-                                child: FocusInfoCard(
-                                  icon: Icons.info_outline_rounded,
-                                  title: 'Lưu ý đồng bộ',
-                                  subtitle: focus.runError!,
-                                  tone: MelbelCardTone.amber,
+                                child: Builder(
+                                  builder: (context) {
+                                    final meta = _runErrorBannerMeta(focus);
+                                    return FocusInfoCard(
+                                      icon: meta.icon,
+                                      title: meta.title,
+                                      subtitle: focus.runError!,
+                                      tone: MelbelCardTone.amber,
+                                    );
+                                  },
                                 ),
                               ),
                             focus.stage == FocusStage.active
@@ -637,11 +675,16 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                     if (focus.runError != null)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 12),
-                        child: FocusInfoCard(
-                          icon: Icons.info_outline_rounded,
-                          title: 'Lưu ý đồng bộ',
-                          subtitle: focus.runError!,
-                          tone: MelbelCardTone.amber,
+                        child: Builder(
+                          builder: (context) {
+                            final meta = _runErrorBannerMeta(focus);
+                            return FocusInfoCard(
+                              icon: meta.icon,
+                              title: meta.title,
+                              subtitle: focus.runError!,
+                              tone: MelbelCardTone.amber,
+                            );
+                          },
                         ),
                       ),
                     if (focus.startRequiresReplan) ...[
@@ -667,6 +710,28 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                           icon: Icons.calendar_month_outlined,
                           onPressed: () => Navigator.of(context)
                               .pushReplacementNamed('/calendar'),
+                        ),
+                      ),
+                    ],
+                    if (focus.hasBlockingActiveRun) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: PrimaryCta(
+                          label: 'Mở phiên đang chạy',
+                          icon: Icons.play_arrow_rounded,
+                          onPressed: focus.runCommandBusy
+                              ? null
+                              : () => focus.adoptBlockingActiveRun(),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: SecondaryCta(
+                          label: 'Kết thúc phiên cũ',
+                          icon: Icons.stop_circle_outlined,
+                          onPressed: focus.runCommandBusy
+                              ? null
+                              : () => focus.endBlockingActiveRun(),
                         ),
                       ),
                     ],

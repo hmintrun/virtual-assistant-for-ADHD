@@ -9,9 +9,9 @@ import 'package:proplan_va/services/plan_voice_summary.dart';
 
 /// Bản tóm tắt UF1 giả: [submitClarification] mô phỏng AI điền hạn chót.
 class _VoiceSummaryTask extends TaskProvider {
-  _VoiceSummaryTask({this.withDeadline = false});
+  _VoiceSummaryTask();
 
-  bool withDeadline;
+  bool withDeadline = false;
   int revision = 1;
   final List<String> messages = [];
 

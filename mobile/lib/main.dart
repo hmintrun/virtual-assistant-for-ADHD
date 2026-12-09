@@ -281,7 +281,7 @@ class _OwnerAppState extends State<_OwnerApp> {
           if (!_restoreStarted) {
             _restoreStarted = true;
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) unawaited(focus.restore());
+              if (mounted) unawaited(focus.restore(recoverRemoteActiveRun: true));
             });
           }
           return MultiProvider(
