@@ -18,6 +18,7 @@ from app.models.calendar import (
     CalendarEventLink,
     PlanningContext,
 )
+from app.models.execution import SessionRun
 from app.models.planning import ScheduleVersion as ScheduleVersionRow
 from app.models.session import Session as SessionRow
 from app.models.settings import Availability as AvailabilityRow
@@ -572,6 +573,137 @@ async def _load_google_busy_items(
         db, owner, from_time, to_time
     )
     return [*ext_google, *manual_busy], cal_status, fetched_at
+
+
+async def _load_live_session_intervals_with_runs(
+    db: AsyncSession,
+    owner: UUID,
+    *,
+    min_start: datetime,
+    max_end: datetime,
+    gap_td: timedelta,
+    ref_now: datetime,
+    excluded_ids: set[UUID],
+) -> list[tuple[datetime, datetime]]:
+    """Nạp khoảng chiếm dụng thực tế của các phiên live (gắn SessionRun cho in_progress/completed/incomplete)."""
+    gap_cutoff = ref_now - gap_td
+    live_stmt = (
+        select(SessionRow)
+        .join(StepRow, StepRow.id == SessionRow.step_id)
+        .join(TaskRow, TaskRow.id == StepRow.task_id)
+        .where(
+            SessionRow.user_id == owner,
+            SessionRow.status.notin_(("cancelled", "skipped")),
+            SessionRow.scheduled_end > min_start - timedelta(hours=1),
+            SessionRow.scheduled_start < max_end + timedelta(hours=1),
+            _scheduled_parent_active_clause(),
+        )
+        .execution_options(populate_existing=True)
+    )
+    if excluded_ids:
+        live_stmt = live_stmt.where(SessionRow.id.notin_(excluded_ids))
+    live_rows_map: dict[UUID, SessionRow] = {
+        s.id: s for s in (await db.scalars(live_stmt)).all()
+    }
+
+    # Truy vấn thêm các SessionRun hoạt động/kết thúc gần cửa sổ đề xuất để bắt cả phiên làm sớm/trễ ngoài ±1h
+    direct_runs = list(
+        (
+            await db.scalars(
+                select(SessionRun)
+                .where(
+                    SessionRun.user_id == owner,
+                    (
+                        (SessionRun.ended_at > min_start - gap_td)
+                        & (SessionRun.started_at < max_end + gap_td)
+                    )
+                    | SessionRun.run_state.in_(("running", "paused")),
+                )
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    )
+    extra_sess_ids = {
+        r.session_id
+        for r in direct_runs
+        if r.session_id not in live_rows_map and r.session_id not in excluded_ids
+    }
+    if extra_sess_ids:
+        extra_stmt = (
+            select(SessionRow)
+            .join(StepRow, StepRow.id == SessionRow.step_id)
+            .join(TaskRow, TaskRow.id == StepRow.task_id)
+            .where(
+                SessionRow.user_id == owner,
+                SessionRow.id.in_(extra_sess_ids),
+                SessionRow.status.notin_(("cancelled", "skipped")),
+                _scheduled_parent_active_clause(),
+            )
+            .execution_options(populate_existing=True)
+        )
+        for s_ext in (await db.scalars(extra_stmt)).all():
+            live_rows_map[s_ext.id] = s_ext
+
+    run_sess_ids = [
+        s.id
+        for s in live_rows_map.values()
+        if s.status in ("in_progress", "completed", "incomplete")
+    ]
+    latest_run_by_sess: dict[UUID, SessionRun] = {}
+    if run_sess_ids:
+        all_runs = list(
+            (
+                await db.scalars(
+                    select(SessionRun)
+                    .where(
+                        SessionRun.user_id == owner,
+                        SessionRun.session_id.in_(run_sess_ids),
+                    )
+                    .execution_options(populate_existing=True)
+                )
+            ).all()
+        )
+        all_runs.sort(
+            key=lambda r: (
+                1 if r.run_state in ("running", "paused") else 0,
+                _ensure_aware(r.ended_at or r.started_at).astimezone(UTC),
+                _ensure_aware(r.started_at).astimezone(UTC),
+            ),
+            reverse=True,
+        )
+        for r in all_runs:
+            if r.session_id not in latest_run_by_sess:
+                latest_run_by_sess[r.session_id] = r
+
+    intervals: list[tuple[datetime, datetime]] = []
+    for other in live_rows_map.values():
+        if other.status == "scheduled":
+            o_s = _ensure_aware(other.scheduled_start).astimezone(UTC)
+            o_e = _ensure_aware(other.scheduled_end).astimezone(UTC)
+            intervals.append((o_s, o_e))
+            continue
+
+        run = latest_run_by_sess.get(other.id)
+        if run is not None and run.ended_at is not None:
+            # Gồm cả completed/incomplete và in_progress đang awaiting_checkin (đã có ended_at)
+            o_s = _ensure_aware(run.started_at).astimezone(UTC)
+            o_e = _ensure_aware(run.ended_at).astimezone(UTC)
+            if o_e <= gap_cutoff:
+                continue
+        elif other.status == "in_progress":
+            o_s = (
+                _ensure_aware(run.started_at).astimezone(UTC)
+                if run is not None
+                else _ensure_aware(other.scheduled_start).astimezone(UTC)
+            )
+            o_e = max(_ensure_aware(other.scheduled_end).astimezone(UTC), ref_now)
+        else:
+            o_s = _ensure_aware(other.scheduled_start).astimezone(UTC)
+            o_e = _ensure_aware(other.scheduled_end).astimezone(UTC)
+            if o_e <= gap_cutoff:
+                continue
+        intervals.append((o_s, o_e))
+    return intervals
 
 
 def _parse_local_time_hhmm(raw: Any) -> time | None:

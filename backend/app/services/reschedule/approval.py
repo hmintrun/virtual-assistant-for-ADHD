@@ -39,11 +39,12 @@ from app.schemas.reschedule import (
 )
 from app.services import command_service, draft_service, run_service
 from app.services.calendar_service import (
-    next_session_google_event_id as _next_session_google_event_id,
-)
-from app.services.calendar_service import (
+    migrate_primary_alias_link_in_place,
     resolve_task_iana_timezone,
     resolve_user_iana_timezone,
+)
+from app.services.calendar_service import (
+    next_session_google_event_id as _next_session_google_event_id,
 )
 from app.services.plan.enrichment import build_calendar_event_text
 from app.services.reschedule._facade import current_utc_now
@@ -53,7 +54,7 @@ from app.services.reschedule.availability import (
     _extract_task_time_bounds,
     _get_current_schedule_revision,
     _load_external_and_manual_busy_items,
-    _scheduled_parent_active_clause,
+    _load_live_session_intervals_with_runs,
     _uuid_or_404,
     _validation_error,
 )
@@ -238,44 +239,45 @@ async def _sync_calendar_on_approve(
                 )
             ).all()
         )
-        existing_link: CalendarEventLink | None = None
-        for lk in all_current_links:
-            if (
-                lk.connection_id == conn.id
-                and lk.google_calendar_id == conn.write_calendar_id
-            ):
-                existing_link = lk
+        existing_link, non_alias_links = await migrate_primary_alias_link_in_place(
+            db,
+            conn=conn,
+            current_links=all_current_links,
+            target_cal_id=conn.write_calendar_id,
+            session_id=sess.id,
+            now_utc=datetime.now(UTC),
+        )
+        for lk in non_alias_links:
+            # Đóng link cũ trên connection/calendar cũ trước khi tạo link mới trên write_calendar_id hiện hành
+            lk.is_current = False
+            lk.desired_schedule_revision = version
+            if existing_event_action == "keep" and lk.connection_id == conn.id:
+                # Tôn trọng cấu hình existing_event_action="keep": giữ nguyên sự kiện cũ trên Google Calendar
+                if lk.sync_state == "synced":
+                    lk.sync_state = "synced"
             else:
-                # Đóng link cũ trên connection/calendar cũ trước khi tạo link mới trên write_calendar_id hiện hành
-                lk.is_current = False
-                lk.desired_schedule_revision = version
-                if existing_event_action == "keep" and lk.connection_id == conn.id:
-                    # Tôn trọng cấu hình existing_event_action="keep": giữ nguyên sự kiện cũ trên Google Calendar
-                    if lk.sync_state == "synced":
-                        lk.sync_state = "synced"
-                else:
-                    lk.sync_state = "pending"
-                    db.add(
-                        CalendarSyncJob(
-                            id=uuid4(),
-                            user_id=owner,
-                            connection_id=lk.connection_id,
-                            event_link_id=lk.id,
-                            target_kind="session_event",
-                            target_ref=str(sess.id),
-                            operation="delete",
-                            target_schedule_revision=version,
-                            expected_google_etag=lk.google_etag,
-                            payload_snapshot={
-                                "id": lk.google_event_id,
-                                "google_calendar_id": lk.google_calendar_id,
-                            },
-                            idempotency_key=f"sync_session:{sess.id}:v{version}:delete:{lk.id.hex[:8]}",
-                            job_state="queued",
-                            attempt_count=0,
-                        )
+                lk.sync_state = "pending"
+                db.add(
+                    CalendarSyncJob(
+                        id=uuid4(),
+                        user_id=owner,
+                        connection_id=lk.connection_id,
+                        event_link_id=lk.id,
+                        target_kind="session_event",
+                        target_ref=str(sess.id),
+                        operation="delete",
+                        target_schedule_revision=version,
+                        expected_google_etag=lk.google_etag,
+                        payload_snapshot={
+                            "id": lk.google_event_id,
+                            "google_calendar_id": lk.google_calendar_id,
+                        },
+                        idempotency_key=f"sync_session:{sess.id}:v{version}:delete:{lk.id.hex[:8]}",
+                        job_state="queued",
+                        attempt_count=0,
                     )
-                    job_enqueued = True
+                )
+                job_enqueued = True
 
         if existing_link is None:
             event_id = await _next_session_google_event_id(
@@ -603,6 +605,50 @@ async def _revalidate_normal_proposal_live_under_lock(
                     "Một phiên chưa dời nằm trước mốc bắt đầu mới. Vui lòng tính toán lại đề xuất."
                 )
 
+    # Kiểm tra các phiên scheduled chưa dời (kể cả khi planned_items rỗng do chỉ đổi deadline/skip/cancel — M-T3-3)
+    unmoved_check_task_uuids: set[UUID] = set()
+    if eff_target_tid is not None:
+        unmoved_check_task_uuids.add(eff_target_tid)
+    for raw_aff_tid in row.affected_task_ids or []:
+        try:
+            unmoved_check_task_uuids.add(UUID(str(raw_aff_tid)))
+        except ValueError:
+            continue
+    if unmoved_check_task_uuids:
+        skip_step_uuids_set: set[UUID] = set()
+        for sk in changes.steps_to_skip:
+            try:
+                skip_step_uuids_set.add(UUID(str(sk.step_id)))
+            except ValueError:
+                continue
+        unmoved_live_sessions = list(
+            (
+                await db.scalars(
+                    select(SessionRow)
+                    .join(StepRow, StepRow.id == SessionRow.step_id)
+                    .where(
+                        SessionRow.user_id == owner,
+                        StepRow.user_id == owner,
+                        StepRow.task_id.in_(unmoved_check_task_uuids),
+                        StepRow.status.notin_(_TERMINAL_OR_ARCHIVED_STATUSES),
+                        SessionRow.status == "scheduled",
+                    )
+                    .execution_options(populate_existing=True)
+                )
+            ).all()
+        )
+        for u_s in unmoved_live_sessions:
+            if (
+                u_s.id in moved_uuids
+                or u_s.id in cancelled_uuids
+                or u_s.step_id in skip_step_uuids_set
+            ):
+                continue
+            if _ensure_aware(u_s.scheduled_start).astimezone(UTC) < approve_now:
+                _raise_preview_stale(
+                    "Một phiên chưa dời của công việc đã trôi qua giờ bắt đầu. Vui lòng tính toán lại đề xuất."
+                )
+
     if not planned_items:
         return
 
@@ -648,31 +694,18 @@ async def _revalidate_normal_proposal_live_under_lock(
                     "Khung giờ đề xuất trùng khung bận đã khai báo. Vui lòng tính toán lại."
                 )
 
-    # 4. Kiểm tra va chạm (gap >= 900s) với toàn bộ phiên live khác (cả Task khác lẫn phiên chưa dời cùng Task)
+    # 4. Kiểm tra va chạm (gap >= 900s) với toàn bộ phiên live khác (gắn giờ chạy thực tế SessionRun — C1)
     excluded_ids = moved_uuids | cancelled_uuids
-    gap_cutoff = approve_now - gap_td
-    live_stmt = (
-        select(SessionRow)
-        .join(StepRow, StepRow.id == SessionRow.step_id)
-        .join(TaskRow, TaskRow.id == StepRow.task_id)
-        .where(
-            SessionRow.user_id == owner,
-            SessionRow.status.notin_(("cancelled", "skipped")),
-            SessionRow.scheduled_end > min_start - timedelta(hours=1),
-            SessionRow.scheduled_start < max_end + timedelta(hours=1),
-            _scheduled_parent_active_clause(),
-        )
-        .execution_options(populate_existing=True)
+    live_intervals = await _load_live_session_intervals_with_runs(
+        db,
+        owner,
+        min_start=min_start,
+        max_end=max_end,
+        gap_td=gap_td,
+        ref_now=approve_now,
+        excluded_ids=excluded_ids,
     )
-    if excluded_ids:
-        live_stmt = live_stmt.where(SessionRow.id.notin_(excluded_ids))
-    live_others = list((await db.scalars(live_stmt)).all())
-
-    for other in live_others:
-        o_s = _ensure_aware(other.scheduled_start).astimezone(UTC)
-        o_e = _ensure_aware(other.scheduled_end).astimezone(UTC)
-        if other.status not in ("scheduled", "in_progress") and o_e <= gap_cutoff:
-            continue
+    for o_s, o_e in live_intervals:
         for _, _, _, s_utc, e_utc in planned_items:
             if not (e_utc + gap_td <= o_s or o_e + gap_td <= s_utc):
                 _raise_preview_stale(
@@ -720,6 +753,36 @@ async def _revalidate_normal_proposal_live_under_lock(
                     )
                 ).all()
             )
+            in_prog_ids_t = [
+                s_t.id
+                for s_t in sess_rows_t
+                if s_t.status == "in_progress" and s_t.id not in cancelled_uuids
+            ]
+            latest_ip_run: dict[UUID, SessionRun] = {}
+            if in_prog_ids_t:
+                ip_runs = list(
+                    (
+                        await db.scalars(
+                            select(SessionRun)
+                            .where(
+                                SessionRun.user_id == owner,
+                                SessionRun.session_id.in_(in_prog_ids_t),
+                            )
+                            .execution_options(populate_existing=True)
+                        )
+                    ).all()
+                )
+                ip_runs.sort(
+                    key=lambda r: (
+                        1 if r.run_state in ("running", "paused") else 0,
+                        _ensure_aware(r.ended_at or r.started_at).astimezone(UTC),
+                        _ensure_aware(r.started_at).astimezone(UTC),
+                    ),
+                    reverse=True,
+                )
+                for r_ip_row in ip_runs:
+                    if r_ip_row.session_id not in latest_ip_run:
+                        latest_ip_run[r_ip_row.session_id] = r_ip_row
             seq: list[tuple[int, datetime, str, datetime, datetime]] = []
             for s_t in sess_rows_t:
                 if s_t.id in cancelled_uuids:
@@ -728,6 +791,17 @@ async def _revalidate_normal_proposal_live_under_lock(
                 orig_s = _ensure_aware(s_t.scheduled_start).astimezone(UTC)
                 if s_t.id in planned_moves:
                     p_s, p_e, _, _ = planned_moves[s_t.id]
+                elif s_t.status == "in_progress":
+                    r_ip = latest_ip_run.get(s_t.id)
+                    if r_ip is not None and r_ip.ended_at is not None:
+                        p_s = _ensure_aware(r_ip.started_at).astimezone(UTC)
+                        p_e = _ensure_aware(r_ip.ended_at).astimezone(UTC)
+                    elif r_ip is not None:
+                        p_s = _ensure_aware(r_ip.started_at).astimezone(UTC)
+                        p_e = max(_ensure_aware(s_t.scheduled_end).astimezone(UTC), approve_now)
+                    else:
+                        p_s = orig_s
+                        p_e = max(_ensure_aware(s_t.scheduled_end).astimezone(UTC), approve_now)
                 else:
                     p_s = orig_s
                     p_e = _ensure_aware(s_t.scheduled_end).astimezone(UTC)
@@ -1639,7 +1713,11 @@ async def approve_proposal(
                 )
             ).all()
         )
-        if all_t_steps and all(st.status in ("completed", "skipped") for st in all_t_steps):
+        if (
+            all_t_steps
+            and all(st.status in ("completed", "skipped") for st in all_t_steps)
+            and not (t_chk_row.unexpanded_scope and t_chk_row.unexpanded_scope.strip())
+        ):
             if any(st.status == "completed" for st in all_t_steps):
                 t_chk_row.status = "completed"
             else:

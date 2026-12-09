@@ -497,6 +497,11 @@ async def rebuild_proposal(
 
     new_target_uuid: UUID | None = None
     if cont_req is not None:
+        if payload.manual_edits is not None:
+            raise _validation_error(
+                "Không thể dùng đồng thời continuation_request và manual_edits.",
+                "manual_edits",
+            )
         # Cập nhật expected_run_revision theo revision hiện tại của source_run khi rebuild
         s_run = await db.scalar(
             select(SessionRun).where(

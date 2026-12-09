@@ -25,6 +25,8 @@ from app.services.reschedule.availability import (
     _ensure_aware,
     _extract_task_time_bounds,
     _get_current_schedule_revision,
+    _load_external_and_manual_busy_items,
+    _load_live_session_intervals_with_runs,
 )
 from app.services.reschedule.constants import (
     _TERMINAL_OR_ARCHIVED_STATUSES,
@@ -222,6 +224,12 @@ async def _evaluate_proposal_staleness(
             return True, db_revs, current_sched_rev
 
     # 3. Kiểm tra các ô lịch đề xuất đã trôi qua thời điểm `now` hoặc vượt biên start_at/deadline (đóng/mở lại app ở UF6)
+    feas_status = (
+        proposal.feasibility.get("status")
+        if isinstance(proposal.feasibility, dict)
+        else None
+    )
+    is_proposal_infeasible = feas_status == "infeasible"
     terminal_statuses = _TERMINAL_OR_ARCHIVED_STATUSES
     eff_target_tid: UUID | None = proposal.target_task_id
     eff_target_tid_valid = eff_target_tid is not None
@@ -233,7 +241,7 @@ async def _evaluate_proposal_staleness(
             eff_target_tid = None
             eff_target_tid_valid = False
 
-    if start_win is None:
+    if start_win is None and not is_proposal_infeasible:
         move_sess_uuids: set[UUID] = set()
         cancel_sess_uuids: set[UUID] = set()
         for mv in changes.sessions_to_move:
@@ -376,6 +384,90 @@ async def _evaluate_proposal_staleness(
                     return True, db_revs, current_sched_rev
                 if s_lim is not None and ad_start < s_lim:
                     return True, db_revs, current_sched_rev
+
+        # Kiểm tra các phiên scheduled chưa dời đã trôi qua giờ bắt đầu (M-T3-3)
+        unmoved_task_uuids: set[UUID] = set()
+        if eff_target_tid is not None:
+            unmoved_task_uuids.add(eff_target_tid)
+        for raw_aff_tid in proposal.affected_task_ids or []:
+            try:
+                unmoved_task_uuids.add(UUID(str(raw_aff_tid)))
+            except ValueError:
+                continue
+        if unmoved_task_uuids:
+            skip_step_uuids_stale: set[UUID] = set()
+            for sk in changes.steps_to_skip:
+                try:
+                    skip_step_uuids_stale.add(UUID(str(sk.step_id)))
+                except ValueError:
+                    continue
+            unmoved_sessions = (
+                await db.scalars(
+                    select(SessionRow)
+                    .join(StepRow, StepRow.id == SessionRow.step_id)
+                    .where(
+                        SessionRow.user_id == owner,
+                        StepRow.user_id == owner,
+                        StepRow.task_id.in_(unmoved_task_uuids),
+                        StepRow.status.notin_(terminal_statuses),
+                        SessionRow.status == "scheduled",
+                    )
+                    .execution_options(populate_existing=True)
+                )
+            ).all()
+            for u_s in unmoved_sessions:
+                if (
+                    u_s.id in move_sess_uuids
+                    or u_s.id in cancel_sess_uuids
+                    or u_s.step_id in skip_step_uuids_stale
+                ):
+                    continue
+                if _ensure_aware(u_s.scheduled_start).astimezone(UTC) < now:
+                    return True, db_revs, current_sched_rev
+
+        # Kiểm tra trực tiếp va chạm Google/manual busy & phiên live (gắn SessionRun) khi mở lại app (M-T3-4)
+        planned_items_stale: list[tuple[datetime, datetime]] = []
+        for mv in changes.sessions_to_move:
+            mv_s = mv.to_start or (mv.after.start if mv.after else None)
+            mv_e = mv.to_end or (mv.after.end if mv.after else None)
+            if mv_s is not None and mv_e is not None:
+                planned_items_stale.append(
+                    (_ensure_aware(mv_s).astimezone(UTC), _ensure_aware(mv_e).astimezone(UTC))
+                )
+        for ad in changes.sessions_to_add:
+            planned_items_stale.append(
+                (
+                    _ensure_aware(ad.after.start).astimezone(UTC),
+                    _ensure_aware(ad.after.end).astimezone(UTC),
+                )
+            )
+        if planned_items_stale:
+            min_st = min(s for s, _ in planned_items_stale)
+            max_en = max(e for _, e in planned_items_stale)
+            gap_td = timedelta(seconds=900)
+            ext_google_busy, manual_busy_items, _, _ = await _load_external_and_manual_busy_items(
+                db, owner, min_st - timedelta(hours=1), max_en + timedelta(hours=1)
+            )
+            for s_utc, e_utc in planned_items_stale:
+                for g_busy in ext_google_busy:
+                    if not (e_utc <= g_busy.start or g_busy.end <= s_utc):
+                        return True, db_revs, current_sched_rev
+                for m_busy in manual_busy_items:
+                    if not (e_utc <= m_busy.start or m_busy.end <= s_utc):
+                        return True, db_revs, current_sched_rev
+            live_intervals = await _load_live_session_intervals_with_runs(
+                db,
+                owner,
+                min_start=min_st,
+                max_end=max_en,
+                gap_td=gap_td,
+                ref_now=now,
+                excluded_ids=move_sess_uuids | cancel_sess_uuids,
+            )
+            for o_s, o_e in live_intervals:
+                for s_utc, e_utc in planned_items_stale:
+                    if not (e_utc + gap_td <= o_s or o_e + gap_td <= s_utc):
+                        return True, db_revs, current_sched_rev
 
     # 4. Kiểm tra Step/Task/Session nguồn còn hoạt động cho add, move, cancel & postpone_session_replacement
     target_session_ids: set[UUID] = set()

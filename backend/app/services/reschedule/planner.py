@@ -209,8 +209,7 @@ async def _extend_planning_context_if_needed(
         and (valid_ctx is None or _ensure_aware(valid_ctx.query_end) < horizon_end)
     ) or (
         force_check
-        and valid_ctx is not None
-        and _ensure_aware(valid_ctx.query_end) < horizon_end
+        and (valid_ctx is None or _ensure_aware(valid_ctx.query_end) < horizon_end)
     )
     if not needs_extension:
         return
@@ -432,6 +431,7 @@ async def _get_unscheduled_pending_steps(
                 StepRow.remaining_base_seconds > 0,
             )
             .order_by(StepRow.order_index.asc())
+            .execution_options(populate_existing=True)
         )
     ).all()
     if not steps:
@@ -625,6 +625,11 @@ async def _build_normal_proposal_plan(
                 "Công việc mục tiêu đã hoàn thành hoặc đã đóng nên không thể thay đổi thời hạn hoặc giờ rảnh.",
                 "target_task_id",
             )
+    if trigger_reason == "expand_next_horizon" and target_row is not None:
+        # C2: Sau _extend_planning_context_if_needed (có thể gọi db.rollback()), phải nạp lại pending_unscheduled_steps
+        pending_unscheduled_steps = await _get_unscheduled_pending_steps(
+            db, owner, target_row.id
+        )
 
     avail_row = await db.scalar(
         select(AvailabilityRow)
@@ -926,6 +931,14 @@ async def _build_normal_proposal_plan(
             )
         ).all()
     )
+    recent_runs.sort(
+        key=lambda r: (
+            1 if r.run_state in ("running", "paused") else 0,
+            _ensure_aware(r.ended_at or r.started_at).astimezone(UTC),
+            _ensure_aware(r.started_at).astimezone(UTC),
+        ),
+        reverse=True,
+    )
     run_by_session: dict[UUID, SessionRun] = {}
     extra_run_sess_ids: set[UUID] = set()
     recent_sess_ids = {s.id for s in recent_non_scheduled}
@@ -1012,11 +1025,14 @@ async def _build_normal_proposal_plan(
         t_used[d_local] = t_used.get(d_local, 0) + work_secs_val
 
     initial_cursor = (calc_now + timedelta(minutes=15)).replace(second=0, microsecond=0)
-    parsed_req_cursor, parsed_req_explicit_clock = _extract_request_cursor_from_text(
-        request_text, calc_now, local_tz
-    )
-    if parsed_req_cursor is not None:
-        initial_cursor = max(initial_cursor, parsed_req_cursor)
+    if manual_edits is None:
+        parsed_req_cursor, parsed_req_explicit_clock = _extract_request_cursor_from_text(
+            request_text, calc_now, local_tz
+        )
+        if parsed_req_cursor is not None:
+            initial_cursor = max(initial_cursor, parsed_req_cursor)
+    else:
+        parsed_req_cursor, parsed_req_explicit_clock = None, False
     task_cursors: dict[UUID | None, datetime] = {}
     explicit_req_time_used: set[UUID | None] = set()
 
@@ -1557,6 +1573,33 @@ async def _build_normal_proposal_plan(
                         )
                     ).all()
                 )
+                missing_ip_run_ids = [
+                    s_ip.id for s_ip in in_prog_task_sessions if s_ip.id not in run_by_session
+                ]
+                if missing_ip_run_ids:
+                    extra_ip_runs = list(
+                        (
+                            await db.scalars(
+                                select(SessionRun)
+                                .where(
+                                    SessionRun.user_id == owner,
+                                    SessionRun.session_id.in_(missing_ip_run_ids),
+                                )
+                                .execution_options(populate_existing=True)
+                            )
+                        ).all()
+                    )
+                    extra_ip_runs.sort(
+                        key=lambda r: (
+                            1 if r.run_state in ("running", "paused") else 0,
+                            _ensure_aware(r.ended_at or r.started_at).astimezone(UTC),
+                            _ensure_aware(r.started_at).astimezone(UTC),
+                        ),
+                        reverse=True,
+                    )
+                    for r_extra in extra_ip_runs:
+                        if r_extra.session_id not in run_by_session:
+                            run_by_session[r_extra.session_id] = r_extra
                 for s_ip in in_prog_task_sessions:
                     if s_ip.id in seen_order_sess_ids or s_ip.id in cancelled_session_uuids:
                         continue
@@ -1567,9 +1610,18 @@ async def _build_normal_proposal_plan(
                         if st_row_ip is not None:
                             steps_map[st_row_ip.id] = st_row_ip
                     st_ord_ip = st_row_ip.order_index if st_row_ip is not None else 0
-                    ip_s = _ensure_aware(s_ip.scheduled_start)
-                    ip_e = _ensure_aware(s_ip.scheduled_end)
-                    task_active_sess.append((st_ord_ip, ip_s, s_ip.id, ip_s, ip_e))
+                    orig_ip_s = _ensure_aware(s_ip.scheduled_start)
+                    r_ip = run_by_session.get(s_ip.id)
+                    if r_ip is not None and r_ip.ended_at is not None:
+                        ip_s = _ensure_aware(r_ip.started_at)
+                        ip_e = _ensure_aware(r_ip.ended_at)
+                    elif r_ip is not None:
+                        ip_s = _ensure_aware(r_ip.started_at)
+                        ip_e = max(_ensure_aware(s_ip.scheduled_end), calc_now)
+                    else:
+                        ip_s = orig_ip_s
+                        ip_e = max(_ensure_aware(s_ip.scheduled_end), calc_now)
+                    task_active_sess.append((st_ord_ip, orig_ip_s, s_ip.id, ip_s, ip_e))
                 # Sắp theo thứ tự tự nhiên: (step.order_index, original scheduled_start, session_id)
                 task_active_sess.sort(key=lambda item: (item[0], item[1], str(item[2])))
                 for idx_p in range(len(task_active_sess) - 1):
@@ -1648,9 +1700,10 @@ async def _build_normal_proposal_plan(
             if sess.id in explicit_moves:
                 _, mv_s, mv_e = explicit_moves[sess.id]
                 t_u_m = step_to_task.get(sess.step_id, target_uuid)
-                task_cursors[t_u_m] = max(
-                    task_cursors.get(t_u_m, initial_cursor),
-                    mv_e + gap_td,
+                task_cursors[t_u_m] = (
+                    max(task_cursors[t_u_m], mv_e + gap_td)
+                    if t_u_m in task_cursors
+                    else (mv_e + gap_td)
                 )
                 continue
 
@@ -1715,13 +1768,14 @@ async def _build_normal_proposal_plan(
             if not needs_auto_shift:
                 fixed_intervals.append((s_start, s_end, f"session:{sess.id}"))
                 _record_daily_work(t_uuid, s_start, sess.work_seconds)
-                task_cursors[t_uuid] = max(
-                    task_cursors.get(t_uuid, initial_cursor),
-                    s_end + gap_td,
+                task_cursors[t_uuid] = (
+                    max(task_cursors[t_uuid], s_end + gap_td)
+                    if t_uuid in task_cursors
+                    else (s_end + gap_td)
                 )
                 continue
 
-            candidate_earliest = task_cursors.get(t_uuid, initial_cursor)
+            candidate_earliest = max(initial_cursor, task_cursors.get(t_uuid, initial_cursor))
             slot = _find_free_slot_with_constraints(
                 task_free,
                 fixed_intervals,
@@ -2196,12 +2250,18 @@ async def _build_normal_proposal_plan(
                 cur_step_ord = (
                     steps_map[sess.step_id].order_index if sess.step_id in steps_map else 0
                 )
+                def _ns_live_end(ns_row: SessionRow) -> datetime:
+                    r_ns = run_by_session.get(ns_row.id)
+                    if r_ns is not None and r_ns.ended_at is not None:
+                        return _ensure_aware(r_ns.ended_at)
+                    return max(_ensure_aware(ns_row.scheduled_end), calc_now)
+
                 prior_in_prog_conflict = any(
                     ns.status == "in_progress"
                     and step_to_task.get(ns.step_id) == t_uuid
                     and (steps_map[ns.step_id].order_index if ns.step_id in steps_map else 0)
                     <= cur_step_ord
-                    and _ensure_aware(ns.scheduled_end) + gap_req_td > req_start
+                    and _ns_live_end(ns) + gap_req_td > req_start
                     for ns in recent_non_scheduled
                 )
                 req_hard_ok = (
@@ -2317,6 +2377,10 @@ async def _build_normal_proposal_plan(
         list(rep_task_pre.extra_requirements or []) if rep_task_pre is not None else None
     )
     cancelled_ids_for_snap = {str(c.session_id) for c in cancels}
+    step_meta_snap: dict[UUID, tuple[int, str, str]] = {
+        st_u: (st_r.order_index, st_r.title, st_r.expected_output or st_r.title)
+        for st_u, st_r in steps_map.items()
+    }
     movable_work_snap: list[tuple[UUID, UUID | None, int, int, str, str]] = []
     for s_m in movable_sessions:
         if str(s_m.id) in cancelled_ids_for_snap:
@@ -2789,12 +2853,29 @@ async def _build_normal_proposal_plan(
     )
 
     # Tính Waterfall Breakdown 4 tầng + gợi ý hồi phục hoàn toàn từ snapshot thuần Python (an toàn sau AI rollback)
-    b_start = max(calc_now, rep_start_bound_snap) if rep_start_bound_snap is not None else calc_now
-    b_end = (
-        min(horizon_end, rep_deadline_snap)
-        if (rep_deadline_snap is not None and rep_deadline_snap > b_start)
-        else max(horizon_end, b_start + timedelta(hours=1))
+    _work_add_reasons = (
+        "expand_next_horizon",
+        "resegmented_by_settings_change",
+        "postpone_session_replacement",
     )
+    if (
+        trigger_reason == "expand_next_horizon"
+        and horizon_from_dt is not None
+        and horizon_to_dt is not None
+    ):
+        b_start = horizon_from_dt
+        b_end = horizon_to_dt
+    else:
+        b_start = (
+            max(calc_now, rep_start_bound_snap)
+            if rep_start_bound_snap is not None
+            else calc_now
+        )
+        b_end = (
+            min(horizon_end, rep_deadline_snap)
+            if (rep_deadline_snap is not None and rep_deadline_snap > b_start)
+            else max(horizon_end, b_start + timedelta(hours=1))
+        )
     if rep_avail_snap is not None:
         raw_i0 = compute_raw_free_intervals(
             rep_avail_snap,
@@ -2808,7 +2889,7 @@ async def _build_normal_proposal_plan(
         (b.start, b.end) for b in manual_busy_items
     ]
     scope_buffered_secs = sum(item[3] for item in movable_work_snap) + sum(
-        int(a.after.work_seconds) for a in adds if a.reason == "expand_next_horizon"
+        int(a.after.work_seconds) for a in adds if a.reason in _work_add_reasons
     )
     eff_buf_val = max(1.0, float(new_buffer))
     scope_base_secs = (
@@ -2868,6 +2949,42 @@ async def _build_normal_proposal_plan(
                             prev_entry[2],
                             prev_entry[3],
                         )
+            add_step_meta_by_id = {st_a.step_id: st_a for st_a in steps_to_add}
+            for a_item in adds:
+                if a_item.reason not in _work_add_reasons:
+                    continue
+                try:
+                    a_task_u = UUID(str(a_item.task_id)) if a_item.task_id else None
+                except ValueError:
+                    a_task_u = None
+                if rep_task_uuid_snap is not None and a_task_u != rep_task_uuid_snap:
+                    continue
+                try:
+                    a_step_u = UUID(str(a_item.after.step_id))
+                except ValueError:
+                    continue
+                w_add = int(a_item.after.work_seconds)
+                if a_step_u in step_work_map:
+                    prev_entry = step_work_map[a_step_u]
+                    step_work_map[a_step_u] = (
+                        prev_entry[0],
+                        prev_entry[1] + w_add,
+                        prev_entry[2],
+                        prev_entry[3],
+                    )
+                else:
+                    if a_step_u in step_meta_snap:
+                        s_ord_a, s_title_a, s_out_a = step_meta_snap[a_step_u]
+                    elif str(a_step_u) in add_step_meta_by_id:
+                        st_add_obj = add_step_meta_by_id[str(a_step_u)]
+                        s_ord_a = st_add_obj.order_index
+                        s_title_a = st_add_obj.title
+                        s_out_a = st_add_obj.expected_output or st_add_obj.title
+                    else:
+                        s_ord_a = len(step_work_map) + 100
+                        s_title_a = a_item.after.title or "Bước làm việc"
+                        s_out_a = a_item.after.expected_output or s_title_a
+                    step_work_map[a_step_u] = (s_ord_a, w_add, s_title_a, s_out_a)
             recovery_steps: list[CandidateStep] = []
             for idx_st, (_st_u, (_st_ord, w_secs, st_title_s, st_out_s)) in enumerate(
                 sorted(step_work_map.items(), key=lambda kv: kv[1][0])
