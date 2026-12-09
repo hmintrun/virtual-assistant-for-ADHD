@@ -98,9 +98,10 @@ def _extract_feasibility_and_reasoning(
     *,
     existing_reasoning: str | None = None,
 ) -> tuple[dict[str, Any], str | None]:
-    """Tách khóa nội bộ `_plan_reasoning` khỏi feasibility JSON mà không làm mất replay CommandReceipt (BUG-01)."""
+    """Tách khóa nội bộ `_plan_reasoning` và `_user_selected_step_keys` khỏi feasibility JSON mà không làm mất replay CommandReceipt (BUG-01)."""
     clean_feas = dict(raw_feasibility) if isinstance(raw_feasibility, dict) else {}
     popped = clean_feas.pop("_plan_reasoning", None)
+    clean_feas.pop("_user_selected_step_keys", None)
     popped_str = popped if isinstance(popped, str) else None
     resolved = existing_reasoning if existing_reasoning is not None else popped_str
     return clean_feas, resolved
@@ -239,11 +240,18 @@ def _micro_tasks(row: CandidateRow) -> dict[str, str]:
     }
 
 
-def _candidate_values(candidate: PlanCandidate, micro_tasks: dict[str, str]) -> dict[str, Any]:
+def _candidate_values(
+    candidate: PlanCandidate,
+    micro_tasks: dict[str, str],
+    *,
+    user_selected_step_keys: list[str] | None = None,
+) -> dict[str, Any]:
     data = candidate.model_dump(mode="json")
     feasibility_json = dict(data["feasibility"])
     if candidate.plan_reasoning is not None:
         feasibility_json["_plan_reasoning"] = candidate.plan_reasoning
+    if user_selected_step_keys is not None:
+        feasibility_json["_user_selected_step_keys"] = list(user_selected_step_keys)
     return {
         "source_summary_revision": candidate.source_summary_revision,
         "source_planning_input_revision": candidate.source_planning_input_revision,
@@ -281,6 +289,45 @@ def _selection(steps: list[CandidateStep], selected: list[str] | None) -> list[s
     if result != ordered[: len(result)]:
         raise _invalid("Các bước tuần tự; phải chọn từ bước đầu.", "selected_step_keys")
     return result
+
+
+def _resolve_candidate_step_selection(
+    cand_row: CandidateRow,
+    candidate: PlanCandidate,
+    *,
+    original_full_end: datetime,
+) -> tuple[list[str], list[str] | None]:
+    """Khôi phục đúng phạm vi bước do người dùng chọn, tách bạch với lát cắt rolling horizon."""
+    all_keys = [
+        step.client_step_key
+        for step in sorted(candidate.steps, key=lambda step: step.order_index)
+    ]
+    raw_feas = cand_row.feasibility if isinstance(cand_row.feasibility, dict) else {}
+    stored_user_sel = raw_feas.get("_user_selected_step_keys")
+    if isinstance(stored_user_sel, list) and stored_user_sel:
+        selected = _selection(candidate.steps, [str(key) for key in stored_user_sel])
+        return selected, selected
+
+    scope = candidate.feasibility.verification_scope
+    scope_keys = (
+        list(scope.client_step_keys)
+        if isinstance(scope, CandidateVerificationScope)
+        else list(all_keys)
+    )
+    unscheduled = set(candidate.feasibility.unscheduled_step_keys or [])
+    was_horizon_sliced = (
+        original_full_end > candidate.planning_horizon.end_at
+        and not candidate.unexpanded_scope
+        and len(scope_keys) < len(all_keys)
+        and (
+            candidate.feasibility.extension_candidate_at is not None
+            or bool(unscheduled - set(scope_keys))
+        )
+    )
+    if scope_keys and len(scope_keys) < len(all_keys) and not was_horizon_sliced:
+        selected = _selection(candidate.steps, scope_keys)
+        return selected, selected
+    return all_keys, None
 
 
 def _reschedule(
@@ -624,6 +671,7 @@ async def create_candidate(
     total_free_hours = round(total_free_seconds / 3600.0, 2)
     previous = None
     plan_reasoning: str | None = None
+    explicit_user_selected: list[str] | None = None
     if payload.selected_step_keys is not None:
         previous = await db.scalar(
             select(CandidateRow)
@@ -653,6 +701,7 @@ async def create_candidate(
             old.unexpanded_scope,
         )
         selected = _selection(steps, payload.selected_step_keys)
+        explicit_user_selected = list(selected)
     elif payload.reuse_candidate_id is not None:
         previous = await db.scalar(
             select(CandidateRow)
@@ -684,7 +733,10 @@ async def create_candidate(
             previous.generation_tier,
             old.unexpanded_scope,
         )
-        selected = _selection(steps, None)
+        prev_full_end = max(old.planning_horizon.end_at, full_end)
+        selected, explicit_user_selected = _resolve_candidate_step_selection(
+            previous, old, original_full_end=prev_full_end
+        )
     await db.rollback()
     if payload.manual_steps is not None:
         plan_reasoning = None
@@ -824,7 +876,7 @@ async def create_candidate(
         user_step_proposal=draft.user_step_proposal,
         plan_reasoning=plan_reasoning,
     )
-    allow_slice_flag = payload.selected_step_keys is None and not unexpanded
+    allow_slice_flag = explicit_user_selected is None and not unexpanded
     tentative = _reschedule(
         tentative,
         source,
@@ -876,7 +928,11 @@ async def create_candidate(
                 user_id=draft_service.resolve_user_uuid(user_id),
                 draft_id=draft_row.id,
                 generation_tier=tier,
-                **_candidate_values(candidate, micro_tasks),
+                **_candidate_values(
+                    candidate,
+                    micro_tasks,
+                    user_selected_step_keys=explicit_user_selected,
+                ),
             )
         )
         await db.flush()
@@ -1333,7 +1389,11 @@ async def apply_candidate_deadline(
     plan_reasoning = candidate.plan_reasoning
     draft_title_text = updated_draft.summary.title or updated_draft.summary.description or ""
     cand_steps = list(candidate.steps)
-    allow_slice_flag = not unexpanded
+    original_full_end = max(candidate.planning_horizon.end_at, _full_project_end(draft))
+    _, explicit_user_selected = _resolve_candidate_step_selection(
+        cand_row, candidate, original_full_end=original_full_end
+    )
+    allow_slice_flag = explicit_user_selected is None and not unexpanded
 
     prev_ctx_row = (
         await db.scalar(
@@ -1358,11 +1418,14 @@ async def apply_candidate_deadline(
     )
     await db.rollback()
 
+    def _as_utc(dt: datetime) -> datetime:
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
     refreshed_ctx_model: CalendarContext | None = None
     if prev_ctx_row is not None and (
         updated_draft.summary.availability is not None
-        or prev_ctx_row.query_end < new_horizon.end_at
-        or prev_ctx_row.query_start > new_horizon.start_at
+        or _as_utc(prev_ctx_row.query_end) < _as_utc(new_horizon.end_at)
+        or _as_utc(prev_ctx_row.query_start) > _as_utc(new_horizon.start_at)
     ):
         prev_selected_sources = list(initial_source.context.selected_calendar_sources)
         prev_excluded = list(initial_source.context.excluded_sources)
@@ -1470,7 +1533,11 @@ async def apply_candidate_deadline(
         )
         for step in cand_steps
     ]
-    selected = _selection(steps, None)
+    selected = (
+        _selection(steps, explicit_user_selected)
+        if explicit_user_selected is not None
+        else _selection(steps, None)
+    )
     tentative = PlanCandidate(
         candidate_id=str(uuid4()),
         draft_id=updated_draft.draft_id,
@@ -1504,6 +1571,49 @@ async def apply_candidate_deadline(
         extra_requirements=updated_draft.summary.extra_requirements,
         allow_horizon_slice=allow_slice_flag,
     )
+    concrete_issues = get_concrete_issues_fn()(tentative, plan_sources)
+    if (
+        tentative.feasibility.status != "feasible"
+        or not tentative.feasibility.fully_scheduled
+        or concrete_issues
+    ):
+        tentative = await _refine_recovery_with_extended_calendar(
+            db=db,
+            user_id=user_id,
+            candidate=tentative,
+            source=plan_sources,
+            selected=selected,
+            full_end=new_full_end,
+            extra_requirements=updated_draft.summary.extra_requirements,
+            allow_horizon_slice=allow_slice_flag,
+        )
+        earliest = tentative.feasibility.earliest_feasible_end_at
+        deficit_mins = (
+            max(1, math.ceil((tentative.feasibility.deficit_seconds or 0) / 60))
+            if (tentative.feasibility.deficit_seconds or 0) > 0
+            else 0
+        )
+        local_tz = _resolve_tz(plan_sources.availability.timezone)
+        if earliest is not None:
+            msg = (
+                f"Hạn chót {target_utc.astimezone(local_tz).strftime('%d/%m/%Y %H:%M')} "
+                "vẫn chưa đủ thời gian cho phạm vi bước đã chọn; "
+                f"mốc khả thi sớm nhất là {earliest.astimezone(local_tz).strftime('%d/%m/%Y %H:%M')}."
+            )
+        elif deficit_mins > 0:
+            msg = (
+                f"Hạn chót mới vẫn còn thiếu khoảng {deficit_mins} phút "
+                "để xếp đủ phạm vi bước đã chọn."
+            )
+        elif concrete_issues:
+            msg = concrete_issues[0].message
+        else:
+            msg = (
+                "Hạn chót mới chưa đủ thời gian khả dụng "
+                "để xếp đủ lịch trong phạm vi bước đã chọn."
+            )
+        raise _error("DEADLINE_INFEASIBLE", msg, 409, "review_feasibility")
+
     tentative = await _refine_recovery_with_extended_calendar(
         db=db,
         user_id=user_id,
@@ -1575,7 +1685,11 @@ async def apply_candidate_deadline(
                 user_id=owner_uuid,
                 draft_id=live_cand_row.draft_id,
                 generation_tier=tier,
-                **_candidate_values(new_candidate, micro_tasks),
+                **_candidate_values(
+                    new_candidate,
+                    micro_tasks,
+                    user_selected_step_keys=explicit_user_selected,
+                ),
             )
         )
         await db.flush()
