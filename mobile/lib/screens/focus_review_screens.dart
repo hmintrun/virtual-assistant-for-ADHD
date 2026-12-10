@@ -414,20 +414,6 @@ class _NextFocusActionScreenState extends State<NextFocusActionScreen> {
               const ReviewHeader('Đã ghi nhận phiên', null,
                   expression: CatExpression.happy),
               ReviewSessionCard(session: widget.session),
-              PrimaryCta(
-                label: 'Nghỉ giải lao · 5p',
-                icon: Icons.coffee_outlined,
-                onPressed: _starting
-                    ? null
-                    : () async {
-                        await context.read<FocusProvider>().restAfterCheckIn();
-                        if (!context.mounted) return;
-                        Navigator.of(context).pushReplacement(
-                          MaterialPageRoute<void>(
-                              builder: (_) => const FocusRestScreen()),
-                        );
-                      },
-              ),
               if (canStartNextNow)
                 SecondaryCta(
                   label: 'Làm tiếp ngay phiên kế',
@@ -441,7 +427,7 @@ class _NextFocusActionScreenState extends State<NextFocusActionScreen> {
                   }),
                   child: const Text('Chưa tải được phiên kế · Thử lại'),
                 ),
-              SecondaryCta(
+              PrimaryCta(
                 key: const ValueKey('next-focus-return-home'),
                 label: 'Về trang chủ',
                 icon: Icons.home_rounded,
@@ -484,7 +470,7 @@ class FocusRestScreen extends StatefulWidget {
 
 class _FocusRestScreenState extends State<FocusRestScreen> {
   static const int _initialRestSeconds = 300;
-  int _totalSeconds = _initialRestSeconds;
+  final int _totalSeconds = _initialRestSeconds;
   int _remainingSeconds = _initialRestSeconds;
   Timer? _timer;
 
@@ -539,15 +525,6 @@ class _FocusRestScreenState extends State<FocusRestScreen> {
             size: 176,
           ),
         ),
-        if (_remainingSeconds > 0)
-          SecondaryCta(
-            label: '+1 phút nghỉ',
-            icon: Icons.add_rounded,
-            onPressed: () => setState(() {
-              _totalSeconds += 60;
-              _remainingSeconds += 60;
-            }),
-          ),
         PrimaryCta(
           label: 'Về trang chủ',
           onPressed: () => MainShellScreen.returnHome(context),

@@ -2363,76 +2363,46 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
               ),
             ),
           ],
-          if (showVoiceDock || focus.thoughts.isNotEmpty) ...[
+          if (focus.thoughts.isNotEmpty) ...[
             const SizedBox(height: 10),
             Center(
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                alignment: WrapAlignment.center,
-                children: [
-                  if (showVoiceDock)
-                    Tooltip(
-                      message: 'Nghỉ giải lao',
-                      child: TextButton.icon(
-                        style: TextButton.styleFrom(
-                          minimumSize: const Size(48, 48),
+              child: Tooltip(
+                message: 'Mở hộp suy nghĩ',
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                  ),
+                  onPressed: () => _showThoughts(context, focus),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.inbox_outlined, size: 20),
+                      const SizedBox(width: 6),
+                      const Text('Suy nghĩ'),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
                         ),
-                        onPressed: focus.runCommandBusy
-                            ? null
-                            : () async {
-                                await focus.restAfterCheckIn();
-                                if (!context.mounted) return;
-                                await Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) => const FocusRestScreen(),
-                                  ),
-                                );
-                              },
-                        icon: const Icon(Icons.coffee_outlined, size: 20),
-                        label: const Text('Nghỉ'),
-                      ),
-                    ),
-                  if (focus.thoughts.isNotEmpty)
-                    Tooltip(
-                      message: 'Mở hộp suy nghĩ',
-                      child: TextButton(
-                        style: TextButton.styleFrom(
-                          minimumSize: const Size(48, 48),
+                        decoration: BoxDecoration(
+                          color: palette.sageSoft,
+                          borderRadius: BorderRadius.circular(999),
                         ),
-                        onPressed: () => _showThoughts(context, focus),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.inbox_outlined, size: 20),
-                            const SizedBox(width: 6),
-                            const Text('Suy nghĩ'),
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
+                        child: Text(
+                          '${focus.thoughts.length}',
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelSmall
+                              ?.copyWith(
+                                color: palette.onSageSoft,
+                                fontWeight: FontWeight.w700,
                               ),
-                              decoration: BoxDecoration(
-                                color: palette.sageSoft,
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                '${focus.thoughts.length}',
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .labelSmall
-                                    ?.copyWith(
-                                      color: palette.onSageSoft,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                              ),
-                            ),
-                          ],
                         ),
                       ),
-                    ),
-                ],
+                    ],
+                  ),
+                ),
               ),
             ),
           ],

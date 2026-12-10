@@ -521,7 +521,7 @@ void main() {
   });
 
   testWidgets(
-      'FocusRestScreen runs live 5-minute countdown & extends by 1 minute',
+      'FocusRestScreen runs live 5-minute countdown without +1 minute extension (#86)',
       (tester) async {
     _setPhoneViewport(tester);
 
@@ -537,9 +537,8 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     expect(find.text('04:57'), findsOneWidget);
 
-    await tester.tap(find.text('+1 phút nghỉ'));
-    await tester.pump();
-    expect(find.text('05:57'), findsOneWidget);
+    expect(find.text('+1 phút nghỉ'), findsNothing);
+    expect(find.text('Về trang chủ'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
