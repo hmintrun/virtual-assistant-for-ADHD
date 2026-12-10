@@ -30,9 +30,11 @@ from app.services.ai.sanitization import (
     _TIER3_DAILY_RE,
     _UF1_CONFLICT_POINTS,
     _UF1_FOLLOWUP_FIELDS,
+    _UF1_MISSING_POINTS,
     _content_word_tokens,
     _extract_explicit_duration_minutes,
     _extract_grounded_quantitative_scope,
+    _has_vietnamese_diacritics,
     _is_predominantly_english,
     _is_vietnamese_input,
     _requests_default_availability,
@@ -61,6 +63,36 @@ from app.utils.temporal_parser import TemporalAnchor, extract_temporal_anchors
 from app.utils.vietnamese_itn import normalize_vietnamese_transcript
 
 logger = logging.getLogger(__name__)
+
+_UF1_MISSING_MESSAGES = {
+    "description": "Cần có mô tả hoặc mục tiêu công việc.",
+    "title": "Chưa có tên công việc.",
+    "scope": "Chưa rõ kết quả cần đạt.",
+    "availability": "Chưa có khung giờ rảnh.",
+    "deadline": "Chưa có hạn chót hoặc khung thực hiện.",
+    "start": "Chưa có thời điểm bắt đầu.",
+}
+_UF1_MISSING_QUESTIONS = {
+    **UF1_FALLBACK_QUESTIONS,
+    "deadline": UF1_FALLBACK_QUESTIONS["time_constraint"],
+    "title": "Bạn muốn đặt tên cho công việc này là gì?",
+    "start": "Bạn bắt đầu được từ khi nào?",
+}
+
+
+def _accent_missing_issue(issue: ClarificationIssue) -> ClarificationIssue:
+    point = _uf1_issue_point(issue)
+    code = issue.code.strip().upper().removeprefix("AI_")
+    if point is None or code not in _UF1_MISSING_POINTS.get(point, ()):
+        return issue
+
+    updates: dict[str, str] = {}
+    if not _has_vietnamese_diacritics(issue.question):
+        updates["question"] = _UF1_MISSING_QUESTIONS[point]
+    if not _has_vietnamese_diacritics(issue.message):
+        updates["message"] = _UF1_MISSING_MESSAGES[point]
+    return issue.model_copy(update=updates) if updates else issue
+
 
 def resolve_current_dt(timezone_name: str, reference_now: datetime | None = None) -> datetime:
     """Lấy đối tượng datetime hiện tại có múi giờ người dùng để Python kiểm chứng mốc thời gian."""
@@ -179,8 +211,11 @@ def enforce_uf1_temporal_guardrails(
         and _uf1_question_point(question) in _UF1_CONFLICT_POINTS
         for question in result.clarification_questions
     )
-    structured_points = {_uf1_issue_point(issue) for issue in issues if issue.blocking}
     seen_questions = {_uf1_question_key(issue.question) for issue in issues}
+    if _has_vietnamese_diacritics(user_input or ""):
+        issues = [_accent_missing_issue(issue) for issue in issues]
+        seen_questions.update(_uf1_question_key(issue.question) for issue in issues)
+    structured_points = {_uf1_issue_point(issue) for issue in issues if issue.blocking}
     questions: list[str] = []
     for question in result.clarification_questions:
         key = _uf1_question_key(question)

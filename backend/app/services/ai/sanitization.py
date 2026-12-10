@@ -765,6 +765,10 @@ def _is_predominantly_english(text: str) -> bool:
     return len(matched_en) >= 2
 
 
+def _has_vietnamese_diacritics(text: str) -> bool:
+    return bool(_VI_DIACRITIC_RE.search(unicodedata.normalize("NFC", text)))
+
+
 def _is_vietnamese_input(text: str) -> bool:
     """Kiểm tra đầu vào là tiếng Việt (có dấu tiếng Việt hoặc >= 2 từ tiếng Việt phổ biến)."""
     if not text or not text.strip():

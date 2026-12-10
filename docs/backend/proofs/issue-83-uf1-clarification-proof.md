@@ -24,6 +24,8 @@ Bản trước giữ trạng thái chặn ở ca 9 và 10. Câu hỏi chung củ
 
 Hai lần chạy live dùng Gemini cho đủ 14 ca và không có lỗi provider. Mỗi câu được đo một lần mỗi phiên bản nên số latency mô tả các lần chạy này. Ca 4 sau sửa có một câu tiếng Việt không dấu từ Gemini, được giữ nguyên trong bảng.
 
+Sau benchmark, prompt văn bản và audio-native yêu cầu câu hỏi có dấu tiếng Việt. Khi đầu vào có dấu, hậu kiểm thay câu hỏi hoặc thông báo không dấu của lỗi thiếu trường chuẩn bằng câu tương ứng có dấu. Ca hồi quy dùng nguyên câu từ Gemini ở ca 4 và xác nhận câu hiển thị là “Bạn rảnh ngày nào, từ mấy giờ đến mấy giờ?”. Bảng live ghi lại lần đo tại `a0b72ef`.
+
 ## So sánh nguyên văn
 
 Q là `TaskExtractionResult.clarification_questions`. E là `TaskExtractionResult.clarification_issues` sau guardrail. UI là `DraftSummary.clarification_issues` trả cho ứng dụng. Mỗi issue giữ nguyên `code`, `field_path`, `message`, `question` và `blocking` đã nhận.
@@ -62,4 +64,6 @@ $selected = @(rg --files tests | Where-Object {$_ -match 'test_.*(uf1|draft|prom
 & D:/HCMUS/CT/Project/backend/.venv/Scripts/python.exe -m pytest -q --tb=short @selected
 ```
 
-Issue #83 đạt 12/12 ca riêng. Bộ UF1, draft, prompt và các ca tích hợp liên quan có **535 passed, 1 failed, 48 subtests passed**. Ca cũ `test_patch_draft_clears_generic_ai_clarification_after_manual_completion` dừng ở dòng 1194 vì yêu cầu phản hồi phải chứa cả bản `AI_CLARIFICATION` tự do của câu hỏi về giờ rảnh. #83 giữ một câu hỏi có cấu trúc cho điểm này. Ca mới `test_manual_availability_edit_clears_deduplicated_question` xác nhận PATCH giờ rảnh xóa câu hỏi và chuyển `can_plan` thành `true`. Phạm vi chỉnh test cũ của task chỉ cho phép cập nhật kỳ vọng về câu chữ fallback.
+Issue #83 đạt **15/15 ca riêng**. Bộ hồi quy UF1, draft, prompt và tích hợp đạt **539 passed, 0 failed, 48 subtests passed**.
+
+`test_patch_draft_clears_generic_ai_clarification_after_manual_completion` dùng câu hỏi tự do về ngôn ngữ ghi chú, độc lập với lỗi thiếu giờ rảnh. Ca này xác nhận PATCH thủ công xóa `AI_CLARIFICATION` sau lượt Tier 3 fallback. `test_manual_availability_edit_clears_deduplicated_question` xác nhận PATCH giờ rảnh xóa câu hỏi đã gộp và chuyển `can_plan` thành `true`.

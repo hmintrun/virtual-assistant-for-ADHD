@@ -291,6 +291,7 @@ def test_normalized_payload_dedup_and_text_audio_fallback_parity():
 
     for prompt in (UF1_EXTRACTION_SYSTEM_PROMPT, UF1_AUDIO_NATIVE_SYSTEM_PROMPT):
         assert "Mỗi điểm có đúng một câu hỏi" in prompt
+        assert "có dấu tiếng Việt" in prompt
         assert "tối đa 120 ký tự" in prompt
         assert '“à nhầm”, “thôi đổi”' in prompt
     fallback = AIService()._fallback_extract_task("Mình muốn soạn slide.", reference_now=NOW)
@@ -298,3 +299,55 @@ def test_normalized_payload_dedup_and_text_audio_fallback_parity():
         UF1_FALLBACK_QUESTIONS[field] for field in ("scope", "availability", "time_constraint")
     ]
     assert not fallback.is_complete
+
+
+@pytest.mark.parametrize(
+    ("raw_input", "question", "expected_question", "expected_message"),
+    [
+        (
+            "Viết báo cáo thực tập dài 5 trang.",
+            "Ban ranh vao khung gio nao de viet bao cao?",
+            UF1_FALLBACK_QUESTIONS["availability"],
+            "Chưa có khung giờ rảnh.",
+        ),
+        (
+            "Viết báo cáo thực tập dài 5 trang.",
+            "Bạn rảnh lúc nào để viết báo cáo?",
+            "Bạn rảnh lúc nào để viết báo cáo?",
+            "Chưa có khung giờ rảnh.",
+        ),
+        (
+            "Viet bao cao thuc tap dai 5 trang.",
+            "Ban ranh vao khung gio nao de viet bao cao?",
+            "Ban ranh vao khung gio nao de viet bao cao?",
+            "Chua co gio ranh.",
+        ),
+    ],
+)
+def test_guardrails_localize_missing_field_copy_for_accented_input(
+    raw_input, question, expected_question, expected_message
+):
+    missing = ClarificationIssue(
+        code="MISSING_AVAILABILITY",
+        field_path="availability",
+        message="Chua co gio ranh.",
+        question=question,
+        blocking=True,
+    )
+    result = AIService._enforce_uf1_temporal_guardrails(
+        TaskExtractionResult(
+            title="Viết báo cáo thực tập",
+            content=raw_input,
+            scope="5 trang",
+            summary=raw_input,
+            clarification_issues=[missing],
+            clarification_questions=[question],
+        ),
+        current_dt=NOW,
+        timezone=TZ.key,
+        user_input=raw_input,
+    )
+    assert result.clarification_issues == [
+        missing.model_copy(update={"question": expected_question, "message": expected_message})
+    ]
+    assert result.clarification_questions == [UF1_FALLBACK_QUESTIONS["time_constraint"]]
