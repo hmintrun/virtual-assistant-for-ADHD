@@ -30,6 +30,16 @@ from app.schemas.task import (
     LLMTaskExtractionPayload,
     TaskExtractionResult,
 )
+from app.services.ai.sanitization import (
+    _UF1_CONFLICT_POINTS,
+    _UF1_MISSING_POINTS,
+    _uf1_abandoned_question_terms,
+    _uf1_asks_about_availability_slot,
+    _uf1_issue_point,
+    _uf1_question_key,
+    _uf1_question_mentions_abandoned,
+    _uf1_question_point,
+)
 from app.services.ai_service import (
     UF1_FALLBACK_NOTICE,
     UF1_FALLBACK_QUESTIONS,
@@ -85,6 +95,41 @@ from app.services.draft.sanitization import (
 )
 from app.utils.temporal_parser import extract_temporal_anchors
 from app.utils.vietnamese_itn import normalize_vietnamese_transcript
+
+
+def _availability_clarification_questions(unresolved: list[dict]) -> list[str]:
+    """Gộp các buổi cùng thiếu giờ nếu tên các buổi đều vừa trong một câu."""
+    questions: list[str] = []
+    labels: list[str] = []
+    for item in unresolved:
+        hint = str(item.get("clarification_hint") or "").strip()
+        phrase = str(item["raw_phrase"])
+        label = phrase if len(phrase) <= 66 else phrase[:65].rstrip() + "…"
+        dates = list(dict.fromkeys(re.findall(r"\b\d{4}-\d{2}-\d{2}\b", hint)))
+        if (item.get("is_excluded") or item.get("op") == "exclude") and "giờ rảnh" in hint:
+            questions.append("Ngoài giờ bận đã nêu, bạn rảnh từ mấy giờ đến mấy giờ?")
+        elif len(dates) == 2 and "mâu thuẫn giữa thứ và ngày" in hint.casefold():
+            questions.append(f"Bạn chọn ngày {dates[0]} hay {dates[1]}?")
+        elif "cuộc họp/sự kiện" in hint and "kết thúc" in hint:
+            questions.append(f"'{label}': sự kiện diễn ra ngày nào, kết thúc lúc mấy giờ?")
+        elif hint.endswith("?") and len(hint) <= 120:
+            questions.append(hint)
+        elif item.get("start_local") and not item.get("end_local"):
+            questions.append(f"Khung bắt đầu lúc {item['start_local']} kết thúc lúc mấy giờ?")
+        elif item.get("end_local") and not item.get("start_local"):
+            questions.append(f"Khung kết thúc lúc {item['end_local']} bắt đầu lúc mấy giờ?")
+        elif not item.get("start_local") and not item.get("end_local"):
+            labels.append(f"'{label}'")
+        else:
+            questions.append(f"Bạn muốn sửa ngày hoặc giờ cho '{label}' thế nào?")
+    if labels:
+        joined = ", ".join(labels)
+        combined = f"Bạn rảnh từ mấy giờ đến mấy giờ vào {joined}?"
+        if len(combined) <= 120:
+            questions.append(combined)
+        else:
+            questions.extend(f"{label}: bạn rảnh từ mấy giờ đến mấy giờ?" for label in labels)
+    return questions
 
 
 class _AnalyzeFlightLock:
@@ -710,12 +755,24 @@ async def _analyze_draft_impl(
             complete_time = TimeConstraint.model_validate(values)
         except ValidationError:
             complete_time = None
+            time_issue_code = "AI_TIME_INCOMPLETE"
+            time_issue_message = "Thời gian trích xuất chưa đầy đủ hoặc chưa hợp lệ."
+            if end_raw is None:
+                time_question = UF1_FALLBACK_QUESTIONS["time_constraint"]
+            elif values.get("start_at") is None:
+                time_question = "Bạn bắt đầu được từ khi nào?"
+            elif datetime.fromisoformat(values["start_at"]) >= datetime.fromisoformat(end_raw):
+                time_issue_code = "AI_INVALID_TIME_ORDER"
+                time_issue_message = "Mốc bắt đầu phải trước hạn chót."
+                time_question = "Bạn muốn đổi giờ bắt đầu hay hạn chót?"
+            else:
+                time_question = "Bạn muốn sửa mốc thời gian nào?"
             time_ai_issues.append(
                 ClarificationIssue(
-                    code="AI_TIME_INCOMPLETE",
+                    code=time_issue_code,
                     field_path="time_constraint",
-                    message="Thời gian trích xuất chưa đầy đủ hoặc chưa hợp lệ.",
-                    question="Bạn xác nhận kiểu thời gian, mốc bắt đầu, mốc hoàn tất và múi giờ nhé?",
+                    message=time_issue_message,
+                    question=time_question,
                     blocking=True,
                 )
             )
@@ -943,6 +1000,25 @@ async def _analyze_draft_impl(
         or _user_explicitly_edits_field(edit_text, "availability")
         or _UF1_FIELD_MENTION_PATTERNS["availability"].search(edit_text)
     )
+    followup_targets_availability = has_any_followup_avail_cue and (
+        (
+            not requested_edits
+            and "time_constraint" not in (active_pending_fields | resolved_review_fields)
+        )
+        or "availability" in requested_edits
+        or _UF1_FIELD_MENTION_PATTERNS["availability"].search(edit_text) is not None
+        or re.search(r"\b(?:thêm|đổi|sửa|chỉnh|mở)\s+(?:thêm\s+)?khung\b", edit_text, re.IGNORECASE)
+        is not None
+    )
+    keep_pending_avail_clarification = (
+        has_followup_message
+        and incomplete_avail_pending
+        and old_avail_is_valid
+        and not kept_incomplete_avail
+        and not followup_targets_availability
+        and not cleaned_prev_zone2_windows
+        and not _is_zone2_meeting_clarification_response(latest_text)
+    )
     preserve_pending_avail_review = bool(
         has_followup_message
         and not used_fallback
@@ -976,10 +1052,8 @@ async def _analyze_draft_impl(
             context.pop("availability_windows", None)
             avail_review_resolved_by_accept = True
         unresolved = []
-    elif preserve_pending_avail_review:
-        # Lượt followup phủ định hoặc ngoài lề (không chứa tín hiệu giờ rảnh mới):
-        # bảo toàn nguyên vẹn AI_AVAILABILITY_REVIEW_REQUIRED + availability_proposal cũ,
-        # không để I2 hạ cấp cụm giờ lặp lại từ lượt trước thành AI_AVAILABILITY_INCOMPLETE.
+    elif preserve_pending_avail_review or keep_pending_avail_clarification:
+        # Lượt ngoài lề giữ vấn đề giờ rảnh đang chờ, kể cả khi LLM lặp lại khung giờ cũ.
         availability_state = None
         unresolved = []
     elif availability_state is not None and proposed_availability is not None:
@@ -993,31 +1067,16 @@ async def _analyze_draft_impl(
                 item.model_dump(mode="json") for item in proposal_windows
             ]
             context.pop("availability_proposal", None)
-            hints = [
-                str(item["clarification_hint"]).strip()
-                for item in unresolved
-                if item.get("clarification_hint")
-            ]
-            unhinted = [
-                str(item["raw_phrase"])
-                for item in unresolved
-                if not item.get("clarification_hint")
-            ]
-            question_parts: list[str] = list(dict.fromkeys(hints))
-            if unhinted:
-                phrases = "; ".join(unhinted)
-                question_parts.append(
-                    f"Bạn làm rõ ngày và giờ bắt đầu–kết thúc cho: {phrases}"
+            for question in _availability_clarification_questions(unresolved):
+                ai_issues.append(
+                    ClarificationIssue(
+                        code="AI_AVAILABILITY_INCOMPLETE",
+                        field_path="availability",
+                        message="Khung giờ rảnh chưa rõ ngày hoặc giờ.",
+                        question=question,
+                        blocking=True,
+                    )
                 )
-            ai_issues.append(
-                ClarificationIssue(
-                    code="AI_AVAILABILITY_INCOMPLETE",
-                    field_path="availability",
-                    message="Một số khung giờ rảnh chưa đủ ngày/giờ hợp lệ.",
-                    question=" ".join(question_parts),
-                    blocking=True,
-                )
-            )
         else:
             followup_has_avail_evidence = bool(
                 has_explicit_new_avail_signal
@@ -1180,6 +1239,16 @@ async def _analyze_draft_impl(
     availability_kept_by_user = bool(
         "availability" in kept_review_fields or kept_incomplete_avail
     )
+    needs_availability_followup = (
+        has_avail
+        and has_followup_message
+        and followup_targets_availability
+        and not availability_kept_by_user
+        and not preserve_pending_avail_review
+        and not avail_review_resolved_by_accept
+        and (bool(unresolved) or "availability" not in merged_updates)
+        and not any(i.code == "AI_AVAILABILITY_REVIEW_REQUIRED" for i in ai_issues)
+    )
     availability_resolved_cleanly = (
         availability_state is not None
         and not unresolved
@@ -1229,23 +1298,100 @@ async def _analyze_draft_impl(
         if i.field_path in kept_semantic_fields and i.question
     }
 
+    abandoned_terms = _uf1_abandoned_question_terms(
+        normalized_followup or normalized_input, extracted.abandoned_phrases
+    )
+    known_points = {
+        point for point, present in {
+            "availability": has_avail,
+            "description": has_content,
+            "title": has_title,
+            "scope": has_scope,
+            "deadline": has_tc,
+            "start": has_tc,
+        }.items() if present
+    }
+    unresolved_labels = [
+        _uf1_question_key(normalize_vietnamese_transcript(str(window["raw_phrase"])))
+        .removeprefix("rảnh ")
+        for window in unresolved
+    ]
+    generated_slot_issue_index = None
+    generated_slot_issue = None
+    matched_slot_question_key = None
+    slot_echoes_saved_availability = False
+    if needs_availability_followup and len(unresolved) == 1 and unresolved_labels[0]:
+        slot = unresolved[0]
+        if not slot.get("start_local") or not slot.get("end_local"):
+            generated_slot_issue_index = next(
+                (index for index, i in enumerate(ai_issues)
+                 if i.code == "AI_AVAILABILITY_INCOMPLETE"),
+                None,
+            )
+            if generated_slot_issue_index is not None:
+                generated_slot_issue = ai_issues[generated_slot_issue_index]
+            # Bỏ câu hỏi sinh từ khung cũ nếu LLM đã nhắc lại đúng ngày và hai mốc giờ.
+            if isinstance(eff_avail, DraftAvailability) and slot.get("op") == "add":
+                raw_times = re.findall(r"\b\d{1,2}:\d{2}\b", slot["raw_phrase"])
+                slot_echoes_saved_availability = any(
+                    all(slot.get(key) == window.get(key) for key in ("kind", "weekday", "date"))
+                    and raw_times == [window["start_local"], window["end_local"]]
+                    for window in _free_windows(eff_avail)
+                )
+                if slot_echoes_saved_availability:
+                    # Khung đã lưu không phải dữ liệu còn thiếu ở lượt trả lời sau.
+                    context["availability_windows"] = [
+                        w for w in context.get("availability_windows", [])
+                        if not (w["raw_phrase"] == slot["raw_phrase"] and w["is_ambiguous"])
+                    ]
+
     for item in extracted.clarification_issues:
-        normalized_code = item.code if item.code.startswith("AI_") else f"AI_{item.code}"
+        if _uf1_question_mentions_abandoned(item.question, abandoned_terms):
+            continue
+        normalized_code = f"AI_{item.code.strip().upper().removeprefix('AI_')}"
         if normalized_code in {"AI_FALLBACK_REVIEW_REQUIRED", "AI_SCOPE_CHOICE_REQUIRED"}:
             continue
         canonical_fp = _canonical_uf1_issue_field_path(item, code=normalized_code)
-        forced_blocking = item.blocking or (normalized_code in _UF1_FORCE_BLOCKING_AI_CODES)
-        is_avail_issue = canonical_fp == "availability"
-        if is_avail_issue and (
-            avail_bypass_issues
-            or any(
-                i.code in {"AI_AVAILABILITY_INCOMPLETE", "AI_AVAILABILITY_REVIEW_REQUIRED"}
-                or (
-                    not extracted.has_conflict
-                    and i.blocking
-                    and i.field_path in {"availability", "availability_ref"}
+        point = _uf1_issue_point(item)
+        if point == "availability" and needs_availability_followup:
+            current_issue = item.model_copy(update={
+                "code": "AI_AVAILABILITY_INCOMPLETE",
+                "field_path": "availability",
+                "blocking": True,
+            })
+            if generated_slot_issue is not None and generated_slot_issue_index is not None:
+                question_key = _uf1_question_key(normalize_vietnamese_transcript(item.question))
+                if _uf1_asks_about_availability_slot(item.question):
+                    if f" {unresolved_labels[0]} " in f" {question_key} ":
+                        if matched_slot_question_key is None:
+                            ai_issues[generated_slot_issue_index] = current_issue
+                            matched_slot_question_key = question_key
+                        elif matched_slot_question_key != question_key:
+                            # Câu chung của window giữ đủ cả mốc bắt đầu lẫn kết thúc.
+                            ai_issues[generated_slot_issue_index] = generated_slot_issue
+                        continue
+                    if slot_echoes_saved_availability and matched_slot_question_key is None:
+                        ai_issues[generated_slot_issue_index] = current_issue
+                        generated_slot_issue_index = None
+                        continue
+            ai_issues.append(current_issue)
+            continue
+        forced_blocking = item.blocking or (
+            normalized_code in _UF1_FORCE_BLOCKING_AI_CODES or point in _UF1_MISSING_POINTS
+        )
+        if point in known_points:
+            continue
+        if canonical_fp == "availability" and point not in _UF1_CONFLICT_POINTS and (
+            availability_kept_by_user or preserve_pending_avail_review
+            or (
+                unresolved_labels
+                and (
+                    normalized_code.startswith("AI_AMBIGUOUS_")
+                    or normalized_code == "AI_AVAILABILITY_INCOMPLETE"
                 )
-                for i in ai_issues
+                and any(label and label in _uf1_question_key(
+                    normalize_vietnamese_transcript(f"{item.message} {item.question}")
+                ) for label in unresolved_labels)
             )
         ):
             continue
@@ -1263,68 +1409,12 @@ async def _analyze_draft_impl(
             continue
         if canonical_fp.split(".")[0] in kept_semantic_fields:
             continue
-        if has_scope and normalized_code in {"AI_MISSING_SCOPE", "AI_SCOPE_REQUIRED"}:
-            continue
         if (
             has_tc
             and not extracted.has_conflict
             and not time_ai_issues
-            and (
-                normalized_code
-                in {
-                    "AI_MISSING_TIME_CONSTRAINT",
-                    "AI_TIME_CONSTRAINT_REQUIRED",
-                    "AI_MISSING_DEADLINE",
-                    "AI_TIME_INCOMPLETE",
-                    "AI_DEADLINE_CONFIRMATION_NEEDED",
-                }
-                or (canonical_fp == "time_constraint" and not forced_blocking)
-            )
+            and normalized_code in {"AI_TIME_INCOMPLETE", "AI_DEADLINE_CONFIRMATION_NEEDED"}
         ):
-            continue
-        if has_title and normalized_code in {"AI_MISSING_TITLE", "AI_TITLE_REQUIRED"}:
-            continue
-        if has_content and (
-            canonical_fp in {"description", "goal"}
-            or normalized_code in {"AI_MISSING_CONTENT", "AI_DESCRIPTION_REQUIRED"}
-        ):
-            continue
-        item_question = item.question.strip()
-        duplicate_idx = next(
-            (
-                idx
-                for idx, existing in enumerate(ai_issues)
-                if existing.code == normalized_code
-                and _canonical_uf1_issue_field_path(existing, code=existing.code) == canonical_fp
-                and existing.question.strip() == item_question
-            ),
-            None,
-        )
-        if duplicate_idx is not None:
-            if forced_blocking and not ai_issues[duplicate_idx].blocking:
-                ai_issues[duplicate_idx] = ai_issues[duplicate_idx].model_copy(
-                    update={"blocking": True}
-                )
-            continue
-        # Giờ bắt đầu và hạn chót có thể cùng field_path nhưng cần hai câu hỏi riêng.
-        same_fp_indices = [
-            idx
-            for idx, existing in enumerate(ai_issues)
-            if canonical_fp and canonical_fp != "time_constraint"
-            and _canonical_uf1_issue_field_path(existing, code=existing.code) == canonical_fp
-        ]
-        if same_fp_indices and not extracted.has_conflict:
-            if any(ai_issues[idx].blocking for idx in same_fp_indices) or not forced_blocking:
-                continue
-            # Mọi issue hiện có trên cùng canonical_fp đều không chặn (blocking=False),
-            # trong khi item mới là câu hỏi chặn (forced_blocking=True) -> thay bằng câu hỏi chặn.
-            ai_issues[same_fp_indices[0]] = item.model_copy(
-                update={
-                    "code": normalized_code,
-                    "field_path": canonical_fp,
-                    "blocking": forced_blocking,
-                }
-            )
             continue
         ai_issues.append(
             item.model_copy(
@@ -1340,18 +1430,10 @@ async def _analyze_draft_impl(
         w for w in extracted.structured_free_windows if _window_needs_clarification(w)
     ]
     ambiguous_phrases = [w.raw_phrase for w in ambiguous_windows]
-    unhinted_ambiguous_phrases = [
-        w.raw_phrase for w in ambiguous_windows if not w.clarification_hint
-    ]
     generated_availability_questions = {
-        "Bạn thường rảnh vào những khung giờ nào để mình xếp phiên tập trung phù hợp?",
-        "Khung giờ "
-        + ", ".join(f"'{phrase}'" for phrase in ambiguous_phrases)
-        + " bạn có thể làm từ mấy giờ đến mấy giờ cụ thể để mình xếp lịch chuẩn xác?",
-        "Khung giờ "
-        + ", ".join(f"'{phrase}'" for phrase in unhinted_ambiguous_phrases)
-        + " bạn có thể làm từ mấy giờ đến mấy giờ cụ thể để mình xếp lịch chuẩn xác?",
-    } | {w.clarification_hint for w in ambiguous_windows if w.clarification_hint}
+        w.clarification_hint or f"'{w.raw_phrase}': bạn rảnh từ mấy giờ đến mấy giờ?"
+        for w in ambiguous_windows
+    }
     default_guardrail_questions = set(UF1_FALLBACK_QUESTIONS.values()) | {
         "Phạm vi hoặc kết quả đầu ra mong muốn của việc này là gì (ví dụ: số trang, số bài, mức độ hoàn thiện)?",
         "Bạn thường rảnh vào những khung giờ nào để mình xếp phiên tập trung phù hợp?",
@@ -1369,12 +1451,44 @@ async def _analyze_draft_impl(
         ):
             # Validator UF1 hỏi đúng trường còn thiếu sau khi đã hợp nhất bản tóm tắt.
             continue
-        if question in default_guardrail_questions:
+        point = _uf1_question_point(question)
+        availability_followup_question = point == "availability" and needs_availability_followup
+        if question in default_guardrail_questions and not availability_followup_question:
             continue
-        if any(issue.question == question for issue in ai_issues):
+        if _uf1_question_mentions_abandoned(question, abandoned_terms):
             continue
-        if question in generated_availability_questions:
-            if avail_bypass_issues or any(
+        question_key = _uf1_question_key(question)
+        if not question_key or any(
+            _uf1_question_key(issue.question) == question_key for issue in ai_issues
+        ):
+            continue
+        mentions_slot = False
+        if needs_availability_followup and (point == "availability" or (
+            point is None and "rảnh" in question_key.split()
+        )):
+            mentions_slot = bool(extract_temporal_anchors(
+                question, reference_now=datetime_cls().now(UTC), timezone=timezone_name,
+            ))
+        if (
+            question in generated_availability_questions or availability_followup_question
+            or mentions_slot
+        ):
+            if avail_bypass_issues and not (availability_followup_question or mentions_slot):
+                continue
+            if mentions_slot and any(
+                label and f" {label} " in f" {_uf1_question_key(normalize_vietnamese_transcript(question))} "
+                for label in unresolved_labels
+            ):
+                continue
+            if (
+                (availability_followup_question or mentions_slot)
+                and slot_echoes_saved_availability
+                and generated_slot_issue_index is not None
+                and ai_issues[generated_slot_issue_index] is generated_slot_issue
+            ):
+                ai_issues.pop(generated_slot_issue_index)
+                generated_slot_issue_index = None
+            if not mentions_slot and any(
                 i.blocking and i.field_path == "availability" for i in ai_issues
             ):
                 continue
@@ -1390,6 +1504,19 @@ async def _analyze_draft_impl(
             continue
         q_stripped = question.strip()
         q_low = q_stripped.lower()
+        if point in _UF1_CONFLICT_POINTS:
+            ai_issues.append(
+                ClarificationIssue(
+                    code="AI_CLARIFICATION",
+                    field_path=f"clarification_questions[{index}]",
+                    message=question,
+                    question=question,
+                    blocking=True,
+                )
+            )
+            continue
+        if point in known_points:
+            continue
         if availability_kept_by_user and has_avail and (
             q_stripped in prev_avail_issue_questions
             or any(
@@ -1513,16 +1640,6 @@ async def _analyze_draft_impl(
                 blocking=True,
             )
         )
-    if extracted.has_conflict and not any(i.blocking for i in ai_issues):
-        ai_issues.append(
-            ClarificationIssue(
-                code="AI_CONFLICT",
-                field_path="summary",
-                message="AI phát hiện thông tin còn mâu thuẫn.",
-                question="Bạn kiểm tra lại thông tin tóm tắt trước khi xác nhận nhé?",
-                blocking=True,
-            )
-        )
     summary_semantically_ready = (
         has_title
         and has_content
@@ -1539,12 +1656,20 @@ async def _analyze_draft_impl(
         if i.code.startswith("AI_") and i.code != "AI_FALLBACK_NOTICE"
     }
     for key, issue in active_keys.items():
+        if _uf1_question_mentions_abandoned(issue.question, abandoned_terms):
+            continue
+        if _uf1_issue_point(issue) in known_points:
+            continue
         canonical_issue_fp = _canonical_uf1_issue_field_path(issue, code=issue.code)
         canonical_issue = (
             issue.model_copy(update={"field_path": canonical_issue_fp})
             if canonical_issue_fp != issue.field_path
             else issue
         )
+        if issue.code == "AI_AVAILABILITY_INCOMPLETE" and keep_pending_avail_clarification:
+            if canonical_issue not in ai_issues:
+                ai_issues.append(canonical_issue)
+            continue
         if issue.code == "AI_SCOPE_CHOICE_REQUIRED":
             same_scope_confirmed = (
                 extracted.scope is not None
@@ -1615,6 +1740,7 @@ async def _analyze_draft_impl(
             avail_bypass_issues
             and not issue.code.endswith("_REVIEW_REQUIRED")
             and _is_availability_clarification_issue(canonical_issue)
+            and _uf1_issue_point(issue) not in _UF1_CONFLICT_POINTS
         ):
             continue
         if issue.code == "AI_FALLBACK_REVIEW_REQUIRED":
@@ -1709,6 +1835,7 @@ async def _analyze_draft_impl(
             and availability_state is not None
             and not unresolved
             and has_avail
+            and _uf1_issue_point(issue) not in _UF1_CONFLICT_POINTS
         ):
             continue
         if (
@@ -1781,31 +1908,6 @@ async def _analyze_draft_impl(
         )
         if not resolved and canonical_issue not in ai_issues:
             ai_issues.append(canonical_issue)
-    structured_questions = {i.question for i in ai_issues if i.code != "AI_CLARIFICATION"}
-    ai_issues = [
-        i
-        for i in ai_issues
-        if i.code != "AI_CLARIFICATION" or i.question not in structured_questions
-    ]
-    ai_issues = [
-        i.model_copy(update={"blocking": True})
-        if (i.code in _UF1_FORCE_BLOCKING_AI_CODES and not i.blocking)
-        else i
-        for i in ai_issues
-    ]
-    deduped_ai_issues: list[ClarificationIssue] = []
-    dedup_index: dict[tuple[str, str, str], int] = {}
-    for issue in ai_issues:
-        dedup_key = (issue.code, issue.field_path, issue.question.strip())
-        existing_idx = dedup_index.get(dedup_key)
-        if existing_idx is None:
-            dedup_index[dedup_key] = len(deduped_ai_issues)
-            deduped_ai_issues.append(issue)
-        elif issue.blocking and not deduped_ai_issues[existing_idx].blocking:
-            deduped_ai_issues[existing_idx] = deduped_ai_issues[existing_idx].model_copy(
-                update={"blocking": True}
-            )
-    ai_issues = deduped_ai_issues
     merged_summary = TaskSummary.model_validate(
         {
             **current_draft.summary.model_dump(),
@@ -1813,47 +1915,86 @@ async def _analyze_draft_impl(
             "field_sources": new_field_sources,
         }
     )
-    issues, can_plan = await _evaluate_summary_for_user(merged_summary, user_id, db)
-    blocking_ai_issues = [i for i in ai_issues if i.blocking]
-    ai_field_paths = {i.field_path for i in blocking_ai_issues}
-    ai_field_roots = {i.field_path.split(".")[0] for i in blocking_ai_issues}
-    has_ai_avail = (
-        bool(ai_field_paths & {"availability", "availability_ref"})
-        or any(
-            i.code in {"AI_AVAILABILITY_INCOMPLETE", "AI_AVAILABILITY_REVIEW_REQUIRED"}
-            or _is_availability_clarification_issue(i)
-            for i in blocking_ai_issues
-        )
+    deterministic_issues, _ = await _evaluate_summary_for_user(merged_summary, user_id, db)
+    # Xung đột đã kiểm chứng phải đứng trước lời nhắc của LLM về cùng vấn đề.
+    deterministic_conflicts = {
+        point for issue in deterministic_issues
+        if (point := _uf1_issue_point(issue)) in _UF1_CONFLICT_POINTS
+    }
+    structured_ai_issues = [i for i in ai_issues if i.code != "AI_CLARIFICATION"]
+    specific_blocking = [i for i in structured_ai_issues if i.blocking]
+    represented_fields = {i.field_path for i in specific_blocking}
+    represented_points = {_uf1_issue_point(i) for i in specific_blocking}
+    deterministic_missing_covered = {
+        "MISSING_TITLE": "title",
+        "MISSING_CONTENT": "description",
+        "DESCRIPTION_REQUIRED": "description",
+        "MISSING_SCOPE": "scope",
+        "SCOPE_REQUIRED": "scope",
+    }
+    deadline_question_covers_missing = any(
+        i.code in {"AI_TIME_INCOMPLETE", "AI_INVALID_TIME_ORDER", "AI_DEADLINE_CONFIRMATION_NEEDED"}
+        for i in specific_blocking
     )
-    has_ai_tc = "time_constraint" in ai_field_roots
-    filtered_issues: list[ClarificationIssue] = []
-    for iss in issues:
-        if has_ai_avail and (
-            iss.field_path in {"availability", "availability_ref"}
-            or iss.code
-            in {
-                "EMPTY_AVAILABILITY",
-                "MISSING_AVAILABILITY",
-                "AVAILABILITY_REQUIRED",
-                "AVAILABILITY_OUTSIDE_TIME_CONSTRAINT",
-            }
+    availability_question_covers_missing = any(
+        i.code in {"AI_AVAILABILITY_INCOMPLETE", "AI_AVAILABILITY_REVIEW_REQUIRED"}
+        or _uf1_issue_point(i) == "availability"
+        for i in specific_blocking
+    )
+    issues: list[ClarificationIssue] = []
+    for issue in deterministic_issues:
+        point = _uf1_issue_point(issue)
+        if point in _UF1_MISSING_POINTS and (
+            point in represented_points
+            or deterministic_missing_covered.get(issue.code) in represented_fields
+            or (point == "availability" and availability_question_covers_missing)
+            or (
+                issue.code in {"MISSING_TIME_CONSTRAINT", "TIME_CONSTRAINT_REQUIRED"}
+                and deadline_question_covers_missing
+            )
         ):
             continue
-        if "scope" in ai_field_roots and iss.code in {"MISSING_SCOPE", "SCOPE_REQUIRED"}:
+        issues.append(issue)
+
+    # Ưu tiên issue có cấu trúc. Câu hỏi tự do chỉ bổ sung điểm chưa được biểu diễn.
+    issue_index: dict[tuple[str, str], int] = {}
+    for index, issue in enumerate(issues):
+        issue_index[("question", _uf1_question_key(issue.question))] = index
+        if (point := _uf1_issue_point(issue)) is not None:
+            issue_index[("point", point)] = index
+    other_ai_issues = [i for i in ai_issues if i.code == "AI_CLARIFICATION"]
+    for issue in structured_ai_issues + other_ai_issues:
+        point = _uf1_issue_point(issue)
+        if point in known_points or point in deterministic_conflicts:
             continue
-        if has_ai_tc and iss.code in {"MISSING_TIME_CONSTRAINT", "TIME_CONSTRAINT_REQUIRED"}:
+        if issue.code in _UF1_FORCE_BLOCKING_AI_CODES and not issue.blocking:
+            issue = issue.model_copy(update={"blocking": True})
+        key = ("question", _uf1_question_key(issue.question))
+        point_key = ("point", point) if point else key
+        existing_idx = issue_index.get(key, issue_index.get(point_key))
+        if existing_idx is not None:
+            if issue.blocking and not issues[existing_idx].blocking:
+                issues[existing_idx] = issues[existing_idx].model_copy(update={"blocking": True})
             continue
-        if "title" in ai_field_roots and iss.code == "MISSING_TITLE":
-            continue
-        if (ai_field_paths & {"description", "content", "goal"}) and iss.code in {
-            "MISSING_CONTENT",
-            "DESCRIPTION_REQUIRED",
-        }:
-            continue
-        filtered_issues.append(iss)
-    issues = filtered_issues
-    issues.extend(ai_issues)
-    can_plan = can_plan and not any(issue.blocking for issue in ai_issues)
+        issue_index[key] = issue_index[point_key] = len(issues)
+        issues.append(issue)
+
+    if extracted.has_conflict and not any(
+        _uf1_issue_point(i) in _UF1_CONFLICT_POINTS
+        or "CONFLICT" in i.code
+        or "mâu thuẫn" in i.message.casefold()
+        for i in issues if i.blocking
+    ):
+        issues.append(
+            ClarificationIssue(
+                code="AI_CONFLICT",
+                field_path="summary",
+                message="Bản tóm tắt có thông tin chưa khớp.",
+                question="Bạn muốn sửa thông tin nào?",
+                blocking=True,
+            )
+        )
+    can_plan = not any(issue.blocking for issue in issues)
     final_summary = merged_summary.model_copy(
         update={
             "clarification_issues": issues,

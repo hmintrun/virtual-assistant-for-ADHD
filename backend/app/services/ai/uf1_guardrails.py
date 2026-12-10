@@ -17,6 +17,7 @@ from app.schemas.task import (
     TaskExtractionResult,
 )
 from app.services.ai._facade import datetime_cls
+from app.services.ai.prompts import UF1_FALLBACK_QUESTIONS
 from app.services.ai.sanitization import (
     _I3_EVENING_PERIOD_RE,
     _I3_MORNING_PERIOD_RE,
@@ -27,15 +28,23 @@ from app.services.ai.sanitization import (
     _T19_DEADLINE_KEYWORD_RE,
     _TIER3_BUSY_HINT_RE,
     _TIER3_DAILY_RE,
+    _UF1_CONFLICT_POINTS,
     _UF1_FOLLOWUP_FIELDS,
+    _UF1_MISSING_POINTS,
     _content_word_tokens,
     _extract_explicit_duration_minutes,
     _extract_grounded_quantitative_scope,
+    _has_vietnamese_diacritics,
     _is_predominantly_english,
     _is_vietnamese_input,
     _requests_default_availability,
     _shift_hhmm_plus_12h,
     _strip_time_clauses_from_scope,
+    _uf1_abandoned_question_terms,
+    _uf1_issue_point,
+    _uf1_question_key,
+    _uf1_question_mentions_abandoned,
+    _uf1_question_point,
 )
 from app.services.ai.temporal_anchoring import (
     _I4_PURE_TEMPORAL_FOLDED_TOKENS,
@@ -54,6 +63,36 @@ from app.utils.temporal_parser import TemporalAnchor, extract_temporal_anchors
 from app.utils.vietnamese_itn import normalize_vietnamese_transcript
 
 logger = logging.getLogger(__name__)
+
+_UF1_MISSING_MESSAGES = {
+    "description": "Cần có mô tả hoặc mục tiêu công việc.",
+    "title": "Chưa có tên công việc.",
+    "scope": "Chưa rõ kết quả cần đạt.",
+    "availability": "Chưa có khung giờ rảnh.",
+    "deadline": "Chưa có hạn chót hoặc khung thực hiện.",
+    "start": "Chưa có thời điểm bắt đầu.",
+}
+_UF1_MISSING_QUESTIONS = {
+    **UF1_FALLBACK_QUESTIONS,
+    "deadline": UF1_FALLBACK_QUESTIONS["time_constraint"],
+    "title": "Bạn muốn đặt tên cho công việc này là gì?",
+    "start": "Bạn bắt đầu được từ khi nào?",
+}
+
+
+def _accent_missing_issue(issue: ClarificationIssue) -> ClarificationIssue:
+    point = _uf1_issue_point(issue)
+    code = issue.code.strip().upper().removeprefix("AI_")
+    if point is None or code not in _UF1_MISSING_POINTS.get(point, ()):
+        return issue
+
+    updates: dict[str, str] = {}
+    if not _has_vietnamese_diacritics(issue.question):
+        updates["question"] = _UF1_MISSING_QUESTIONS[point]
+    if not _has_vietnamese_diacritics(issue.message):
+        updates["message"] = _UF1_MISSING_MESSAGES[point]
+    return issue.model_copy(update=updates) if updates else issue
+
 
 def resolve_current_dt(timezone_name: str, reference_now: datetime | None = None) -> datetime:
     """Lấy đối tượng datetime hiện tại có múi giờ người dùng để Python kiểm chứng mốc thời gian."""
@@ -156,7 +195,56 @@ def enforce_uf1_temporal_guardrails(
                 timezone=anchor_tz,
             )
 
-    questions = list(result.clarification_questions)
+    abandoned_terms = _uf1_abandoned_question_terms(
+        followup_message or user_input or "", result.abandoned_phrases
+    )
+    issues = [
+        issue for issue in result.clarification_issues
+        if not _uf1_question_mentions_abandoned(issue.question, abandoned_terms)
+    ]
+    stale_conflict = any(
+        _uf1_question_mentions_abandoned(issue.question, abandoned_terms)
+        and (_uf1_issue_point(issue) in _UF1_CONFLICT_POINTS or "CONFLICT" in issue.code.upper())
+        for issue in result.clarification_issues
+    ) or any(
+        _uf1_question_mentions_abandoned(question, abandoned_terms)
+        and _uf1_question_point(question) in _UF1_CONFLICT_POINTS
+        for question in result.clarification_questions
+    )
+    seen_questions = {_uf1_question_key(issue.question) for issue in issues}
+    if _has_vietnamese_diacritics(user_input or ""):
+        issues = [_accent_missing_issue(issue) for issue in issues]
+        seen_questions.update(_uf1_question_key(issue.question) for issue in issues)
+    structured_points = {_uf1_issue_point(issue) for issue in issues if issue.blocking}
+    questions: list[str] = []
+    for question in result.clarification_questions:
+        key = _uf1_question_key(question)
+        point = _uf1_question_point(question)
+        if (
+            not key or key in seen_questions
+            or _uf1_question_mentions_abandoned(question, abandoned_terms)
+        ):
+            continue
+        if point is not None and point in structured_points and not (
+            point == "availability" and extract_temporal_anchors(
+                question, reference_now=anchor_ref_for_filter, timezone=anchor_tz,
+            )
+        ):
+            # Câu hỏi giờ rảnh có ngày hoặc buổi riêng chỉ trùng khi khớp chính câu hỏi.
+            continue
+        seen_questions.add(key)
+        questions.append(question)
+    keep_conflict = not stale_conflict or any(
+        "CONFLICT" in issue.code.upper() or _uf1_issue_point(issue) in _UF1_CONFLICT_POINTS
+        for issue in issues
+    ) or any(_uf1_question_point(question) in _UF1_CONFLICT_POINTS for question in questions)
+    result = result.model_copy(
+        update={
+            "clarification_issues": issues,
+            "clarification_questions": list(questions),
+            "has_conflict": result.has_conflict and keep_conflict,
+        }
+    )
     force_incomplete = False
     result_updates: dict[str, Any] = {}
     english_questions_filtered = False
@@ -646,10 +734,7 @@ def enforce_uf1_temporal_guardrails(
             result_updates["scope"] = cleaned_scope
             if cleaned_scope is None:
                 force_incomplete = True
-                scope_q = (
-                    "Phạm vi hoặc kết quả đầu ra mong muốn của việc này là gì "
-                    "(ví dụ: số trang, số bài, mức độ hoàn thiện)?"
-                )
+                scope_q = UF1_FALLBACK_QUESTIONS["scope"]
                 if not any("phạm vi" in q.lower() or "kết quả" in q.lower() for q in questions):
                     questions.append(scope_q)
 
@@ -792,7 +877,9 @@ def enforce_uf1_temporal_guardrails(
                 "số câu",
             )
             questions = [
-                q for q in questions if not any(kw in q.lower() for kw in _scope_q_kws)
+                q for q in questions
+                if _uf1_question_point(q) != "scope"
+                and not any(kw in q.lower() for kw in _scope_q_kws)
             ]
             cur_issues = list(
                 result_updates.get("clarification_issues", result.clarification_issues)
@@ -1052,7 +1139,7 @@ def enforce_uf1_temporal_guardrails(
                         update={"deadline": None, "time_constraint": None}
                     )
                     force_incomplete = True
-                    t19_dl_q = "Khi nào bạn cần hoàn thành xong công việc này (hạn chót)?"
+                    t19_dl_q = UF1_FALLBACK_QUESTIONS["time_constraint"]
                     if not any(
                         kw in q.lower()
                         for q in questions
@@ -1063,11 +1150,10 @@ def enforce_uf1_temporal_guardrails(
         if not rejected_busy_deadline:
             normalized_deadline = normalize_dt_for_compare(end, current_dt)
             if normalized_deadline <= current_dt:
-                past_question = (
-                    "Hạn chót bạn nêu đang nằm ở thời điểm đã qua so với hiện tại, "
-                    "bạn xác nhận lại ngày giờ hoàn thành mới giúp mình nhé?"
-                )
-                if not any("đã qua" in q or "quá khứ" in q for q in questions):
+                past_question = "Hạn chót đã qua. Bạn muốn đổi sang lúc nào?"
+                if "past" not in structured_points and not any(
+                    _uf1_question_point(q) == "past" for q in questions
+                ):
                     questions.append(past_question)
                 return result.model_copy(
                     update={
@@ -1092,6 +1178,32 @@ def enforce_uf1_temporal_guardrails(
                 )
             else:
                 norm_start = tz_ref_dt
+
+            # Giữ mốc bắt đầu tường minh khi nó mâu thuẫn với hạn, kể cả khi LLM
+            # thay mốc này bằng ngày hiện tại. UF1 sẽ yêu cầu sửa cả ràng buộc.
+            explicit_starts = [
+                datetime.fromisoformat(f"{anchor.resolved_date}T{anchor.start_local}")
+                .replace(tzinfo=tz_ref_dt.tzinfo)
+                for anchor in (resolved_followup_anchors if followup_message else anchors)
+                if anchor.has_explicit_clock_time
+                and anchor.resolved_date
+                and anchor.start_local
+                and not anchor.weekday_date_conflict
+                and re.match(r"^bắt đầu\s+(?:(?:lúc|từ)\s+)?\d", anchor.raw_span, re.IGNORECASE)
+            ]
+            if (
+                kind == "deadline"
+                and resolved_tz == anchor_tz
+                and len(explicit_starts) == 1
+                and explicit_starts[0] >= norm_end
+            ):
+                norm_start = explicit_starts[0]
+            if norm_start >= norm_end:
+                force_incomplete = True
+                if "order" not in structured_points and not any(
+                    _uf1_question_point(q) == "order" for q in questions
+                ):
+                    questions.append("Bạn muốn đổi giờ bắt đầu hay hạn chót?")
             updated_tc = ExtractedTimeConstraint(
                 kind=kind,
                 start_at=norm_start,
@@ -1103,6 +1215,8 @@ def enforce_uf1_temporal_guardrails(
                 "deadline": norm_end,
                 "time_constraint": updated_tc,
             }
+            if norm_start >= norm_end:
+                final_updates["has_conflict"] = True
             positive_windows = [
                 w
                 for w in current_windows
@@ -1128,13 +1242,9 @@ def enforce_uf1_temporal_guardrails(
                     len(earliest_win_dates) == len(positive_windows)
                     and all(d > norm_end.date() for d in earliest_win_dates)
                 ):
-                    after_dl_q = (
-                        "Khung giờ rảnh bạn nêu đang nằm sau hạn chót hoàn thành, "
-                        "bạn kiểm tra và điều chỉnh lại giờ rảnh hoặc hạn chót giúp mình nhé?"
-                    )
-                    if not any(
-                        "sau hạn chót" in q.lower() or "mâu thuẫn" in q.lower()
-                        for q in questions
+                    after_dl_q = "Bạn muốn đổi giờ rảnh sau hạn chót hay dời hạn?"
+                    if "outside" not in structured_points and not any(
+                        _uf1_question_point(q) == "outside" for q in questions
                     ):
                         questions.append(after_dl_q)
                     final_updates["has_conflict"] = True

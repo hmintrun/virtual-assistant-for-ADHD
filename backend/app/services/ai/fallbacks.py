@@ -43,6 +43,7 @@ from app.services.ai.sanitization import (
     _TIER3_WEEKDAYS_RE,
     _TIER3_WEEKEND_RE,
     _UF1_RELATIVE_DATE_RE,
+    _uf1_issue_point,
 )
 from app.services.ai.temporal_anchoring import _is_busy_or_excluded_anchor, _same_clause_prefix
 from app.services.ai.uf1_guardrails import normalize_dt_for_compare, resolve_current_dt
@@ -389,16 +390,23 @@ class AIFallbackBase(AIHedgingBase):
                     if req and req not in prev_extra:
                         prev_extra.append(req)
 
-        questions: list[str] = []
-        if not content_val:
-            questions.append(UF1_FALLBACK_QUESTIONS["description"])
-        if not prev_scope:
-            questions.append(UF1_FALLBACK_QUESTIONS["scope"])
-        if not prev_slots and not prev_windows:
-            questions.append(UF1_FALLBACK_QUESTIONS["availability"])
-        if prev_deadline is None:
-            questions.append(UF1_FALLBACK_QUESTIONS["time_constraint"])
-        if not questions:
+        required = {
+            "description": bool(content_val),
+            "scope": bool(prev_scope),
+            "availability": bool(prev_slots or prev_windows),
+            "deadline": bool(prev_deadline or (prev_tc and (prev_tc.deadline_at or prev_tc.finish_by_at))),
+        }
+        issues = [
+            issue for issue in (previous_draft.clarification_issues if previous_draft else [])
+            if not required.get(_uf1_issue_point(issue) or "")
+        ]
+        covered = {_uf1_issue_point(issue) for issue in issues if issue.blocking}
+        questions = [
+            UF1_FALLBACK_QUESTIONS["time_constraint" if field == "deadline" else field]
+            for field, present in required.items()
+            if not present and field not in covered
+        ]
+        if not questions and not covered:
             questions.append(UF1_FALLBACK_NOTICE)
 
         summary_text = (
@@ -415,7 +423,7 @@ class AIFallbackBase(AIHedgingBase):
             structured_free_windows=prev_windows,
             goal=previous_draft.goal if previous_draft else None,
             time_constraint=prev_tc,
-            clarification_issues=previous_draft.clarification_issues if previous_draft else [],
+            clarification_issues=issues,
             deadline=prev_deadline,
             extra_requirements=prev_extra,
             is_complete=False,

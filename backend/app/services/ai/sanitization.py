@@ -7,6 +7,7 @@ import re
 import unicodedata
 from decimal import Decimal
 
+from app.schemas.common import ClarificationIssue
 from app.schemas.task import (
     LLMTaskExtractionPayload,
 )
@@ -29,6 +30,129 @@ _UF1_AUDIO_NO_SPEECH_SENTINEL_RE = re.compile(
 )
 _UF1_HINT_UNSAFE_RE = re.compile(r"[\x00-\x1f\x7f\r\n\t`\"'\[\]{}<>|\\#]+")
 _UF1_MAX_HINT_CHARS = 400
+
+
+def _uf1_question_key(question: str) -> str:
+    """So sánh câu hỏi qua khác biệt về kiểu chữ, khoảng trắng và dấu câu."""
+    return " ".join(re.findall(r"\w+", unicodedata.normalize("NFC", question).casefold()))
+
+
+def _uf1_abandoned_question_terms(
+    source: str, abandoned_phrases: list[str]
+) -> tuple[str, ...]:
+    """Tìm cụm đã hủy trong lượt này và loại cụm được dùng lại sau khi tự sửa."""
+    repair = re.search(
+        r"\b(?:à\s+nhầm|à\s+quên|thôi\s+đổi|sửa\s+lại|đính\s+chính|thay\s+vì)\b",
+        source,
+        re.IGNORECASE,
+    )
+    if not repair or not abandoned_phrases:
+        return ()
+    old_text = f" {_uf1_question_key(normalize_vietnamese_transcript(source[:repair.start()]))} "
+    new_text = f" {_uf1_question_key(normalize_vietnamese_transcript(source[repair.end():]))} "
+    terms: list[str] = []
+    for phrase in abandoned_phrases:
+        key = _uf1_question_key(normalize_vietnamese_transcript(phrase))
+        term = re.sub(r"^(?:mình )?(?:rảnh|hạn chót|hạn)(?: là)? ", "", key)
+        if len(term.split()) >= 2 and f" {key} " in old_text and f" {term} " not in new_text:
+            terms.append(term)
+    return tuple(terms)
+
+
+def _uf1_question_mentions_abandoned(question: str, terms: tuple[str, ...]) -> bool:
+    if not terms:
+        return False
+    key = f" {_uf1_question_key(normalize_vietnamese_transcript(question))} "
+    return any(f" {term} " in key for term in terms)
+
+
+_UF1_MISSING_POINTS = {
+    "description": {"MISSING_CONTENT", "CONTENT_MISSING", "MISSING_DESCRIPTION", "DESCRIPTION_REQUIRED"},
+    "title": {"MISSING_TITLE", "TITLE_MISSING", "TITLE_REQUIRED"},
+    "scope": {"MISSING_SCOPE", "SCOPE_MISSING", "SCOPE_REQUIRED"},
+    "availability": {
+        "MISSING_AVAILABILITY", "AVAILABILITY_REQUIRED", "EMPTY_AVAILABILITY",
+        "MISSING_FREE_TIME", "AVAILABILITY_MISSING", "MISSING_FREE_WINDOW",
+    },
+    "deadline": {"MISSING_TIME_CONSTRAINT", "TIME_CONSTRAINT_REQUIRED", "MISSING_DEADLINE", "DEADLINE_MISSING", "MISSING_END_TIME"},
+    "start": {"MISSING_START_TIME"},
+}
+_UF1_CONFLICT_POINTS = {
+    "busy": {"CONFLICTS_WITH_BUSY_EVENT", "CALENDAR_CONFLICT", "AVAILABILITY_CONFLICTS_WITH_BUSY_EVENT"},
+    "outside": {"AVAILABILITY_OUTSIDE_TIME_CONSTRAINT", "AVAILABILITY_AFTER_DEADLINE"},
+    "past": {"END_TIME_PASSED", "DEADLINE_PASSED", "PAST_DEADLINE"},
+    "order": {"INVALID_TIME_ORDER"},
+}
+
+
+def _uf1_question_point(question: str) -> str | None:
+    """Nhận diện câu hỏi chung và xung đột có quy tắc đối chiếu rõ ràng."""
+    q = _uf1_question_key(question)
+    if re.search(r"trùng.*(?:lịch|giờ bận|cuộc họp)|(?:lịch|giờ) bận.*trùng|kín lịch|bận.*khung giờ.*khác", q):
+        return "busy"
+    if re.search(
+        r"(?:rảnh|khung giờ).*sau.*(?:hạn chót|deadline)"
+        r"|(?:hạn chót|deadline).*trước.*(?:rảnh|khung giờ)"
+        r"|(?:hạn chót|deadline).*(?:giờ rảnh|thời gian rảnh|khung giờ).*mâu thuẫn"
+        r"|(?:giờ rảnh|khung giờ).*nằm ngoài.*(?:khoảng thực hiện|thời gian thực hiện)"
+        r"|đổi (?:hạn chót|hạn) (?:hay|hoặc) (?:giờ rảnh|khung giờ)"
+        r"|đổi giờ rảnh hay điều chỉnh thời gian thực hiện",
+        q,
+    ):
+        return "outside"
+    if re.search(r"(?:hạn|hoàn tất|hoàn thành).*(?:đã qua|quá khứ)", q):
+        return "past"
+    if re.search(r"bắt đầu.*(?:hay|sau|muộn hơn).*(?:hạn chót|deadline)|(?:hạn chót|deadline).*trước.*bắt đầu", q):
+        return "order"
+    if re.search(
+        r"\b(?:hay|hoặc|nào trong hai|định dạng|format|công cụ|mẫu nào|mâu thuẫn"
+        r"|xác nhận|không khớp|cụ thể từ|buổi|thứ|ngày \d+|\d+ giờ)\b", q,
+    ):
+        return None
+    if re.search(
+        r"\b(?:giờ rảnh|thời gian rảnh|rảnh (?:ngày|khi|lúc|vào|khung)|khung giờ (?:cụ thể )?nào)\b"
+        r"|\b(?:khi|lúc) nào.*\brảnh\b", q,
+    ):
+        return "availability"
+    if re.search(
+        r"\b(?:hạn chót|deadline)\b|\b(?:hoàn thành|hoàn tất).*\b(?:khi|lúc|ngày) nào\b", q
+    ):
+        return "deadline"
+    if re.search(r"\bbắt đầu.*(?:khi nào|lúc nào)\b", q):
+        return "start"
+    if re.search(r"\b(?:phạm vi|đầu ra|kết quả|sản phẩm).*\bgì\b|\b(?:bao nhiêu|mấy) (?:trang|slide|bài|chương|phần)\b", q):
+        return "scope"
+    if re.search(r"\b(?:tên|đặt tên) (?:cho )?(?:công việc|việc này)\b", q):
+        return "title"
+    if re.search(r"\b(?:công việc cụ thể nào|nội dung.*gì|muốn làm việc gì)\b", q):
+        return "description"
+    return None
+
+
+def _uf1_asks_about_availability_slot(question: str) -> bool:
+    """Nhận diện câu hỏi về một buổi hoặc các mốc giờ của khung rảnh."""
+    return bool(re.search(
+        r"\b(?:chủ nhật|thứ (?:[2-7]|hai|ba|tư|năm|sáu|bảy)|buổi (?:sáng|trưa|chiều|tối|đêm)"
+        r"|(?:khung|rảnh) (?:sáng|trưa|chiều|tối|đêm)|ngày \d+|giờ (?:bắt đầu|kết thúc)"
+        r"|từ mấy giờ|đến mấy giờ)\b",
+        _uf1_question_key(question),
+    ))
+
+
+def _uf1_issue_point(issue: ClarificationIssue) -> str | None:
+    code = issue.code.upper().removeprefix("AI_")
+    if code.endswith(("_REVIEW_REQUIRED", "_CONFIRMATION_REQUIRED")):
+        return None
+    point = _uf1_question_point(issue.question)
+    message_point = _uf1_question_point(issue.message)
+    if message_point in _UF1_CONFLICT_POINTS:
+        return message_point
+    if point in _UF1_CONFLICT_POINTS or code == "CLARIFICATION":
+        return point
+    for known_point, codes in (_UF1_MISSING_POINTS | _UF1_CONFLICT_POINTS).items():
+        if code in codes:
+            return known_point
+    return None
 
 
 def _normalize_audio_mime_type(mime_type: str) -> str:
@@ -839,6 +963,10 @@ def _is_predominantly_english(text: str) -> bool:
         if w.lower() in _EN_CLARIFICATION_WORDS
     }
     return len(matched_en) >= 2
+
+
+def _has_vietnamese_diacritics(text: str) -> bool:
+    return bool(_VI_DIACRITIC_RE.search(unicodedata.normalize("NFC", text)))
 
 
 def _is_vietnamese_input(text: str) -> bool:
