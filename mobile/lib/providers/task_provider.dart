@@ -758,10 +758,19 @@ class TaskProvider extends ChangeNotifier {
         'Cần lưu và kiểm tra bản nháp trên máy chủ trước.',
       );
     if (!draft.canPlan) {
-      final questions = draft.clarificationIssues
-          .where((issue) => issue['blocking'] == true)
-          .map((i) => i['question'] ?? i['message'])
-          .whereType<String>();
+      final seen = <String>{};
+      final questions = <String>[];
+      for (final issue in draft.clarificationIssues) {
+        if (issue['blocking'] != true) continue;
+        final text = (issue['question'] ?? issue['message'])?.toString().trim();
+        if (text == null || text.isEmpty) continue;
+        final key = text
+            .toLowerCase()
+            .replaceAll(RegExp(r'[^\p{L}\p{N}\s]+', unicode: true), ' ')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        if (seen.add(key)) questions.add(text);
+      }
       throw ApiException(
         questions.isEmpty
             ? 'Bổ sung các thông tin còn thiếu trước khi lập kế hoạch.'

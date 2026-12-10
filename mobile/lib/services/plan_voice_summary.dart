@@ -149,22 +149,129 @@ class PlanVoiceSummary {
       if (slots.isEmpty && !hasAvailability) 'giờ rảnh',
       if (deadline == null) 'hạn chót',
     ];
+    final missingFields = <String>{
+      if (cleanScope.isEmpty) 'scope',
+      if (slots.isEmpty && !hasAvailability) 'availability',
+      if (deadline == null) 'time_constraint',
+    };
     if (missing.isNotEmpty) {
       final list = missing.length == 1
           ? missing.single
           : '${missing.sublist(0, missing.length - 1).join(', ')} và ${missing.last}';
       parts.add('Bạn còn thiếu $list.');
     }
-    // Đọc đủ các câu hỏi đang chặn (gộp 1 vòng như UF1), tối đa 3 câu cho ngắn.
-    final questions = <String>{
-      for (final q in [reviewQuestion ?? '', ...reviewQuestions])
-        if (q.trim().isNotEmpty) q.trim(),
-    }.take(3).toList();
+    // Đọc đủ các câu hỏi đang chặn (gộp 1 vòng như UF1), tối đa 3 câu cho ngắn;
+    // loại bỏ câu trùng hoặc hỏi lại đúng trường vừa nêu trong "Bạn còn thiếu...".
+    final questions = _dedupeRecapQuestions(
+      [reviewQuestion ?? '', ...reviewQuestions],
+      missingFields: missingFields,
+    );
     parts.addAll(questions);
     parts.add(missing.isEmpty && questions.isEmpty
         ? 'Đủ rồi nè. Bạn bấm Tạo phương án, hoặc chạm Chỉnh sửa rồi nói thêm với mình nhé.'
         : 'Bạn sửa tay ở trên, hoặc chạm Chỉnh sửa rồi nói với mình nhé.');
     return parts.join(' ');
+  }
+
+  static List<String> _dedupeRecapQuestions(
+    List<String> rawQuestions, {
+    required Set<String> missingFields,
+  }) {
+    final seenKeys = <String>{};
+    final result = <String>[];
+    for (final raw in rawQuestions) {
+      final collapsed = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (collapsed.isEmpty) continue;
+      final sentences = collapsed
+          .split(RegExp(r'(?<=[.?!])\s+'))
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList(growable: false);
+      final keptSentences = <String>[];
+      for (final sentence in sentences) {
+        final key = _normalizeRecapKey(sentence);
+        if (key.isEmpty || seenKeys.contains(key)) continue;
+        if (missingFields.isNotEmpty &&
+            _isRedundantMissingFieldPrompt(sentence, missingFields)) {
+          continue;
+        }
+        seenKeys.add(key);
+        keptSentences.add(sentence);
+      }
+      if (keptSentences.isEmpty) continue;
+      result.add(keptSentences.join(' '));
+      if (result.length >= 3) break;
+    }
+    return result;
+  }
+
+  static String _normalizeRecapKey(String text) => text
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^\p{L}\p{N}\s]+', unicode: true), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  static bool _isRedundantMissingFieldPrompt(
+    String sentence,
+    Set<String> missingFields,
+  ) {
+    final lower = sentence.toLowerCase();
+    const keepKeywords = [
+      'trùng',
+      'xung đột',
+      'vượt',
+      'quá hạn',
+      'không kịp',
+      'mâu thuẫn',
+      'giữ',
+      'hiện tại',
+      'đề xuất',
+      'sửa thành',
+      'cập nhật',
+      'chọn',
+      'làm rõ',
+      'cụ thể hơn',
+      'hay ',
+    ];
+    if (keepKeywords.any(lower.contains)) return false;
+
+    final mentioned = <String>{};
+    if (const [
+      'phạm vi',
+      'bao nhiêu chương',
+      'bao nhiêu trang',
+      'đầu ra',
+      'kết quả mong muốn',
+      'kết quả hoặc sản phẩm',
+      'scope',
+    ].any(lower.contains)) {
+      mentioned.add('scope');
+    }
+    if (const [
+      'giờ rảnh',
+      'thời gian rảnh',
+      'khung giờ',
+      'khi nào bạn rảnh',
+      'lúc nào bạn rảnh',
+      'rảnh vào',
+      'rảnh lúc',
+      'rảnh từ',
+      'free time',
+    ].any(lower.contains)) {
+      mentioned.add('availability');
+    }
+    if (const [
+      'hạn chót',
+      'deadline',
+      'thời hạn',
+      'khi nào cần xong',
+      'xong trước',
+      'hoàn thành trước',
+      'nộp trước',
+    ].any(lower.contains)) {
+      mentioned.add('time_constraint');
+    }
+    return mentioned.isNotEmpty && mentioned.every(missingFields.contains);
   }
 
   static const String draftNeedsDetailPrompt =

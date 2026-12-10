@@ -549,6 +549,32 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     }
   }
 
+  SummaryClarificationPlan _clarificationPlanFor(
+    TaskProvider task, {
+    String? scopeOverride,
+  }) {
+    final draft = task.draft;
+    final scopeText = (scopeOverride ?? _scopeController.text).trim();
+    final hasTitleEdited =
+        draft != null && task.title.trim() != draft.title.trim();
+    final hasScopeEdited = draft != null && scopeText != draft.scope;
+    final hasAvailEdited =
+        draft != null && (task.availability != null || task.availabilityCleared);
+    final hasDeadlineEdited =
+        draft != null && task.deadline != _initialDeadline;
+    return buildSummaryClarificationPlan(
+      draft?.clarificationIssues ?? const <JsonMap>[],
+      hasTitle: task.title.trim().isNotEmpty,
+      hasTitleEdited: hasTitleEdited,
+      hasScope: scopeText.isNotEmpty,
+      hasScopeEdited: hasScopeEdited,
+      hasAvailability: task.hasAvailability,
+      hasAvailabilityEdited: hasAvailEdited,
+      hasDeadline: task.deadline != null,
+      hasDeadlineEdited: hasDeadlineEdited,
+    );
+  }
+
   Future<void> _continue({bool createCandidate = true}) async {
     _invalidateVoice();
     unawaited(_hush());
@@ -595,10 +621,13 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         blockers.isNotEmpty &&
         answer.isEmpty &&
         !hasFormChanges) {
+      final plan = _clarificationPlanFor(task, scopeOverride: scope);
       final hasReviewBlockers = blockers.any(isReviewRequiredIssue);
-      if (hasReviewBlockers) {
+      if (hasReviewBlockers || plan.otherQuestions.isNotEmpty) {
         setState(() {
-          _clarificationError = 'Nhập ngắn gọn hoặc chọn 1 gợi ý ở trên nhé.';
+          _clarificationError = hasReviewBlockers
+              ? 'Nhập ngắn gọn hoặc chọn 1 gợi ý ở trên nhé.'
+              : 'Nhập câu trả lời ngắn gọn ở trên nhé.';
         });
       } else {
         if (scope.isEmpty) _scopeFocusNode.requestFocus();
@@ -816,23 +845,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
             task.availability != null ||
             task.availabilityCleared ||
             task.deadline != _initialDeadline);
-    final hasScopeEdited = draft != null && scopeText != draft.scope;
-    final hasAvailEdited =
-        draft != null && (task.availability != null || task.availabilityCleared);
-    final hasDeadlineEdited =
-        draft != null && task.deadline != _initialDeadline;
-
-    final missingRequiredQuestions = _requiredQuestions(
-      issues.where((issue) => !isReviewRequiredIssue(issue)).toList(),
-      hasScope: scopeText.isNotEmpty && hasScopeEdited,
-      hasAvailability: task.hasAvailability && hasAvailEdited,
-      hasDeadline: task.deadline != null && hasDeadlineEdited,
-    );
-    final reviewQuestions = _requiredQuestions(
-      issues.where(isReviewRequiredIssue).toList(),
-    );
-    final hasQuestions =
-        missingRequiredQuestions.isNotEmpty || reviewQuestions.isNotEmpty;
+    final clarificationPlan = _clarificationPlanFor(task);
+    final missingRequiredQuestions = clarificationPlan.missingQuestions;
+    final reviewQuestions = clarificationPlan.reviewQuestions;
+    final hasQuestions = clarificationPlan.hasAnyBlockingQuestions;
     final locallyReadyToPlan = !task.canPlan &&
         hasLocalFormChanges &&
         title.trim().isNotEmpty &&
@@ -886,12 +902,6 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final editableSlots = task.editableAvailabilitySlots;
     final canUseQuickDefaults = !task.canPlan &&
         (scopeText.isEmpty || task.deadline == null || !task.hasAvailability);
-    final spokenQuestions = [
-      for (final issue in blockers)
-        if ((issue['question'] ?? issue['message'])?.toString().trim()
-            case final String text when text.isNotEmpty)
-          text,
-    ];
     _recapIfFresh(
       task,
       PlanVoiceSummary.draftRecap(
@@ -902,7 +912,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
           for (final slot in editableSlots) (start: slot.start, end: slot.end),
         ],
         hasAvailability: task.hasAvailability,
-        reviewQuestions: spokenQuestions,
+        reviewQuestions: clarificationPlan.spokenQuestions,
       ),
     );
 
@@ -1073,6 +1083,13 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                               onChanged: task.setSummaryTitle,
                             ),
                           ],
+                          if (clarificationPlan.missingByField['description']
+                              case final String hint)
+                            _SummaryFieldHint(
+                              key: const ValueKey(
+                                  'summary-field-hint-description'),
+                              text: hint,
+                            ),
                         ],
                       ),
                     ),
@@ -1156,6 +1173,12 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                               ),
                             ),
                           ),
+                          if (clarificationPlan.missingByField['scope']
+                              case final String hint)
+                            _SummaryFieldHint(
+                              key: const ValueKey('summary-field-hint-scope'),
+                              text: hint,
+                            ),
                         ],
                       ),
                     ),
@@ -1309,6 +1332,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                   ],
                                 ),
                               ],
+                          ],
+                          if (clarificationPlan.missingByField['availability']
+                              case final String hint) ...[
+                            _SummaryFieldHint(
+                              key: const ValueKey(
+                                  'summary-field-hint-availability'),
+                              text: hint,
+                            ),
                           ],
                           const SizedBox(height: 8),
                           OutlinedButton.icon(
@@ -1503,13 +1534,25 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                 ],
                               ],
                             );
-                            if (!compact) return infoRow;
+                            final deadlineHint =
+                                clarificationPlan.missingByField['time_constraint'];
+                            if (!compact && deadlineHint == null) {
+                              return infoRow;
+                            }
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 infoRow,
-                                const SizedBox(height: 10),
-                                pickDateBtn,
+                                if (compact) ...[
+                                  const SizedBox(height: 10),
+                                  pickDateBtn,
+                                ],
+                                if (deadlineHint != null)
+                                  _SummaryFieldHint(
+                                    key: const ValueKey(
+                                        'summary-field-hint-time_constraint'),
+                                    text: deadlineHint,
+                                  ),
                               ],
                             );
                           }),
@@ -1520,17 +1563,60 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                 ),
               ),
               const SizedBox(height: 10),
-              if (task.hasConflict ||
-                  (task.draft?.clarificationIssues.any((issue) =>
-                          issue['blocking'] == true &&
-                          const {
-                            'AI_CONFLICT',
-                            'INVALID_TIME_ORDER',
-                            'END_TIME_PASSED',
-                            'AVAILABILITY_OUTSIDE_TIME_CONSTRAINT',
-                            'CONFLICTS_WITH_BUSY_EVENT',
-                          }.contains(issue['code'])) ??
-                      false)) ...[
+              if (hasBlockingConflict) ...[
+                if (clarificationPlan.conflictQuestions.isNotEmpty) ...[
+                  MelbelCard(
+                    key: const ValueKey('summary-conflict-card'),
+                    tone: MelbelCardTone.amber,
+                    elevated: false,
+                    flatSpecShadow: false,
+                    borderRadius: MelbelMetrics.cardRadius,
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (var i = 0;
+                            i < clarificationPlan.conflictQuestions.length;
+                            i++)
+                          Padding(
+                            padding: EdgeInsets.only(
+                              bottom: i ==
+                                      clarificationPlan
+                                              .conflictQuestions.length -
+                                          1
+                                  ? 0
+                                  : 6,
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Icon(
+                                    Icons.schedule_rounded,
+                                    size: 16,
+                                    color: palette.onAmberSoft,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    clarificationPlan.conflictQuestions[i],
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: palette.onAmberSoft,
+                                      fontWeight: FontWeight.w600,
+                                      height: 1.38,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 SecondaryCta(
                   label: 'Điều chỉnh thời gian',
                   icon: Icons.schedule_rounded,
@@ -1553,7 +1639,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
               ],
               if (task.draft != null &&
                   !task.canPlan &&
-                  reviewQuestions.isNotEmpty) ...[
+                  (reviewQuestions.isNotEmpty ||
+                      clarificationPlan.otherQuestions.isNotEmpty)) ...[
                 MelbelCard(
                   color: MelbelCalmSurface.warmCard(isDark),
                   elevated: false,
@@ -1564,12 +1651,17 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       MelbelStatusPill(
-                        label: 'Cần xác nhận',
+                        label: reviewQuestions.isNotEmpty
+                            ? 'Cần xác nhận'
+                            : 'Cần làm rõ',
                         icon: Icons.help_outline_rounded,
                         tone: MelbelCardTone.amber,
                       ),
                       const SizedBox(height: 8),
-                      for (final question in reviewQuestions)
+                      for (final question in [
+                        ...reviewQuestions,
+                        ...clarificationPlan.otherQuestions,
+                      ])
                         Padding(
                           padding: const EdgeInsets.only(bottom: 7),
                           child: Text(
@@ -1670,7 +1762,9 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                           fillColor: isDark
                               ? palette.background
                               : palette.mutedSurface,
-                          labelText: 'Hoặc nhập giờ/giá trị mới',
+                          labelText: reviewQuestions.isNotEmpty
+                              ? 'Hoặc nhập giờ/giá trị mới'
+                              : 'Trả lời ngắn gọn tại đây',
                           labelStyle: textTheme.bodyMedium?.copyWith(
                             color: palette.onSurfaceVariant,
                           ),
@@ -1766,30 +1860,24 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                   icon: const Icon(Icons.drafts_outlined, size: 18),
                   label: const Text('Lưu nháp'),
                 );
+                final hasNonReviewClarification =
+                    missingRequiredQuestions.isNotEmpty ||
+                        clarificationPlan.conflictQuestions.isNotEmpty ||
+                        clarificationPlan.otherQuestions.isNotEmpty;
+                final canSubmitCreate = task.canPlan ||
+                    locallyReadyToPlan ||
+                    (reviewQuestions.isEmpty && hasNonReviewClarification);
                 final primaryBtn = PrimaryCta(
                   height: 50,
-                  label: task.canPlan ||
-                          locallyReadyToPlan ||
-                          (reviewQuestions.isEmpty &&
-                              missingRequiredQuestions.isNotEmpty)
+                  label: canSubmitCreate
                       ? (_isSubmitting ? 'Đang xử lý…' : 'Tạo phương án')
                       : reviewQuestions.isNotEmpty
                           ? 'Gửi xác nhận'
                           : 'Thử lại',
-                  icon: task.canPlan ||
-                          locallyReadyToPlan ||
-                          (reviewQuestions.isEmpty &&
-                              missingRequiredQuestions.isNotEmpty)
-                      ? Icons.arrow_forward
-                      : null,
+                  icon: canSubmitCreate ? Icons.arrow_forward : null,
                   onPressed: _isSubmitting || task.isApiBusy
                       ? null
-                      : () => _continue(
-                            createCandidate: task.canPlan ||
-                                locallyReadyToPlan ||
-                                (reviewQuestions.isEmpty &&
-                                    missingRequiredQuestions.isNotEmpty),
-                          ),
+                      : () => _continue(createCandidate: canSubmitCreate),
                 );
                 _primaryVoiceAction = primaryBtn.onPressed;
                 final voiceBtn = SecondaryCta(
@@ -1865,121 +1953,510 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
 // -------------------------------------------------------------
 // D-18 Unclear or Conflicting Info Screen (TimeConflictScreen)
 // -------------------------------------------------------------
-List<String> _requiredQuestions(
+@visibleForTesting
+class SummaryClarificationPlan {
+  const SummaryClarificationPlan({
+    required this.missingByField,
+    required this.missingQuestions,
+    required this.reviewQuestions,
+    required this.conflictQuestions,
+    required this.otherQuestions,
+    required this.spokenQuestions,
+  });
+
+  final Map<String, String> missingByField;
+  final List<String> missingQuestions;
+  final List<String> reviewQuestions;
+  final List<String> conflictQuestions;
+  final List<String> otherQuestions;
+  final List<String> spokenQuestions;
+
+  bool get hasAnyBlockingQuestions =>
+      missingQuestions.isNotEmpty ||
+      reviewQuestions.isNotEmpty ||
+      conflictQuestions.isNotEmpty ||
+      otherQuestions.isNotEmpty;
+}
+
+class _SummaryFieldHint extends StatelessWidget {
+  const _SummaryFieldHint({
+    super.key,
+    required this.text,
+  });
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.melbel;
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(
+              Icons.info_outline_rounded,
+              size: 15,
+              color: palette.amberInk,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              text,
+              style: textTheme.bodySmall?.copyWith(
+                color: palette.amberInk,
+                fontWeight: FontWeight.w600,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String _normalizeClarificationKey(String text) => text
+    .toLowerCase()
+    .replaceAll(RegExp(r'[^\p{L}\p{N}\s]+', unicode: true), ' ')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+String _cleanClarificationText(String raw) {
+  final collapsed = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (collapsed.isEmpty) return '';
+  final sentences = collapsed
+      .split(RegExp(r'(?<=[.?!])\s+'))
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .toList(growable: false);
+  if (sentences.length <= 1) return collapsed;
+  final seen = <String>{};
+  final unique = <String>[];
+  for (final s in sentences) {
+    final key = _normalizeClarificationKey(s);
+    if (key.isEmpty || !seen.add(key)) continue;
+    unique.add(s);
+  }
+  return unique.join(' ');
+}
+
+Set<String> _detectMentionedFieldGroups(String text) {
+  final lower = text.toLowerCase();
+  final groups = <String>{};
+  if (const [
+    'khung giờ',
+    'khi nào bạn rảnh',
+    'lúc nào bạn rảnh',
+    'giờ rảnh',
+    'thời gian rảnh',
+    'rảnh vào',
+    'rảnh lúc',
+    'rảnh từ',
+    'free time',
+    'availability',
+  ].any(lower.contains)) {
+    groups.add('availability');
+  }
+  if (const [
+    'hạn chót',
+    'deadline',
+    'thời hạn',
+    'khi nào cần xong',
+    'xong trước',
+    'hoàn thành trước',
+    'nộp trước',
+    'khi nào bạn muốn bắt đầu',
+    'mấy giờ hết hạn',
+  ].any(lower.contains)) {
+    groups.add('time_constraint');
+  }
+  if (const [
+    'phạm vi',
+    'bao nhiêu chương',
+    'bao nhiêu trang',
+    'đầu ra',
+    'kết quả mong muốn',
+    'kết quả hoặc sản phẩm',
+    'mức độ hoàn thành',
+    'cụ thể phần nào',
+    'scope',
+  ].any(lower.contains)) {
+    groups.add('scope');
+  }
+  if (const [
+    'tên công việc',
+    'nội dung công việc',
+    'bạn muốn làm việc gì',
+    'công việc cụ thể là gì',
+  ].any(lower.contains)) {
+    groups.add('description');
+  }
+  return groups;
+}
+
+bool _isConflictClarificationCode(String upperCode) =>
+    upperCode == 'AI_CONFLICT' ||
+    upperCode == 'INVALID_TIME_ORDER' ||
+    upperCode == 'END_TIME_PASSED' ||
+    upperCode == 'AVAILABILITY_OUTSIDE_TIME_CONSTRAINT' ||
+    upperCode == 'CONFLICTS_WITH_BUSY_EVENT' ||
+    upperCode.contains('CONFLICT');
+
+String _explicitFieldGroupForIssue(JsonMap issue, {bool includeCode = true}) {
+  final path = ((issue['field_path'] as String?) ?? '').trim().toLowerCase();
+  final field = path.startsWith('summary.') ? path.substring(8) : path;
+  final root = field.split(RegExp(r'[.\[]')).first;
+  if (const {
+    'availability',
+    'availability_ref',
+    'availability_slots',
+    'free_time',
+    'free_time_slots',
+    'structured_free_windows',
+  }.contains(root)) {
+    return 'availability';
+  }
+  if (const {
+    'time_constraint',
+    'deadline',
+    'deadline_at',
+    'finish_by_at',
+    'start_at',
+    'due_at',
+  }.contains(root)) {
+    return 'time_constraint';
+  }
+  if (const {'scope', 'expected_output', 'deliverable'}.contains(root)) {
+    return 'scope';
+  }
+  if (const {'title', 'description', 'content', 'goal', 'task'}
+      .contains(root)) {
+    return 'description';
+  }
+  if (!includeCode) return '';
+  final code = ((issue['code'] as String?) ?? '').trim().toUpperCase();
+  if (isAvailabilityClarificationIssue(issue)) return 'availability';
+  if (!_isConflictClarificationCode(code) &&
+      (code.contains('TIME') || code.contains('DEADLINE'))) {
+    return 'time_constraint';
+  }
+  if (code.contains('SCOPE') || code.contains('EXPECTED_OUTPUT')) {
+    return 'scope';
+  }
+  if (code.contains('TITLE') || code.contains('DESCRIPTION')) {
+    return 'description';
+  }
+  return '';
+}
+
+@visibleForTesting
+SummaryClarificationPlan buildSummaryClarificationPlan(
   List<JsonMap> issues, {
+  bool hasTitle = true,
+  bool hasTitleEdited = false,
   bool hasScope = false,
+  bool hasScopeEdited = false,
   bool hasAvailability = false,
+  bool hasAvailabilityEdited = false,
   bool hasDeadline = false,
+  bool hasDeadlineEdited = false,
 }) {
-  const genericCodes = {
-    'MISSING_TIME_CONSTRAINT',
-    'MISSING_AVAILABILITY',
-    'MISSING_SCOPE',
-    'MISSING_EXPECTED_OUTPUT',
-  };
-  const specificCodes = {
-    'AI_TIME_REVIEW_REQUIRED',
-    'AI_TIME_INCOMPLETE',
-    'AI_AVAILABILITY_INCOMPLETE',
-    'AI_AVAILABILITY_REVIEW_REQUIRED',
-    'AI_SCOPE_INCOMPLETE',
-  };
-  String fieldGroup(JsonMap issue) {
-    final path = ((issue['field_path'] as String?) ?? '').trim().toLowerCase();
-    final field = path.startsWith('summary.') ? path.substring(8) : path;
-    final root = field.split('.').first;
-    if (const {
-      'availability',
-      'availability_ref',
-      'availability_slots',
-      'free_time',
-    }.contains(root)) {
-      return 'availability';
+  bool isFieldFilled(String group) {
+    switch (group) {
+      case 'description':
+        return hasTitle;
+      case 'scope':
+        return hasScope;
+      case 'availability':
+        return hasAvailability;
+      case 'time_constraint':
+        return hasDeadline;
+      default:
+        return false;
     }
-    if (const {
-      'time_constraint',
-      'deadline',
-      'start_at',
-      'due_at',
-    }.contains(root)) {
-      return 'time_constraint';
-    }
-    if (const {'scope', 'expected_output'}.contains(root)) {
-      return 'scope';
-    }
-    final text = ((issue['question'] ?? issue['message'])?.toString() ?? '')
-        .toLowerCase();
-    if (text.contains('khung giờ') ||
-        text.contains('khi nào bạn rảnh') ||
-        text.contains('giờ rảnh')) {
-      return 'availability';
-    }
-    if (text.contains('hạn chót') ||
-        text.contains('khi nào bạn muốn bắt đầu')) {
-      return 'time_constraint';
-    }
-    if (text.contains('phạm vi') ||
-        text.contains('bao nhiêu chương') ||
-        text.contains('đầu ra') ||
-        text.contains('kết quả hoặc sản phẩm')) {
-      return 'scope';
-    }
-    return root;
   }
 
-  bool isResolvedLocally(JsonMap issue, String group) {
-    final code = ((issue['code'] as String?) ?? '').toUpperCase();
-    if (code.contains('REVIEW') ||
-        code.contains('CONFLICT') ||
-        code == 'INVALID_TIME_ORDER' ||
-        code == 'END_TIME_PASSED' ||
-        code == 'AVAILABILITY_OUTSIDE_TIME_CONSTRAINT') {
-      return false;
+  bool isFieldEditedAndFilled(String group) {
+    switch (group) {
+      case 'description':
+        return hasTitle && hasTitleEdited;
+      case 'scope':
+        return hasScope && hasScopeEdited;
+      case 'availability':
+        return hasAvailability && hasAvailabilityEdited;
+      case 'time_constraint':
+        return hasDeadline && hasDeadlineEdited;
+      default:
+        return false;
     }
-    final isMissingStyle = code.isEmpty ||
-        code.contains('MISSING') ||
-        code.contains('INCOMPLETE') ||
-        code.contains('AMBIGUOUS') ||
-        code.contains('EMPTY');
-    if (!isMissingStyle) return false;
-    if (group == 'availability') return hasAvailability;
-    if (group == 'time_constraint') return hasDeadline;
-    if (group == 'scope') return hasScope;
-    return false;
   }
 
-  final blockers = issues
-      .where((issue) =>
-          issue['blocking'] == true &&
-          !isResolvedLocally(issue, fieldGroup(issue)))
-      .toList();
-  final specificFields = {
-    for (final issue in blockers)
-      if (specificCodes.contains(issue['code']) &&
-          ((issue['question'] ?? issue['message'])
-                  ?.toString()
-                  .trim()
-                  .isNotEmpty ??
-              false))
-        fieldGroup(issue),
+  const catchAllCodes = {
+    'AI_CLARIFICATION',
+    'AI_CLARIFICATION_REQUIRED',
+    'CLARIFICATION_REQUIRED',
+    '',
   };
-  final questions = <String>{};
-  final seenGroups = <String>{};
-  for (final issue in blockers) {
-    final group = fieldGroup(issue);
-    if (genericCodes.contains(issue['code']) &&
-        specificFields.contains(group)) {
-      continue;
-    }
-    if (group.isNotEmpty && !seenGroups.add(group)) {
-      continue;
-    }
-    final question = (issue['question'] ?? issue['message'])?.toString().trim();
-    questions.add(question == null || question.isEmpty
+  const choiceOrConfirmCodes = {
+    'AI_SCOPE_CHOICE_REQUIRED',
+    'AI_DEADLINE_CONFIRMATION_NEEDED',
+    'AI_TITLE_CONFIRMATION_NEEDED',
+  };
+
+  final blockingIssues = issues
+      .where((issue) => issue['blocking'] == true)
+      .toList(growable: false);
+
+  final structuredCandidates = <({
+    int index,
+    int priority,
+    String code,
+    String group,
+    String text,
+    bool isReview,
+    bool isConflict,
+    bool isPureMissing,
+  })>[];
+  final catchAllCandidates = <({
+    int index,
+    String explicitGroup,
+    String text,
+  })>[];
+
+  for (var i = 0; i < blockingIssues.length; i++) {
+    final issue = blockingIssues[i];
+    final code = ((issue['code'] as String?) ?? '').trim().toUpperCase();
+    final rawText = (issue['question'] ?? issue['message'])?.toString() ?? '';
+    final cleaned = _cleanClarificationText(rawText);
+    final text = cleaned.isEmpty
         ? 'Cần bổ sung thông tin bắt buộc để lập kế hoạch.'
-        : question);
+        : cleaned;
+
+    final isReview = isReviewRequiredIssue(issue);
+    final isConflict = _isConflictClarificationCode(code);
+    final isChoice = choiceOrConfirmCodes.contains(code);
+    final isCatchAll = !isReview && !isConflict && catchAllCodes.contains(code);
+    final isIncompleteOrAmbiguous =
+        code.contains('INCOMPLETE') || code.contains('AMBIGUOUS');
+
+    if (isCatchAll) {
+      catchAllCandidates.add((
+        index: i,
+        explicitGroup: _explicitFieldGroupForIssue(issue, includeCode: false),
+        text: text,
+      ));
+      continue;
+    }
+
+    var group = _explicitFieldGroupForIssue(issue);
+    if (group.isEmpty && !isConflict) {
+      final mentioned = _detectMentionedFieldGroups(text);
+      if (mentioned.length == 1) group = mentioned.single;
+    }
+
+    // Kiểm tra đã xử lý trực tiếp trên form chưa.
+    if (!isReview && !isConflict) {
+      if (isChoice || isIncompleteOrAmbiguous) {
+        if (group.isNotEmpty && isFieldEditedAndFilled(group)) continue;
+      } else {
+        final isMissingStyle = code.contains('MISSING') ||
+            code.contains('REQUIRED') ||
+            code.contains('EMPTY');
+        if (isMissingStyle && group.isNotEmpty && isFieldFilled(group)) {
+          continue;
+        }
+      }
+    }
+
+    final int priority;
+    if (isReview) {
+      priority = 0;
+    } else if (isConflict) {
+      priority = 1;
+    } else if (isChoice) {
+      priority = 2;
+    } else if (isIncompleteOrAmbiguous) {
+      priority = 3;
+    } else {
+      priority = 4;
+    }
+
+    structuredCandidates.add((
+      index: i,
+      priority: priority,
+      code: code,
+      group: group,
+      text: text,
+      isReview: isReview,
+      isConflict: isConflict,
+      isPureMissing: !isReview &&
+          !isConflict &&
+          !isChoice &&
+          !isIncompleteOrAmbiguous,
+    ));
   }
-  return questions.toList(growable: false);
+
+  structuredCandidates.sort((a, b) {
+    final byPrio = a.priority.compareTo(b.priority);
+    return byPrio != 0 ? byPrio : a.index.compareTo(b.index);
+  });
+
+  final seenNormalizedTexts = <String>{};
+  final seenReviewGroups = <String>{};
+  final seenConflictCodes = <String>{};
+  final coveredFieldGroups = <String>{};
+
+  final reviewItems = <({int index, String text})>[];
+  final conflictItems = <({int index, String text})>[];
+  final missingItems =
+      <({int index, String group, String text, bool isPureMissing})>[];
+
+  for (final item in structuredCandidates) {
+    final norm = _normalizeClarificationKey(item.text);
+    if (norm.isEmpty || seenNormalizedTexts.contains(norm)) continue;
+
+    if (item.isReview) {
+      if (item.group.isNotEmpty && !seenReviewGroups.add(item.group)) continue;
+      seenNormalizedTexts.add(norm);
+      if (item.group.isNotEmpty) coveredFieldGroups.add(item.group);
+      reviewItems.add((index: item.index, text: item.text));
+      continue;
+    }
+
+    if (item.isConflict) {
+      if (item.code.isNotEmpty &&
+          item.code != 'AI_CONFLICT' &&
+          !seenConflictCodes.add(item.code)) {
+        continue;
+      }
+      seenNormalizedTexts.add(norm);
+      conflictItems.add((index: item.index, text: item.text));
+      continue;
+    }
+
+    if (item.group.isNotEmpty && coveredFieldGroups.contains(item.group)) {
+      continue;
+    }
+    seenNormalizedTexts.add(norm);
+    if (item.group.isNotEmpty) coveredFieldGroups.add(item.group);
+    missingItems.add((
+      index: item.index,
+      group: item.group,
+      text: item.text,
+      isPureMissing: item.isPureMissing,
+    ));
+  }
+
+  final filledGroups = <String>{
+    if (hasTitle) 'description',
+    if (hasScope) 'scope',
+    if (hasAvailability) 'availability',
+    if (hasDeadline) 'time_constraint',
+  };
+  final otherItems = <({int index, String text})>[];
+
+  for (final catchAll in catchAllCandidates) {
+    final sentences = catchAll.text
+        .split(RegExp(r'(?<=[.?!])\s+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+    for (final sentence in sentences) {
+      final norm = _normalizeClarificationKey(sentence);
+      if (norm.isEmpty || seenNormalizedTexts.contains(norm)) continue;
+      var mentioned = _detectMentionedFieldGroups(sentence);
+      if (mentioned.isEmpty && catchAll.explicitGroup.isNotEmpty) {
+        mentioned = {catchAll.explicitGroup};
+      }
+      if (mentioned.isNotEmpty &&
+          mentioned.every(
+            (g) => coveredFieldGroups.contains(g) || filledGroups.contains(g),
+          )) {
+        continue;
+      }
+      final uncovered = mentioned
+          .where(
+            (g) => !coveredFieldGroups.contains(g) && !filledGroups.contains(g),
+          )
+          .toList(growable: false);
+      seenNormalizedTexts.add(norm);
+      if (uncovered.length == 1) {
+        final g = uncovered.single;
+        coveredFieldGroups.add(g);
+        missingItems.add((
+          index: catchAll.index,
+          group: g,
+          text: sentence,
+          isPureMissing: true,
+        ));
+      } else {
+        otherItems.add((index: catchAll.index, text: sentence));
+      }
+    }
+  }
+
+  reviewItems.sort((a, b) => a.index.compareTo(b.index));
+  conflictItems.sort((a, b) => a.index.compareTo(b.index));
+  missingItems.sort((a, b) => a.index.compareTo(b.index));
+  otherItems.sort((a, b) => a.index.compareTo(b.index));
+
+  final missingByField = <String, String>{};
+  final missingQuestions = <String>[];
+  for (final item in missingItems) {
+    missingQuestions.add(item.text);
+    if (item.group.isNotEmpty && !missingByField.containsKey(item.group)) {
+      missingByField[item.group] = item.text;
+    }
+  }
+
+  final reviewQuestions = [for (final item in reviewItems) item.text];
+  final conflictQuestions = [for (final item in conflictItems) item.text];
+  final otherQuestions = [for (final item in otherItems) item.text];
+
+  // Các câu hỏi đọc to bằng giọng nói: không lặp lại các trường đã nằm trong
+  // câu "Bạn còn thiếu phạm vi, giờ rảnh và hạn chót." của draftRecap.
+  final voiceMissingFields = <String>{
+    if (!hasScope) 'scope',
+    if (!hasAvailability) 'availability',
+    if (!hasDeadline) 'time_constraint',
+  };
+  final spokenSeen = <String>{};
+  final spokenQuestions = <String>[];
+  void addSpoken(String text) {
+    final key = _normalizeClarificationKey(text);
+    if (key.isEmpty || !spokenSeen.add(key)) return;
+    spokenQuestions.add(text);
+  }
+
+  for (final q in reviewQuestions) {
+    addSpoken(q);
+  }
+  for (final q in conflictQuestions) {
+    addSpoken(q);
+  }
+  for (final item in missingItems) {
+    if (item.isPureMissing && voiceMissingFields.contains(item.group)) {
+      continue;
+    }
+    addSpoken(item.text);
+  }
+  for (final q in otherQuestions) {
+    addSpoken(q);
+  }
+
+  return SummaryClarificationPlan(
+    missingByField: Map.unmodifiable(missingByField),
+    missingQuestions: List.unmodifiable(missingQuestions),
+    reviewQuestions: List.unmodifiable(reviewQuestions),
+    conflictQuestions: List.unmodifiable(conflictQuestions),
+    otherQuestions: List.unmodifiable(otherQuestions),
+    spokenQuestions: List.unmodifiable(spokenQuestions),
+  );
 }
 
 class TimeConflictScreen extends StatefulWidget {
@@ -2020,12 +2497,21 @@ class _TimeConflictScreenState extends State<TimeConflictScreen> {
   @override
   Widget build(BuildContext context) {
     final task = context.watch<TaskProvider>();
-    final issueText = task.draft?.clarificationIssues
-            .where((issue) => issue['blocking'] == true)
-            .map((issue) => issue['question'] ?? issue['message'])
-            .whereType<String>()
-            .join('\n') ??
-        '';
+    final conflictPlan = buildSummaryClarificationPlan(
+      task.draft?.clarificationIssues ?? const <JsonMap>[],
+      hasTitle: task.title.trim().isNotEmpty,
+      hasScope: task.scope.trim().isNotEmpty,
+      hasAvailability: task.hasAvailability,
+      hasDeadline: task.deadline != null,
+    );
+    final conflictItems = conflictPlan.conflictQuestions.isNotEmpty
+        ? conflictPlan.conflictQuestions
+        : [
+            ...conflictPlan.reviewQuestions,
+            ...conflictPlan.missingQuestions,
+            ...conflictPlan.otherQuestions,
+          ];
+    final issueText = conflictItems.join('\n');
 
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
