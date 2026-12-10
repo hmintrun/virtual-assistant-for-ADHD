@@ -46,6 +46,7 @@ from app.schemas.execution import (
 )
 from app.services import command_service
 from app.services.planning.availability import compute_effective_free_intervals
+from app.services.planning.durations import calculate_buffered_work
 
 MIN_INTER_SESSION_GAP_SECONDS = 900
 START_GRACE_SECONDS = 900
@@ -141,6 +142,8 @@ async def resolve_session_snapshot_context(
     db: AsyncSession,
     owner_uuid: UUID,
     session: SessionRow,
+    *,
+    exclude_remaining_session_ids: tuple[UUID, ...] = (),
 ) -> tuple[str | None, str | None, bool]:
     """Nạp task_id, task_title và cờ is_last_session_of_step cho SessionSnapshot."""
     step_row = await db.scalar(
@@ -156,17 +159,46 @@ async def resolve_session_snapshot_context(
             task_id_str = str(task_row.id)
             task_title_str = task_row.title
 
+    excluded_ids = (session.id, *exclude_remaining_session_ids)
     other_remaining_id = await db.scalar(
         select(SessionRow.id)
         .where(
             SessionRow.user_id == owner_uuid,
             SessionRow.step_id == session.step_id,
-            SessionRow.id != session.id,
+            SessionRow.id.notin_(excluded_ids),
             SessionRow.status.in_(("scheduled", "in_progress")),
         )
         .limit(1)
     )
-    return task_id_str, task_title_str, other_remaining_id is None
+    if other_remaining_id is not None:
+        return task_id_str, task_title_str, False
+
+    if (
+        step_row is not None
+        and step_row.status not in ("completed", "skipped")
+        and int(step_row.remaining_base_seconds or 0) > 0
+    ):
+        if step_row.buffer_multiplier and float(step_row.buffer_multiplier) > 0:
+            eff_buf = float(step_row.buffer_multiplier)
+        else:
+            pref_buf = await db.scalar(
+                select(UserPreferenceRow.buffer_multiplier).where(
+                    UserPreferenceRow.user_id == owner_uuid
+                )
+            )
+            eff_buf = float(pref_buf) if pref_buf and float(pref_buf) > 0 else 1.2
+        expected_buffered = calculate_buffered_work(int(step_row.remaining_base_seconds), eff_buf)
+        scheduled_work = await db.scalar(
+            select(func.coalesce(func.sum(SessionRow.work_seconds), 0)).where(
+                SessionRow.user_id == owner_uuid,
+                SessionRow.step_id == step_row.id,
+                SessionRow.status.notin_(("cancelled", "skipped")),
+            )
+        )
+        if int(scheduled_work or 0) < expected_buffered:
+            return task_id_str, task_title_str, False
+
+    return task_id_str, task_title_str, True
 
 
 async def _resolve_settings_snapshot(

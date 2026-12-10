@@ -564,6 +564,33 @@ async def _build_normal_proposal_plan(
     if manual_edits is not None and manual_edits.availability_override is not None:
         effective_override_availability = manual_edits.availability_override.model_dump(mode="json")
 
+    pref_row = await db.scalar(
+        select(UserPreferenceRow).where(UserPreferenceRow.user_id == owner)
+    )
+    old_work_int = pref_row.work_interval_seconds if pref_row else 1500
+    old_rest_int = pref_row.rest_interval_seconds if pref_row else 300
+    old_micro_sec = (
+        pref_row.micro_task_seconds
+        if (pref_row is not None and pref_row.micro_task_seconds is not None)
+        else 120
+    )
+    old_buffer = float(pref_row.buffer_multiplier) if pref_row else 1.2
+
+    eff_override_prefs: dict[str, Any] = {}
+    if override_preferences:
+        eff_override_prefs = dict(override_preferences)
+    elif (
+        trigger_reason == "settings_change"
+        and pref_row is not None
+        and isinstance(pref_row.requested_changes, dict)
+    ):
+        eff_override_prefs = dict(pref_row.requested_changes)
+
+    new_work_int = int(eff_override_prefs.get("work_interval_seconds", old_work_int))
+    new_rest_int = int(eff_override_prefs.get("rest_interval_seconds", old_rest_int))
+    new_micro_sec = int(eff_override_prefs.get("micro_task_seconds", old_micro_sec))
+    new_buffer = float(eff_override_prefs.get("buffer_multiplier", old_buffer))
+
     pending_unscheduled_steps: list[tuple[StepRow, int]] = []
     if trigger_reason == "expand_next_horizon":
         if target_row is None:
@@ -581,7 +608,9 @@ async def _build_normal_proposal_plan(
                 if allowed_task_ids and str(cand_t.id) not in allowed_task_ids:
                     continue
                 cand_unexpanded = bool(cand_t.unexpanded_scope and cand_t.unexpanded_scope.strip())
-                cand_pending = await _get_unscheduled_pending_steps_with_work(db, owner, cand_t.id)
+                cand_pending = await _get_unscheduled_pending_steps_with_work(
+                    db, owner, cand_t.id, default_buffer=new_buffer
+                )
                 if cand_unexpanded or cand_pending:
                     target_row = cand_t
                     target_uuid = cand_t.id
@@ -589,7 +618,7 @@ async def _build_normal_proposal_plan(
                     break
         else:
             pending_unscheduled_steps = await _get_unscheduled_pending_steps_with_work(
-                db, owner, target_row.id
+                db, owner, target_row.id, default_buffer=new_buffer
             )
         has_unexpanded = bool(
             target_row is not None
@@ -665,7 +694,7 @@ async def _build_normal_proposal_plan(
     if trigger_reason == "expand_next_horizon" and target_row is not None:
         # C2: Sau _extend_planning_context_if_needed (có thể gọi db.rollback()), phải nạp lại pending_unscheduled_steps
         pending_unscheduled_steps = await _get_unscheduled_pending_steps_with_work(
-            db, owner, target_row.id
+            db, owner, target_row.id, default_buffer=new_buffer
         )
 
     avail_row = await db.scalar(
@@ -760,33 +789,6 @@ async def _build_normal_proposal_plan(
         and trigger_reason
         in ("settings_change", "expand_next_horizon", "early_completion_pull_forward")
     )
-
-    pref_row = await db.scalar(
-        select(UserPreferenceRow).where(UserPreferenceRow.user_id == owner)
-    )
-    old_work_int = pref_row.work_interval_seconds if pref_row else 1500
-    old_rest_int = pref_row.rest_interval_seconds if pref_row else 300
-    old_micro_sec = (
-        pref_row.micro_task_seconds
-        if (pref_row is not None and pref_row.micro_task_seconds is not None)
-        else 120
-    )
-    old_buffer = float(pref_row.buffer_multiplier) if pref_row else 1.2
-
-    eff_override_prefs: dict[str, Any] = {}
-    if override_preferences:
-        eff_override_prefs = dict(override_preferences)
-    elif (
-        trigger_reason == "settings_change"
-        and pref_row is not None
-        and isinstance(pref_row.requested_changes, dict)
-    ):
-        eff_override_prefs = dict(pref_row.requested_changes)
-
-    new_work_int = int(eff_override_prefs.get("work_interval_seconds", old_work_int))
-    new_rest_int = int(eff_override_prefs.get("rest_interval_seconds", old_rest_int))
-    new_micro_sec = int(eff_override_prefs.get("micro_task_seconds", old_micro_sec))
-    new_buffer = float(eff_override_prefs.get("buffer_multiplier", old_buffer))
 
     seg_config_changed = trigger_reason == "settings_change" and (
         new_work_int != old_work_int
