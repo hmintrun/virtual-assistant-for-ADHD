@@ -234,6 +234,17 @@ class CalendarRefreshRequest(StrictSchema):
     expected_connection_revision: int | None = None
 
 
+class CalendarRefreshResponse(StrictSchema):
+    """Kết quả làm mới, backfill phiên thiếu và đối soát liên kết Google Calendar."""
+
+    status: str
+    links_enqueued: int = Field(ge=0)
+    jobs_processed: int = Field(ge=0)
+    links_checked: int = Field(ge=0)
+    links_deleted_externally: int = Field(ge=0)
+    links_diverged: int = Field(ge=0)
+
+
 class CalendarSyncJobRead(StrictSchema):
     """Thông tin trạng thái công việc đồng bộ lịch."""
 

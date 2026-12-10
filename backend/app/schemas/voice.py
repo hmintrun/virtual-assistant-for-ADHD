@@ -19,7 +19,7 @@ class TranscriptionData(StrictSchema):
 class TtsSynthesizeRequest(StrictSchema):
     """Yêu cầu tổng hợp giọng nói tiếng Việt qua Edge-TTS."""
 
-    text: str = Field(min_length=1, max_length=2000)
+    text: str = Field(min_length=1, max_length=600)
     voice: str | None = Field(default=None, min_length=1, max_length=80)
 
 
