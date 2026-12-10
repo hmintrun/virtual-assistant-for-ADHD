@@ -1483,8 +1483,11 @@ async def _build_normal_proposal_plan(
             outside_weekly_manual = False
             explicit_list = list(explicit_moves.items())
             unmoved_remaining_by_task: dict[UUID | None, list[SessionRow]] = {}
+            unmoved_movable_ids: set[UUID] = set()
+            cascaded_same_task_session_ids: set[UUID] = set()
             for s_rem in remaining_movable:
                 if s_rem.id not in explicit_moves:
+                    unmoved_movable_ids.add(s_rem.id)
                     unmoved_remaining_by_task.setdefault(
                         step_to_task.get(s_rem.step_id), []
                     ).append(s_rem)
@@ -1535,16 +1538,26 @@ async def _build_normal_proposal_plan(
                             "Các phiên được dời bị trùng giờ hoặc chưa cách nhau ít nhất 15 phút.",
                         )
                         break
-                # Ràng buộc cứng #4c: kiểm tra với các phiên chưa dời của CÙNG Task (gap >= 900s)
+                # Ràng buộc cứng #4c: chỉ chặn khi dời đè ngược lên phiên đứng TRƯỚC cùng Task;
+                # các phiên đứng SAU cùng Task sẽ tự động cascade (dời theo, giữ gap >= 900s).
+                mv_step_obj = steps_map.get(s_obj.step_id)
+                mv_step_ord = mv_step_obj.order_index if mv_step_obj is not None else 0
+                mv_order_key = (mv_step_ord, _ensure_aware(s_obj.scheduled_start), str(s_obj.id))
                 for unmoved_s in unmoved_remaining_by_task.get(t_uuid_s, []):
                     u_s = _ensure_aware(unmoved_s.scheduled_start)
                     u_e = _ensure_aware(unmoved_s.scheduled_end)
                     if not (mv_end + gap_td <= u_s or u_e + gap_td <= mv_start):
-                        _add_blocking_reason(
-                            "OVERLAPS_SAME_TASK",
-                            "Khung giờ mới trùng hoặc chưa cách phiên chưa dời khác của cùng công việc ít nhất 15 phút.",
-                        )
-                        break
+                        u_step_obj = steps_map.get(unmoved_s.step_id)
+                        u_step_ord = u_step_obj.order_index if u_step_obj is not None else 0
+                        u_order_key = (u_step_ord, u_s, str(unmoved_s.id))
+                        if u_order_key > mv_order_key:
+                            cascaded_same_task_session_ids.add(unmoved_s.id)
+                        else:
+                            _add_blocking_reason(
+                                "OVERLAPS_SAME_TASK",
+                                "Khung giờ mới trùng hoặc chưa cách phiên chưa dời đứng trước của cùng công việc ít nhất 15 phút.",
+                            )
+                            break
                 # Ràng buộc cứng #5a: không đè external_google_busy (0s gap, đã lọc ProPlan BUG-02)
                 for g_busy in ext_google_busy:
                     if not (mv_end <= g_busy.start or g_busy.end <= mv_start):
@@ -1671,21 +1684,50 @@ async def _build_normal_proposal_plan(
                     task_active_sess.append((st_ord_ip, orig_ip_s, s_ip.id, ip_s, ip_e))
                 # Sắp theo thứ tự tự nhiên: (step.order_index, original scheduled_start, session_id)
                 task_active_sess.sort(key=lambda item: (item[0], item[1], str(item[2])))
-                for idx_p in range(len(task_active_sess) - 1):
-                    ord_a, _, id_a, _, end_a = task_active_sess[idx_p]
-                    ord_b, _, id_b, start_b, _ = task_active_sess[idx_p + 1]
-                    if end_a + gap_td > start_b:
-                        if ord_a < ord_b:
-                            _add_blocking_reason(
-                                "STEP_ORDER_VIOLATION",
-                                "Phiên của bước sau không thể bắt đầu trước khi bước trước kết thúc và nghỉ đủ 15 phút.",
-                            )
-                        else:
-                            _add_blocking_reason(
-                                "STEP_ORDER_VIOLATION",
-                                "Các phiên trong cùng một bước phải giữ đúng thứ tự và cách nhau ít nhất 15 phút.",
-                            )
+                step_order_blocked = False
+                # Kiểm tra cặp cố định với nhau (explicit_moves / in_progress): không thể tự dời để gỡ xung đột
+                fixed_active_sess = [
+                    item for item in task_active_sess if item[2] not in unmoved_movable_ids
+                ]
+                for idx_fa in range(len(fixed_active_sess)):
+                    ord_a, _, _, _, end_a = fixed_active_sess[idx_fa]
+                    for idx_fb in range(idx_fa + 1, len(fixed_active_sess)):
+                        ord_b, _, _, start_b, _ = fixed_active_sess[idx_fb]
+                        if end_a + gap_td > start_b:
+                            if ord_a < ord_b:
+                                _add_blocking_reason(
+                                    "STEP_ORDER_VIOLATION",
+                                    "Phiên của bước sau không thể bắt đầu trước khi bước trước kết thúc và nghỉ đủ 15 phút.",
+                                )
+                            else:
+                                _add_blocking_reason(
+                                    "STEP_ORDER_VIOLATION",
+                                    "Các phiên trong cùng một bước phải giữ đúng thứ tự và cách nhau ít nhất 15 phút.",
+                                )
+                            step_order_blocked = True
+                            break
+                    if step_order_blocked:
                         break
+                if not step_order_blocked:
+                    for idx_p in range(len(task_active_sess) - 1):
+                        ord_a, _, id_a, _, end_a = task_active_sess[idx_p]
+                        ord_b, _, id_b, start_b, _ = task_active_sess[idx_p + 1]
+                        if end_a + gap_td > start_b:
+                            if id_b in unmoved_movable_ids:
+                                # Phiên chưa dời đứng sau sẽ được cascade ở bước 4 thay vì chặn cứng
+                                cascaded_same_task_session_ids.add(id_b)
+                            else:
+                                if ord_a < ord_b:
+                                    _add_blocking_reason(
+                                        "STEP_ORDER_VIOLATION",
+                                        "Phiên của bước sau không thể bắt đầu trước khi bước trước kết thúc và nghỉ đủ 15 phút.",
+                                    )
+                                else:
+                                    _add_blocking_reason(
+                                        "STEP_ORDER_VIOLATION",
+                                        "Các phiên trong cùng một bước phải giữ đúng thứ tự và cách nhau ít nhất 15 phút.",
+                                    )
+                                break
 
             if outside_weekly_manual:
                 extra_summary_notes.append(
@@ -1798,7 +1840,8 @@ async def _build_normal_proposal_plan(
             violates_next_locked = upper_bound is not None and s_end + gap_td > upper_bound
 
             needs_auto_shift = (
-                violates_past
+                sess.id in cascaded_same_task_session_ids
+                or violates_past
                 or violates_deadline
                 or violates_start_bound
                 or violates_avail_override
@@ -2370,10 +2413,25 @@ async def _build_normal_proposal_plan(
                     candidate_earliest = max(task_cursor, req_start)
             else:
                 if (
+                    trigger_reason == "user_reschedule"
+                    and t_uuid in explicit_req_time_used
+                    and existing_valid
+                    and s_start >= task_cursor
+                    and s_start > calc_now
+                ):
+                    fixed_intervals.append((s_start, s_end, f"session:{sess.id}"))
+                    _record_daily_work(t_uuid, s_start, sess.work_seconds)
+                    task_cursors[t_uuid] = max(
+                        task_cursor,
+                        s_end + timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS),
+                    )
+                    continue
+                if (
                     s_start <= calc_now
                     or not existing_valid
                     or s_start < task_cursor
                     or not is_targeted_reschedule
+                    or parsed_req_cursor is not None
                 ):
                     candidate_earliest = task_cursor
                 else:
