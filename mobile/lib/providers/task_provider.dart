@@ -1983,6 +1983,24 @@ class TaskProvider extends ChangeNotifier {
     setAvailabilitySlots([...editableAvailabilitySlots, value]);
   }
 
+  void updateAvailabilitySlotAt(int index, AvailabilitySlot updated) {
+    if (!updated.end.isAfter(updated.start)) return;
+    final existing = List<AvailabilitySlot>.of(editableAvailabilitySlots);
+    if (index < 0 || index >= existing.length) return;
+    existing[index] = updated;
+    final deduped = <AvailabilitySlot>[];
+    for (final slot in existing) {
+      final dup = deduped.any(
+        (item) =>
+            item.start.isAtSameMomentAs(slot.start) &&
+            item.end.isAtSameMomentAs(slot.end),
+      );
+      if (!dup) deduped.add(slot);
+    }
+    deduped.sort((a, b) => a.start.compareTo(b.start));
+    setAvailabilitySlots(deduped);
+  }
+
   void removeAvailabilitySlotAt(int index) {
     final existing = List<AvailabilitySlot>.of(editableAvailabilitySlots);
     if (index < 0 || index >= existing.length) return;

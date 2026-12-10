@@ -375,6 +375,29 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     }
   }
 
+  Future<void> _editAvailability(
+    TaskProvider task,
+    int index,
+    AvailabilitySlot slot,
+  ) async {
+    _pauseVoiceForOverlay();
+    final picked = await showMelbelAvailabilityRangeSheet(
+      context: context,
+      deadline: task.deadline,
+      initialStart: slot.start,
+      initialEnd: slot.end,
+      hasExistingSlots: true,
+      title: 'Sửa khung giờ rảnh',
+      confirmLabel: 'Lưu thay đổi',
+    );
+    if (picked == null || !mounted) return;
+    _clearPendingUndo();
+    task.updateAvailabilitySlotAt(
+      index,
+      AvailabilitySlot(start: picked.start, end: picked.end),
+    );
+  }
+
   void _showPendingPlanSnackBarIfNeeded(TaskProvider task) {
     if (task.canPlan) return;
     final remainingBlockers = task.draft?.clarificationIssues
@@ -1244,7 +1267,16 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                               children: [
                                 for (var i = 0; i < editableSlots.length; i++)
                                   InputChip(
+                                    key: ValueKey('availability-slot-chip-$i'),
+                                    tooltip: 'Chạm để sửa khung giờ',
                                     label: Text(editableSlots[i].label),
+                                    onPressed: _isSubmitting || task.isApiBusy
+                                        ? null
+                                        : () => _editAvailability(
+                                              task,
+                                              i,
+                                              editableSlots[i],
+                                            ),
                                     onDeleted: _isSubmitting || task.isApiBusy
                                         ? null
                                         : () {
@@ -1277,6 +1309,25 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                             );
                                           },
                                   ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.edit_outlined,
+                                  size: 13,
+                                  color: palette.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    'Chạm vào khung giờ để sửa',
+                                    style: textTheme.labelSmall?.copyWith(
+                                      color: palette.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
                               ],
                             ),
                             for (var i = 0; i < editableSlots.length; i++)
