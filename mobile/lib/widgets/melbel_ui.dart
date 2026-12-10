@@ -5582,6 +5582,20 @@ class _CatEarAvatarFramePainter extends CustomPainter {
       oldDelegate.borderColor != borderColor;
 }
 
+/// Rounds [value] upward to the nearest [step]-minute boundary with zeroed
+/// seconds/milliseconds. Values already on an exact boundary stay unchanged.
+DateTime roundUpToMinuteStep(DateTime value, {int step = 5}) {
+  final base = value.isUtc
+      ? DateTime.utc(value.year, value.month, value.day, value.hour, value.minute)
+      : DateTime(value.year, value.month, value.day, value.hour, value.minute);
+  final hasSubMinute =
+      value.second > 0 || value.millisecond > 0 || value.microsecond > 0;
+  final rem = base.minute % step;
+  if (rem == 0 && !hasSubMinute) return base;
+  final addMinutes = rem == 0 ? step : (step - rem);
+  return base.add(Duration(minutes: addMinutes));
+}
+
 /// Unified 24-hour (`HH:mm`) tactile Melbel time picker with steppers, swipe wrap,
 /// direct numeric entry, and clear Start vs End role cues.
 Future<TimeOfDay?> showMelbelTimePicker({
@@ -5590,6 +5604,7 @@ Future<TimeOfDay?> showMelbelTimePicker({
   String? helpText,
   String? confirmText,
   TimePickerEntryMode initialEntryMode = TimePickerEntryMode.dial,
+  int? minuteStep,
 }) {
   final isDark = Theme.of(context).brightness == Brightness.dark;
   final reducedMotion = MediaQuery.disableAnimationsOf(context);
@@ -5604,6 +5619,7 @@ Future<TimeOfDay?> showMelbelTimePicker({
       initialTime: initialTime,
       helpText: helpText,
       confirmText: confirmText,
+      minuteStep: minuteStep,
     ),
     transitionBuilder: (dialogContext, animation, _, child) {
       if (reducedMotion) return child;
@@ -5628,11 +5644,13 @@ class _MelbelTimePickerDialog extends StatefulWidget {
     required this.initialTime,
     this.helpText,
     this.confirmText,
+    this.minuteStep,
   });
 
   final TimeOfDay initialTime;
   final String? helpText;
   final String? confirmText;
+  final int? minuteStep;
 
   @override
   State<_MelbelTimePickerDialog> createState() =>
@@ -5724,7 +5742,18 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
     return val;
   }
 
-  bool get _isValid => _parsedHour != null && _parsedMinute != null;
+  bool get _isMinuteStepValid {
+    final step = widget.minuteStep;
+    if (step == null || step <= 1) return true;
+    final h = _parsedHour;
+    final m = _parsedMinute;
+    if (h == null || m == null) return false;
+    if (m % step == 0) return true;
+    return h == widget.initialTime.hour && m == widget.initialTime.minute;
+  }
+
+  bool get _isValid =>
+      _parsedHour != null && _parsedMinute != null && _isMinuteStepValid;
 
   void _nudgeHour(int delta) {
     final current = _parsedHour ?? widget.initialTime.hour;
@@ -5737,8 +5766,21 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
 
   void _nudgeMinute(int delta) {
     final current = _parsedMinute ?? widget.initialTime.minute;
-    final next = (current + delta) % 60;
-    final wrapped = next < 0 ? next + 60 : next;
+    final step = widget.minuteStep;
+    final int wrapped;
+    if (step != null && step > 1) {
+      if (delta > 0) {
+        final next = ((current ~/ step) + 1) * step;
+        wrapped = next >= 60 ? 0 : next;
+      } else {
+        final next =
+            current % step == 0 ? current - step : (current ~/ step) * step;
+        wrapped = next < 0 ? 60 - step : next;
+      }
+    } else {
+      final next = (current + delta) % 60;
+      wrapped = next < 0 ? next + 60 : next;
+    }
     _minuteController.text = wrapped.toString().padLeft(2, '0');
     HapticFeedback.selectionClick();
     setState(() {});
@@ -5752,6 +5794,7 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
   }
 
   void _submit() {
+    if (!_isValid) return;
     final h = _parsedHour;
     final m = _parsedMinute;
     if (h == null || m == null) return;
@@ -6220,7 +6263,11 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
                                     const SizedBox(width: 6),
                                     Flexible(
                                       child: Text(
-                                        'Nhập thời gian hợp lệ',
+                                        _parsedHour != null &&
+                                                _parsedMinute != null &&
+                                                !_isMinuteStepValid
+                                            ? 'Chọn phút theo bước ${widget.minuteStep} phút (00, 05, ..., 55)'
+                                            : 'Nhập thời gian hợp lệ',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: textTheme.bodySmall?.copyWith(

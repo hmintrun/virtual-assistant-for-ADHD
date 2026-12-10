@@ -734,7 +734,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final current = task.deadline;
     final initial = current != null && current.isAfter(now)
         ? current.toLocal()
-        : now.add(const Duration(days: 1));
+        : roundUpToMinuteStep(now.add(const Duration(days: 1)));
     final day = await showDatePicker(
       context: context,
       initialDate: initial,
@@ -748,6 +748,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       helpText: 'Giờ hạn chót',
       initialTime: TimeOfDay.fromDateTime(initial),
       initialEntryMode: TimePickerEntryMode.input,
+      minuteStep: 5,
     );
     if (time == null || !mounted) return;
     final deadline =
