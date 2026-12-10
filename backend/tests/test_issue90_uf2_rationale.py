@@ -628,6 +628,26 @@ async def test_nl_add_split_and_merge_explain_actual_new_step_estimates(env, pay
     assert "Danh sách nguồn" in steps["Soát nguồn"]["estimation_rationale"]
     assert_buffer_fields(candidate)
 
+    nl_step = steps["Soát chú thích"]
+    response = await env["client"].patch(
+        f"/api/v1/candidates/{candidate['candidate_id']}",
+        headers=headers(),
+        json={
+            "expected_review_revision": candidate["review_revision"],
+            "edits": {"steps": [{
+                "client_step_key": nl_step["client_step_key"],
+                "expected_output": "Bảng kiểm nghiệm thu",
+            }]},
+        },
+    )
+    assert response.status_code == 200, response.text
+    edited = response.json()["data"]
+    edited_step = next(s for s in edited["steps"] if s["client_step_key"] == nl_step["client_step_key"])
+    assert "Bảng kiểm nghiệm thu" in edited_step["estimation_rationale"]
+    assert edited_step["estimation_rationale"] != good_add
+    assert edited_step["estimated_base_seconds"] == nl_step["estimated_base_seconds"]
+    assert edited["sessions"] == candidate["sessions"]
+
 
 @pytest.mark.asyncio
 async def test_legacy_snapshot_missing_fields_only_repairs_missing_values(

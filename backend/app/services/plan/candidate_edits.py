@@ -29,6 +29,7 @@ from app.schemas.task import CandidateAdjustmentResult
 from app.services.ai.sanitization import sanitize_uf2_estimation_rationale
 from app.services.plan._facade import get_ai_service, get_sources_fn
 from app.services.plan.candidates import (
+    _USER_ESTIMATE_RATIONALE,
     _candidate_payload,
     _candidate_values,
     _extract_feasibility_and_reasoning,
@@ -55,6 +56,18 @@ from app.services.plan.helpers import (
 )
 
 _MANUAL_DURATION_RATIONALE = "Thời lượng do bạn chỉnh sửa."
+_MANUAL_MERGE_RATIONALE = "Thời lượng do bạn nhập cho bước gộp."
+_COMBINED_MERGE_RATIONALE = "Thời lượng gốc cộng từ các bước được chọn, theo giới hạn của bước gộp."
+_MANUAL_SPLIT_RATIONALE = "Thời lượng do bạn nhập cho bước mới khi tách."
+_MANUAL_ADD_RATIONALE = "Thời lượng do bạn nhập cho bước mới."
+_MANUAL_ESTIMATION_RATIONALES = {
+    _USER_ESTIMATE_RATIONALE,
+    _MANUAL_DURATION_RATIONALE,
+    _MANUAL_MERGE_RATIONALE,
+    _COMBINED_MERGE_RATIONALE,
+    _MANUAL_SPLIT_RATIONALE,
+    _MANUAL_ADD_RATIONALE,
+}
 
 
 def _next_step_key(existing_keys: set[str]) -> str:
@@ -171,9 +184,9 @@ def _apply_structural_step_ops(
                 status="pending",
                 estimation_rationale=structural_rationale(
                     (
-                        "Thời lượng do bạn nhập cho bước gộp."
+                        _MANUAL_MERGE_RATIONALE
                         if merge_op.estimated_base_seconds is not None
-                        else "Thời lượng gốc cộng từ các bước được chọn, theo giới hạn của bước gộp."
+                        else _COMBINED_MERGE_RATIONALE
                     ),
                     proposal=adjustment.merge_steps[merge_index] if adjustment is not None else None,
                     title=merge_op.title,
@@ -225,7 +238,7 @@ def _apply_structural_step_ops(
                         estimate_source="user_confirmed",
                         status="pending",
                         estimation_rationale=structural_rationale(
-                            "Thời lượng do bạn nhập cho bước mới khi tách.",
+                            _MANUAL_SPLIT_RATIONALE,
                             proposal=(
                                 adjustment.split_steps[split_index].new_steps[child_index]
                                 if adjustment is not None
@@ -259,7 +272,7 @@ def _apply_structural_step_ops(
                 estimate_source="user_confirmed",
                 status="pending",
                 estimation_rationale=structural_rationale(
-                    "Thời lượng do bạn nhập cho bước mới.",
+                    _MANUAL_ADD_RATIONALE,
                     proposal=adjustment.add_steps[add_index] if adjustment is not None else None,
                     title=add_item.title,
                     output=add_item.expected_output,
@@ -308,10 +321,8 @@ def _apply_structural_step_ops(
                             }
                         )
                     )
-                elif (
-                    old_step.estimate_source != "user_confirmed"
-                    and old_step.estimation_rationale != _MANUAL_DURATION_RATIONALE
-                ):
+                # Bước thêm bằng NL vẫn có thể mang rationale về đầu ra do AI sinh.
+                elif old_step.estimation_rationale not in _MANUAL_ESTIMATION_RATIONALES:
                     output_changed = (
                         updated_step.expected_output.split() != old_step.expected_output.split()
                     )

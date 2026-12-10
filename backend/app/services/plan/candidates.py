@@ -80,6 +80,8 @@ from app.services.scheduler_engine import (
     subtract_fixed_session_gaps,
 )
 
+_USER_ESTIMATE_RATIONALE = "Thời lượng do bạn tự ước lượng."
+
 
 def _with_step_buffer_fields(step: CandidateStep) -> CandidateStep:
     """Tính thời gian đệm và điền lý do thiếu trên snapshot cũ."""
@@ -87,7 +89,7 @@ def _with_step_buffer_fields(step: CandidateStep) -> CandidateStep:
     rationale = step.estimation_rationale
     if not (rationale or "").strip():
         rationale = (
-            "Thời lượng do bạn tự ước lượng."
+            _USER_ESTIMATE_RATIONALE
             if step.estimate_source == "user_confirmed"
             else sanitize_uf2_estimation_rationale(
                 None,
@@ -768,7 +770,7 @@ async def create_candidate(
                     buffer_multiplier=source.preferences.buffer_multiplier,
                     estimate_source="user_confirmed",
                     status="pending",
-                    estimation_rationale="Thời lượng do bạn tự ước lượng.",
+                    estimation_rationale=_USER_ESTIMATE_RATIONALE,
                 )
             )
             for index, item in enumerate(
