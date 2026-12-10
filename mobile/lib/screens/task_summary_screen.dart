@@ -359,15 +359,16 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
 
   Future<void> _pickAvailability(TaskProvider task) async {
     _pauseVoiceForOverlay();
-    final picked = await showMelbelAvailabilityRangeSheet(
+    final picked = await showMelbelAvailabilitySlotsSheet(
       context: context,
       deadline: task.deadline,
       hasExistingSlots: task.editableAvailabilitySlots.isNotEmpty,
     );
-    if (picked == null || !mounted) return;
-    task.addAvailabilitySlot(
-      AvailabilitySlot(start: picked.start, end: picked.end),
-    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    task.addAvailabilitySlots([
+      for (final item in picked)
+        AvailabilitySlot(start: item.start, end: item.end),
+    ]);
   }
 
   void _showPendingPlanSnackBarIfNeeded(TaskProvider task) {
