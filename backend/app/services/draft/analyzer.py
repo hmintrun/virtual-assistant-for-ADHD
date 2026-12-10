@@ -1001,7 +1001,7 @@ async def _analyze_draft_impl(
         or _UF1_FIELD_MENTION_PATTERNS["availability"].search(edit_text)
     )
     followup_targets_availability = has_any_followup_avail_cue and (
-        not requested_edits
+        (not requested_edits and "time_constraint" not in resolved_review_fields)
         or "availability" in requested_edits
         or _UF1_FIELD_MENTION_PATTERNS["availability"].search(edit_text) is not None
         or re.search(r"\b(?:thêm|đổi|sửa|chỉnh|mở)\s+(?:thêm\s+)?khung\b", edit_text, re.IGNORECASE)
@@ -1313,6 +1313,29 @@ async def _analyze_draft_impl(
         .removeprefix("rảnh ")
         for window in unresolved
     ]
+    generated_slot_issue_index = None
+    generated_slot_issue = None
+    matched_slot_question_key = None
+    slot_echoes_saved_availability = False
+    if needs_availability_followup and len(unresolved) == 1 and unresolved_labels[0]:
+        slot = unresolved[0]
+        if not slot.get("start_local") or not slot.get("end_local"):
+            generated_slot_issue_index = next(
+                (index for index, i in enumerate(ai_issues)
+                 if i.code == "AI_AVAILABILITY_INCOMPLETE"),
+                None,
+            )
+            if generated_slot_issue_index is not None:
+                generated_slot_issue = ai_issues[generated_slot_issue_index]
+            # Bỏ câu hỏi sinh từ khung cũ nếu LLM đã nhắc lại đúng ngày và hai mốc giờ.
+            if isinstance(eff_avail, DraftAvailability) and slot.get("op") == "add":
+                raw_times = re.findall(r"\b\d{1,2}:\d{2}\b", slot["raw_phrase"])
+                slot_echoes_saved_availability = any(
+                    all(slot.get(key) == window.get(key) for key in ("kind", "weekday", "date"))
+                    and raw_times == [window["start_local"], window["end_local"]]
+                    for window in _free_windows(eff_avail)
+                )
+
     for item in extracted.clarification_issues:
         if _uf1_question_mentions_abandoned(item.question, abandoned_terms):
             continue
@@ -1327,21 +1350,21 @@ async def _analyze_draft_impl(
                 "field_path": "availability",
                 "blocking": True,
             })
-            # Một khung thiếu giờ có thể được báo qua cả window lẫn issue của LLM.
-            if len(unresolved) == 1:
-                existing = next(
-                    (index for index, i in enumerate(ai_issues)
-                     if i.code == "AI_AVAILABILITY_INCOMPLETE"),
-                    None,
-                )
-                if existing is not None:
-                    slot = unresolved[0]
-                    if (
-                        (not slot.get("start_local") or not slot.get("end_local"))
-                        and _uf1_asks_about_availability_slot(item.question)
-                    ):
-                        ai_issues[existing] = current_issue
-                    continue
+            if generated_slot_issue is not None and generated_slot_issue_index is not None:
+                question_key = _uf1_question_key(normalize_vietnamese_transcript(item.question))
+                if _uf1_asks_about_availability_slot(item.question):
+                    if f" {unresolved_labels[0]} " in f" {question_key} ":
+                        if matched_slot_question_key is None:
+                            ai_issues[generated_slot_issue_index] = current_issue
+                            matched_slot_question_key = question_key
+                        elif matched_slot_question_key != question_key:
+                            # Câu chung của window giữ đủ cả mốc bắt đầu lẫn kết thúc.
+                            ai_issues[generated_slot_issue_index] = generated_slot_issue
+                        continue
+                    if slot_echoes_saved_availability and matched_slot_question_key is None:
+                        ai_issues[generated_slot_issue_index] = current_issue
+                        generated_slot_issue_index = None
+                        continue
             ai_issues.append(current_issue)
             continue
         forced_blocking = item.blocking or (
@@ -1419,7 +1442,9 @@ async def _analyze_draft_impl(
         ):
             # Validator UF1 hỏi đúng trường còn thiếu sau khi đã hợp nhất bản tóm tắt.
             continue
-        if question in default_guardrail_questions:
+        point = _uf1_question_point(question)
+        availability_followup_question = point == "availability" and needs_availability_followup
+        if question in default_guardrail_questions and not availability_followup_question:
             continue
         if _uf1_question_mentions_abandoned(question, abandoned_terms):
             continue
@@ -1428,8 +1453,25 @@ async def _analyze_draft_impl(
             _uf1_question_key(issue.question) == question_key for issue in ai_issues
         ):
             continue
-        if question in generated_availability_questions:
-            if avail_bypass_issues or any(
+        mentions_slot = False
+        if needs_availability_followup and (point == "availability" or (
+            point is None and "rảnh" in question_key.split()
+        )):
+            mentions_slot = bool(extract_temporal_anchors(
+                question, reference_now=datetime_cls().now(UTC), timezone=timezone_name,
+            ))
+        if (
+            question in generated_availability_questions or availability_followup_question
+            or mentions_slot
+        ):
+            if avail_bypass_issues:
+                continue
+            if mentions_slot and any(
+                label and f" {label} " in f" {_uf1_question_key(normalize_vietnamese_transcript(question))} "
+                for label in unresolved_labels
+            ):
+                continue
+            if not mentions_slot and any(
                 i.blocking and i.field_path == "availability" for i in ai_issues
             ):
                 continue
@@ -1445,7 +1487,6 @@ async def _analyze_draft_impl(
             continue
         q_stripped = question.strip()
         q_low = q_stripped.lower()
-        point = _uf1_question_point(question)
         if point in _UF1_CONFLICT_POINTS:
             ai_issues.append(
                 ClarificationIssue(

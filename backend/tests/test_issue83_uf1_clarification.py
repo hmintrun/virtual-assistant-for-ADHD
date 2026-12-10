@@ -320,20 +320,26 @@ def _assert_pending_sunday(before, after, question=_SUNDAY_QUESTION):
 
 
 @pytest.mark.parametrize(
-    ("question", "protected"),
+    ("question", "protected", "structured"),
     [
-        (_SUNDAY_QUESTION, False),
-        ("Bạn rảnh từ mấy giờ đến mấy giờ?", False),
-        (_SUNDAY_QUESTION, True),
+        (_SUNDAY_QUESTION, False, True),
+        ("Bạn rảnh từ mấy giờ đến mấy giờ?", False, True),
+        (_SUNDAY_QUESTION, True, True),
+        ("Bạn rảnh vào lúc nào?", False, False),
     ],
 )
 async def test_available_draft_keeps_followup_question_until_sunday_hours_are_given(
-    analyze, question, protected,
+    analyze, question, protected, structured,
 ):
     sunday = {
         "kind": "weekly_rule", "weekday": 7, "raw_phrase": "Chủ Nhật từ 19:00 đến 21:00",
         "start_local": "19:00", "end_local": "21:00",
     }
+    followup = (
+        _sunday_clarification(question)
+        if structured
+        else extraction(scope="8 slide", clarification_questions=[question])
+    )
     before, pending, resolved = await analyze(
         _FRIDAY_REQUEST,
         _friday_draft(),
@@ -344,7 +350,7 @@ async def test_available_draft_keeps_followup_question_until_sunday_hours_are_gi
             },
         } if protected else None,
         followups=[
-            ("Thêm khung tối Chủ Nhật", _sunday_clarification(question)),
+            ("Thêm khung tối Chủ Nhật", followup),
             (sunday["raw_phrase"], extraction(scope="8 slide", structured_free_windows=[sunday])),
         ],
     )
@@ -374,6 +380,41 @@ async def test_ambiguous_sunday_window_keeps_one_specific_question_and_can_keep_
     assert kept.can_plan
     assert kept.clarification_issues == []
     assert kept.availability == before.availability
+
+
+@pytest.mark.parametrize("structured_second", [True, False])
+async def test_independent_availability_questions_survive_one_incomplete_window(
+    analyze, structured_second,
+):
+    second_question = (
+        "Thứ Bảy, bạn rảnh từ mấy giờ đến mấy giờ?"
+        if structured_second else "Sáng mốt bạn rảnh vào lúc nào?"
+    )
+    questions = [_SUNDAY_QUESTION, second_question]
+    structured_questions = questions if structured_second else questions[:1]
+    second_slot = "thứ Bảy" if structured_second else "sáng mốt"
+    before, pending = await analyze(
+        _FRIDAY_REQUEST,
+        _friday_draft(),
+        followups=[(f"Thêm khung tối Chủ Nhật và {second_slot}", extraction(
+            scope="8 slide",
+            structured_free_windows=[{
+                "kind": "weekly_rule", "weekday": 7, "raw_phrase": "tối Chủ Nhật",
+                "is_ambiguous": True,
+            }],
+            clarification_issues=[
+                issue("MISSING_AVAILABILITY", "availability", question)
+                for question in structured_questions
+            ],
+            clarification_questions=questions,
+        ))],
+    )
+    assert before.can_plan
+    assert pending.availability == before.availability
+    assert not pending.can_plan
+    assert [(i.code, i.field_path, i.question, i.blocking) for i in pending.clarification_issues] == [
+        ("AI_AVAILABILITY_INCOMPLETE", "availability", question, True) for question in questions
+    ]
 
 
 async def test_pending_sunday_survives_echoed_friday_and_unrelated_followup(analyze):

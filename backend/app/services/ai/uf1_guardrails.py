@@ -222,9 +222,15 @@ def enforce_uf1_temporal_guardrails(
         point = _uf1_question_point(question)
         if (
             not key or key in seen_questions
-            or (point is not None and point in structured_points)
             or _uf1_question_mentions_abandoned(question, abandoned_terms)
         ):
+            continue
+        if point is not None and point in structured_points and not (
+            point == "availability" and extract_temporal_anchors(
+                question, reference_now=anchor_ref_for_filter, timezone=anchor_tz,
+            )
+        ):
+            # Câu hỏi giờ rảnh có ngày hoặc buổi riêng chỉ trùng khi khớp chính câu hỏi.
             continue
         seen_questions.add(key)
         questions.append(question)
