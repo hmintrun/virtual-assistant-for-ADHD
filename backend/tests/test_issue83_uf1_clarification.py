@@ -68,9 +68,10 @@ async def analyze(monkeypatch):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    async def run(text, payload, *, manual_edit=None):
+    async def run(text, payload, *, followups=(), initial_summary=None, manual_edit=None):
         service = AIService()
-        provider = AsyncMock(return_value=(payload, "tier_1_gemini"))
+        replies = [payload, *(reply for _, reply in followups)]
+        provider = AsyncMock(side_effect=[(reply, "tier_1_gemini") for reply in replies])
         monkeypatch.setattr(service, "_execute_hedged_structured", provider)
         monkeypatch.setattr(draft_service, "ai_service", service)
         async with session_factory(engine)() as db:
@@ -79,7 +80,10 @@ async def analyze(monkeypatch):
             await db.commit()
             draft = await draft_service.create_draft(
                 user_id=str(uid), idempotency_key="create",
-                payload=CreateDraftRequest(client_draft_id="issue83", input_source="text", raw_input=text),
+                payload=CreateDraftRequest(
+                    client_draft_id="issue83", input_source="text", raw_input=text,
+                    summary=initial_summary,
+                ),
                 db=db,
             )
             result = await draft_service.analyze_draft(
@@ -90,9 +94,20 @@ async def analyze(monkeypatch):
                 ),
                 db=db,
             )
-            provider.assert_awaited_once()
+            summaries = [result.summary]
+            for index, (message, _) in enumerate(followups):
+                result = await draft_service.analyze_draft(
+                    user_id=str(uid), draft_id=draft.draft_id, idempotency_key=f"followup-{index}",
+                    payload=DraftAnalyzeRequest(
+                        message=message, expected_summary_revision=result.summary_revision,
+                        expected_planning_input_revision=result.planning_input_revision,
+                    ),
+                    db=db,
+                )
+                summaries.append(result.summary)
+            assert provider.await_count == len(replies)
             if manual_edit is None:
-                return result.summary
+                return summaries if followups else result.summary
             edited = await draft_service.patch_draft(
                 user_id=str(uid), draft_id=result.draft_id, idempotency_key="manual-edit",
                 payload=UpdateDraftRequest(
@@ -102,7 +117,8 @@ async def analyze(monkeypatch):
                 ),
                 db=db,
             )
-            return result.summary, edited.summary
+            summaries.append(edited.summary)
+            return summaries
 
     try:
         yield run
@@ -264,6 +280,165 @@ async def test_manual_availability_edit_clears_deduplicated_question(analyze):
     assert [i.code for i in before.clarification_issues] == ["AI_MISSING_FREE_TIME"]
     assert after.clarification_issues == []
     assert after.can_plan
+
+
+_FRIDAY_REQUEST = "Soạn 8 slide, rảnh 14:00–16:00 thứ Sáu, hạn 18:00 ngày 14/12."
+_MONDAY_DEADLINE = "2026-12-14T18:00:00+07:00"
+_SUNDAY_QUESTION = "Tối Chủ Nhật, bạn rảnh từ mấy giờ đến mấy giờ?"
+
+
+def _friday_draft():
+    return extraction(
+        scope="8 slide",
+        time_constraint={**time_constraint(), "deadline_at": _MONDAY_DEADLINE},
+        structured_free_windows=[{
+            "kind": "weekly_rule", "weekday": 5, "raw_phrase": "thứ Sáu 14:00–16:00",
+            "start_local": "14:00", "end_local": "16:00",
+        }],
+        is_complete=True,
+    )
+
+
+def _sunday_clarification(question=_SUNDAY_QUESTION, *, windows=()):
+    return extraction(
+        scope="8 slide",
+        structured_free_windows=list(windows),
+        clarification_issues=[issue("MISSING_AVAILABILITY", "availability", question)],
+        clarification_questions=[question],
+    )
+
+
+def _assert_pending_sunday(before, after, question=_SUNDAY_QUESTION):
+    assert before.can_plan
+    assert before.availability is not None
+    assert [w.weekday for w in before.availability.weekly_rules] == [5]
+    assert after.availability == before.availability
+    assert not after.can_plan
+    assert [(i.code, i.field_path, i.question, i.blocking) for i in after.clarification_issues] == [
+        ("AI_AVAILABILITY_INCOMPLETE", "availability", question, True),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("question", "protected"),
+    [
+        (_SUNDAY_QUESTION, False),
+        ("Bạn rảnh từ mấy giờ đến mấy giờ?", False),
+        (_SUNDAY_QUESTION, True),
+    ],
+)
+async def test_available_draft_keeps_followup_question_until_sunday_hours_are_given(
+    analyze, question, protected,
+):
+    sunday = {
+        "kind": "weekly_rule", "weekday": 7, "raw_phrase": "Chủ Nhật từ 19:00 đến 21:00",
+        "start_local": "19:00", "end_local": "21:00",
+    }
+    before, pending, resolved = await analyze(
+        _FRIDAY_REQUEST,
+        _friday_draft(),
+        initial_summary={
+            "availability": {
+                "timezone": TZ.key,
+                "weekly_rules": [{"weekday": 5, "start_local": "14:00", "end_local": "16:00"}],
+            },
+        } if protected else None,
+        followups=[
+            ("Thêm khung tối Chủ Nhật", _sunday_clarification(question)),
+            (sunday["raw_phrase"], extraction(scope="8 slide", structured_free_windows=[sunday])),
+        ],
+    )
+    _assert_pending_sunday(before, pending, question)
+    assert resolved.can_plan
+    assert resolved.clarification_issues == []
+    assert [(w.weekday, w.start_local.isoformat(), w.end_local.isoformat())
+            for w in resolved.availability.weekly_rules] == [
+        (5, "14:00:00", "16:00:00"),
+        (7, "19:00:00", "21:00:00"),
+    ]
+
+
+async def test_ambiguous_sunday_window_keeps_one_specific_question_and_can_keep_friday(analyze):
+    ambiguous_sunday = {
+        "kind": "weekly_rule", "weekday": 7, "raw_phrase": "tối Chủ Nhật", "is_ambiguous": True,
+    }
+    before, pending, kept = await analyze(
+        _FRIDAY_REQUEST,
+        _friday_draft(),
+        followups=[
+            ("Thêm khung tối Chủ Nhật", _sunday_clarification(windows=[ambiguous_sunday])),
+            ("Giữ giờ rảnh hiện tại", _sunday_clarification(windows=[ambiguous_sunday])),
+        ],
+    )
+    _assert_pending_sunday(before, pending)
+    assert kept.can_plan
+    assert kept.clarification_issues == []
+    assert kept.availability == before.availability
+
+
+async def test_pending_sunday_survives_echoed_friday_and_unrelated_followup(analyze):
+    friday = _friday_draft()
+    before, pending, unrelated = await analyze(
+        _FRIDAY_REQUEST,
+        friday,
+        followups=[
+            ("Thêm khung tối Chủ Nhật", _sunday_clarification(windows=friday.structured_free_windows)),
+            ("Cảm ơn nhé", friday),
+        ],
+    )
+    _assert_pending_sunday(before, pending)
+    _assert_pending_sunday(before, unrelated)
+
+
+@pytest.mark.parametrize(
+    ("message", "new_fields"),
+    [
+        ("Đổi hạn chót sang 22:00 ngày 14/12.", {
+            "time_constraint": {**time_constraint(), "deadline_at": "2026-12-14T22:00:00+07:00"},
+        }),
+        ("Đổi phạm vi thành 10 slide cho buổi Chủ Nhật.", {"scope": "10 slide"}),
+    ],
+)
+async def test_non_availability_edit_ignores_generic_missing_availability(analyze, message, new_fields):
+    before, after = await analyze(
+        _FRIDAY_REQUEST,
+        _friday_draft(),
+        followups=[(message, extraction(
+            **{"scope": "8 slide", **new_fields},
+            clarification_issues=[issue(
+                "MISSING_AVAILABILITY", "availability", "Bạn rảnh từ mấy giờ đến mấy giờ?",
+            )],
+        ))],
+    )
+    assert before.can_plan
+    assert after.can_plan
+    assert after.availability == before.availability
+    assert after.clarification_issues == []
+    for field, value in new_fields.items():
+        if field == "time_constraint":
+            assert after.time_constraint.deadline_at.isoformat() == value["deadline_at"]
+        else:
+            assert getattr(after, field) == value
+
+
+async def test_corrected_deadline_keeps_known_availability_without_noisy_question(analyze):
+    summary = await analyze(
+        "Viết báo cáo 3 trang, hạn thứ Sáu, thôi đổi hạn thành 20:00 ngày 13/12, rảnh 14:00–16:00 ngày 12/12.",
+        extraction(
+            title="Viết báo cáo", content="Viết báo cáo 3 trang", scope="3 trang",
+            time_constraint={**time_constraint(), "deadline_at": "2026-12-13T20:00:00+07:00"},
+            structured_free_windows=[window(12)],
+            abandoned_phrases=["hạn thứ Sáu"],
+            clarification_issues=[issue(
+                "AVAILABILITY_MISSING", "availability",
+                "Bạn có thể rảnh vào những khung giờ nào khác để làm công việc này?",
+            )],
+        ),
+    )
+    assert summary.can_plan
+    assert summary.clarification_issues == []
+    assert summary.availability.date_overrides[0].date.isoformat() == "2026-12-12"
+    assert summary.time_constraint.deadline_at.isoformat() == "2026-12-13T20:00:00+07:00"
 
 
 async def test_explicit_start_after_deadline_requires_correction(analyze):

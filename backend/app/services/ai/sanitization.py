@@ -128,6 +128,16 @@ def _uf1_question_point(question: str) -> str | None:
     return None
 
 
+def _uf1_asks_about_availability_slot(question: str) -> bool:
+    """Nhận diện câu hỏi về một buổi hoặc các mốc giờ của khung rảnh."""
+    return bool(re.search(
+        r"\b(?:chủ nhật|thứ (?:[2-7]|hai|ba|tư|năm|sáu|bảy)|buổi (?:sáng|trưa|chiều|tối|đêm)"
+        r"|(?:khung|rảnh) (?:sáng|trưa|chiều|tối|đêm)|ngày \d+|giờ (?:bắt đầu|kết thúc)"
+        r"|từ mấy giờ|đến mấy giờ)\b",
+        _uf1_question_key(question),
+    ))
+
+
 def _uf1_issue_point(issue: ClarificationIssue) -> str | None:
     code = issue.code.upper().removeprefix("AI_")
     if code.endswith(("_REVIEW_REQUIRED", "_CONFIRMATION_REQUIRED")):

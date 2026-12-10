@@ -34,6 +34,7 @@ from app.services.ai.sanitization import (
     _UF1_CONFLICT_POINTS,
     _UF1_MISSING_POINTS,
     _uf1_abandoned_question_terms,
+    _uf1_asks_about_availability_slot,
     _uf1_issue_point,
     _uf1_question_key,
     _uf1_question_mentions_abandoned,
@@ -999,6 +1000,22 @@ async def _analyze_draft_impl(
         or _user_explicitly_edits_field(edit_text, "availability")
         or _UF1_FIELD_MENTION_PATTERNS["availability"].search(edit_text)
     )
+    followup_targets_availability = has_any_followup_avail_cue and (
+        not requested_edits
+        or "availability" in requested_edits
+        or _UF1_FIELD_MENTION_PATTERNS["availability"].search(edit_text) is not None
+        or re.search(r"\b(?:thêm|đổi|sửa|chỉnh|mở)\s+(?:thêm\s+)?khung\b", edit_text, re.IGNORECASE)
+        is not None
+    )
+    keep_pending_avail_clarification = (
+        has_followup_message
+        and incomplete_avail_pending
+        and old_avail_is_valid
+        and not kept_incomplete_avail
+        and not followup_targets_availability
+        and not cleaned_prev_zone2_windows
+        and not _is_zone2_meeting_clarification_response(latest_text)
+    )
     preserve_pending_avail_review = bool(
         has_followup_message
         and not used_fallback
@@ -1032,10 +1049,8 @@ async def _analyze_draft_impl(
             context.pop("availability_windows", None)
             avail_review_resolved_by_accept = True
         unresolved = []
-    elif preserve_pending_avail_review:
-        # Lượt followup phủ định hoặc ngoài lề (không chứa tín hiệu giờ rảnh mới):
-        # bảo toàn nguyên vẹn AI_AVAILABILITY_REVIEW_REQUIRED + availability_proposal cũ,
-        # không để I2 hạ cấp cụm giờ lặp lại từ lượt trước thành AI_AVAILABILITY_INCOMPLETE.
+    elif preserve_pending_avail_review or keep_pending_avail_clarification:
+        # Lượt ngoài lề giữ vấn đề giờ rảnh đang chờ, kể cả khi LLM lặp lại khung giờ cũ.
         availability_state = None
         unresolved = []
     elif availability_state is not None and proposed_availability is not None:
@@ -1221,6 +1236,16 @@ async def _analyze_draft_impl(
     availability_kept_by_user = bool(
         "availability" in kept_review_fields or kept_incomplete_avail
     )
+    needs_availability_followup = (
+        has_avail
+        and has_followup_message
+        and followup_targets_availability
+        and not availability_kept_by_user
+        and not preserve_pending_avail_review
+        and not avail_review_resolved_by_accept
+        and (bool(unresolved) or "availability" not in merged_updates)
+        and not any(i.code == "AI_AVAILABILITY_REVIEW_REQUIRED" for i in ai_issues)
+    )
     availability_resolved_cleanly = (
         availability_state is not None
         and not unresolved
@@ -1296,6 +1321,29 @@ async def _analyze_draft_impl(
             continue
         canonical_fp = _canonical_uf1_issue_field_path(item, code=normalized_code)
         point = _uf1_issue_point(item)
+        if point == "availability" and needs_availability_followup:
+            current_issue = item.model_copy(update={
+                "code": "AI_AVAILABILITY_INCOMPLETE",
+                "field_path": "availability",
+                "blocking": True,
+            })
+            # Một khung thiếu giờ có thể được báo qua cả window lẫn issue của LLM.
+            if len(unresolved) == 1:
+                existing = next(
+                    (index for index, i in enumerate(ai_issues)
+                     if i.code == "AI_AVAILABILITY_INCOMPLETE"),
+                    None,
+                )
+                if existing is not None:
+                    slot = unresolved[0]
+                    if (
+                        (not slot.get("start_local") or not slot.get("end_local"))
+                        and _uf1_asks_about_availability_slot(item.question)
+                    ):
+                        ai_issues[existing] = current_issue
+                    continue
+            ai_issues.append(current_issue)
+            continue
         forced_blocking = item.blocking or (
             normalized_code in _UF1_FORCE_BLOCKING_AI_CODES or point in _UF1_MISSING_POINTS
         )
@@ -1560,6 +1608,10 @@ async def _analyze_draft_impl(
             if canonical_issue_fp != issue.field_path
             else issue
         )
+        if issue.code == "AI_AVAILABILITY_INCOMPLETE" and keep_pending_avail_clarification:
+            if canonical_issue not in ai_issues:
+                ai_issues.append(canonical_issue)
+            continue
         if issue.code == "AI_SCOPE_CHOICE_REQUIRED":
             same_scope_confirmed = (
                 extracted.scope is not None
