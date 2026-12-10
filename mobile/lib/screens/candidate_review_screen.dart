@@ -184,14 +184,7 @@ class CandidateReviewScreen extends StatefulWidget {
       totalSec = baseSec;
     }
     final workMin = totalSec > 0 ? _minutes(totalSec) : baseMin;
-    final int extraMin;
-    if (baseMin > 0 && workMin > baseMin) {
-      extraMin = workMin - baseMin;
-    } else if (extraSec > 0) {
-      extraMin = _minutes(extraSec);
-    } else {
-      extraMin = 0;
-    }
+    final extraMin = (baseMin > 0 && workMin > baseMin) ? workMin - baseMin : 0;
     return (
       baseMinutes: baseMin,
       extraMinutes: extraMin,
@@ -224,7 +217,8 @@ class CandidateReviewScreen extends StatefulWidget {
     if (serverRationale != null && serverRationale.isNotEmpty) {
       return serverRationale;
     }
-    if ((step['estimate_source'] as String?)?.trim() == 'manual') {
+    if (const {'manual', 'user_confirmed'}
+        .contains((step['estimate_source'] as String?)?.trim())) {
       return 'Thời lượng do bạn chỉnh sửa.';
     }
     return null;

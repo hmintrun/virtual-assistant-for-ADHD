@@ -115,8 +115,8 @@ void main() {
       );
     });
 
-    test('supports manual-edit fallback rationale when estimate_source is manual', () {
-      const step = {
+    test('supports manual-edit fallback rationale when estimate_source is manual or user_confirmed', () {
+      const manualStep = {
         'client_step_key': 's1',
         'title': 'Chỉnh slide',
         'estimated_base_seconds': 1800,
@@ -126,12 +126,65 @@ void main() {
       };
 
       expect(
-        CandidateReviewScreen.formatStepDurationBreakdown(step),
+        CandidateReviewScreen.formatStepDurationBreakdown(manualStep),
         '36p (30p gốc + 6p đệm)',
       );
       expect(
-        CandidateReviewScreen.formatStepRationale(step),
+        CandidateReviewScreen.formatStepRationale(manualStep),
         'Thời lượng do bạn chỉnh sửa.',
+      );
+
+      for (final emptyRationale in const [null, '', '   ']) {
+        final userConfirmedStep = {
+          'client_step_key': 's2',
+          'title': 'Chỉnh bảng số liệu',
+          'estimated_base_seconds': 1800,
+          'buffered_work_seconds': 2160,
+          'buffer_extra_seconds': 360,
+          'estimate_source': 'user_confirmed',
+          'estimation_rationale': emptyRationale,
+        };
+        expect(
+          CandidateReviewScreen.formatStepRationale(userConfirmedStep),
+          'Thời lượng do bạn chỉnh sửa.',
+        );
+      }
+    });
+
+    test('maintains baseMinutes + extraMinutes == workMinutes invariant for non-multiple-of-60 base seconds', () {
+      // 1510s (25m10s -> ceil 26p) + 30s = 1540s (25m40s -> ceil 26p)
+      const sameCeilStep = {
+        'client_step_key': 's1',
+        'title': 'Bước lẻ giây cùng trần phút',
+        'estimated_base_seconds': 1510,
+        'buffered_work_seconds': 1540,
+        'buffer_extra_seconds': 30,
+      };
+      final sameParts = CandidateReviewScreen.stepDurationBreakdown(sameCeilStep);
+      expect(sameParts.baseMinutes, 26);
+      expect(sameParts.workMinutes, 26);
+      expect(sameParts.extraMinutes, 0);
+      expect(
+        CandidateReviewScreen.formatStepDurationBreakdown(sameCeilStep),
+        '26p gốc',
+      );
+
+      // 1540s (25m40s -> ceil 26p) + 50s = 1590s (26m30s -> ceil 27p)
+      const nextCeilStep = {
+        'client_step_key': 's2',
+        'title': 'Bước lẻ giây qua ngưỡng phút',
+        'estimated_base_seconds': 1540,
+        'buffered_work_seconds': 1590,
+        'buffer_extra_seconds': 50,
+      };
+      final nextParts = CandidateReviewScreen.stepDurationBreakdown(nextCeilStep);
+      expect(nextParts.baseMinutes + nextParts.extraMinutes, nextParts.workMinutes);
+      expect(nextParts.baseMinutes, 26);
+      expect(nextParts.extraMinutes, 1);
+      expect(nextParts.workMinutes, 27);
+      expect(
+        CandidateReviewScreen.formatStepDurationBreakdown(nextCeilStep),
+        '27p (26p gốc + 1p đệm)',
       );
     });
   });
