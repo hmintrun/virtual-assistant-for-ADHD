@@ -365,10 +365,38 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       hasExistingSlots: task.editableAvailabilitySlots.isNotEmpty,
     );
     if (picked == null || picked.isEmpty || !mounted) return;
+    final beforeCount = task.editableAvailabilitySlots.length;
     task.addAvailabilitySlots([
       for (final item in picked)
         AvailabilitySlot(start: item.start, end: item.end),
     ]);
+    if (beforeCount > 0 &&
+        task.editableAvailabilitySlots.length < beforeCount + picked.length) {
+      showMelbelSnackBar(context, 'Đã gộp khung giờ trùng lặp.');
+    }
+  }
+
+  Future<void> _editAvailability(
+    TaskProvider task,
+    int index,
+    AvailabilitySlot slot,
+  ) async {
+    _pauseVoiceForOverlay();
+    final picked = await showMelbelAvailabilityRangeSheet(
+      context: context,
+      deadline: task.deadline,
+      initialStart: slot.start,
+      initialEnd: slot.end,
+      hasExistingSlots: true,
+      title: 'Sửa khung giờ rảnh',
+      confirmLabel: 'Lưu thay đổi',
+    );
+    if (picked == null || !mounted) return;
+    _clearPendingUndo();
+    task.updateAvailabilitySlotAt(
+      index,
+      AvailabilitySlot(start: picked.start, end: picked.end),
+    );
   }
 
   void _showPendingPlanSnackBarIfNeeded(TaskProvider task) {
@@ -735,7 +763,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final current = task.deadline;
     final initial = current != null && current.isAfter(now)
         ? current.toLocal()
-        : now.add(const Duration(days: 1));
+        : roundUpToMinuteStep(now.add(const Duration(days: 1)));
     final day = await showDatePicker(
       context: context,
       initialDate: initial,
@@ -749,6 +777,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       helpText: 'Giờ hạn chót',
       initialTime: TimeOfDay.fromDateTime(initial),
       initialEntryMode: TimePickerEntryMode.input,
+      minuteStep: 5,
     );
     if (time == null || !mounted) return;
     final deadline =
@@ -1239,7 +1268,16 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                               children: [
                                 for (var i = 0; i < editableSlots.length; i++)
                                   InputChip(
+                                    key: ValueKey('availability-slot-chip-$i'),
+                                    tooltip: 'Chạm để sửa khung giờ',
                                     label: Text(editableSlots[i].label),
+                                    onPressed: _isSubmitting || task.isApiBusy
+                                        ? null
+                                        : () => _editAvailability(
+                                              task,
+                                              i,
+                                              editableSlots[i],
+                                            ),
                                     onDeleted: _isSubmitting || task.isApiBusy
                                         ? null
                                         : () {
@@ -1272,6 +1310,25 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                             );
                                           },
                                   ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.edit_outlined,
+                                  size: 13,
+                                  color: palette.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    'Chạm vào khung giờ để sửa',
+                                    style: textTheme.labelSmall?.copyWith(
+                                      color: palette.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
                               ],
                             ),
                             for (var i = 0; i < editableSlots.length; i++)

@@ -5582,6 +5582,20 @@ class _CatEarAvatarFramePainter extends CustomPainter {
       oldDelegate.borderColor != borderColor;
 }
 
+/// Rounds [value] upward to the nearest [step]-minute boundary with zeroed
+/// seconds/milliseconds. Values already on an exact boundary stay unchanged.
+DateTime roundUpToMinuteStep(DateTime value, {int step = 5}) {
+  final base = value.isUtc
+      ? DateTime.utc(value.year, value.month, value.day, value.hour, value.minute)
+      : DateTime(value.year, value.month, value.day, value.hour, value.minute);
+  final hasSubMinute =
+      value.second > 0 || value.millisecond > 0 || value.microsecond > 0;
+  final rem = base.minute % step;
+  if (rem == 0 && !hasSubMinute) return base;
+  final addMinutes = rem == 0 ? step : (step - rem);
+  return base.add(Duration(minutes: addMinutes));
+}
+
 /// Unified 24-hour (`HH:mm`) tactile Melbel time picker with steppers, swipe wrap,
 /// direct numeric entry, and clear Start vs End role cues.
 Future<TimeOfDay?> showMelbelTimePicker({
@@ -5590,6 +5604,7 @@ Future<TimeOfDay?> showMelbelTimePicker({
   String? helpText,
   String? confirmText,
   TimePickerEntryMode initialEntryMode = TimePickerEntryMode.dial,
+  int? minuteStep,
 }) {
   final isDark = Theme.of(context).brightness == Brightness.dark;
   final reducedMotion = MediaQuery.disableAnimationsOf(context);
@@ -5604,6 +5619,7 @@ Future<TimeOfDay?> showMelbelTimePicker({
       initialTime: initialTime,
       helpText: helpText,
       confirmText: confirmText,
+      minuteStep: minuteStep,
     ),
     transitionBuilder: (dialogContext, animation, _, child) {
       if (reducedMotion) return child;
@@ -5628,11 +5644,13 @@ class _MelbelTimePickerDialog extends StatefulWidget {
     required this.initialTime,
     this.helpText,
     this.confirmText,
+    this.minuteStep,
   });
 
   final TimeOfDay initialTime;
   final String? helpText;
   final String? confirmText;
+  final int? minuteStep;
 
   @override
   State<_MelbelTimePickerDialog> createState() =>
@@ -5724,7 +5742,18 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
     return val;
   }
 
-  bool get _isValid => _parsedHour != null && _parsedMinute != null;
+  bool get _isMinuteStepValid {
+    final step = widget.minuteStep;
+    if (step == null || step <= 1) return true;
+    final h = _parsedHour;
+    final m = _parsedMinute;
+    if (h == null || m == null) return false;
+    if (m % step == 0) return true;
+    return h == widget.initialTime.hour && m == widget.initialTime.minute;
+  }
+
+  bool get _isValid =>
+      _parsedHour != null && _parsedMinute != null && _isMinuteStepValid;
 
   void _nudgeHour(int delta) {
     final current = _parsedHour ?? widget.initialTime.hour;
@@ -5737,8 +5766,21 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
 
   void _nudgeMinute(int delta) {
     final current = _parsedMinute ?? widget.initialTime.minute;
-    final next = (current + delta) % 60;
-    final wrapped = next < 0 ? next + 60 : next;
+    final step = widget.minuteStep;
+    final int wrapped;
+    if (step != null && step > 1) {
+      if (delta > 0) {
+        final next = ((current ~/ step) + 1) * step;
+        wrapped = next >= 60 ? 0 : next;
+      } else {
+        final next =
+            current % step == 0 ? current - step : (current ~/ step) * step;
+        wrapped = next < 0 ? 60 - step : next;
+      }
+    } else {
+      final next = (current + delta) % 60;
+      wrapped = next < 0 ? next + 60 : next;
+    }
     _minuteController.text = wrapped.toString().padLeft(2, '0');
     HapticFeedback.selectionClick();
     setState(() {});
@@ -5752,6 +5794,7 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
   }
 
   void _submit() {
+    if (!_isValid) return;
     final h = _parsedHour;
     final m = _parsedMinute;
     if (h == null || m == null) return;
@@ -6220,7 +6263,11 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
                                     const SizedBox(width: 6),
                                     Flexible(
                                       child: Text(
-                                        'Nhập thời gian hợp lệ',
+                                        _parsedHour != null &&
+                                                _parsedMinute != null &&
+                                                !_isMinuteStepValid
+                                            ? 'Chọn phút theo bước ${widget.minuteStep} phút (00, 05, ..., 55)'
+                                            : 'Nhập thời gian hợp lệ',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: textTheme.bodySmall?.copyWith(
@@ -6747,165 +6794,263 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
                     ],
                   ],
                   const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Builder(builder: (context) {
-                          final isDark =
-                              Theme.of(context).brightness == Brightness.dark;
-                          return Material(
-                            color: MelbelCalmSurface.lilacBand(isDark),
-                            borderRadius: BorderRadius.circular(16),
-                            clipBehavior: Clip.antiAlias,
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(16),
-                              onTap: () async {
-                                final picked = await showMelbelTimePicker(
-                                  context: context,
-                                  helpText: 'Giờ bắt đầu',
-                                  initialTime: startTime,
-                                );
-                                if (picked == null || !context.mounted) return;
-                                setSheetState(() {
-                                  startTime = picked;
-                                  if (toMin(startTime) >= toMin(endTime)) {
-                                    endTime = fromMin(toMin(startTime) + 120);
-                                  }
-                                });
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 10,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
+                  Container(
+                    key: const ValueKey('availability-time-range-frame'),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: MelbelCalmSurface.warmCard(isDark),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: highContrast
+                            ? palette.controlOutline
+                            : palette.hairline,
+                        width: highContrast ? 1.5 : 1,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Material(
+                                color: MelbelCalmSurface.lilacBand(isDark),
+                                borderRadius: BorderRadius.circular(16),
+                                clipBehavior: Clip.antiAlias,
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(16),
+                                  onTap: () async {
+                                    final picked = await showMelbelTimePicker(
+                                      context: context,
+                                      helpText: 'Giờ bắt đầu',
+                                      initialTime: startTime,
+                                    );
+                                    if (picked == null || !context.mounted) {
+                                      return;
+                                    }
+                                    setSheetState(() {
+                                      startTime = picked;
+                                      if (toMin(startTime) >= toMin(endTime)) {
+                                        endTime =
+                                            fromMin(toMin(startTime) + 120);
+                                      }
+                                    });
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
-                                        Icon(
-                                          Icons.play_arrow_rounded,
-                                          size: 16,
-                                          color: MelbelCalmSurface.accent(
-                                            isDark,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 4),
-                                        Flexible(
-                                          child: Text(
-                                            'Giờ bắt đầu',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: textTheme.labelMedium
-                                                ?.copyWith(
-                                              color: MelbelCalmSurface.mutedInk(
+                                        Row(
+                                          children: [
+                                            Icon(
+                                              Icons.play_arrow_rounded,
+                                              size: 16,
+                                              color: MelbelCalmSurface.accent(
                                                 isDark,
                                               ),
-                                              fontWeight: FontWeight.w700,
                                             ),
+                                            const SizedBox(width: 4),
+                                            Flexible(
+                                              child: Text(
+                                                'Giờ bắt đầu',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: textTheme.labelMedium
+                                                    ?.copyWith(
+                                                  color:
+                                                      MelbelCalmSurface.mutedInk(
+                                                    isDark,
+                                                  ),
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          clock(startTime),
+                                          style:
+                                              textTheme.headlineSmall?.copyWith(
+                                            fontSize: 26,
+                                            fontWeight: FontWeight.w800,
+                                            color:
+                                                MelbelCalmSurface.ink(isDark),
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
                                           ),
                                         ),
                                       ],
                                     ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      clock(startTime),
-                                      style: textTheme.headlineSmall?.copyWith(
-                                        fontSize: 26,
-                                        fontWeight: FontWeight.w800,
-                                        color: MelbelCalmSurface.ink(isDark),
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
+                                  ),
                                 ),
                               ),
                             ),
-                          );
-                        }),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Icon(
-                          Icons.arrow_forward_rounded,
-                          color: palette.onSurfaceVariant,
+                            Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                              child: Icon(
+                                Icons.arrow_forward_rounded,
+                                color: palette.onSurfaceVariant,
+                              ),
+                            ),
+                            Expanded(
+                              child: Material(
+                                color: MelbelCalmSurface.goldWash(isDark),
+                                borderRadius: BorderRadius.circular(16),
+                                clipBehavior: Clip.antiAlias,
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(16),
+                                  onTap: () async {
+                                    final picked = await showMelbelTimePicker(
+                                      context: context,
+                                      helpText: 'Giờ kết thúc',
+                                      initialTime: endTime,
+                                    );
+                                    if (picked == null || !context.mounted) {
+                                      return;
+                                    }
+                                    setSheetState(() => endTime = picked);
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Icon(
+                                              Icons.stop_rounded,
+                                              size: 16,
+                                              color: palette.amberInk,
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Flexible(
+                                              child: Text(
+                                                'Giờ kết thúc',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: textTheme.labelMedium
+                                                    ?.copyWith(
+                                                  color:
+                                                      MelbelCalmSurface.mutedInk(
+                                                    isDark,
+                                                  ),
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          clock(endTime),
+                                          style:
+                                              textTheme.headlineSmall?.copyWith(
+                                            fontSize: 26,
+                                            fontWeight: FontWeight.w800,
+                                            color:
+                                                MelbelCalmSurface.ink(isDark),
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                      Expanded(
-                        child: Builder(builder: (context) {
-                          final isDark =
-                              Theme.of(context).brightness == Brightness.dark;
-                          return Material(
-                            color: MelbelCalmSurface.goldWash(isDark),
-                            borderRadius: BorderRadius.circular(16),
-                            clipBehavior: Clip.antiAlias,
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(16),
-                              onTap: () async {
-                                final picked = await showMelbelTimePicker(
-                                  context: context,
-                                  helpText: 'Giờ kết thúc',
-                                  initialTime: endTime,
-                                );
-                                if (picked == null || !context.mounted) return;
-                                setSheetState(() => endTime = picked);
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 10,
+                        const SizedBox(height: 8),
+                        Wrap(
+                          key: const ValueKey('availability-end-stepper-bar'),
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          alignment: WrapAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.tune_rounded,
+                                  size: 15,
+                                  color: palette.amberInk,
                                 ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Icon(
-                                          Icons.stop_rounded,
-                                          size: 16,
-                                          color: palette.amberInk,
-                                        ),
-                                        const SizedBox(width: 4),
-                                        Flexible(
-                                          child: Text(
-                                            'Giờ kết thúc',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: textTheme.labelMedium
-                                                ?.copyWith(
-                                              color: MelbelCalmSurface.mutedInk(
-                                                isDark,
-                                              ),
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
+                                const SizedBox(width: 4),
+                                Flexible(
+                                  child: Text(
+                                    'Chỉnh giờ kết thúc',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: textTheme.labelMedium?.copyWith(
+                                      color: palette.onSurfaceVariant,
+                                      fontWeight: FontWeight.w700,
                                     ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      clock(endTime),
-                                      style: textTheme.headlineSmall?.copyWith(
-                                        fontSize: 26,
-                                        fontWeight: FontWeight.w800,
-                                        color: MelbelCalmSurface.ink(isDark),
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
+                                  ),
                                 ),
-                              ),
+                              ],
                             ),
-                          );
-                        }),
-                      ),
-                    ],
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              children: [
+                                ActionChip(
+                                  key: const ValueKey(
+                                    'availability-step-minus-1h',
+                                  ),
+                                  label: const Text('-1 giờ'),
+                                  onPressed:
+                                      toMin(endTime) - toMin(startTime) > 60
+                                          ? () => setSheetState(() {
+                                                endTime = fromMin(
+                                                    toMin(endTime) - 60);
+                                              })
+                                          : null,
+                                ),
+                                ActionChip(
+                                  key: const ValueKey(
+                                    'availability-step-plus-1h',
+                                  ),
+                                  label: const Text('+1 giờ'),
+                                  onPressed: toMin(endTime) < 23 * 60 + 55
+                                      ? () => setSheetState(() {
+                                            endTime =
+                                                fromMin(toMin(endTime) + 60);
+                                          })
+                                      : null,
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          invalidReason ?? durationText,
+                          style: textTheme.bodySmall?.copyWith(
+                            color: invalidReason != null
+                                ? palette.errorInk
+                                : palette.accentInk,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   if (!showPresets)
                     Align(
                       alignment: Alignment.centerLeft,
@@ -6940,39 +7085,6 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
                           ),
                       ],
                     ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      ActionChip(
-                        label: const Text('+1 giờ'),
-                        onPressed: toMin(endTime) < 23 * 60 + 55
-                            ? () => setSheetState(() {
-                                  endTime = fromMin(toMin(endTime) + 60);
-                                })
-                            : null,
-                      ),
-                      ActionChip(
-                        label: const Text('-1 giờ'),
-                        onPressed: toMin(endTime) - toMin(startTime) > 60
-                            ? () => setSheetState(() {
-                                  endTime = fromMin(toMin(endTime) - 60);
-                                })
-                            : null,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    invalidReason ?? durationText,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: invalidReason != null
-                          ? palette.errorInk
-                          : palette.accentInk,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
                   const SizedBox(height: 10),
                   PrimaryCta(
                     label: effectiveConfirmLabel,
