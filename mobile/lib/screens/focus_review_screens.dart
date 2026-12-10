@@ -20,6 +20,7 @@ import '../widgets/melbel_budget_breakdown.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/streak_widgets.dart';
 import '../widgets/task_delete_sheet.dart';
+import 'focus_screen.dart';
 import 'main_shell_screen.dart';
 
 class ReviewHeader extends StatelessWidget {
@@ -380,7 +381,9 @@ class _NextFocusActionScreenState extends State<NextFocusActionScreen> {
     await focus.startRun();
     if (!mounted) return;
     if (focus.isActiveRun) {
-      Navigator.of(context).pop();
+      await Navigator.of(context).pushReplacement<void, void>(
+        MaterialPageRoute<void>(builder: (_) => const FocusScreen()),
+      );
       return;
     }
     await focus.restAfterCheckIn();

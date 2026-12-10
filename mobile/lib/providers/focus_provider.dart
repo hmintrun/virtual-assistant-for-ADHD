@@ -1841,23 +1841,47 @@ class FocusProvider extends ChangeNotifier {
     _clearRunError();
     _notify();
     final effectiveSkipScope = outcome == 'skipped' ? skipScope : null;
+    final respondedAt = _clockSync?.nowAdjustedIso() ??
+        _clock.now().toUtc().toIso8601String();
+    final pending = _pendingResponse ??= {
+      'expected_response_revision': checkIn['response_revision'],
+      'responded_at': respondedAt,
+      'session_outcome': outcome,
+      if (effectiveSkipScope != null) 'skip_scope': effectiveSkipScope,
+      if (stepCompleted != null) 'step_completed': stepCompleted,
+      if (remainingNote?.trim().isNotEmpty == true)
+        'remaining_note': remainingNote!.trim(),
+    };
+    Future<void> completeAnswered(Map<String, dynamic> checkInState) async {
+      _serverRun = {..._serverRun!, 'check_in': checkInState};
+      _checkInDeadline?.cancel();
+      _pendingResponse = null;
+      _awaitingCheckIn = false;
+      _scheduleSyncRevision++;
+      await _repository.clearActiveRun();
+      _onStreakInvalidated?.call();
+      if (effectiveSkipScope == 'skip_step' || stepCompleted == true) {
+        unawaited(PreSessionReminderSync.instance.sync(api: _api));
+      }
+    }
+
     try {
-      final respondedAt = _clockSync?.nowAdjustedIso() ??
-          _clock.now().toUtc().toIso8601String();
-      final pending = _pendingResponse ??= {
-        'expected_response_revision': checkIn['response_revision'],
-        'responded_at': respondedAt,
-        'session_outcome': outcome,
-        if (effectiveSkipScope != null) 'skip_scope': effectiveSkipScope,
-        if (stepCompleted != null) 'step_completed': stepCompleted,
-        if (remainingNote?.trim().isNotEmpty == true)
-          'remaining_note': remainingNote!.trim(),
-      };
       await _persistRun();
       if (!preserveFocusMode) {
         await _restoreFocusMode();
       }
-      if (_outboxRepository != null) {
+      final response = await _api.putData(
+        '/check-ins/${checkIn['checkin_id']}/response',
+        data: pending,
+        idempotencyKey: ApiClient.stableIdempotencyKey(
+            'checkin_${checkIn['checkin_id']}', pending.toString()),
+      );
+      final updatedCheckIn = Map<String, dynamic>.from(response);
+      updatedCheckIn['response_state'] ??= 'answered';
+      updatedCheckIn['session_outcome'] ??= outcome;
+      await completeAnswered(updatedCheckIn);
+    } on ApiException catch (error) {
+      if (error.statusCode == null && _outboxRepository != null) {
         final clientEventId = ApiClient.stableIdempotencyKey(
             'checkin_${checkIn['checkin_id']}', pending.toString());
         await _outboxRepository.enqueueOutboxRecord(
@@ -1869,49 +1893,31 @@ class FocusProvider extends ChangeNotifier {
             httpMethod: 'PUT',
             payload: pending,
             occurredAt: _clock.now(),
-            holdUntil: _clock.now().add(const Duration(seconds: 5)),
+            holdUntil: _clock.now(),
           ),
-          holdDuration: const Duration(seconds: 5),
+          holdDuration: Duration.zero,
         );
-        Timer(const Duration(milliseconds: 5200), () {
-          _outboxWorker?.triggerReplay();
+        await completeAnswered({
+          ...checkIn,
+          'response_state': 'answered',
+          'session_outcome': outcome,
         });
-        _checkInDeadline?.cancel();
-        _pendingResponse = null;
-        _awaitingCheckIn = false;
-        await _repository.clearActiveRun();
+        unawaited(_outboxWorker?.triggerReplay());
       } else {
-        final response = await _api.putData(
-          '/check-ins/${checkIn['checkin_id']}/response',
-          data: pending,
-          idempotencyKey: ApiClient.stableIdempotencyKey(
-              'checkin_${checkIn['checkin_id']}', pending.toString()),
-        );
-        _serverRun = {..._serverRun!, 'check_in': response};
-        _checkInDeadline?.cancel();
-        _pendingResponse = null;
-        _awaitingCheckIn = false;
-        _scheduleSyncRevision++;
-        await _repository.clearActiveRun();
-        _onStreakInvalidated?.call();
-        if (effectiveSkipScope == 'skip_step' || stepCompleted == true) {
-          unawaited(PreSessionReminderSync.instance.sync(api: _api));
+        final status = error.statusCode;
+        if (status != null &&
+            status >= 400 &&
+            status < 500 &&
+            status != 401 &&
+            status != 408 &&
+            status != 429) {
+          _pendingResponse = null;
+          await _persistRun();
         }
+        _runError = error.message;
+        _runErrorCode = _codeForApiError(error);
+        if (_pendingResponse != null) _ensureOfflineProbe();
       }
-    } on ApiException catch (error) {
-      final status = error.statusCode;
-      if (status != null &&
-          status >= 400 &&
-          status < 500 &&
-          status != 401 &&
-          status != 408 &&
-          status != 429) {
-        _pendingResponse = null;
-        await _persistRun();
-      }
-      _runError = error.message;
-      _runErrorCode = _codeForApiError(error);
-      if (_pendingResponse != null) _ensureOfflineProbe();
     } finally {
       _runCommandBusy = false;
       _notify();

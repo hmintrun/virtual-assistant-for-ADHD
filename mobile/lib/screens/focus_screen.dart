@@ -2564,7 +2564,12 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       final messenger = ScaffoldMessenger.maybeOf(context);
       final runId = focus.serverRunId;
       await focus.answerCheckIn('busy', preserveFocusMode: false);
-      if (!mounted || focus.canAnswerCheckIn || focus.runError != null) return;
+      if (!mounted) return;
+      if (focus.runError != null) {
+        showMelbelSnackBar(context, focus.runError!);
+        return;
+      }
+      if (focus.canAnswerCheckIn) return;
       final effectiveRunId = focus.serverRunId ?? runId;
       final adaptation = widget.adaptationApi ?? AdaptationApi(ApiClient());
       unawaited(
@@ -2599,8 +2604,13 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       remainingNote: note,
       preserveFocusMode: false,
     );
-    if (!mounted || focus.canAnswerCheckIn || focus.runError != null) return;
-    await Navigator.of(context).push(
+    if (!mounted) return;
+    if (focus.runError != null) {
+      showMelbelSnackBar(context, focus.runError!);
+      return;
+    }
+    if (focus.canAnswerCheckIn) return;
+    await Navigator.of(context).pushReplacement<void, void>(
       MaterialPageRoute<void>(
         builder: (_) => ScheduleChangeReasonScreen(
           session: session,
@@ -2626,8 +2636,13 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       stepCompleted: stepCompleted,
       preserveFocusMode: true,
     );
-    if (!mounted || focus.canAnswerCheckIn || focus.runError != null) return;
-    await Navigator.of(context).push(
+    if (!mounted) return;
+    if (focus.runError != null) {
+      showMelbelSnackBar(context, focus.runError!);
+      return;
+    }
+    if (focus.canAnswerCheckIn) return;
+    await Navigator.of(context).pushReplacement<void, void>(
       MaterialPageRoute<void>(
         builder: (_) => NextFocusActionScreen(session: session),
       ),
