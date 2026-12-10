@@ -2,6 +2,7 @@
 
 import math
 from datetime import datetime, timedelta
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
@@ -30,7 +31,7 @@ REPORT_RATIONALE = (
 SLIDE_RATIONALE = "Cần rút ý chính và cân đối biểu đồ để bộ 15 slide dễ theo dõi."
 REHEARSAL_RATIONALE = "Cần tập thử các chỗ chuyển ý để lời trình bày liền mạch."
 REPORT_STEPS = (
-    ("Viết báo cáo", "Bản nháp báo cáo 10 trang có bảng số liệu và kết quả", 90, REPORT_RATIONALE),
+    ("Viết báo cáo", "Bản nháp báo cáo 10 trang", 90, REPORT_RATIONALE),
     ("Làm slide", "Bộ 15 slide có biểu đồ tóm tắt", 60, SLIDE_RATIONALE),
     ("Luyện thuyết trình", "Lời trình bày liền mạch khi chuyển ý", 45, REHEARSAL_RATIONALE),
 )
@@ -340,6 +341,169 @@ async def test_manual_patch_and_reschedule_preserve_other_reasons(
     assert rescheduled["feasibility"]["fully_scheduled"]
     assert [step["estimation_rationale"] for step in rescheduled["steps"]] == expected_reasons
     assert_buffer_fields(rescheduled)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra_changes",
+    [{}, {"title": "Chuẩn bị nghiệm thu", "estimated_base_seconds": 5400}],
+    ids=["output-only", "title-and-output-with-unchanged-estimate"],
+)
+async def test_patch_output_refreshes_rationale_without_rescheduling(
+    env, payload, monkeypatch, extra_changes
+):
+    draft, _ = await draft_with_report(env, payload, monkeypatch, deadline_hours=9)
+    original = await generate(env, draft)
+    original_step = original["steps"][0]
+    assert original_step["expected_output"] == "Bản nháp báo cáo 10 trang"
+    assert original_step["estimation_rationale"] == REPORT_RATIONALE
+    assert original_step["estimated_base_seconds"] == 5400
+    assert original_step["buffered_work_seconds"] == 6480
+    assert original_step["buffer_extra_seconds"] == 1080
+    assert original["sessions"]
+
+    client = env["client"]
+    url = f"/api/v1/candidates/{original['candidate_id']}"
+    provider = AsyncMock(side_effect=AssertionError("PATCH nội dung không được gọi LLM"))
+    with monkeypatch.context() as patch:
+        patch.setattr(plan_service.ai_service, "_execute_hedged_structured", provider)
+        response = await client.patch(
+            url,
+            headers=headers(),
+            json={
+                "expected_review_revision": original["review_revision"],
+                "edits": {
+                    "steps": [
+                        {
+                            "client_step_key": original_step["client_step_key"],
+                            "expected_output": "Bảng kiểm nghiệm thu",
+                            **extra_changes,
+                        }
+                    ]
+                },
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert provider.call_count == 0
+    updated = response.json()["data"]
+    updated_step = updated["steps"][0]
+    rationale = updated_step["estimation_rationale"]
+    assert "Bảng kiểm nghiệm thu" in rationale
+    assert "10 trang" not in rationale
+    assert updated_step == {
+        **original_step,
+        **extra_changes,
+        "expected_output": "Bảng kiểm nghiệm thu",
+        "estimation_rationale": rationale,
+    }
+    assert updated["steps"][1:] == original["steps"][1:]
+    assert updated["sessions"] == original["sessions"]
+
+    reused = await client.post(
+        f"/api/v1/drafts/{draft['draft_id']}/candidates",
+        headers=headers(),
+        json={
+            "source_summary_revision": draft["summary_revision"],
+            "source_planning_input_revision": draft["planning_input_revision"],
+            "reuse_candidate_id": updated["candidate_id"],
+        },
+    )
+    assert reused.status_code == 201, reused.text
+    assert reused.json()["data"]["steps"] == updated["steps"]
+
+    undone = await client.post(
+        f"{url}/undo",
+        headers=headers(),
+        json={"expected_review_revision": updated["review_revision"]},
+    )
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["data"]["steps"] == original["steps"]
+    assert undone.json()["data"]["sessions"] == original["sessions"]
+
+
+@pytest.mark.asyncio
+async def test_patch_output_and_duration_keeps_manual_estimate_reason(env, payload, monkeypatch):
+    draft, _ = await draft_with_report(env, payload, monkeypatch, deadline_hours=9)
+    original = await generate(env, draft)
+    client = env["client"]
+    url = f"/api/v1/candidates/{original['candidate_id']}"
+    key = original["steps"][0]["client_step_key"]
+    response = await client.patch(
+        url,
+        headers=headers(),
+        json={
+            "expected_review_revision": original["review_revision"],
+            "edits": {
+                "steps": [
+                    {
+                        "client_step_key": key,
+                        "expected_output": "Bảng kiểm nghiệm thu",
+                        "estimated_base_seconds": 4200,
+                    }
+                ]
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    updated = response.json()["data"]
+    step = updated["steps"][0]
+    assert step["expected_output"] == "Bảng kiểm nghiệm thu"
+    assert step["estimated_base_seconds"] == step["remaining_base_seconds"] == 4200
+    assert step["estimate_source"] == "user_confirmed"
+    assert step["estimation_rationale"] == "Thời lượng do bạn chỉnh sửa."
+    assert_buffer_fields(updated)
+
+    response = await client.patch(
+        url,
+        headers=headers(),
+        json={
+            "expected_review_revision": updated["review_revision"],
+            "edits": {
+                "steps": [{"client_step_key": key, "expected_output": "Biên bản nghiệm thu"}]
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    revised = response.json()["data"]
+    assert revised["steps"][0] == {**step, "expected_output": "Biên bản nghiệm thu"}
+    assert revised["sessions"] == updated["sessions"]
+
+
+@pytest.mark.asyncio
+async def test_patch_title_rechecks_rationale_against_new_title(env, payload, monkeypatch):
+    draft, _ = await draft_with_report(env, payload, monkeypatch, deadline_hours=9)
+    original = await generate(env, draft)
+    old_step = original["steps"][0]
+    provider = AsyncMock(side_effect=AssertionError("PATCH tiêu đề không được gọi LLM"))
+    monkeypatch.setattr(plan_service.ai_service, "_execute_hedged_structured", provider)
+    response = await env["client"].patch(
+        f"/api/v1/candidates/{original['candidate_id']}",
+        headers=headers(),
+        json={
+            "expected_review_revision": original["review_revision"],
+            "edits": {
+                "steps": [
+                    {
+                        "client_step_key": old_step["client_step_key"],
+                        "title": REPORT_RATIONALE,
+                    }
+                ]
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert provider.call_count == 0
+    updated = response.json()["data"]
+    rationale = updated["steps"][0]["estimation_rationale"]
+    assert rationale != REPORT_RATIONALE
+    assert old_step["expected_output"] in rationale
+    assert updated["steps"][0] == {
+        **old_step,
+        "title": REPORT_RATIONALE,
+        "estimation_rationale": rationale,
+    }
+    assert updated["steps"][1:] == original["steps"][1:]
+    assert updated["sessions"] == original["sessions"]
 
 
 @pytest.mark.asyncio

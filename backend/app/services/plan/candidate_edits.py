@@ -54,6 +54,8 @@ from app.services.plan.helpers import (
     _update_draft,
 )
 
+_MANUAL_DURATION_RATIONALE = "Thời lượng do bạn chỉnh sửa."
+
 
 def _next_step_key(existing_keys: set[str]) -> str:
     """Sinh client_step_key dạng 'step-{n}' chưa tồn tại trong tập khóa hiện có."""
@@ -290,19 +292,36 @@ def _apply_structural_step_ops(
         step_index_by_key = {step.client_step_key: idx for idx, step in enumerate(work_steps)}
         for edit in edits.steps:
             idx = step_index_by_key[edit.client_step_key]
+            old_step = work_steps[idx]
             changes = edit.model_dump(
                 exclude_unset=True, exclude={"client_step_key", "micro_task_text"}
             )
-            if changes.get(
-                "estimated_base_seconds", work_steps[idx].estimated_base_seconds
-            ) != work_steps[idx].estimated_base_seconds:
-                changes["remaining_base_seconds"] = changes["estimated_base_seconds"]
-                changes["estimate_source"] = "user_confirmed"
-                changes["estimation_rationale"] = "Thời lượng do bạn chỉnh sửa."
             if changes:
-                work_steps[idx] = _with_step_buffer_fields(
-                    CandidateStep.model_validate({**work_steps[idx].model_dump(), **changes})
-                )
+                updated_step = CandidateStep.model_validate({**old_step.model_dump(), **changes})
+                if updated_step.estimated_base_seconds != old_step.estimated_base_seconds:
+                    updated_step = _with_step_buffer_fields(
+                        updated_step.model_copy(
+                            update={
+                                "remaining_base_seconds": updated_step.estimated_base_seconds,
+                                "estimate_source": "user_confirmed",
+                                "estimation_rationale": _MANUAL_DURATION_RATIONALE,
+                            }
+                        )
+                    )
+                elif old_step.estimation_rationale != _MANUAL_DURATION_RATIONALE:
+                    output_changed = (
+                        updated_step.expected_output.split() != old_step.expected_output.split()
+                    )
+                    title_changed = updated_step.title.split() != old_step.title.split()
+                    if output_changed or title_changed:
+                        updated_step.estimation_rationale = sanitize_uf2_estimation_rationale(
+                            None if output_changed else old_step.estimation_rationale,
+                            title=updated_step.title,
+                            expected_output=updated_step.expected_output,
+                            estimated_base_seconds=updated_step.estimated_base_seconds,
+                            grounding=(updated_step.title, updated_step.expected_output),
+                        )
+                work_steps[idx] = updated_step
             if edit.micro_task_text is not None:
                 work_micro[edit.client_step_key] = edit.micro_task_text
                 step_micro_updates[edit.client_step_key] = edit.micro_task_text
@@ -651,27 +670,40 @@ async def patch_candidate(
     has_structural_ops = bool(
         edits.add_steps or edits.delete_step_keys or edits.merge_steps or edits.split_steps
     )
-    changed_timing = has_structural_ops or any(
-        {"estimated_base_seconds", "order_index"} & edit.model_fields_set
-        for edit in edits.steps or []
+    timing_fields = {"estimated_base_seconds", "order_index"}
+    has_timing_fields = any(
+        timing_fields & edit.model_fields_set for edit in edits.steps or []
     )
-    if changed_timing and edits.sessions:
+    timing_requested = has_structural_ops or has_timing_fields
+    if timing_requested and edits.sessions:
         raise _invalid(
             "Không thể đồng thời đổi thời lượng/thứ tự bước và chỉnh giờ phiên trong cùng một yêu cầu; hãy áp thay đổi bước trước.",
             "edits",
         )
+    if timing_requested and snapshot is None:
+        saved = await _receipt(db, user_id, idempotency_key, digest)
+        if saved is not None:
+            return PlanCandidate.model_validate(_candidate_payload(saved))
+        row, draft, snapshot = await _read_candidate(db, user_id, candidate_id)
+        _require_draft(
+            draft, snapshot.source_summary_revision, snapshot.source_planning_input_revision
+        )
+        if payload.expected_review_revision != snapshot.review_revision:
+            raise _error("REVISION_CONFLICT", "Phiên bản phương án đã thay đổi.")
 
+    changed_timing = has_structural_ops
+    if has_timing_fields and not has_structural_ops:
+        assert snapshot is not None
+        steps_by_key = {step.client_step_key: step for step in snapshot.steps}
+        changed_timing = any(
+            getattr(edit, field) != getattr(step, field)
+            for edit in edits.steps or []
+            if (step := steps_by_key.get(edit.client_step_key)) is not None
+            for field in timing_fields & edit.model_fields_set
+        )
     if changed_timing:
-        if snapshot is None or initial_source is None or initial_micro_tasks is None:
-            saved = await _receipt(db, user_id, idempotency_key, digest)
-            if saved is not None:
-                return PlanCandidate.model_validate(_candidate_payload(saved))
-            row, draft, snapshot = await _read_candidate(db, user_id, candidate_id)
-            _require_draft(
-                draft, snapshot.source_summary_revision, snapshot.source_planning_input_revision
-            )
-            if payload.expected_review_revision != snapshot.review_revision:
-                raise _error("REVISION_CONFLICT", "Phiên bản phương án đã thay đổi.")
+        assert snapshot is not None
+        if initial_source is None:
             initial_source = await get_sources_fn()(
                 db,
                 user_id,
@@ -689,6 +721,7 @@ async def patch_candidate(
             await db.rollback()
 
         assert full_end is not None
+        assert initial_micro_tasks is not None
         scope = snapshot.feasibility.verification_scope
         if not isinstance(scope, CandidateVerificationScope):
             raise _invalid("Phạm vi Candidate không hợp lệ.")
