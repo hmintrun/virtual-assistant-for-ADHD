@@ -768,6 +768,7 @@ class FocusProvider extends ChangeNotifier {
   bool get canAnswerCheckIn => hasOpenCheckIn || missedCheckIn;
   bool get hasUnfinishedServerRun =>
       needsEndSync || hasOpenCheckIn || hasPendingCheckInResponse;
+  final Set<String> _answeredCheckInIds = <String>{};
   FocusStage _stage = FocusStage.ended;
   FocusStage _resumeStage = FocusStage.active;
   List<SessionSegmentModel> _segments = const [];
@@ -956,8 +957,10 @@ class FocusProvider extends ChangeNotifier {
         _notify();
         return;
       } else if (nativeRecovery?.state == FocusRecoveryState.awaitingCheckIn) {
+        final currentCheckInId = _checkIn?['checkin_id'] as String?;
         _stage = FocusStage.ended;
-        _awaitingCheckIn = true;
+        _awaitingCheckIn = currentCheckInId == null ||
+            !_answeredCheckInIds.contains(currentCheckInId);
         _checkInExpired = false;
         _notify();
         return;
@@ -1692,6 +1695,13 @@ class FocusProvider extends ChangeNotifier {
     _checkInDeadline?.cancel();
     _checkInExpiryTicker?.cancel();
     _checkInExpiryTicker = null;
+    if (!hasOpenCheckIn &&
+        !missedCheckIn &&
+        !needsEndSync &&
+        !hasPendingCheckInResponse) {
+      _awaitingCheckIn = false;
+      _checkInExpired = false;
+    }
     await _restoreFocusMode();
     _notify();
   }
@@ -1792,6 +1802,13 @@ class FocusProvider extends ChangeNotifier {
           ?.whereType<Map<String, dynamic>>()
           .lastOrNull;
       if (checkIn == null) return;
+      final fetchedId = checkIn['checkin_id'] as String?;
+      final fetchedState = checkIn['response_state'] as String?;
+      if (fetchedId != null &&
+          _answeredCheckInIds.contains(fetchedId) &&
+          (fetchedState == 'open' || fetchedState == 'no_respond')) {
+        return;
+      }
       _serverRun = {...run!, 'check_in': checkIn};
       if (!hasOpenCheckIn) _checkInDeadline?.cancel();
       if (canAnswerCheckIn) {
@@ -1853,10 +1870,15 @@ class FocusProvider extends ChangeNotifier {
         'remaining_note': remainingNote!.trim(),
     };
     Future<void> completeAnswered(Map<String, dynamic> checkInState) async {
+      final answeredId = checkIn['checkin_id'] as String?;
+      if (answeredId != null && answeredId.isNotEmpty) {
+        _answeredCheckInIds.add(answeredId);
+      }
       _serverRun = {..._serverRun!, 'check_in': checkInState};
       _checkInDeadline?.cancel();
       _pendingResponse = null;
       _awaitingCheckIn = false;
+      _checkInExpired = false;
       _scheduleSyncRevision++;
       await _repository.clearActiveRun();
       _onStreakInvalidated?.call();
