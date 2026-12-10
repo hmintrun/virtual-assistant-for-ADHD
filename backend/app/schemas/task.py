@@ -850,20 +850,35 @@ class TaskExtractionResult(LLMTaskExtractionPayload):
            (is_ambiguous=True) hoặc đang có mâu thuẫn (has_conflict=True).
         2. Nếu chưa hoàn chỉnh mà danh sách câu hỏi rỗng, tự động bổ sung câu hỏi gộp 1 vòng.
         """
-        missing_questions: list[str] = []
+        def question_key(question: str) -> str:
+            return " ".join(re.findall(r"\w+", question.casefold()))
+
+        issue_questions = {question_key(issue.question) for issue in self.clarification_issues}
+        seen_questions = set(issue_questions)
+        questions = []
+        for question in self.clarification_questions:
+            key = question_key(question)
+            if key and key not in seen_questions:
+                questions.append(question.strip())
+                seen_questions.add(key)
+        self.clarification_questions = questions
+        covered_fields = {
+            issue.field_path.removeprefix("summary.").split(".")[0].split("[")[0]
+            for issue in self.clarification_issues
+            if issue.blocking
+        }
+        missing_questions: dict[str, str] = {}
 
         if self.title is not None and not self.title.strip():
             self.title = None
 
         if self.content is None or not self.content.strip():
             self.content = None
-            missing_questions.append("Bạn muốn thực hiện công việc cụ thể nào?")
+            missing_questions["description"] = "Bạn muốn thực hiện công việc cụ thể nào?"
 
         if self.scope is None or not self.scope.strip():
             self.scope = None
-            missing_questions.append(
-                "Phạm vi hoặc kết quả đầu ra mong muốn của việc này là gì (ví dụ: số trang, số bài, mức độ hoàn thiện)?"
-            )
+            missing_questions["scope"] = "Bạn muốn đạt kết quả gì?"
 
         cleaned_slots = [slot.strip() for slot in self.free_time_slots if slot and slot.strip()]
         if not cleaned_slots and self.structured_free_windows:
@@ -875,19 +890,15 @@ class TaskExtractionResult(LLMTaskExtractionPayload):
             w.clarification_hint for w in ambiguous_windows if w.clarification_hint
         ]
         if not self.free_time_slots:
-            missing_questions.append(
-                "Bạn thường rảnh vào những khung giờ nào để mình xếp phiên tập trung phù hợp?"
-            )
+            missing_questions["availability"] = "Bạn rảnh ngày nào, từ mấy giờ đến mấy giờ?"
         elif ambiguous_windows:
             unhinted_phrases = [
                 w.raw_phrase for w in ambiguous_windows if not w.clarification_hint
             ]
-            if specific_hints:
-                missing_questions.extend(dict.fromkeys(specific_hints))
             if unhinted_phrases:
-                joined_phrases = ", ".join(f"'{p}'" for p in unhinted_phrases)
-                missing_questions.append(
-                    f"Khung giờ {joined_phrases} bạn có thể làm từ mấy giờ đến mấy giờ cụ thể để mình xếp lịch chuẩn xác?"
+                specific_hints.extend(
+                    f"'{phrase}': bạn rảnh từ mấy giờ đến mấy giờ?"
+                    for phrase in unhinted_phrases
                 )
 
         has_tc_end = self.time_constraint is not None and (
@@ -897,21 +908,30 @@ class TaskExtractionResult(LLMTaskExtractionPayload):
         if self.deadline is None and has_tc_end and self.time_constraint is not None:
             self.deadline = self.time_constraint.deadline_at or self.time_constraint.finish_by_at
         if self.deadline is None and not has_tc_end:
-            missing_questions.append("Khi nào bạn cần hoàn thành xong công việc này (hạn chót)?")
+            missing_questions["time_constraint"] = "Hạn chót là ngày nào, lúc mấy giờ?"
 
-        if missing_questions or self.has_conflict:
+        blocking_issue = any(issue.blocking for issue in self.clarification_issues)
+        if missing_questions or ambiguous_windows or self.has_conflict or blocking_issue:
             self.is_complete = False
             if not self.clarification_questions:
-                if self.has_conflict and not missing_questions:
-                    self.clarification_questions = [
-                        "Thời gian hoàn thành hoặc khung giờ rảnh đang có điểm mâu thuẫn với lịch hiện tại, bạn kiểm tra và xác nhận lại giúp mình nhé?"
-                    ]
-                else:
-                    self.clarification_questions = missing_questions
-            elif specific_hints:
-                for hint in dict.fromkeys(specific_hints):
-                    if hint not in self.clarification_questions:
-                        self.clarification_questions.append(hint)
+                field_aliases = {
+                    "description": {"content", "goal"},
+                    "availability": {"free_time_slots", "structured_free_windows", "availability_ref"},
+                    "time_constraint": {"deadline", "deadline_at", "finish_by_at"},
+                }
+                self.clarification_questions = [
+                    question
+                    for field, question in missing_questions.items()
+                    if field not in covered_fields
+                    and not (field_aliases.get(field, set()) & covered_fields)
+                ]
+                if self.has_conflict and not missing_questions and not blocking_issue:
+                    self.clarification_questions.append("Bạn muốn sửa mốc thời gian nào?")
+            for hint in specific_hints:
+                key = question_key(hint)
+                if key and key not in seen_questions:
+                    self.clarification_questions.append(hint)
+                    seen_questions.add(key)
         elif self.is_complete:
             self.clarification_questions = []
 
