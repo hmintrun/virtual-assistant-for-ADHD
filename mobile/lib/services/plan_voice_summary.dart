@@ -215,13 +215,20 @@ class PlanVoiceSummary {
     String sentence,
     Set<String> missingFields,
   ) {
-    final lower = sentence.toLowerCase();
+    final lower = sentence
+        .toLowerCase()
+        .replaceAll('kết quả hoặc sản phẩm', '');
     const keepKeywords = [
       'trùng',
       'xung đột',
       'vượt',
       'quá hạn',
+      'đã qua',
+      'sau hạn chót',
+      'dời hạn',
+      'nằm ngoài',
       'không kịp',
+      'lịch bận',
       'mâu thuẫn',
       'giữ',
       'hiện tại',
@@ -229,6 +236,7 @@ class PlanVoiceSummary {
       'sửa thành',
       'cập nhật',
       'chọn',
+      'hoặc',
       'làm rõ',
       'cụ thể hơn',
       'hay ',
@@ -243,8 +251,10 @@ class PlanVoiceSummary {
       'đầu ra',
       'kết quả mong muốn',
       'kết quả hoặc sản phẩm',
+      'đạt kết quả gì',
+      'kết quả gì',
       'scope',
-    ].any(lower.contains)) {
+    ].any(sentence.toLowerCase().contains)) {
       mentioned.add('scope');
     }
     if (const [
@@ -253,6 +263,9 @@ class PlanVoiceSummary {
       'khung giờ',
       'khi nào bạn rảnh',
       'lúc nào bạn rảnh',
+      'rảnh ngày nào',
+      'bạn rảnh ngày',
+      'bạn rảnh từ mấy giờ',
       'rảnh vào',
       'rảnh lúc',
       'rảnh từ',

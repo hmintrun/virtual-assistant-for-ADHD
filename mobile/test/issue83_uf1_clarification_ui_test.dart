@@ -628,8 +628,298 @@ void main() {
           isDark: isDark,
         );
         expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
         task.dispose();
       }
     });
+
+    testWidgets(
+      'AI_TIME_CONFLICT, AI_AVAILABILITY_CONFLICT, AI_CALENDAR_CONFLICT, AI_INVALID_TIME_ORDER with hasConflict=false render conflict card, Điều chỉnh thời gian, and spokenQuestions',
+      (tester) async {
+        final tomorrow = DateTime.now().add(const Duration(days: 1));
+        for (final entry in const [
+          (
+            code: 'AI_TIME_CONFLICT',
+            question: 'Khung giờ rảnh mâu thuẫn với hạn chót.',
+          ),
+          (
+            code: 'AI_AVAILABILITY_CONFLICT',
+            question: 'Hai khung giờ rảnh đang xung đột lịch.',
+          ),
+          (
+            code: 'AI_CALENDAR_CONFLICT',
+            question: 'Lịch rảnh trùng sự kiện Google Calendar.',
+          ),
+          (
+            code: 'AI_INVALID_TIME_ORDER',
+            question: 'Giờ kết thúc sớm hơn giờ bắt đầu.',
+          ),
+        ]) {
+          final speaker = _FakeSpeaker();
+          final task = _Issue83SummaryTask(
+            title: 'Hoàn thành bài tập',
+            scope: '5 bài',
+            deadline: DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 18),
+            slots: [
+              AvailabilitySlot(
+                start:
+                    DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 19),
+                end: DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 21),
+              ),
+            ],
+            conflict: false,
+            draft: _makeDraft(
+              title: 'Hoàn thành bài tập',
+              scope: '5 bài',
+              issues: [
+                {
+                  'code': entry.code,
+                  'field_path': 'time_constraint',
+                  'blocking': true,
+                  'question': entry.question,
+                },
+              ],
+            ),
+          );
+          await _pumpSummary(tester, task, speaker: speaker);
+
+          expect(
+            find.byKey(const ValueKey('summary-conflict-card')),
+            findsOneWidget,
+            reason: entry.code,
+          );
+          expect(find.text(entry.question), findsOneWidget, reason: entry.code);
+          expect(
+            find.text('Điều chỉnh thời gian'),
+            findsOneWidget,
+            reason: entry.code,
+          );
+          expect(
+            speaker.spoken.single,
+            contains(entry.question),
+            reason: entry.code,
+          );
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          task.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'blocking AI_CLARIFICATION conflict & disambiguation when fields are filled stay visible in UI and spoken',
+      (tester) async {
+        final speaker = _FakeSpeaker();
+        final tomorrow = DateTime.now().add(const Duration(days: 1));
+        final task = _Issue83SummaryTask(
+          title: 'Nộp đồ án',
+          scope: 'Báo cáo cuối kỳ',
+          deadline: DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 18),
+          slots: [
+            AvailabilitySlot(
+              start: DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 20),
+              end: DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 22),
+            ),
+          ],
+          conflict: false,
+          draft: _makeDraft(
+            title: 'Nộp đồ án',
+            scope: 'Báo cáo cuối kỳ',
+            issues: const [
+              {
+                'code': 'AI_CLARIFICATION',
+                'field_path': '',
+                'blocking': true,
+                'question': 'Bạn muốn đổi giờ rảnh sau hạn chót hay dời hạn?',
+              },
+              {
+                'code': 'AI_CLARIFICATION',
+                'field_path': 'scope',
+                'blocking': true,
+                'question': 'Bạn muốn nộp phạm vi bản PDF hay file Word?',
+              },
+            ],
+          ),
+        );
+        addTearDown(task.dispose);
+
+        await _pumpSummary(tester, task, speaker: speaker);
+
+        expect(
+          find.byKey(const ValueKey('summary-conflict-card')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Bạn muốn đổi giờ rảnh sau hạn chót hay dời hạn?'),
+          findsOneWidget,
+        );
+        expect(find.text('Điều chỉnh thời gian'), findsOneWidget);
+        expect(find.text('Cần làm rõ'), findsOneWidget);
+        expect(
+          find.text('Bạn muốn nộp phạm vi bản PDF hay file Word?'),
+          findsOneWidget,
+        );
+        expect(
+          find.widgetWithText(TextField, 'Trả lời ngắn gọn tại đây'),
+          findsOneWidget,
+        );
+        expect(
+          speaker.spoken.single,
+          contains('Bạn muốn đổi giờ rảnh sau hạn chót hay dời hạn?'),
+        );
+        expect(
+          speaker.spoken.single,
+          contains('Bạn muốn nộp phạm vi bản PDF hay file Word?'),
+        );
+      },
+    );
+
+    test(
+      'PlanVoiceSummary.draftRecap & _detectMentionedFieldGroups sync with Sol #83 concise missing-field questions',
+      () {
+        final now = DateTime(2026, 12, 9, 20);
+        final recap = PlanVoiceSummary.draftRecap(
+          title: 'Ôn tập',
+          scope: '',
+          deadline: null,
+          hasAvailability: false,
+          reviewQuestions: const [
+            'Bạn muốn đạt kết quả gì?',
+            'Bạn rảnh ngày nào, từ mấy giờ đến mấy giờ?',
+            'Hạn chót là ngày nào, lúc mấy giờ?',
+          ],
+          now: now,
+        );
+
+        expect(recap, contains('Bạn còn thiếu phạm vi, giờ rảnh và hạn chót.'));
+        expect(recap, isNot(contains('Bạn muốn đạt kết quả gì?')));
+        expect(
+          recap,
+          isNot(contains('Bạn rảnh ngày nào, từ mấy giờ đến mấy giờ?')),
+        );
+        expect(recap, isNot(contains('Hạn chót là ngày nào, lúc mấy giờ?')));
+
+        final plan = buildSummaryClarificationPlan(
+          const [
+            {
+              'code': 'AI_CLARIFICATION',
+              'field_path': '',
+              'blocking': true,
+              'question':
+                  'Bạn muốn đạt kết quả gì? Bạn rảnh ngày nào, từ mấy giờ đến mấy giờ? Hạn chót là ngày nào, lúc mấy giờ?',
+            },
+          ],
+          hasScope: true,
+          hasAvailability: true,
+          hasDeadline: true,
+        );
+        expect(plan.missingQuestions, isEmpty);
+        expect(plan.otherQuestions, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'preserves multiple distinct AI_AVAILABILITY_INCOMPLETE issues and MISSING_START_TIME + MISSING_END_TIME while deduping generic MISSING_*',
+      (tester) async {
+        final speaker = _FakeSpeaker();
+        final task = _Issue83SummaryTask(
+          title: 'Chuẩn bị bài thuyết trình',
+          scope: '12 slide',
+          draft: _makeDraft(
+            title: 'Chuẩn bị bài thuyết trình',
+            scope: '12 slide',
+            issues: const [
+              {
+                'code': 'AI_AVAILABILITY_INCOMPLETE',
+                'field_path': 'availability',
+                'blocking': true,
+                'question': 'Ngoài buổi họp sáng mai, bạn rảnh thêm giờ nào?',
+              },
+              {
+                'code': 'AI_AVAILABILITY_INCOMPLETE',
+                'field_path': 'availability',
+                'blocking': true,
+                'question': 'Sau 19 giờ tối mai bạn làm đến mấy giờ?',
+              },
+              {
+                'code': 'MISSING_AVAILABILITY',
+                'field_path': 'availability',
+                'blocking': true,
+                'question': 'Bạn rảnh ngày nào, từ mấy giờ đến mấy giờ?',
+              },
+              {
+                'code': 'MISSING_START_TIME',
+                'field_path': 'time_constraint.start_at',
+                'blocking': true,
+                'question': 'Bạn có thể bắt đầu làm việc này từ lúc nào?',
+              },
+              {
+                'code': 'MISSING_END_TIME',
+                'field_path': 'time_constraint.deadline_at',
+                'blocking': true,
+                'question': 'Hạn chót bạn phải hoàn thành công việc này là khi nào?',
+              },
+              {
+                'code': 'MISSING_TIME_CONSTRAINT',
+                'field_path': 'time_constraint',
+                'blocking': true,
+                'question': 'Hạn chót là ngày nào, lúc mấy giờ?',
+              },
+            ],
+          ),
+        );
+        addTearDown(task.dispose);
+
+        await _pumpSummary(tester, task, speaker: speaker);
+
+        // Both distinct AI_AVAILABILITY_INCOMPLETE hints render; generic MISSING_AVAILABILITY is superseded.
+        expect(
+          find.text('Ngoài buổi họp sáng mai, bạn rảnh thêm giờ nào?'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Sau 19 giờ tối mai bạn làm đến mấy giờ?'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Bạn rảnh ngày nào, từ mấy giờ đến mấy giờ?'),
+          findsNothing,
+        );
+
+        // MISSING_START_TIME shows in Cần làm rõ with text input; MISSING_END_TIME shows under Hạn chót; generic MISSING_TIME_CONSTRAINT is superseded.
+        expect(find.text('Cần làm rõ'), findsOneWidget);
+        expect(
+          find.text('Bạn có thể bắt đầu làm việc này từ lúc nào?'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Hạn chót bạn phải hoàn thành công việc này là khi nào?'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Hạn chót là ngày nào, lúc mấy giờ?'),
+          findsNothing,
+        );
+        expect(
+          find.widgetWithText(TextField, 'Trả lời ngắn gọn tại đây'),
+          findsOneWidget,
+        );
+
+        // Voice recap keeps both distinct AI_AVAILABILITY_INCOMPLETE issues + MISSING_START_TIME, while MISSING_END_TIME is covered once by "Bạn còn thiếu giờ rảnh và hạn chót.".
+        expect(
+          speaker.spoken.single,
+          contains('Ngoài buổi họp sáng mai, bạn rảnh thêm giờ nào?'),
+        );
+        expect(
+          speaker.spoken.single,
+          contains('Sau 19 giờ tối mai bạn làm đến mấy giờ?'),
+        );
+        expect(
+          speaker.spoken.single,
+          contains('Bạn có thể bắt đầu làm việc này từ lúc nào?'),
+        );
+      },
+    );
   });
 }
