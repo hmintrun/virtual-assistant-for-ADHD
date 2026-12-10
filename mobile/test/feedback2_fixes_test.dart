@@ -820,7 +820,7 @@ void main() {
   });
 
   testWidgets(
-      'CandidateReviewScreen shows 1-line estimation rationale on step row and read-only Cách tính in editor',
+      'CandidateReviewScreen shows base+buffer breakdown and estimation rationale on step row and in editor',
       (tester) async {
     final futureStart = DateTime.now().add(const Duration(hours: 2));
     final futureEnd = futureStart.add(const Duration(minutes: 18));
@@ -872,6 +872,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('18p (15p gốc + 3p đệm)'), findsOneWidget);
     expect(
       find.text('15p gốc (mức vừa) + 3p đệm (×1.2) = 18p'),
       findsOneWidget,
@@ -881,8 +882,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.text('Cách tính: 15p gốc (mức vừa) + 3p đệm (×1.2) = 18p'),
+      find.text('Cách tính: 18p (15p gốc + 3p đệm)'),
       findsOneWidget,
+    );
+    expect(
+      find.text('15p gốc (mức vừa) + 3p đệm (×1.2) = 18p'),
+      findsAtLeastNWidgets(1),
     );
   });
 
