@@ -422,6 +422,52 @@ async def test_patch_output_refreshes_rationale_without_rescheduling(
 
 
 @pytest.mark.asyncio
+async def test_patch_output_keeps_user_estimate_reason(env, payload):
+    draft = await ready(env, payload)
+    client = env["client"]
+    created = await client.post(
+        f"/api/v1/drafts/{draft['draft_id']}/candidates",
+        headers=headers(),
+        json={
+            "source_summary_revision": draft["summary_revision"],
+            "source_planning_input_revision": draft["planning_input_revision"],
+            "manual_steps": [
+                {
+                    "order_index": 0,
+                    "title": "Viết báo cáo",
+                    "expected_output": "Bản nháp báo cáo 10 trang",
+                    "estimated_base_seconds": 5400,
+                }
+            ],
+        },
+    )
+    assert created.status_code == 201, created.text
+    original = created.json()["data"]
+    step = original["steps"][0]
+    assert step["estimate_source"] == "user_confirmed"
+    assert step["estimation_rationale"] == "Thời lượng do bạn tự ước lượng."
+    assert original["sessions"]
+
+    new_output = "Bảng kiểm nghiệm thu"
+    response = await client.patch(
+        f"/api/v1/candidates/{original['candidate_id']}",
+        headers=headers(),
+        json={
+            "expected_review_revision": original["review_revision"],
+            "edits": {
+                "steps": [
+                    {"client_step_key": step["client_step_key"], "expected_output": new_output}
+                ],
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    updated = response.json()["data"]
+    assert updated["steps"] == [{**step, "expected_output": new_output}]
+    assert updated["sessions"] == original["sessions"]
+
+
+@pytest.mark.asyncio
 async def test_patch_output_and_duration_keeps_manual_estimate_reason(env, payload, monkeypatch):
     draft, _ = await draft_with_report(env, payload, monkeypatch, deadline_hours=9)
     original = await generate(env, draft)

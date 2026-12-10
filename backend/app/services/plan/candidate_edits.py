@@ -308,7 +308,10 @@ def _apply_structural_step_ops(
                             }
                         )
                     )
-                elif old_step.estimation_rationale != _MANUAL_DURATION_RATIONALE:
+                elif (
+                    old_step.estimate_source != "user_confirmed"
+                    and old_step.estimation_rationale != _MANUAL_DURATION_RATIONALE
+                ):
                     output_changed = (
                         updated_step.expected_output.split() != old_step.expected_output.split()
                     )
