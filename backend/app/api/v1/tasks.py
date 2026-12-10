@@ -5,7 +5,7 @@ from fastapi import APIRouter, Header, Path, Query
 
 from app.api.deps import CurrentUserDep, DbSessionDep
 from app.schemas.common import ErrorEnvelope, SuccessEnvelope, build_response_meta
-from app.schemas.task import Task, TaskDeleteResult, TaskListData
+from app.schemas.task import Task, TaskDeleteResult, TaskListData, TaskMetadataUpdateRequest
 from app.services import plan_service
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -51,6 +51,49 @@ async def get_task(
         user_id=current_user.user_id,
         db=db,
         task_id=task_id,
+    )
+    return SuccessEnvelope(
+        data=task,
+        meta=build_response_meta(),
+    )
+
+
+@router.patch(
+    "/{task_id}",
+    status_code=200,
+    response_model=SuccessEnvelope[Task],
+    responses={
+        401: {"model": ErrorEnvelope},
+        404: {"model": ErrorEnvelope},
+        409: {"model": ErrorEnvelope},
+        422: {"model": ErrorEnvelope},
+    },
+)
+async def update_task_metadata(
+    task_id: Annotated[
+        str,
+        Path(min_length=1, description="Mã công việc chính thức cần sửa metadata"),
+    ],
+    payload: TaskMetadataUpdateRequest,
+    idempotency_key: Annotated[
+        str,
+        Header(
+            alias="Idempotency-Key",
+            min_length=1,
+            max_length=128,
+            description="Mã chống gửi lặp bắt buộc cho lệnh cập nhật metadata công việc",
+        ),
+    ],
+    current_user: CurrentUserDep,
+    db: DbSessionDep,
+) -> SuccessEnvelope[Task]:
+    """Sửa nhanh tiêu đề, mô tả hoặc mức độ ưu tiên của công việc đã chốt mà không làm xáo trộn lịch."""
+    task = await plan_service.update_task_metadata(
+        user_id=current_user.user_id,
+        task_id=task_id,
+        idempotency_key=idempotency_key,
+        payload=payload,
+        db=db,
     )
     return SuccessEnvelope(
         data=task,

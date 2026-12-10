@@ -30,13 +30,14 @@ import time
 import unicodedata
 from array import array
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path, PurePath
 from typing import Any, Literal, Protocol
 
+import anyio
 import edge_tts
 import httpx
 from google import genai
@@ -2692,6 +2693,309 @@ class TtsService:
             exc.detail,
             elapsed_ms,
         )
+
+
+GEMINI_TTS_SAMPLE_RATE = 24000
+"""Gemini TTS trả PCM 16-bit mono 24 kHz (little-endian)."""
+
+
+class GeminiTtsStreamer:
+    """Stream giọng Gemini TTS (mặc định ``gemini-3.8-flash-lite-tts``, giọng ``Sulafat``).
+
+    - ``open_stream`` chờ mẩu PCM đầu tiên (trần ``first_chunk_timeout``) TRƯỚC khi trả về:
+      lỗi / hết quota / chậm báo ``TtsError`` ngay để Router trả JSON lỗi → app đổi giọng dự phòng,
+      không bao giờ có stream rỗng.
+    - Câu đã đọc đủ được cache PCM (LRU) → nghe lại không tốn quota.
+    - Không log nội dung câu.
+    """
+
+    name = "gemini_tts"
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        voice: str,
+        style: str,
+        first_chunk_timeout: float = 4.0,
+        total_timeout: float = 40.0,
+        max_chars: int = 600,
+        cache_size: int = 32,
+        client: Any | None = None,
+    ) -> None:
+        self._api_key = api_key
+        self._model = model
+        self._voice = voice
+        self._style = style.strip()
+        self._first_chunk_timeout = first_chunk_timeout
+        self._total_timeout = total_timeout
+        self._max_chars = max_chars
+        self._cache_size = max(0, cache_size)
+        self._cache: OrderedDict[str, bytes] = OrderedDict()
+        self._client = client
+
+    @property
+    def voice(self) -> str:
+        return self._voice
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            if not self._api_key:
+                raise TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, "missing_api_key")
+            # attempts=1: hết quota (429) thư viện KHÔNG tự thử lại trong im lặng.
+            self._client = genai.Client(
+                api_key=self._api_key,
+                http_options=types.HttpOptions(
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
+            )
+        return self._client
+
+    def normalize(self, text: str) -> str:
+        normalized = " ".join((text or "").split())
+        if not normalized:
+            raise TtsError(TtsErrorCode.INVALID_INPUT, "empty_text")
+        if len(normalized) > self._max_chars:
+            raise TtsError(TtsErrorCode.TEXT_TOO_LONG, f"chars={len(normalized)}")
+        return normalized
+
+    def _cache_key(self, normalized: str) -> str:
+        return hashlib.sha256(
+            f"{self._model}|{self._voice}|{self._style}|{normalized}".encode()
+        ).hexdigest()
+
+    def _config(self) -> Any:
+        return types.GenerateContentConfig(
+            response_modalities=["AUDIO"],
+            speech_config=types.SpeechConfig(
+                voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self._voice)
+                )
+            ),
+        )
+
+    @staticmethod
+    def _map_error(exc: BaseException) -> TtsError:
+        if isinstance(exc, TtsError):
+            return exc
+        if isinstance(exc, TimeoutError) or "Timeout" in type(exc).__name__:
+            return TtsError(TtsErrorCode.TIMEOUT, type(exc).__name__)
+        status = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+        if status in (401, 403, 429):
+            # 429 = hết quota free tier → coi như tạm không dùng được, app đổi giọng dự phòng.
+            return TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, f"http_{status}")
+        if status in (400, 404, 422):
+            return TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, f"http_{status}")
+        return TtsError(TtsErrorCode.PROVIDER_ERROR, type(exc).__name__)
+
+    @staticmethod
+    async def _aclose_iterator(iterator: Any) -> None:
+        if iterator is None:
+            return
+        aclose = getattr(iterator, "aclose", None)
+        if not callable(aclose):
+            return
+        try:
+            with anyio.CancelScope(shield=True):
+                res = aclose()
+                if inspect.isawaitable(res):
+                    await res
+        except BaseException:
+            logger.debug("Bỏ qua lỗi khi đóng Gemini TTS stream iterator.", exc_info=True)
+
+    @staticmethod
+    def _extract_finish_reason(response: Any) -> str | None:
+        seen_normal: str | None = None
+        for candidate in getattr(response, "candidates", None) or []:
+            raw_fr = getattr(candidate, "finish_reason", None)
+            if raw_fr is None:
+                continue
+            fr_name = getattr(raw_fr, "name", None)
+            fr_val = getattr(raw_fr, "value", None)
+            norm = str(fr_name or fr_val or raw_fr).strip().upper()
+            if norm.startswith("FINISHREASON."):
+                norm = norm.split(".", 1)[1]
+            if not norm:
+                continue
+            if norm not in {"STOP", "FINISH_REASON_UNSPECIFIED", "UNSPECIFIED"}:
+                return norm
+            seen_normal = norm
+        return seen_normal
+
+    @staticmethod
+    def _is_abnormal_finish_reason(reason: str | None) -> bool:
+        return bool(reason) and reason not in {"STOP", "FINISH_REASON_UNSPECIFIED", "UNSPECIFIED"}
+
+    @staticmethod
+    def _pcm_chunks(response: Any) -> list[bytes]:
+        chunks: list[bytes] = []
+        for candidate in getattr(response, "candidates", None) or []:
+            content = getattr(candidate, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                inline = getattr(part, "inline_data", None)
+                data = getattr(inline, "data", None)
+                if data:
+                    chunks.append(bytes(data))
+        return chunks
+
+    async def open_stream(self, text: str) -> tuple[AsyncIterator[bytes], bool]:
+        """Trả (iterator PCM, cached). Ném ``TtsError`` nếu chưa có mẩu đầu tiên."""
+        normalized = self.normalize(text)
+        key = self._cache_key(normalized)
+        cached = self._cache.get(key)
+        if cached is not None:
+            self._cache.move_to_end(key)
+            return self._replay(cached), True
+
+        started = time.perf_counter()
+        iterator: AsyncIterator[Any] | None = None
+        try:
+            stream = await asyncio.wait_for(
+                self._get_client().aio.models.generate_content_stream(
+                    model=self._model,
+                    contents=f"{self._style}: {normalized}" if self._style else normalized,
+                    config=self._config(),
+                ),
+                timeout=self._first_chunk_timeout,
+            )
+            iterator = stream.__aiter__()
+            first: list[bytes] = []
+            deadline = started + self._first_chunk_timeout
+            while not first:
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    raise TimeoutError("first_chunk_timeout")
+                response = await asyncio.wait_for(iterator.__anext__(), timeout=remaining)
+                finish_reason = self._extract_finish_reason(response)
+                if self._is_abnormal_finish_reason(finish_reason):
+                    raise TtsError(
+                        TtsErrorCode.PROVIDER_ERROR,
+                        f"truncated_{(finish_reason or 'unknown').lower()}",
+                    )
+                first = self._pcm_chunks(response)
+        except StopAsyncIteration as exc:
+            await self._aclose_iterator(iterator)
+            raise TtsError(TtsErrorCode.EMPTY_AUDIO, "no_audio_chunks") from exc
+        except BaseException as exc:
+            await self._aclose_iterator(iterator)
+            if not isinstance(exc, Exception):
+                raise
+            mapped = self._map_error(exc)
+            logger.warning(
+                "Gemini TTS stream lỗi trước mẩu đầu: code=%s detail=%s elapsed_ms=%d",
+                mapped.code,
+                mapped.detail,
+                int((time.perf_counter() - started) * 1000),
+            )
+            raise mapped from exc
+
+        logger.info(
+            "Gemini TTS mẩu đầu sau %d ms (model=%s voice=%s)",
+            int((time.perf_counter() - started) * 1000),
+            self._model,
+            self._voice,
+        )
+        return _GeminiTtsStream(self, key, first, iterator, started), False
+
+    async def _replay(self, pcm: bytes, chunk_size: int = 9600) -> AsyncIterator[bytes]:
+        for offset in range(0, len(pcm), chunk_size):
+            yield pcm[offset : offset + chunk_size]
+
+
+class _GeminiTtsStream(AsyncIterator[bytes]):
+    """Bọc stream PCM Gemini TTS để luôn đóng upstream dù hủy trước hay giữa lúc đọc body."""
+
+    def __init__(
+        self,
+        owner: GeminiTtsStreamer,
+        key: str,
+        first: list[bytes],
+        iterator: AsyncIterator[Any],
+        started: float,
+    ) -> None:
+        self._owner = owner
+        self._key = key
+        self._pending = list(first)
+        self._collected = list(first)
+        self._iterator = iterator
+        self._started = started
+        self._completed = False
+        self._closed = False
+
+    def __aiter__(self) -> _GeminiTtsStream:
+        return self
+
+    async def __anext__(self) -> bytes:
+        if self._closed:
+            raise StopAsyncIteration
+        if self._pending:
+            return self._pending.pop(0)
+        try:
+            while True:
+                remaining = self._started + self._owner._total_timeout - time.perf_counter()
+                if remaining <= 0:
+                    raise TimeoutError("total_timeout")
+                try:
+                    response = await asyncio.wait_for(
+                        self._iterator.__anext__(), timeout=remaining
+                    )
+                except StopAsyncIteration:
+                    self._completed = True
+                    await self.aclose()
+                    raise
+                finish_reason = self._owner._extract_finish_reason(response)
+                if self._owner._is_abnormal_finish_reason(finish_reason):
+                    logger.warning(
+                        "Gemini TTS stream bị cắt cụt giữa chừng: finish_reason=%s",
+                        finish_reason,
+                    )
+                    raise TtsError(
+                        TtsErrorCode.PROVIDER_ERROR,
+                        f"truncated_{(finish_reason or 'unknown').lower()}",
+                    )
+                chunks = self._owner._pcm_chunks(response)
+                if chunks:
+                    self._collected.extend(chunks)
+                    self._pending.extend(chunks[1:])
+                    return chunks[0]
+        except StopAsyncIteration:
+            raise
+        except BaseException as exc:
+            # Không nuốt lỗi thành EOF sạch và không lưu audio dở vào cache (BE-05/BE-06).
+            if isinstance(exc, Exception):
+                logger.warning("Gemini TTS stream lỗi giữa chừng: %s", type(exc).__name__)
+            await self.aclose()
+            raise
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._pending.clear()
+        await self._owner._aclose_iterator(self._iterator)
+        if self._completed and self._owner._cache_size > 0:
+            self._owner._cache[self._key] = b"".join(self._collected)
+            self._owner._cache.move_to_end(self._key)
+            while len(self._owner._cache) > self._owner._cache_size:
+                self._owner._cache.popitem(last=False)
+
+
+@lru_cache(maxsize=1)
+def get_gemini_tts_streamer() -> GeminiTtsStreamer | None:
+    """Streamer dùng chung; None khi tắt Gemini TTS hoặc chưa có key (app dùng giọng dự phòng)."""
+    if not settings.GEMINI_TTS_ENABLED or not settings.has_gemini_key:
+        return None
+    return GeminiTtsStreamer(
+        api_key=settings.GEMINI_API_KEY.strip(),
+        model=settings.GEMINI_TTS_MODEL,
+        voice=settings.GEMINI_TTS_VOICE,
+        style=settings.GEMINI_TTS_STYLE,
+        first_chunk_timeout=settings.GEMINI_TTS_FIRST_CHUNK_TIMEOUT_SECONDS,
+        total_timeout=settings.GEMINI_TTS_TOTAL_TIMEOUT_SECONDS,
+        max_chars=settings.VOICE_TTS_MAX_CHARS,
+        cache_size=settings.GEMINI_TTS_CACHE_SIZE,
+    )
 
 
 def build_tts_service(app_settings: Settings | None = None) -> TtsService:

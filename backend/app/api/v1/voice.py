@@ -9,7 +9,10 @@ from collections import OrderedDict
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
+import anyio
 from fastapi import APIRouter, File, Form, Header, UploadFile
+from fastapi.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from app.api.deps import CurrentUserDep, DbSessionDep
 from app.core.config import settings
@@ -28,10 +31,12 @@ from app.services.draft_service import resolve_user_uuid
 from app.services.thought_service import ensure_thought_eligible_for_draft_conversion
 from app.services.user_vocabulary_service import get_user_vocabulary_service
 from app.services.voice_service import (
+    GEMINI_TTS_SAMPLE_RATE,
     SttError,
     SttErrorCode,
     TtsError,
     TtsErrorCode,
+    get_gemini_tts_streamer,
     get_tts_service,
     get_voice_service,
 )
@@ -517,6 +522,67 @@ async def synthesize_speech(
             duration_ms=result.latency_ms,
         ),
         meta=build_response_meta(),
+    )
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    """Đảm bảo body_iterator.aclose() luôn chạy khi response thoát (ngắt kết nối ASGI 2.3/2.4 hoặc hủy sớm)."""
+
+    async def _close_body_iterator(self) -> None:
+        aclose = getattr(self.body_iterator, "aclose", None)
+        if callable(aclose):
+            with anyio.CancelScope(shield=True):
+                res = aclose()
+                if inspect.isawaitable(res):
+                    await res
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._close_body_iterator()
+
+
+@router.post(
+    "/tts/stream",
+    summary="Stream giọng Gemini TTS (PCM 16-bit mono 24 kHz) để phát sau ~1–2s",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "content": {f"audio/pcm;rate={GEMINI_TTS_SAMPLE_RATE};channels=1": {}},
+            "description": "Thân là PCM s16le mono; tần số trong header X-Audio-Sample-Rate.",
+        },
+        401: {"model": ErrorEnvelope, "description": "Chưa đăng nhập hoặc thiếu Bearer Token"},
+        422: {"model": ErrorEnvelope, "description": "Văn bản rỗng hoặc quá dài"},
+        503: {"model": ErrorEnvelope, "description": "Gemini TTS chưa bật / hết quota → dùng /voice/tts"},
+        504: {"model": ErrorEnvelope, "description": "Quá thời gian chờ mẩu âm thanh đầu tiên"},
+    },
+)
+async def stream_speech(
+    payload: TtsSynthesizeRequest,
+    current_user: CurrentUserDep,
+) -> StreamingResponse:
+    """Chờ mẩu âm thanh đầu tiên rồi mới trả 200 → lỗi luôn là JSON có mã rõ ràng."""
+    _ = current_user
+    streamer = get_gemini_tts_streamer()
+    if streamer is None:
+        raise _tts_error_to_app_error(TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, "disabled"))
+    try:
+        chunks, cached = await streamer.open_stream(payload.text)
+    except TtsError as exc:
+        raise _tts_error_to_app_error(exc) from exc
+    return _ClosingStreamingResponse(
+        chunks,
+        media_type=f"audio/pcm;rate={GEMINI_TTS_SAMPLE_RATE};channels=1",
+        headers={
+            "X-Audio-Format": "pcm_s16le",
+            "X-Audio-Sample-Rate": str(GEMINI_TTS_SAMPLE_RATE),
+            "X-Audio-Channels": "1",
+            "X-TTS-Provider": streamer.name,
+            "X-TTS-Voice": streamer.voice,
+            "X-TTS-Cached": "true" if cached else "false",
+            "Cache-Control": "no-store",
+        },
     )
 
 

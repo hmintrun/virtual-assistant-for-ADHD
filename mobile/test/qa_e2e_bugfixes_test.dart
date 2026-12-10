@@ -300,22 +300,22 @@ void main() {
       expect(find.byType(MelbelFloatingNavBar), findsOneWidget);
       expect(find.byTooltip('Quay lại'), findsNothing);
 
-      await tester.tap(find.text('Lịch'));
+      await tester.tap(find.byTooltip('Lịch'));
       await tester.pumpAndSettle();
       expect(find.byType(MelbelFloatingNavBar), findsOneWidget);
       expect(find.byTooltip('Quay lại'), findsNothing);
 
-      await tester.tap(find.text('Nhật ký'));
+      await tester.tap(find.byTooltip('Nhật ký'));
       await tester.pumpAndSettle();
       expect(find.byType(MelbelFloatingNavBar), findsOneWidget);
       expect(find.byTooltip('Quay lại'), findsNothing);
 
-      await tester.tap(find.text('Tài khoản'));
+      await tester.tap(find.byTooltip('Tài khoản'));
       await tester.pumpAndSettle();
       expect(find.byType(MelbelFloatingNavBar), findsOneWidget);
       expect(find.byTooltip('Quay lại'), findsNothing);
 
-      await tester.tap(find.text('Hôm nay'));
+      await tester.tap(find.byTooltip('Hôm nay'));
       await tester.pumpAndSettle();
       expect(find.byType(MelbelFloatingNavBar), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -408,7 +408,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Cần kiểm tra lại khả năng xếp lịch.'), findsOneWidget);
+    // Trạng thái lạ → câu thân thiện, nút chính dẫn tới điều chỉnh, không lộ mã.
+    expect(find.text('Mình chia xong rồi nè'), findsOneWidget);
+    expect(find.text('Nới hạn hoặc thêm giờ rảnh'), findsOneWidget);
     expect(find.textContaining('mystery_internal_token'), findsNothing);
     expect(tester.takeException(), isNull);
   });

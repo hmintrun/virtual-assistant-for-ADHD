@@ -166,13 +166,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(MelbelDisclosure), findsNothing);
-      expect(find.text('Sáng'), findsOneWidget);
-      expect(find.text('Tối'), findsOneWidget);
-      expect(find.text('Tự động'), findsOneWidget);
-
-      await tester.tap(find.text('Tối'));
-      await tester.pumpAndSettle();
-      expect(theme.appearance, 'dark');
+      expect(find.text('Giao diện'), findsNothing);
+      expect(find.text('Sáng'), findsNothing);
+      expect(find.text('Tối'), findsNothing);
+      expect(find.text('Tự động'), findsNothing);
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
@@ -275,13 +272,27 @@ void main() {
 
     expect(find.text('Giờ bắt đầu'), findsOneWidget);
     expect(find.text('Giờ kết thúc'), findsOneWidget);
+    expect(find.text('Hôm nay'), findsOneWidget);
+    expect(find.text('Ngày mai'), findsOneWidget);
+    expect(find.text('Ngày khác'), findsOneWidget);
+    expect(find.text('Ngày kia'), findsNothing);
+    expect(find.text('+1 giờ'), findsOneWidget);
+    expect(find.text('-1 giờ'), findsOneWidget);
+    expect(find.text('+2 giờ'), findsNothing);
+    expect(find.text('+3 giờ'), findsNothing);
     expect(find.text('Thời lượng: 2 giờ'), findsOneWidget);
 
     await tester.tap(find.text('Ngày mai'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Chiều 14:00–16:00'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('+3 giờ'));
+    await tester.tap(find.text('+1 giờ'));
+    await tester.pumpAndSettle();
+    expect(find.text('Thời lượng: 3 giờ'), findsOneWidget);
+    await tester.tap(find.text('-1 giờ'));
+    await tester.pumpAndSettle();
+    expect(find.text('Thời lượng: 2 giờ'), findsOneWidget);
+    await tester.tap(find.text('+1 giờ'));
     await tester.pumpAndSettle();
     expect(find.text('Thời lượng: 3 giờ'), findsOneWidget);
 
@@ -340,7 +351,7 @@ void main() {
     await tester.ensureVisible(find.text('Thêm khung giờ'));
     await tester.tap(find.text('Thêm khung giờ'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Ngày kia'));
+    await tester.tap(find.text('Ngày mai'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Xem giờ gợi ý'));
     await tester.pumpAndSettle();
@@ -435,7 +446,7 @@ void main() {
   });
 
   testWidgets(
-      'CandidateReviewScreen removes buffer jargon & planning window pill and renders MelbelDisclosure cleanly at 320x640 1.3x',
+      'CandidateReviewScreen removes buffer jargon & planning window pill and renders step rows & pinned confirm cleanly at 320x640 1.3x',
       (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;
@@ -501,22 +512,27 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Phiên bản 3'), findsOneWidget);
-    expect(find.text('1 phiên'), findsOneWidget);
+    expect(find.text('Phiên bản 3'), findsNothing);
+    await tester.dragUntilVisible(
+      find.textContaining('1 phiên'),
+      find.byType(ListView),
+      const Offset(0, -200),
+    );
+    expect(find.textContaining('1 phiên'), findsOneWidget);
     expect(find.textContaining('đệm ×'), findsNothing);
     expect(find.textContaining('Khoảng lập lịch:'), findsNothing);
+    // Mọi bước hiện thẳng thành dòng (không còn gập "Xem N bước còn lại").
+    expect(find.textContaining('bước còn lại'), findsNothing);
     await tester.dragUntilVisible(
-      find.text('Xem 1 bước còn lại'),
-      find.byType(ListView),
-      const Offset(0, -240),
-    );
-    await tester.dragUntilVisible(
-      find.text('Xem lịch 1 phiên'),
+      find.byKey(const ValueKey('plan-step-1')),
       find.byType(ListView),
       const Offset(0, -240),
     );
     await tester.pumpAndSettle();
-    expect(find.byType(MelbelDisclosure), findsNWidgets(2));
+    expect(find.byKey(const ValueKey('plan-step-1')), findsOneWidget);
+    // Nút chốt ghim đáy luôn thấy ở 320x640 1.3x.
+    expect(find.byKey(const ValueKey('plan-primary-action')).hitTestable(),
+        findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -609,7 +625,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Chọn cách điều chỉnh'), findsOneWidget);
-    expect(find.text('Nới hạn chót'), findsOneWidget);
+    expect(find.text('Nới hạn chót'), findsNothing);
+    expect(find.text('Chọn hạn chót mới'), findsNothing);
     await tester.dragUntilVisible(
       find.text('Bổ sung giờ rảnh'),
       find.byType(ListView),
@@ -624,7 +641,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Giảm phạm vi'), findsOneWidget);
-    expect(find.text('Chọn hạn chót mới'), findsOneWidget);
+    expect(find.text('Thêm giờ rảnh trước hạn'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -681,8 +698,10 @@ void main() {
 
       expect(find.text('Làm đề mẫu số 1'), findsOneWidget);
       expect(find.text('15:00'), findsOneWidget);
-      expect(find.text('Kết thúc'), findsOneWidget);
-      expect(find.text('Suy nghĩ'), findsOneWidget);
+      expect(find.text('Kết thúc'), findsNothing);
+      expect(find.text('Suy nghĩ'), findsNothing);
+      expect(find.byTooltip('Kết thúc phiên sớm'), findsOneWidget);
+      expect(find.byTooltip('Mở hộp suy nghĩ'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(
@@ -1072,7 +1091,9 @@ void main() {
       expect(find.text('Hộp suy nghĩ'), findsOneWidget);
       expect(find.text('Google Calendar'), findsOneWidget);
       expect(find.text('Cài đặt trợ lý'), findsOneWidget);
-      expect(find.text('Thiết lập ban đầu'), findsOneWidget);
+      expect(find.text('Thiết lập ban đầu'), findsNothing);
+      expect(find.text('Nhịp đồng hành'), findsNothing);
+      expect(find.text('Giao diện'), findsNothing);
       expect(find.text('Trợ giúp & Hướng dẫn'), findsOneWidget);
       expect(find.byWidgetPredicate(
         (w) => w is MelbelMascot && w.pose == MelbelPose.peeking,
@@ -2085,13 +2106,37 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.byType(MelbelGroupedListCard), findsOneWidget);
+      expect(find.byType(MelbelListRow), findsWidgets);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(
+        wrap(
+          Scaffold(
+            body: Center(
+              child: MelbelMorphSegmentedControl<String>(
+                options: const [
+                  (value: 'light', label: 'Sáng', icon: Icons.light_mode_rounded),
+                  (value: 'dark', label: 'Tối', icon: Icons.dark_mode_rounded),
+                  (
+                    value: 'system',
+                    label: 'Tự động',
+                    icon: Icons.brightness_auto_rounded,
+                  ),
+                ],
+                selected: theme.appearance,
+                onChanged: theme.setAppearance,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
       expect(
         find.byType(MelbelMorphSegmentedControl<String>),
         findsOneWidget,
       );
-      expect(find.byType(MelbelGroupedListCard), findsWidgets);
-      expect(find.byType(MelbelListRow), findsWidgets);
-
       await tester.tap(find.text('Tối'));
       await tester.pumpAndSettle();
       expect(theme.appearance, 'dark');

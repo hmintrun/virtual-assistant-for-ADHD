@@ -2365,6 +2365,9 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
               "session": {
                 "session_id": "55555555-5555-4555-8555-555555555555",
                 "step_id": "step-1",
+                "task_id": null,
+                "task_title": null,
+                "is_last_session_of_step": null,
                 "scheduled_start": "2026-11-20T03:00:00Z",
                 "scheduled_end": "2026-11-20T03:30:00Z",
                 "title": null,
@@ -2445,6 +2448,9 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
               "session": {
                 "session_id": "55555555-5555-4555-8555-555555555555",
                 "step_id": "step-1",
+                "task_id": null,
+                "task_title": null,
+                "is_last_session_of_step": null,
                 "scheduled_start": "2026-11-20T03:00:00Z",
                 "scheduled_end": "2026-11-20T03:30:00Z",
                 "title": null,
@@ -2725,6 +2731,9 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
                   "estimated_base_seconds": 3600
                 }
               ],
+              "steps_to_skip": [],
+              "proposed_time_constraint": null,
+              "proposed_availability": null,
               "next_horizon_from": "2026-11-20T03:00:00Z",
               "next_horizon_to": "2026-12-04T03:00:00Z"
             },
@@ -2741,7 +2750,10 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
                   "message": "Còn thiếu 60 phút trước hạn."
                 }
               ],
-              "next_horizon_preview": null
+              "next_horizon_preview": null,
+              "breakdown": null,
+              "earliest_feasible_end_at": null,
+              "suggested_extra_free_seconds_per_day": null
             },
             "explanation": "Bạn có thể mở thêm giờ rảnh hoặc lùi hạn chót để tính lại phương án.",
             "generation_tier": "python_fallback",

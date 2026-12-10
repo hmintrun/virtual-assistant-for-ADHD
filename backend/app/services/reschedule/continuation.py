@@ -25,6 +25,7 @@ from app.schemas.reschedule import (
     ApprovalEnvelope,
     ContinuationRequest,
     GapException,
+    ManualRescheduleEdits,
     ProposalTimeRange,
     ProposedChanges,
     ProposedSessionAddAfter,
@@ -65,11 +66,17 @@ def _pack_proposed_changes(
     override_preferences: dict[str, Any] | None = None,
     override_availability: dict[str, Any] | None = None,
     suggestion_id: str | None = None,
+    manual_edits: ManualRescheduleEdits | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     raw = changes.model_dump(mode="json")
     clean_suggestion_id = (
         suggestion_id.strip() if isinstance(suggestion_id, str) and suggestion_id.strip() else None
     )
+    packed_manual_edits: dict[str, Any] | None = None
+    if isinstance(manual_edits, ManualRescheduleEdits):
+        packed_manual_edits = manual_edits.model_dump(mode="json")
+    elif isinstance(manual_edits, dict):
+        packed_manual_edits = dict(manual_edits)
     raw["_meta"] = {
         "calculated_at": calculated_at.isoformat() if calculated_at else None,
         "continuation_request": continuation_request.model_dump(mode="json")
@@ -84,8 +91,18 @@ def _pack_proposed_changes(
         "override_preferences": dict(override_preferences) if override_preferences else None,
         "override_availability": dict(override_availability) if override_availability else None,
         "suggestion_id": clean_suggestion_id,
+        "manual_edits": packed_manual_edits,
     }
     return raw
+
+
+def _unpack_manual_edits(raw_changes: dict[str, Any] | None) -> ManualRescheduleEdits | None:
+    """Đọc lại manual_edits từ _meta của proposal để bảo toàn qua rebuild rỗng (BUG-05)."""
+    meta = (raw_changes or {}).get("_meta") or {}
+    raw_edits = meta.get("manual_edits")
+    if isinstance(raw_edits, dict):
+        return ManualRescheduleEdits.model_validate(raw_edits)
+    return None
 
 
 def _unpack_suggestion_id(raw_changes: dict[str, Any] | None) -> str | None:

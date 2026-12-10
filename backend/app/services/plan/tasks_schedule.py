@@ -38,8 +38,9 @@ from app.schemas.task import (
     Task,
     TaskDeleteResult,
     TaskListData,
+    TaskMetadataUpdateRequest,
 )
-from app.services import draft_service
+from app.services import command_service, draft_service
 from app.services.plan._facade import datetime_cls
 from app.services.plan.helpers import (
     _error,
@@ -547,6 +548,47 @@ async def list_tasks(
         items=tasks,
         next_cursor=next_cursor,
     )
+
+
+@command_service.durable_command("update_task_metadata", Task, resource_arg="task_id")
+async def update_task_metadata(
+    *,
+    user_id: str,
+    task_id: str,
+    idempotency_key: str,
+    payload: TaskMetadataUpdateRequest,
+    db: AsyncSession,
+) -> Task:
+    """Sửa metadata nhẹ (title, description, importance) không chạm lịch của công việc đã chốt."""
+    owner = draft_service.resolve_user_uuid(user_id)
+    task_uuid = _uuid(task_id)
+    row = await db.scalar(
+        select(TaskRow)
+        .where(
+            TaskRow.id == task_uuid,
+            TaskRow.user_id == owner,
+            TaskRow.status != "cancelled",
+        )
+        .execution_options(populate_existing=True)
+    )
+    if row is None:
+        raise _error("RESOURCE_NOT_FOUND", "Không tìm thấy công việc.", 404, "reload")
+    if row.revision != payload.expected_task_revision:
+        raise AppError(
+            status_code=409,
+            code="REVISION_CONFLICT",
+            message="Công việc đã thay đổi.",
+            current_revisions={"task": row.revision},
+            next_action="reload_and_review",
+        )
+
+    updates = payload.model_dump(exclude_unset=True, exclude={"expected_task_revision"})
+    for field_name, value in updates.items():
+        setattr(row, field_name, value)
+    row.revision += 1
+    row.updated_at = datetime_cls().now(UTC)
+    await db.flush()
+    return await get_task_by_id(user_id=user_id, task_id=task_id, db=db)
 
 
 async def delete_task(

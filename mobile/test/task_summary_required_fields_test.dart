@@ -146,7 +146,7 @@ void main() {
     expect(plan.onPressed, isNotNull);
   });
 
-  testWidgets('chỉ hiển thị câu hỏi của trường bắt buộc còn thiếu',
+  testWidgets('ẩn khung Cần bổ sung thừa và giữ các trường nhập trực tiếp',
       (tester) async {
     final task = _SummaryTask(
       testDraft: _draft([
@@ -170,12 +170,14 @@ void main() {
     );
     await _openScreen(tester, task);
 
-    expect(find.text('Cần bổ sung'), findsOneWidget);
-    expect(find.text('Hạn chót của công việc này là khi nào?'), findsOneWidget);
+    expect(find.text('Cần bổ sung'), findsNothing);
+    expect(find.text('Còn thiếu:'), findsNothing);
+    expect(find.text('Nhập thông tin còn thiếu'), findsNothing);
     expect(find.text('Bạn muốn trình bày theo phong cách nào?'), findsNothing);
     expect(find.text('Phân tích AI chưa khả dụng; vui lòng thử lại sau.'),
         findsNothing);
-    expect(find.text('Nhập thông tin còn thiếu'), findsOneWidget);
+    expect(find.text('Thêm khung giờ'), findsOneWidget);
+    expect(find.text('Chọn ngày'), findsOneWidget);
   });
 
   testWidgets('không hiện khung hỏi khi chỉ còn lưu ý không bắt buộc',
@@ -197,27 +199,7 @@ void main() {
     expect(find.text('Nhập thông tin còn thiếu'), findsNothing);
   });
 
-  testWidgets(
-      'dùng message cho blocker thiếu question và giữ thao tác lưu nháp',
-      (tester) async {
-    final task = _SummaryTask(
-      testDraft: _draft([
-        {
-          'code': 'DEADLINE_MISSING',
-          'blocking': true,
-          'message': 'Cần hạn chót để lập kế hoạch.',
-        },
-      ]),
-      mayPlan: false,
-    );
-    await _openScreen(tester, task);
-
-    expect(find.text('Cần hạn chót để lập kế hoạch.'), findsOneWidget);
-    expect(find.text('Lưu nháp'), findsOneWidget);
-    expect(find.text('Bạn muốn trình bày theo phong cách nào?'), findsNothing);
-  });
-
-  testWidgets('không tự đặt câu hỏi khi backend không trả blocker',
+  testWidgets('giữ thao tác lưu nháp và bỏ text thừa chưa đủ điều kiện',
       (tester) async {
     final task = _SummaryTask(
       testDraft: _draft([
@@ -231,13 +213,13 @@ void main() {
     );
     await _openScreen(tester, task);
 
-    expect(find.text('Chưa đủ điều kiện lập kế hoạch.'), findsOneWidget);
+    expect(find.text('Lưu nháp'), findsOneWidget);
     expect(find.text('Thử lại'), findsOneWidget);
-    expect(find.text('Cần bổ sung thông tin bắt buộc để lập kế hoạch.'),
-        findsNothing);
+    expect(find.text('Chưa đủ điều kiện lập kế hoạch.'), findsNothing);
+    expect(find.text('Bạn muốn trình bày theo phong cách nào?'), findsNothing);
   });
 
-  testWidgets('nhận availability_ref của backend để cho phép đổi giờ rảnh',
+  testWidgets('nhận availability_ref của backend và bỏ nhãn trùng Đổi khung giờ',
       (tester) async {
     final task = _SummaryTask(
       testDraft: _draft(
@@ -253,7 +235,9 @@ void main() {
     );
     await _openScreen(tester, task);
 
-    expect(find.text('Đổi khung giờ'), findsOneWidget);
+    expect(task.hasAvailability, isTrue);
+    expect(find.text('Đổi khung giờ'), findsNothing);
+    expect(find.text('Thêm khung giờ'), findsOneWidget);
     expect(find.text('Nghỉ 5 phút giữa phiên'), findsNothing);
   });
 }

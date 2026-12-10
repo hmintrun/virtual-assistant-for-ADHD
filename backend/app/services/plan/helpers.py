@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -49,6 +50,7 @@ class PlanningSources:
     context: CalendarContext
     revisions: SourceRevisions
     fixed_sessions: list[Session]
+    proactive_event_ids: frozenset[str] = frozenset()
 
 
 def _error(
@@ -84,7 +86,14 @@ def _hash(operation: str, resource: str, payload: Any) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-async def _receipt(db: AsyncSession, user_id: str, key: str, digest: str) -> dict[str, Any] | None:
+async def _receipt(
+    db: AsyncSession,
+    user_id: str,
+    key: str,
+    digest: str,
+    *,
+    accepted_digests: Collection[str] | None = None,
+) -> dict[str, Any] | None:
     row = await db.scalar(
         select(CommandReceipt).where(
             CommandReceipt.user_id == draft_service.resolve_user_uuid(user_id),
@@ -93,7 +102,8 @@ async def _receipt(db: AsyncSession, user_id: str, key: str, digest: str) -> dic
     )
     if row is None:
         return None
-    if row.payload_hash != digest:
+    valid_digests = {digest, *(accepted_digests or ())}
+    if row.payload_hash not in valid_digests:
         raise _error(
             "IDEMPOTENCY_KEY_REUSED",
             "Mã lệnh đã được dùng với nội dung khác.",

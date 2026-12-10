@@ -42,9 +42,6 @@ class MelbelFocusTimerRing extends StatelessWidget {
     final pillFill = isBreak
         ? MelbelFinchColors.goldSoft(isDark)
         : (isDark ? const Color(0xFF4B3566) : const Color(0xFFE4D2FC));
-    final pillBorder = isBreak
-        ? palette.amber.withValues(alpha: isDark ? 0.48 : 0.35)
-        : palette.sage.withValues(alpha: isDark ? 0.45 : 0.24);
     final clamped = progress.clamp(0.0, 1.0).toDouble();
 
     return Semantics(
@@ -97,7 +94,12 @@ class MelbelFocusTimerRing extends StatelessWidget {
                         decoration: BoxDecoration(
                           color: pillFill,
                           borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: pillBorder, width: 1),
+                          border: MediaQuery.highContrastOf(context)
+                              ? Border.all(
+                                  color: palette.controlOutline,
+                                  width: 1.5,
+                                )
+                              : null,
                         ),
                         child: Text(
                           isOffline ? '$subtitle · Ngoại tuyến' : subtitle,

@@ -11,6 +11,7 @@ from app.schemas.common import (
     CalendarContextRef,
     SessionSegment,
     SourceRevisions,
+    TimeBudgetBreakdown,
     TimeInterval,
 )
 from app.schemas.task import Task
@@ -26,6 +27,10 @@ class CandidateStep(ApiModel):
     buffer_multiplier: float = Field(ge=1)
     estimate_source: str = Field(min_length=1)
     status: str = Field(min_length=1)
+    estimation_rationale: str | None = Field(default=None, max_length=180)
+    complexity_tier: Literal["easy", "medium", "hard"] | None = None
+    buffered_work_seconds: int | None = Field(default=None, ge=0)
+    buffer_extra_seconds: int | None = Field(default=None, ge=0)
 
 
 class CandidateSession(ApiModel):
@@ -44,6 +49,7 @@ class CandidateSession(ApiModel):
     duration_seconds: int = Field(gt=0)
     start_state: Literal["waiting", "not_started", "started"]
     start_decision_due_at: datetime
+    slot_rationale: str | None = Field(default=None, max_length=180)
 
     @model_validator(mode="after")
     def valid_duration(self):
@@ -101,6 +107,7 @@ class FeasibilityReport(ApiModel):
     earliest_feasible_end_at: datetime | None = None
     suggested_extra_free_seconds_per_day: int | None = Field(default=None, ge=1)
     applied_extra_constraints: AppliedExtraConstraints | None = None
+    breakdown: TimeBudgetBreakdown | None = None
 
 
 class PlanCandidate(ApiModel):
@@ -120,6 +127,7 @@ class PlanCandidate(ApiModel):
     stale: bool
     can_undo: bool = False
     user_step_proposal: str | None = None
+    plan_reasoning: str | None = None
 
     @model_validator(mode="after")
     def valid_client_keys(self):
@@ -188,6 +196,7 @@ class GenerateCandidateRequest(ApiModel):
     calendar_context_ref: CalendarContextRef | None = None
     manual_steps: list[ManualStepInput] | None = Field(default=None, min_length=1)
     unexpanded_scope: str | None = None
+    reuse_candidate_id: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -203,6 +212,14 @@ class GenerateCandidateRequest(ApiModel):
 
     @model_validator(mode="after")
     def valid_manual_source(self) -> Self:
+        if self.reuse_candidate_id is not None:
+            self.reuse_candidate_id = self.reuse_candidate_id.strip() or None
+            if self.reuse_candidate_id is not None and (
+                self.manual_steps is not None or self.selected_step_keys is not None
+            ):
+                raise ValueError(
+                    "Không kết hợp reuse_candidate_id với manual_steps hoặc selected_step_keys"
+                )
         if self.manual_steps is None:
             if self.unexpanded_scope is not None:
                 raise ValueError("unexpanded_scope chỉ gửi cùng manual_steps")
@@ -393,6 +410,20 @@ class ConfirmCandidateRequest(ApiModel):
     expected_summary_revision: int = Field(ge=0)
     expected_planning_input_revision: int = Field(ge=0)
     expected_source_revisions: SourceRevisions
+    allow_partial: bool = False
+
+
+class ApplyDeadlineSuggestionRequest(ApiModel):
+    """Áp dụng hạn chót mới (mặc định là earliest_feasible_end_at) giữ nguyên bước đã chia (UF2)."""
+
+    expected_review_revision: int = Field(ge=0)
+    deadline_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def valid_deadline(self) -> Self:
+        if self.deadline_at is not None and self.deadline_at.utcoffset() is None:
+            raise ValueError("Hạn chót đề xuất phải có múi giờ")
+        return self
 
 
 # Giữ bí danh tương thích

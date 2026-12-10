@@ -15,6 +15,7 @@ import 'package:proplan_va/providers/theme_provider.dart';
 import 'package:proplan_va/screens/calendar_screen.dart';
 import 'package:proplan_va/screens/focus_review_screens.dart';
 import 'package:proplan_va/screens/focus_screen.dart';
+import 'package:proplan_va/screens/home_screen.dart';
 import 'package:proplan_va/screens/settings_screen.dart';
 import 'package:proplan_va/screens/splash_screen.dart';
 import 'package:proplan_va/screens/support_screens.dart';
@@ -22,10 +23,19 @@ import 'package:proplan_va/screens/task_entry_screen.dart';
 import 'package:proplan_va/screens/task_summary_screen.dart';
 import 'package:proplan_va/services/adaptation_api.dart';
 import 'package:proplan_va/services/auth_service.dart';
+import 'package:proplan_va/services/planning_api.dart';
 import 'package:proplan_va/widgets/countdown_timer_widget.dart';
 import 'package:proplan_va/widgets/focus_stage_widgets.dart';
 import 'package:proplan_va/widgets/melbel_ui.dart';
+import 'package:proplan_va/widgets/streak_widgets.dart';
 import 'package:proplan_va/widgets/undo_snackbar.dart';
+
+class _SoftResetStreakProvider extends StreakProvider {
+  _SoftResetStreakProvider() : super(ownerId: 'soft_reset_test');
+
+  @override
+  bool get softResetNotice => true;
+}
 
 class _OfflineCalendarClient extends ApiClient {
   _OfflineCalendarClient() : super(bindSession: false);
@@ -91,8 +101,9 @@ void main() {
       ),
     ));
     expect(tester.takeException(), isNull);
-    expect(find.text('Tài khoản'), findsOneWidget);
-    await tester.tap(find.text('Lịch'));
+    expect(find.byTooltip('Tài khoản'), findsOneWidget);
+    expect(find.text('Tài khoản'), findsNothing);
+    await tester.tap(find.byTooltip('Lịch'));
     expect(selected, 1);
   });
 
@@ -423,12 +434,13 @@ void main() {
 
     for (final label
         in const ['Hôm nay', 'Lịch', 'Thêm việc', 'Nhật ký', 'Tài khoản']) {
-      expect(find.text(label), findsOneWidget);
+      expect(find.text(label), findsNothing);
+      expect(find.byTooltip(label), findsOneWidget);
     }
-    await tester.tap(find.text('Lịch'));
-    await tester.tap(find.text('Thêm việc'));
-    await tester.tap(find.text('Nhật ký'));
-    await tester.tap(find.text('Tài khoản'));
+    await tester.tap(find.byTooltip('Lịch'));
+    await tester.tap(find.byTooltip('Thêm việc'));
+    await tester.tap(find.byTooltip('Nhật ký'));
+    await tester.tap(find.byTooltip('Tài khoản'));
     expect(tapped, [1, 2, 3, 4]);
     expect(tester.takeException(), isNull);
   });
@@ -520,8 +532,9 @@ void main() {
         expect(find.byType(PlanningStageHeader), findsOneWidget);
         expect(find.byType(MelbelChatBlock), findsOneWidget);
         expect(find.byType(MelbelDoodleRays), findsWidgets);
-        expect(find.text('Chạm để nói'), findsOneWidget);
-        expect(find.text('Gõ phím'), findsOneWidget);
+        expect(find.text('Chạm để nói'), findsNothing);
+        expect(find.text('Gõ phím'), findsNothing);
+        expect(find.byTooltip('Bắt đầu nói'), findsOneWidget);
         expect(find.byTooltip('Nhập bằng bàn phím'), findsOneWidget);
         expect(tester.takeException(), isNull);
       } finally {
@@ -566,7 +579,17 @@ void main() {
         expect(find.byType(MelbelPageBackdrop), findsOneWidget);
         expect(find.text('Cá nhân'), findsOneWidget);
         expect(find.text('Tài khoản của bạn'), findsOneWidget);
-        expect(find.text('Thiết lập ban đầu'), findsOneWidget);
+        expect(find.text('Trợ giúp & Hướng dẫn'), findsOneWidget);
+        expect(find.text('Thiết lập ban đầu'), findsNothing);
+        expect(find.text('Giao diện'), findsNothing);
+        expect(find.text('Nhịp đồng hành'), findsNothing);
+        final signOutFinder = find.text('Đăng xuất');
+        if (signOutFinder.evaluate().isNotEmpty) {
+          expect(
+            tester.getTopLeft(signOutFinder).dy,
+            greaterThan(tester.getBottomLeft(find.text('Trợ giúp & Hướng dẫn')).dy),
+          );
+        }
         expect(tester.takeException(), isNull);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
@@ -704,10 +727,10 @@ void main() {
               'question': 'Bạn rảnh vào khung giờ nào?',
             },
             <String, dynamic>{
-              'code': 'AI_AVAILABILITY_INCOMPLETE',
+              'code': 'AI_AVAILABILITY_REVIEW_REQUIRED',
               'field_path': 'availability_ref',
               'blocking': true,
-              'question': 'Bạn có thể làm việc khung giờ nào trong tuần?',
+              'question': 'Bạn muốn giữ giờ rảnh hiện tại hay cập nhật lại?',
             },
           ],
         },
@@ -728,23 +751,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.text('Cần bổ sung'), findsNothing);
       expect(find.text('Bạn rảnh vào khung giờ nào?'), findsNothing);
+      expect(find.text('Cần xác nhận'), findsOneWidget);
       expect(
-        find.text('Bạn có thể làm việc khung giờ nào trong tuần?'),
+        find.text('Bạn muốn giữ giờ rảnh hiện tại hay cập nhật lại?'),
         findsOneWidget,
-      );
-      final now = DateTime.now();
-      final tonightEnd = DateTime(now.year, now.month, now.day, 22);
-      expect(find.text('Sáng mai 09:00–11:00'), findsOneWidget);
-      expect(
-        find.text('Tối nay 20:00–22:00'),
-        now.isBefore(tonightEnd) ? findsOneWidget : findsNothing,
       );
 
       await tester.ensureVisible(
-        find.widgetWithText(PrimaryCta, 'Bổ sung thông tin'),
+        find.widgetWithText(PrimaryCta, 'Gửi xác nhận'),
       );
-      await tester.tap(find.widgetWithText(PrimaryCta, 'Bổ sung thông tin'));
+      await tester.tap(find.widgetWithText(PrimaryCta, 'Gửi xác nhận'));
       await tester.pumpAndSettle();
 
       expect(task.clarificationCalls, 0);
@@ -937,6 +955,227 @@ void main() {
 
     expect(find.byKey(const ValueKey('black_neutral')), findsOneWidget);
     expect(find.byKey(const ValueKey('melbel_dark_rim')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('HomeScreen removes Sổ nhịp quick tile while keeping Lịch tuần and Suy nghĩ',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final api = _OfflineCalendarClient();
+    final task = TaskProvider(
+      planningApi: PlanningApi(client: api, ownerId: 'home_quick_dock'),
+      ownerId: 'home_quick_dock',
+    );
+    final focus = FocusProvider(api: api, ownerId: 'home_quick_dock');
+    final streak = StreakProvider(ownerId: 'home_quick_dock');
+    final theme = ThemeProvider();
+
+    try {
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<TaskProvider>.value(value: task),
+            ChangeNotifierProvider<FocusProvider>.value(value: focus),
+            ChangeNotifierProvider<StreakProvider>.value(value: streak),
+            ChangeNotifierProvider<ThemeProvider>.value(value: theme),
+          ],
+          child: MaterialApp(
+            theme: MelbelTheme.themeFor(isDark: false),
+            home: HomeScreen(api: api, embeddedInShell: true),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Lịch tuần'), findsOneWidget);
+      expect(find.byTooltip('Suy nghĩ'), findsOneWidget);
+      expect(find.byTooltip('Sổ nhịp'), findsNothing);
+      expect(find.text('Sổ nhịp'), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 200));
+      task.dispose();
+      focus.dispose();
+      streak.dispose();
+      theme.dispose();
+    }
+  });
+
+  testWidgets(
+      'MelbelAppBar pins MelbelThemeTogglePill across sub-screens at 320px @ 1.3x without overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final theme = ThemeProvider();
+
+    try {
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ThemeProvider>.value(
+          value: theme,
+          child: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(320, 640),
+              textScaler: TextScaler.linear(1.3),
+            ),
+            child: MaterialApp(
+              theme: MelbelTheme.themeFor(isDark: false),
+              darkTheme: MelbelTheme.themeFor(isDark: true),
+              home: Scaffold(
+                appBar: MelbelAppBar(
+                  title: 'Thiết lập ban đầu',
+                  showBack: true,
+                  showGlobalActions: false,
+                  trailingAction: TextButton(
+                    onPressed: () {},
+                    child: const Text('Dùng mặc định'),
+                  ),
+                ),
+                body: const SizedBox.shrink(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(MelbelThemeTogglePill), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byType(MelbelThemeTogglePill));
+      await tester.pumpAndSettle();
+      expect(theme.appearance, 'dark');
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 2));
+      theme.dispose();
+    }
+  });
+
+  testWidgets(
+      'Nhật ký hides softResetNotice text Bắt đầu nhịp mới thật nhẹ nhàng',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final streak = _SoftResetStreakProvider();
+    addTearDown(streak.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<StreakProvider>.value(
+        value: streak,
+        child: MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: Scaffold(
+            body: MelbelStreakJournalBody(streak: streak),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Bắt đầu nhịp mới'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'CalendarScreen aligns Xem hôm nay, Hỏi lịch, streak, and session pills on one 32dp row at 320px',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final streak = StreakProvider(ownerId: 'cal_row_320');
+    addTearDown(streak.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<StreakProvider>.value(
+        value: streak,
+        child: MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: CalendarScreen(client: _OfflineCalendarClient()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final todayFinder = find.byTooltip('Xem hôm nay');
+    final voiceFinder = find.byTooltip('Hỏi lịch');
+    final streakFinder = find.byType(MelbelStatusPill).first;
+
+    final todayRect = tester.getRect(todayFinder);
+    final voiceRect = tester.getRect(voiceFinder);
+    final streakRect = tester.getRect(streakFinder);
+
+    expect((todayRect.center.dy - voiceRect.center.dy).abs(), lessThan(2.0));
+    expect((todayRect.center.dy - streakRect.center.dy).abs(), lessThan(2.0));
+    expect(todayRect.height, 32.0);
+    expect(voiceRect.height, 32.0);
+    expect(streakRect.height, 32.0);
+    expect(find.byTooltip('Tài khoản'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'TaskEntryScreen restores mic MelbelCard, removes keyboard frame, and omits Hạn chót',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    FlutterSecureStorage.setMockInitialValues({});
+    final task = TaskProvider();
+    addTearDown(task.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<TaskProvider>.value(
+        value: task,
+        child: MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: const TaskEntryScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.ancestor(
+        of: find.byTooltip('Bắt đầu nói'),
+        matching: find.byType(MelbelCard),
+      ),
+      findsOneWidget,
+    );
+    final kbFinder = find.byTooltip('Nhập bằng bàn phím');
+    expect(kbFinder, findsOneWidget);
+    expect(
+      find.ancestor(of: kbFinder, matching: find.byType(MelbelIconObjectButton)),
+      findsNothing,
+    );
+
+    await tester.tap(kbFinder);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Hạn chót'), findsNothing);
+    expect(find.text('Chọn ngày giờ'), findsNothing);
+    expect(find.text('Phân tích'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -59,6 +59,9 @@ class SessionSnapshot(ApiModel):
 
     session_id: str = Field(min_length=1)
     step_id: str = Field(min_length=1)
+    task_id: str | None = None
+    task_title: str | None = None
+    is_last_session_of_step: bool | None = None
     scheduled_start: datetime
     scheduled_end: datetime
     title: str | None = None

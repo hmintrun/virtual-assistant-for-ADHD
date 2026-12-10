@@ -167,7 +167,7 @@ async def _has_future_confirmed_sessions(
             SessionRow.user_id == owner,
             SessionRow.status == "scheduled",
             TaskRow.user_id == owner,
-            TaskRow.status.not_in(("completed", "cancelled")),
+            TaskRow.status.not_in(("completed", "cancelled", "skipped")),
         )
         .limit(1)
     )
@@ -384,7 +384,7 @@ async def _execute_apply_settings_change_phase_b(
                 .where(
                     TaskRow.id == task_uuid,
                     TaskRow.user_id == owner,
-                    TaskRow.status != "cancelled",
+                    TaskRow.status.not_in(("cancelled", "skipped")),
                 )
                 .execution_options(populate_existing=True)
             )
@@ -876,7 +876,7 @@ async def apply_settings_change(
                 select(TaskRow).where(
                     TaskRow.id == task_uuid,
                     TaskRow.user_id == owner,
-                    TaskRow.status != "cancelled",
+                    TaskRow.status.not_in(("cancelled", "skipped")),
                 )
             )
             if target_task is None:

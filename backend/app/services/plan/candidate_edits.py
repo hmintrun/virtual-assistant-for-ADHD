@@ -29,11 +29,13 @@ from app.services.plan._facade import get_ai_service, get_sources_fn
 from app.services.plan.candidates import (
     _candidate_payload,
     _candidate_values,
+    _extract_feasibility_and_reasoning,
     _micro_tasks,
     _read_candidate,
     _reschedule,
     _review_feasibility,
     _selection,
+    _with_step_buffer_fields,
 )
 from app.services.plan.enrichment import _enrich_candidate_sessions
 from app.services.plan.helpers import (
@@ -132,16 +134,19 @@ def _apply_structural_step_ops(
             if merge_op.estimated_base_seconds is not None
             else min(28800, max(300, sum(s.estimated_base_seconds for s in src_steps)))
         )
-        merged_step = CandidateStep(
-            client_step_key=merged_key,
-            title=merge_op.title,
-            expected_output=merge_op.expected_output,
-            order_index=0,
-            estimated_base_seconds=merged_base_seconds,
-            remaining_base_seconds=merged_base_seconds,
-            buffer_multiplier=default_buffer,
-            estimate_source="user_confirmed",
-            status="pending",
+        merged_step = _with_step_buffer_fields(
+            CandidateStep(
+                client_step_key=merged_key,
+                title=merge_op.title,
+                expected_output=merge_op.expected_output,
+                order_index=0,
+                estimated_base_seconds=merged_base_seconds,
+                remaining_base_seconds=merged_base_seconds,
+                buffer_multiplier=default_buffer,
+                estimate_source="user_confirmed",
+                status="pending",
+                estimation_rationale="Thời lượng được gộp từ các bước bạn chọn.",
+            )
         )
         merged_micro = (
             merge_op.micro_task_text
@@ -174,16 +179,19 @@ def _apply_structural_step_ops(
             used_keys.add(child_key)
             child_keys.append(child_key)
             child_steps.append(
-                CandidateStep(
-                    client_step_key=child_key,
-                    title=item.title,
-                    expected_output=item.expected_output,
-                    order_index=0,
-                    estimated_base_seconds=item.estimated_base_seconds,
-                    remaining_base_seconds=item.estimated_base_seconds,
-                    buffer_multiplier=default_buffer,
-                    estimate_source="user_confirmed",
-                    status="pending",
+                _with_step_buffer_fields(
+                    CandidateStep(
+                        client_step_key=child_key,
+                        title=item.title,
+                        expected_output=item.expected_output,
+                        order_index=0,
+                        estimated_base_seconds=item.estimated_base_seconds,
+                        remaining_base_seconds=item.estimated_base_seconds,
+                        buffer_multiplier=default_buffer,
+                        estimate_source="user_confirmed",
+                        status="pending",
+                        estimation_rationale="Thời lượng do bạn tách từ bước gốc.",
+                    )
                 )
             )
             work_micro[child_key] = item.micro_task_text or f"Chuẩn bị cho bước: {item.title}"
@@ -195,16 +203,19 @@ def _apply_structural_step_ops(
     for add_item in edits.add_steps or []:
         new_key = _next_step_key(used_keys)
         used_keys.add(new_key)
-        new_step = CandidateStep(
-            client_step_key=new_key,
-            title=add_item.title,
-            expected_output=add_item.expected_output,
-            order_index=0,
-            estimated_base_seconds=add_item.estimated_base_seconds,
-            remaining_base_seconds=add_item.estimated_base_seconds,
-            buffer_multiplier=default_buffer,
-            estimate_source="user_confirmed",
-            status="pending",
+        new_step = _with_step_buffer_fields(
+            CandidateStep(
+                client_step_key=new_key,
+                title=add_item.title,
+                expected_output=add_item.expected_output,
+                order_index=0,
+                estimated_base_seconds=add_item.estimated_base_seconds,
+                remaining_base_seconds=add_item.estimated_base_seconds,
+                buffer_multiplier=default_buffer,
+                estimate_source="user_confirmed",
+                status="pending",
+                estimation_rationale="Thời lượng do bạn thêm mới.",
+            )
         )
         work_micro[new_key] = add_item.micro_task_text or f"Chuẩn bị cho bước: {add_item.title}"
         if add_item.insert_at_index is not None:
@@ -237,9 +248,10 @@ def _apply_structural_step_ops(
             if "estimated_base_seconds" in changes:
                 changes["remaining_base_seconds"] = changes["estimated_base_seconds"]
                 changes["estimate_source"] = "user_confirmed"
+                changes["estimation_rationale"] = "Thời lượng do bạn chỉnh sửa."
             if changes:
-                work_steps[idx] = CandidateStep.model_validate(
-                    {**work_steps[idx].model_dump(), **changes}
+                work_steps[idx] = _with_step_buffer_fields(
+                    CandidateStep.model_validate({**work_steps[idx].model_dump(), **changes})
                 )
             if edit.micro_task_text is not None:
                 work_micro[edit.client_step_key] = edit.micro_task_text
@@ -338,6 +350,8 @@ def _apply_session_edits(
             )
         if "scheduled_start" in changes and changes["scheduled_start"] is not None:
             changes["start_decision_due_at"] = changes["scheduled_start"] + timedelta(seconds=900)
+        if "scheduled_start" in changes or "scheduled_end" in changes:
+            changes["slot_rationale"] = "Phiên được đặt theo khung giờ bạn tự chỉnh sửa."
         result[index] = CandidateSession.model_validate({**result[index].model_dump(), **changes})
         if edit.micro_task_text is not None:
             step_key = result[index].client_step_key
@@ -684,9 +698,22 @@ async def patch_candidate(
                 raise _error("SOURCE_CHANGED", "Nguồn lập lịch đã đổi; cần tạo phương án mới.")
             if candidate.stale:
                 raise _error("SOURCE_CHANGED", "Phương án cũ cần tạo lại theo hợp đồng mới.")
+            existing_user_selected = (
+                list(row.feasibility["_user_selected_step_keys"])
+                if isinstance(row.feasibility, dict)
+                and isinstance(row.feasibility.get("_user_selected_step_keys"), list)
+                and row.feasibility["_user_selected_step_keys"]
+                else None
+            )
             row.previous_snapshot = _make_undo_snapshot(row)
             updated = tentative.model_copy(update={"can_undo": True})
-            for name, value in _candidate_values(updated, new_micro_tasks).items():
+            for name, value in _candidate_values(
+                updated,
+                new_micro_tasks,
+                user_selected_step_keys=(
+                    list(selected) if existing_user_selected is not None else None
+                ),
+            ).items():
                 setattr(row, name, value)
             await db.flush()
             draft_row, current = await _read_draft(db, user_id, draft.draft_id)
@@ -778,9 +805,18 @@ async def patch_candidate(
             ) from exc
         # Kiểm lại lịch cụ thể, không suy khả thi chỉ từ tổng phút.
         updated = _review_feasibility(updated, source)
+        existing_user_selected = (
+            list(row.feasibility["_user_selected_step_keys"])
+            if isinstance(row.feasibility, dict)
+            and isinstance(row.feasibility.get("_user_selected_step_keys"), list)
+            and row.feasibility["_user_selected_step_keys"]
+            else None
+        )
         row.previous_snapshot = _make_undo_snapshot(row)
         updated = updated.model_copy(update={"can_undo": True})
-        for name, value in _candidate_values(updated, micro_tasks).items():
+        for name, value in _candidate_values(
+            updated, micro_tasks, user_selected_step_keys=existing_user_selected
+        ).items():
             setattr(row, name, value)
         await db.flush()
         draft_row, current = await _read_draft(db, user_id, draft.draft_id)
@@ -860,6 +896,9 @@ async def undo_candidate_edit(
         clean_steps = [
             {k: v for k, v in item.items() if not k.startswith("_")} for item in snap_steps
         ]
+        clean_feasibility, restored_reasoning = _extract_feasibility_and_reasoning(
+            snap["feasibility"]
+        )
         restored = PlanCandidate.model_validate(
             {
                 "candidate_id": str(row.id),
@@ -874,16 +913,28 @@ async def undo_candidate_edit(
                 "planning_horizon": snap["planning_horizon"],
                 "source_revisions": candidate.source_revisions.model_dump(mode="json"),
                 "min_inter_session_gap_seconds": candidate.min_inter_session_gap_seconds,
-                "feasibility": snap["feasibility"],
+                "feasibility": clean_feasibility,
                 "stale": False,
                 "can_undo": False,
                 "user_step_proposal": candidate.user_step_proposal,
+                "plan_reasoning": restored_reasoning,
             }
         )
         restored = _review_feasibility(restored, source)
         restored = restored.model_copy(update={"can_undo": False})
+        restored_user_selected = (
+            list(snap["feasibility"]["_user_selected_step_keys"])
+            if isinstance(snap.get("feasibility"), dict)
+            and isinstance(snap["feasibility"].get("_user_selected_step_keys"), list)
+            and snap["feasibility"]["_user_selected_step_keys"]
+            else None
+        )
         row.previous_snapshot = None
-        for name, value in _candidate_values(restored, restored_micro_tasks).items():
+        for name, value in _candidate_values(
+            restored,
+            restored_micro_tasks,
+            user_selected_step_keys=restored_user_selected,
+        ).items():
             setattr(row, name, value)
         await db.flush()
         draft_row, current = await _read_draft(db, user_id, draft.draft_id)

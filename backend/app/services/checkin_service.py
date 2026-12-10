@@ -17,6 +17,7 @@ from app.models.session import Session as SessionRow
 from app.models.step import Step as StepRow
 from app.models.system import CommandReceipt, Reminder
 from app.models.task import Task as TaskRow
+from app.models.user import UserPreference as PreferenceRow
 from app.repositories import run_repository
 from app.schemas.execution import (
     CheckInCreateRequest,
@@ -26,8 +27,13 @@ from app.schemas.execution import (
     CheckInResponseRequest,
 )
 from app.services import command_service, run_service, streak_service
+from app.services.calendar_service import (
+    _validate_iana_timezone,
+    resolve_user_iana_timezone,
+)
 from app.services.plan_service import build_calendar_event_text
 from app.services.reschedule_service import _next_session_google_event_id
+from app.services.scheduler_engine import calculate_buffered_work
 
 VALID_ANSWER_OUTCOMES = {"completed", "partial", "incomplete", "busy", "skipped"}
 TERMINAL_PARENT_STATUSES = ("completed", "skipped", "cancelled")
@@ -288,8 +294,10 @@ def _build_session_calendar_payload_snapshot(
     *,
     event_id: str,
     step_title: str | None,
+    time_zone: str = "Asia/Ho_Chi_Minh",
 ) -> dict[str, Any]:
     """Dựng payload_snapshot chuẩn Google Calendar cho phiên cần tạo/cập nhật lại."""
+    resolved_tz = _validate_iana_timezone(time_zone)
     summary, description = build_calendar_event_text(
         sess.title,
         step_title,
@@ -301,11 +309,11 @@ def _build_session_calendar_payload_snapshot(
         "summary": summary,
         "start": {
             "dateTime": _ensure_utc(sess.scheduled_start).isoformat(),
-            "timeZone": "Asia/Ho_Chi_Minh",
+            "timeZone": resolved_tz,
         },
         "end": {
             "dateTime": _ensure_utc(sess.scheduled_end).isoformat(),
-            "timeZone": "Asia/Ho_Chi_Minh",
+            "timeZone": resolved_tz,
         },
         "transparency": "opaque",
         "reminders": {"useDefault": False, "overrides": []},
@@ -561,8 +569,13 @@ async def _restore_calendar_link_for_session(
             db.add(new_link)
             await db.flush()
 
+            sess_task = await db.get(TaskRow, sess_step.task_id)
+            sess_tz = await resolve_user_iana_timezone(db, user_uuid, task=sess_task)
             payload_snapshot = _build_session_calendar_payload_snapshot(
-                sess, event_id=new_event_id, step_title=sess_step.title
+                sess,
+                event_id=new_event_id,
+                step_title=sess_step.title,
+                time_zone=sess_tz,
             )
             db.add(
                 CalendarSyncJob(
@@ -630,8 +643,13 @@ async def _restore_calendar_link_for_session(
             link.revision += 1
 
             op = "create" if link.synced_schedule_revision is None else "update"
+            sess_task = await db.get(TaskRow, sess_step.task_id)
+            sess_tz = await resolve_user_iana_timezone(db, user_uuid, task=sess_task)
             payload_snapshot = _build_session_calendar_payload_snapshot(
-                sess, event_id=event_id, step_title=sess_step.title
+                sess,
+                event_id=event_id,
+                step_title=sess_step.title,
+                time_zone=sess_tz,
             )
             db.add(
                 CalendarSyncJob(
@@ -1164,11 +1182,37 @@ async def _apply_final_checkin_projection(
         this_explicit_step_complete = payload.session_outcome == "completed" and (
             payload.step_completed is True or payload.task_completed is True
         )
+        effective_remaining_base = int(step.remaining_base_seconds or 0)
+        if effective_remaining_base <= 0 and step.status in ("completed", "skipped"):
+            restored_base = baseline.get("step_remaining_base_seconds")
+            if isinstance(restored_base, int) and restored_base > 0:
+                effective_remaining_base = restored_base
+
+        has_unscheduled_step_work = False
+        if task is not None and task.decomposition_state == "partial" and effective_remaining_base > 0:
+            scheduled_work_seconds = sum(
+                int(s.work_seconds or 0)
+                for s in step_sessions
+                if s.status not in ("cancelled", "skipped")
+            )
+            if step.buffer_multiplier and float(step.buffer_multiplier) > 0:
+                eff_buf = float(step.buffer_multiplier)
+            else:
+                pref_buf = await db.scalar(
+                    select(PreferenceRow.buffer_multiplier).where(
+                        PreferenceRow.user_id == user_uuid
+                    )
+                )
+                eff_buf = float(pref_buf) if pref_buf and float(pref_buf) > 0 else 1.2
+            expected_buffered = calculate_buffered_work(effective_remaining_base, eff_buf)
+            has_unscheduled_step_work = scheduled_work_seconds < expected_buffered
+
         this_auto_step_complete = (
             (payload.session_outcome == "completed")
             and (payload.step_completed is None)
             and (payload.task_completed is not False)
             and all_step_sessions_completed
+            and (not has_unscheduled_step_work)
         )
         this_explicit_step_skip = (
             payload.session_outcome == "skipped" and payload.skip_scope == "skip_step"

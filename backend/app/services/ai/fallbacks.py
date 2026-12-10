@@ -521,6 +521,14 @@ class AIFallbackBase(AIHedgingBase):
                         estimated_minutes=est_min,
                         micro_task_prompt=f"Mở tài liệu và bắt đầu 2 phút cho: {step_title[:180]}",
                         cognitive_load="light" if idx == 0 else "medium",
+                        estimation_rationale=(
+                            f"Ước lượng {est_min} phút gốc theo danh sách bước bạn đề xuất."
+                        ),
+                        complexity_tier=classify_task_complexity(
+                            task_title=cleaned_title,
+                            scope=scope,
+                            total_project_days=eff_days,
+                        ).tier,
                     )
                     for idx, (step_title, est_min) in enumerate(parsed_items[:20])
                 ]
@@ -555,6 +563,10 @@ class AIFallbackBase(AIHedgingBase):
                     estimated_minutes=d1,
                     micro_task_prompt=f"Mở màn hình hoặc tài liệu cần dùng cho '{cleaned_title}'.",
                     cognitive_load="light",
+                    estimation_rationale=(
+                        f"Ước lượng {d1} phút gốc để mở công cụ và chuẩn bị nhanh đầu vào cho việc gọn nhẹ."
+                    ),
+                    complexity_tier="easy",
                 ),
                 StepPromptItem(
                     order_index=2,
@@ -563,6 +575,10 @@ class AIFallbackBase(AIHedgingBase):
                     estimated_minutes=d2,
                     micro_task_prompt=f"Gõ hoặc điền dòng đầu tiên cho '{cleaned_title}'.",
                     cognitive_load="medium",
+                    estimation_rationale=(
+                        f"Ước lượng {d2} phút gốc cho thao tác xử lý chính và kiểm tra xong việc gọn nhẹ."
+                    ),
+                    complexity_tier="easy",
                 ),
             ]
             return TaskDecompositionResult(
@@ -596,6 +612,10 @@ class AIFallbackBase(AIHedgingBase):
                     f"Đặt một tài liệu hoặc dụng cụ cần dùng cho '{cleaned_title}' trước mặt."
                 ),
                 cognitive_load="light",
+                estimation_rationale=(
+                    f"Dự phòng ngoại tuyến: phân bổ {safe_duration} phút gốc khớp 1 nhịp tập trung cho bước mở đầu."
+                ),
+                complexity_tier=profile.tier,
             ),
             StepPromptItem(
                 order_index=2,
@@ -604,6 +624,10 @@ class AIFallbackBase(AIHedgingBase):
                 estimated_minutes=safe_duration,
                 micro_task_prompt=f"Mở tài liệu hoặc công cụ làm việc của '{cleaned_title}'.",
                 cognitive_load="medium",
+                estimation_rationale=(
+                    f"Dự phòng ngoại tuyến: phân bổ {safe_duration} phút gốc khớp 1 nhịp tập trung cho phần trọng tâm."
+                ),
+                complexity_tier=profile.tier,
             ),
             StepPromptItem(
                 order_index=3,
@@ -614,6 +638,10 @@ class AIFallbackBase(AIHedgingBase):
                     f"Ghi một chi tiết cần kiểm tra trong kết quả của '{cleaned_title}'."
                 ),
                 cognitive_load="light",
+                estimation_rationale=(
+                    f"Dự phòng ngoại tuyến: phân bổ {safe_duration} phút gốc cho bước rà soát và chốt đầu ra."
+                ),
+                complexity_tier=profile.tier,
             ),
         ]
 
