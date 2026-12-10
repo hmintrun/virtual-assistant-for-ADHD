@@ -27,6 +27,22 @@ class _CalendarClient extends ApiClient {
 }
 
 void main() {
+  testWidgets('calendar selects a previous year and loads that month',
+      (tester) async {
+    final client = _CalendarClient(false);
+    final now = DateTime.now();
+    await tester.pumpWidget(MaterialApp(home: CalendarScreen(client: client)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tháng ${now.month}, ${now.year} ▾'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chọn năm'), findsOneWidget);
+    await tester.tap(find.text('${now.year - 1}').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Tháng ${now.month}, ${now.year - 1} ▾'), findsOneWidget);
+    expect(client.requestedMonths.last, DateTime(now.year - 1, now.month));
+    expect(tester.takeException(), isNull);
+  });
+
   for (final unavailable in [false, true]) {
     testWidgets('return to today opens its agenda (unavailable=$unavailable)',
         (tester) async {
