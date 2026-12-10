@@ -365,9 +365,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       hasExistingSlots: task.editableAvailabilitySlots.isNotEmpty,
     );
     if (picked == null || !mounted) return;
+    final beforeCount = task.editableAvailabilitySlots.length;
     task.addAvailabilitySlot(
       AvailabilitySlot(start: picked.start, end: picked.end),
     );
+    if (beforeCount > 0 &&
+        task.editableAvailabilitySlots.length <= beforeCount) {
+      showMelbelSnackBar(context, 'Đã gộp khung giờ trùng lặp.');
+    }
   }
 
   void _showPendingPlanSnackBarIfNeeded(TaskProvider task) {
