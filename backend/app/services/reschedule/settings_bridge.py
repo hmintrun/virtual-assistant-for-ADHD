@@ -175,7 +175,7 @@ async def _resolve_settings_allowed_tasks(
             select(TaskRow.id)
             .where(
                 TaskRow.user_id == owner,
-                TaskRow.status.not_in(("completed", "cancelled")),
+                TaskRow.status.not_in(("completed", "cancelled", "skipped")),
             )
             .order_by(TaskRow.created_at.asc())
         )

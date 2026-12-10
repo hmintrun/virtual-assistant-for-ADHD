@@ -32,7 +32,7 @@ from app.schemas.calendar import (
     ExcludedCalendarSource,
     ManualBusyInterval,
 )
-from app.services.calendar_service import CalendarService, _resolve_uuid
+from app.services.calendar_service import _PLACEHOLDER_ACCOUNT_REFS, CalendarService, _resolve_uuid
 from app.services.google_calendar_client import CalendarAuthError, CalendarClientError
 
 logger = logging.getLogger(__name__)
@@ -255,9 +255,9 @@ async def ingest_calendar_sources(
     )
     active_links = (await db.execute(stmt)).all()
     event_to_session: dict[tuple[str, str], _SessionWindow] = {}
+    event_id_to_session: dict[str, _SessionWindow] = {}
     session_id_to_session: dict[str, _SessionWindow] = {}
-    session_id_to_task_id: dict[str, str] = {}
-    for link, sess, task_id in active_links:
+    for link, sess, _task_id in active_links:
         win = _SessionWindow(
             id=sess.id,
             scheduled_start=sess.scheduled_start,
@@ -267,11 +267,11 @@ async def ingest_calendar_sources(
         )
         if link.google_calendar_id and link.google_event_id:
             event_to_session[(link.google_calendar_id, link.google_event_id)] = win
+            event_id_to_session[link.google_event_id] = win
         session_id_to_session[str(win.id)] = win
-        if task_id:
-            session_id_to_task_id[str(win.id)] = str(task_id)
 
     # 3. Duyệt qua từng nguồn Calendar được chọn
+    fetched_canonical_sources: set[tuple[str, str]] = set()
     for src in selected_sources:
         src_key = (src.connection_id, src.google_calendar_id)
         if src_key in excluded_map:
@@ -286,6 +286,19 @@ async def ingest_calendar_sources(
                     f"Không tìm thấy kết nối {src.connection_id}", status_code=404
                 )
             conn_id_val = conn.id
+
+            acct_ref = conn.account_ref.strip() if isinstance(conn.account_ref, str) else ""
+            canonical_cal_id = (
+                acct_ref
+                if src.google_calendar_id == "primary"
+                and acct_ref
+                and acct_ref.lower() not in _PLACEHOLDER_ACCOUNT_REFS
+                else src.google_calendar_id
+            )
+            canonical_key = (str(conn.id), canonical_cal_id)
+            if canonical_key in fetched_canonical_sources:
+                continue
+            fetched_canonical_sources.add(canonical_key)
 
             access_token = await cal_service.get_valid_access_token(conn)
             raw_events = await client.list_events(
@@ -333,13 +346,13 @@ async def ingest_calendar_sources(
                                 )
                                 session_id_to_session[proactive_session_id] = win
                                 matched_session = win
-                                step = await db.get(Step, win.step_id)
-                                if step and step.task_id:
-                                    session_id_to_task_id[proactive_session_id] = str(step.task_id)
                         except Exception:
                             pass
                 if matched_session is None and (src.google_calendar_id, normalized.google_event_id) in event_to_session:
                     matched_session = event_to_session[(src.google_calendar_id, normalized.google_event_id)]
+                elif matched_session is None and normalized.google_event_id in event_id_to_session:
+                    # Hỗ trợ alias 'primary' <-> email ID thật giữa read_calendar_ids và write_calendar_id (BUG-02)
+                    matched_session = event_id_to_session[normalized.google_event_id]
 
                 if matched_session is not None:
                     # So khớp thời gian (dung sai 60s)
@@ -353,27 +366,10 @@ async def ingest_calendar_sources(
                         and abs((ev_end - sess_end).total_seconds()) < 60.0
                     )
                     if is_untouched:
-                        if matched_session.status in ("cancelled", "skipped"):
-                            continue
-                        # Chỉ bỏ qua nếu session thuộc chính task đang lập lịch lại (để không tự chặn chính nó).
-                        # Session thuộc các Task khác BẮT BUỘC phải giữ lại để không bị xếp đè (Inter-task collision)!
-                        is_own_rescheduled = False
-                        if ignored_session_ids:
-                            sess_id_str = str(matched_session.id)
-                            if sess_id_str in ignored_session_ids or matched_session.id in ignored_session_ids:
-                                is_own_rescheduled = True
-                        if target_task_id and not is_own_rescheduled:
-                            t_id = session_id_to_task_id.get(str(matched_session.id))
-                            if not t_id and getattr(matched_session, "step_id", None):
-                                step = await db.get(Step, matched_session.step_id)
-                                if step and step.task_id:
-                                    t_id = str(step.task_id)
-                                    session_id_to_task_id[str(matched_session.id)] = t_id
-                            if t_id and str(t_id) == str(target_task_id):
-                                is_own_rescheduled = True
-
-                        if is_own_rescheduled:
-                            continue
+                        # BUG-02: Loại bỏ mọi sự kiện ProPlan chưa bị sửa thuộc owner (cả task hiện tại lẫn task khác)
+                        # khỏi busy_intervals/event_snapshots Google Calendar — phần phiên của Task khác đã được
+                        # xử lý bởi source.fixed_sessions (kèm gap 900s) để tránh báo nhầm trùng Google Calendar.
+                        continue
 
                 event_snapshots.append(normalized)
                 clipped = clip_busy_interval(

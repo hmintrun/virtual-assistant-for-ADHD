@@ -72,6 +72,7 @@ def record(db, user_id, key, digest, operation, result):
         name: getattr(result, name)
         for name in (
             "draft_id",
+            "task_id",
             "thought_id",
             "candidate_id",
             "change_request_id",

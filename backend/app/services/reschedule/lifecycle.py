@@ -27,11 +27,13 @@ from app.services.reschedule.availability import (
     _compute_db_source_revisions,
     _get_current_schedule_revision,
     _uuid_or_404,
+    _validation_error,
 )
 from app.services.reschedule.constants import GenerationTier, SourceRevisions
 from app.services.reschedule.continuation import (
     _build_continuation_plan,
     _pack_proposed_changes,
+    _unpack_manual_edits,
     _unpack_proposal_meta,
     _unpack_settings_overrides,
     _unpack_suggestion_id,
@@ -96,6 +98,11 @@ async def create_proposal(
     trigger_reason = payload.trigger_reason
 
     if payload.continuation_request is not None:
+        if payload.manual_edits is not None:
+            raise _validation_error(
+                "Không thể dùng đồng thời continuation_request và manual_edits.",
+                "manual_edits",
+            )
         (
             target_uuid,
             affected_tasks,
@@ -146,6 +153,7 @@ async def create_proposal(
             allowed_task_ids=payload.allowed_task_ids,
             request_text=payload.request_text,
             calc_now=calc_now,
+            manual_edits=payload.manual_edits,
             allow_ai_rollback=not deferred,
         )
         effective_allowed = list(dict.fromkeys(payload.allowed_task_ids))
@@ -159,6 +167,7 @@ async def create_proposal(
             start_window=None,
             approval_envelope=None,
             request_text=payload.request_text,
+            manual_edits=payload.manual_edits,
         )
         if not deferred:
             # Giải phóng toàn bộ transaction/lock DB trước khi gọi AI empathy
@@ -488,6 +497,11 @@ async def rebuild_proposal(
 
     new_target_uuid: UUID | None = None
     if cont_req is not None:
+        if payload.manual_edits is not None:
+            raise _validation_error(
+                "Không thể dùng đồng thời continuation_request và manual_edits.",
+                "manual_edits",
+            )
         # Cập nhật expected_run_revision theo revision hiện tại của source_run khi rebuild
         s_run = await db.scalar(
             select(SessionRun).where(
@@ -532,8 +546,12 @@ async def rebuild_proposal(
             await db.rollback()
     else:
         override_prefs, override_avail = _unpack_settings_overrides(row_proposed_changes_dict)
+        old_manual_edits = _unpack_manual_edits(row_proposed_changes_dict)
+        effective_manual_edits = (
+            payload.manual_edits if payload.manual_edits is not None else old_manual_edits
+        )
         (
-            _target_uuid,
+            resolved_target_uuid,
             affected_tasks,
             changes,
             feasibility,
@@ -548,8 +566,10 @@ async def rebuild_proposal(
             calc_now=calc_now,
             override_preferences=override_prefs,
             override_availability=override_avail,
+            manual_edits=effective_manual_edits,
             allow_ai_rollback=not deferred,
         )
+        new_target_uuid = resolved_target_uuid
         packed_changes = _pack_proposed_changes(
             changes,
             calculated_at=calc_now,
@@ -561,6 +581,7 @@ async def rebuild_proposal(
             override_preferences=override_prefs,
             override_availability=override_avail,
             suggestion_id=old_suggestion_id,
+            manual_edits=effective_manual_edits,
         )
         if not deferred:
             # Giải phóng toàn bộ transaction/lock DB trước khi gọi AI empathy
@@ -572,7 +593,7 @@ async def rebuild_proposal(
         )
 
     if deferred:
-        if cont_req is not None and new_target_uuid is not None:
+        if new_target_uuid is not None and (cont_req is not None or row.target_task_id is None):
             row.target_task_id = new_target_uuid
         row.affected_task_ids = affected_tasks
         row.base_schedule_revision = base_sched_rev
@@ -648,7 +669,9 @@ async def rebuild_proposal(
                 next_action="reload_and_review",
             )
 
-        if cont_req is not None and new_target_uuid is not None:
+        if new_target_uuid is not None and (
+            cont_req is not None or fresh_row.target_task_id is None
+        ):
             fresh_row.target_task_id = new_target_uuid
         fresh_row.affected_task_ids = affected_tasks
         fresh_row.base_schedule_revision = base_sched_rev

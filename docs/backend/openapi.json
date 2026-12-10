@@ -1025,7 +1025,7 @@
         "tags": [
           "calendar"
         ],
-        "summary": "Kích hoạt làm mới và chạy worker xử lý sync jobs",
+        "summary": "Kích hoạt làm mới, backfill phiên thiếu và chạy worker xử lý sync jobs",
         "operationId": "refresh_calendar_api_v1_calendar_connections__connection_id__refresh_post",
         "security": [
           {
@@ -1045,7 +1045,63 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalendarRefreshRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope_dict_str__str__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/calendar/connections/{connection_id}/sync-now": {
+      "post": {
+        "tags": [
+          "calendar"
+        ],
+        "summary": "Alias của /refresh: backfill phiên thiếu và đồng bộ ngay sang Google Calendar",
+        "operationId": "sync_calendar_now_api_v1_calendar_connections__connection_id__sync_now_post",
+        "security": [
+          {
+            "AppBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Connection Id"
+            }
+          }
+        ],
+        "requestBody": {
           "content": {
             "application/json": {
               "schema": {
@@ -1822,7 +1878,7 @@
           "200": {
             "description": "Thân là PCM s16le mono; tần số trong header X-Audio-Sample-Rate.",
             "content": {
-              "audio/L16": {}
+              "audio/pcm;rate=24000;channels=1": {}
             }
           },
           "401": {
@@ -2271,6 +2327,79 @@
         }
       }
     },
+    "/api/v1/candidates/{candidate_id}/apply-deadline": {
+      "post": {
+        "tags": [
+          "planning"
+        ],
+        "summary": "Apply Candidate Deadline",
+        "description": "Áp dụng hạn chót khả thi đề xuất, giữ nguyên bước đã chia và tính lại lịch tức thì (UF2).",
+        "operationId": "apply_candidate_deadline_api_v1_candidates__candidate_id__apply_deadline_post",
+        "security": [
+          {
+            "AppBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "candidate_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Mã phương án lịch cần áp dụng mốc hạn chót khả thi đề xuất (UF2).",
+              "title": "Candidate Id"
+            },
+            "description": "Mã phương án lịch cần áp dụng mốc hạn chót khả thi đề xuất (UF2)."
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Mã chống gửi lặp cho lệnh áp dụng hạn chót đề xuất.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Mã chống gửi lặp cho lệnh áp dụng hạn chót đề xuất."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyDeadlineSuggestionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope_PlanCandidate_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tasks": {
       "get": {
         "tags": [
@@ -2390,6 +2519,108 @@
                 }
               }
             }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Update Task Metadata",
+        "description": "Sửa nhanh tiêu đề, mô tả hoặc mức độ ưu tiên của công việc đã chốt mà không làm xáo trộn lịch.",
+        "operationId": "update_task_metadata_api_v1_tasks__task_id__patch",
+        "security": [
+          {
+            "AppBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Mã công việc chính thức cần sửa metadata",
+              "title": "Task Id"
+            },
+            "description": "Mã công việc chính thức cần sửa metadata"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Mã chống gửi lặp bắt buộc cho lệnh cập nhật metadata công việc",
+              "title": "Idempotency-Key"
+            },
+            "description": "Mã chống gửi lặp bắt buộc cho lệnh cập nhật metadata công việc"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskMetadataUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope_Task_"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
           }
         }
       },
@@ -5648,6 +5879,34 @@
         "type": "object",
         "title": "AppliedExtraConstraints"
       },
+      "ApplyDeadlineSuggestionRequest": {
+        "properties": {
+          "expected_review_revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Review Revision"
+          },
+          "deadline_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_review_revision"
+        ],
+        "title": "ApplyDeadlineSuggestionRequest",
+        "description": "Áp dụng hạn chót mới (mặc định là earliest_feasible_end_at) giữ nguyên bước đã chia (UF2)."
+      },
       "ApprovalEnvelope": {
         "properties": {
           "rule": {
@@ -6349,6 +6608,16 @@
               }
             ],
             "title": "Last Successful Sync At"
+          },
+          "sync_health": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalendarSyncHealth"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -6766,6 +7035,52 @@
         "title": "CalendarSummaryItem",
         "description": "Tóm tắt một lịch cụ thể của người dùng trong Google Calendar."
       },
+      "CalendarSyncHealth": {
+        "properties": {
+          "synced_links": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Synced Links",
+            "default": 0
+          },
+          "queued_jobs": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Queued Jobs",
+            "default": 0
+          },
+          "failed_jobs": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed Jobs",
+            "default": 0
+          },
+          "last_error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error Code"
+          },
+          "provider_mode": {
+            "type": "string",
+            "enum": [
+              "real",
+              "fake"
+            ],
+            "title": "Provider Mode",
+            "default": "fake"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CalendarSyncHealth",
+        "description": "Trạng thái chẩn đoán đồng bộ 2 chiều Google Calendar."
+      },
       "CalendarSyncJobRead": {
         "properties": {
           "job_id": {
@@ -7122,6 +7437,18 @@
             "type": "string",
             "format": "date-time",
             "title": "Start Decision Due At"
+          },
+          "slot_rationale": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 180
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slot Rationale"
           }
         },
         "additionalProperties": false,
@@ -7278,6 +7605,58 @@
             "type": "string",
             "minLength": 1,
             "title": "Status"
+          },
+          "estimation_rationale": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 180
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimation Rationale"
+          },
+          "complexity_tier": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "easy",
+                  "medium",
+                  "hard"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Complexity Tier"
+          },
+          "buffered_work_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Buffered Work Seconds"
+          },
+          "buffer_extra_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Buffer Extra Seconds"
           }
         },
         "additionalProperties": false,
@@ -8399,6 +8778,16 @@
                 "type": "null"
               }
             ]
+          },
+          "manual_edits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManualRescheduleEdits"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -9450,6 +9839,16 @@
                 "type": "null"
               }
             ]
+          },
+          "breakdown": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimeBudgetBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -9639,6 +10038,18 @@
               }
             ],
             "title": "Unexpanded Scope"
+          },
+          "reuse_candidate_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reuse Candidate Id"
           }
         },
         "additionalProperties": false,
@@ -9857,6 +10268,79 @@
         "title": "ManualBusyInterval",
         "description": "Khoảng thời gian bận do người dùng nhập tay xác nhận."
       },
+      "ManualRescheduleEdits": {
+        "properties": {
+          "new_time_constraint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimeConstraint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "availability_override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DraftAvailability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_moves": {
+            "items": {
+              "$ref": "#/components/schemas/ManualSessionMoveRequest"
+            },
+            "type": "array",
+            "title": "Session Moves"
+          },
+          "cancel_session_ids": {
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Cancel Session Ids"
+          },
+          "skip_step_ids": {
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Skip Step Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ManualRescheduleEdits",
+        "description": "Chỉnh sửa thủ công có cấu trúc cho công việc đã chốt ở UF6."
+      },
+      "ManualSessionMoveRequest": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Session Id"
+          },
+          "target_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Target Start"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "target_start"
+        ],
+        "title": "ManualSessionMoveRequest",
+        "description": "Yêu cầu dời đích danh một phiên tập trung sang mốc thời gian mới (UF6 Track 3)."
+      },
       "ManualStepInput": {
         "properties": {
           "order_index": {
@@ -10029,6 +10513,17 @@
               }
             ],
             "title": "User Step Proposal"
+          },
+          "plan_reasoning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Reasoning"
           }
         },
         "additionalProperties": false,
@@ -10567,6 +11062,40 @@
               }
             ],
             "title": "Next Horizon Preview"
+          },
+          "breakdown": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimeBudgetBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "earliest_feasible_end_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earliest Feasible End At"
+          },
+          "suggested_extra_free_seconds_per_day": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Extra Free Seconds Per Day"
           }
         },
         "additionalProperties": false,
@@ -10880,6 +11409,33 @@
             },
             "type": "array",
             "title": "Steps To Add"
+          },
+          "steps_to_skip": {
+            "items": {
+              "$ref": "#/components/schemas/ProposedStepSkipItem"
+            },
+            "type": "array",
+            "title": "Steps To Skip"
+          },
+          "proposed_time_constraint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimeConstraint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposed_availability": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DraftAvailability"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "next_horizon_from": {
             "anyOf": [
@@ -11304,6 +11860,40 @@
         "title": "ProposedStepItem",
         "description": "Mục thêm mới bước trong proposed_changes.steps_to_add."
       },
+      "ProposedStepSkipItem": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "step_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Step Id"
+          },
+          "step_title": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Step Title"
+          },
+          "cancelled_session_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Cancelled Session Count",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "task_id",
+          "step_id",
+          "step_title"
+        ],
+        "title": "ProposedStepSkipItem",
+        "description": "Mục bỏ qua bước trong proposed_changes.steps_to_skip (Track 3 / BUG-04)."
+      },
       "RebuildProposalRequest": {
         "properties": {
           "expected_proposal_revision": {
@@ -11321,6 +11911,16 @@
               }
             ],
             "title": "Request Text"
+          },
+          "manual_edits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManualRescheduleEdits"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -12265,6 +12865,39 @@
             "type": "string",
             "minLength": 1,
             "title": "Step Id"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
+          "is_last_session_of_step": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Last Session Of Step"
           },
           "scheduled_start": {
             "type": "string",
@@ -14749,6 +15382,56 @@
         "title": "TaskListData",
         "description": "Dòng 13 trên API Sheet (GET /api/v1/tasks): Danh sách công việc chính thức có phân trang."
       },
+      "TaskMetadataUpdateRequest": {
+        "properties": {
+          "expected_task_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Task Revision"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "importance": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Importance"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_task_revision"
+        ],
+        "title": "TaskMetadataUpdateRequest",
+        "description": "Sửa metadata nhẹ không chạm lịch của công việc đã chốt (PATCH /api/v1/tasks/{task_id} — RISK-04)."
+      },
       "TaskSummary": {
         "properties": {
           "title": {
@@ -15174,6 +15857,53 @@
           "draft"
         ],
         "title": "ThoughtToDraftResult"
+      },
+      "TimeBudgetBreakdown": {
+        "properties": {
+          "raw_free_seconds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Raw Free Seconds"
+          },
+          "calendar_busy_deducted_seconds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Calendar Busy Deducted Seconds"
+          },
+          "fixed_tasks_deducted_seconds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Fixed Tasks Deducted Seconds"
+          },
+          "net_available_seconds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Net Available Seconds"
+          },
+          "fragmented_unusable_seconds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Fragmented Unusable Seconds"
+          },
+          "summary_lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Summary Lines"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "raw_free_seconds",
+          "calendar_busy_deducted_seconds",
+          "fixed_tasks_deducted_seconds",
+          "net_available_seconds",
+          "fragmented_unusable_seconds"
+        ],
+        "title": "TimeBudgetBreakdown",
+        "description": "Bảng phân rã quỹ thời gian 4 tầng (Waterfall — 100% Python, không đếm đúp)."
       },
       "TimeConstraint": {
         "properties": {

@@ -9,7 +9,11 @@ Tuân thủ kiến trúc phân tách trách nhiệm (Hybrid Architecture):
 from __future__ import annotations
 
 from app.services.planning.adaptation import evaluate_buffer_adaptation
-from app.services.planning.availability import compute_effective_free_intervals
+from app.services.planning.availability import (
+    compute_effective_free_intervals,
+    compute_raw_free_intervals,
+    extract_external_calendar_and_manual_busy,
+)
 from app.services.planning.calendar_ingestion import (
     CalendarIngestionResult,
     clip_busy_interval,
@@ -27,6 +31,7 @@ from app.services.planning.scheduling import (
     ExtraSchedulingConstraints,
     compute_feasibility_recovery,
     compute_task_priority_key,
+    compute_time_budget_breakdown,
     estimate_extra_free_seconds_per_day,
     find_earliest_feasible_end_at,
     order_steps_by_priority,
@@ -50,7 +55,10 @@ __all__ = [
     "build_session_segments",
     "calculate_buffered_work",
     "compute_effective_free_intervals",
+    "compute_raw_free_intervals",
+    "extract_external_calendar_and_manual_busy",
     "compute_feasibility_recovery",
+    "compute_time_budget_breakdown",
     "ExtraSchedulingConstraints",
     "compute_task_priority_key",
     "estimate_extra_free_seconds_per_day",

@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.schemas.availability import Availability, DraftAvailability
 from app.schemas.calendar import CalendarContext, ManualBusyInterval
-from app.schemas.common import BlockingReason, TimeConstraint, TimeInterval
+from app.schemas.common import BlockingReason, TimeBudgetBreakdown, TimeConstraint, TimeInterval
 from app.schemas.planning import (
     AppliedExtraConstraints,
     CandidateSession,
@@ -29,6 +29,8 @@ from app.services.planning.availability import (
     _merge_intervals,
     _subtract_intervals,
     compute_effective_free_intervals,
+    compute_raw_free_intervals,
+    extract_external_calendar_and_manual_busy,
 )
 from app.services.planning.durations import (
     build_session_segments,
@@ -345,6 +347,241 @@ def order_steps_by_priority(
     return sorted(steps, key=sort_key)
 
 
+def _format_ceil_minutes_vi(seconds: int) -> str:
+    if seconds <= 0:
+        return "0 phút"
+    return f"{math.ceil(seconds / 60)} phút"
+
+
+def compute_time_budget_breakdown(
+    *,
+    raw_free_intervals: Sequence[tuple[datetime, datetime]],
+    external_busy_intervals: Sequence[tuple[datetime, datetime]],
+    fixed_session_intervals: Sequence[tuple[datetime, datetime]],
+    min_gap_seconds: int = 900,
+    work_interval_seconds: int = 1500,
+    constraints: ExtraSchedulingConstraints | None = None,
+    local_tz: ZoneInfo | None = None,
+    base_work_seconds: int = 0,
+    buffered_work_seconds: int = 0,
+    buffer_multiplier: float = 1.0,
+    deficit_seconds: int = 0,
+    unscheduled_seconds: int = 0,
+    status: str = "feasible",
+    extra_summary_notes: Sequence[str] | None = None,
+) -> TimeBudgetBreakdown:
+    """Tính Bảng phân rã quỹ thời gian Waterfall 4 tầng (100% Python, không đếm đúp — RISK-01).
+
+    I0: raw_free_intervals đã kẹp [start, end]
+    I1 = I0 \\ external_busy_intervals (Google Calendar đã lọc ProPlan + manual busy, 0s gap)
+    I2 = I1 \\ (fixed_session_intervals mở rộng ±min_gap_seconds)
+    Đẳng thức bất biến: raw_free_seconds - calendar_busy_deducted_seconds - fixed_tasks_deducted_seconds == net_available_seconds.
+    """
+    eff_constraints = constraints or ExtraSchedulingConstraints()
+    tz = local_tz or ZoneInfo(_DEFAULT_TZ_NAME)
+    gap = timedelta(seconds=max(0, min_gap_seconds))
+
+    i0 = _merge_intervals([(s.astimezone(UTC), e.astimezone(UTC)) for s, e in raw_free_intervals if e > s])
+    raw_free_secs = int(sum((e - s).total_seconds() for s, e in i0))
+
+    ext_merged = _merge_intervals(
+        [(s.astimezone(UTC), e.astimezone(UTC)) for s, e in external_busy_intervals if e > s]
+    )
+    i1 = _subtract_intervals(i0, ext_merged)
+    after_cal_secs = int(sum((e - s).total_seconds() for s, e in i1))
+    cal_deducted_secs = max(0, raw_free_secs - after_cal_secs)
+
+    protected_fixed = _merge_intervals(
+        [
+            (s.astimezone(UTC) - gap, e.astimezone(UTC) + gap)
+            for s, e in fixed_session_intervals
+            if e > s
+        ]
+    )
+    i2 = _subtract_intervals(i1, protected_fixed)
+    net_avail_secs = int(sum((e - s).total_seconds() for s, e in i2))
+    fixed_deducted_secs = max(0, after_cal_secs - net_avail_secs)
+
+    min_usable_slot = max(
+        min(300, max(1, work_interval_seconds)),
+        eff_constraints.min_contiguous_slot_seconds or 0,
+    )
+    short_unusable = 0
+    usable_slots: list[tuple[datetime, datetime]] = []
+    for s, e in i2:
+        dur = int((e - s).total_seconds())
+        if dur < min_usable_slot:
+            short_unusable += dur
+        else:
+            usable_slots.append((s, e))
+
+    daily_cap_excess = 0
+    if eff_constraints.max_daily_work_seconds is not None and usable_slots:
+        by_day: dict[date, int] = {}
+        for s_utc, e_utc in _split_intervals_by_local_day(usable_slots, tz):
+            day = s_utc.astimezone(tz).date()
+            by_day[day] = by_day.get(day, 0) + int((e_utc - s_utc).total_seconds())
+        for day_secs in by_day.values():
+            if day_secs > eff_constraints.max_daily_work_seconds:
+                daily_cap_excess += day_secs - eff_constraints.max_daily_work_seconds
+
+    fragmented_unusable_secs = min(net_avail_secs, short_unusable + daily_cap_excess)
+
+    summary_lines: list[str] = []
+    eff_buffered = max(0, buffered_work_seconds)
+    eff_base = max(0, base_work_seconds)
+    buffer_extra = max(0, eff_buffered - eff_base)
+    if eff_buffered > 0:
+        if buffer_extra > 0 and eff_base > 0:
+            summary_lines.append(
+                f"Tổng khối lượng cần xếp là {_format_ceil_minutes_vi(eff_buffered)} "
+                f"(gốc {_format_ceil_minutes_vi(eff_base)} + đệm {_format_ceil_minutes_vi(buffer_extra)} "
+                f"theo hệ số {buffer_multiplier:g}x)."
+            )
+        else:
+            summary_lines.append(
+                f"Tổng khối lượng cần xếp là {_format_ceil_minutes_vi(eff_buffered)}."
+            )
+
+    deduction_parts: list[str] = []
+    if cal_deducted_secs > 0:
+        deduction_parts.append(f"trừ {_format_ceil_minutes_vi(cal_deducted_secs)} lịch bận Google/nhập tay")
+    gap_label = _format_ceil_minutes_vi(min_gap_seconds) if min_gap_seconds > 0 else "0 phút"
+    if fixed_deducted_secs > 0:
+        deduction_parts.append(
+            f"trừ {_format_ceil_minutes_vi(fixed_deducted_secs)} việc đã chốt khác (gồm đệm {gap_label})"
+        )
+    if deduction_parts:
+        summary_lines.append(
+            f"Quỹ rảnh thô {_format_ceil_minutes_vi(raw_free_secs)} ({'; '.join(deduction_parts)}) "
+            f"→ còn {_format_ceil_minutes_vi(net_avail_secs)} rảnh thực tế."
+        )
+    else:
+        summary_lines.append(
+            f"Quỹ giờ rảnh thực tế khả dụng là {_format_ceil_minutes_vi(net_avail_secs)}."
+        )
+
+    if deficit_seconds > 0:
+        summary_lines.append(
+            f"Còn thiếu ít nhất {_format_ceil_minutes_vi(deficit_seconds)} trước hạn chót; "
+            "bạn có thể nới hạn chót hoặc mở thêm khung giờ rảnh."
+        )
+    elif status == "search_inconclusive" or unscheduled_seconds > 0:
+        if eff_buffered > net_avail_secs:
+            summary_lines.append(
+                f"Khối lượng cần xếp ({_format_ceil_minutes_vi(eff_buffered)}) vượt quá quỹ giờ rảnh thực tế "
+                f"trong phạm vi này ({_format_ceil_minutes_vi(net_avail_secs)})."
+            )
+        elif fragmented_unusable_secs > 0:
+            summary_lines.append(
+                f"Tổng quỹ rảnh lý thuyết đủ, nhưng có {_format_ceil_minutes_vi(fragmented_unusable_secs)} "
+                "bị chia vụn hoặc vượt giới hạn làm việc mỗi ngày nên chưa xếp kín được."
+            )
+        else:
+            summary_lines.append(
+                f"Tổng quỹ rảnh lý thuyết đủ nhưng các khe trống hiện chưa khớp liên tục với cấu hình phiên và khoảng nghỉ {gap_label}."
+            )
+    elif status == "infeasible":
+        if eff_buffered > net_avail_secs:
+            summary_lines.append(
+                f"Khối lượng cần xếp ({_format_ceil_minutes_vi(eff_buffered)}) vượt quá quỹ giờ rảnh thực tế "
+                f"trong phạm vi này ({_format_ceil_minutes_vi(net_avail_secs)})."
+            )
+        else:
+            summary_lines.append(
+                "Tổng quỹ rảnh lý thuyết đủ, nhưng một số khung giờ được chọn đang vướng ràng buộc lịch bận, thứ tự bước hoặc thời hạn."
+            )
+    else:
+        summary_lines.append("Quỹ giờ rảnh hiện tại đáp ứng đủ toàn bộ các phiên dự kiến.")
+
+    for note in extra_summary_notes or ():
+        clean_note = note.strip()
+        if clean_note and clean_note not in summary_lines:
+            summary_lines.append(clean_note)
+
+    return TimeBudgetBreakdown(
+        raw_free_seconds=raw_free_secs,
+        calendar_busy_deducted_seconds=cal_deducted_secs,
+        fixed_tasks_deducted_seconds=fixed_deducted_secs,
+        net_available_seconds=net_avail_secs,
+        fragmented_unusable_seconds=fragmented_unusable_secs,
+        summary_lines=summary_lines,
+    )
+
+
+def _build_slot_rationale(
+    *,
+    work_seconds: int,
+    remaining_before: int,
+    capacity_seconds: int,
+    slot_start: datetime,
+    slot_end: datetime,
+    left: datetime,
+    pref: UserPreference,
+    gap: timedelta,
+    last_end: datetime | None,
+    external_busy_intervals: Sequence[tuple[datetime, datetime]],
+    fixed_session_intervals: Sequence[tuple[datetime, datetime]],
+    local_tz: ZoneInfo,
+    from_preferred_window: bool,
+    capped_by_daily_limit: bool = False,
+) -> str:
+    """Sinh lý do cắt phiên và chọn ô giờ 100% bằng Python (<= 180 ký tự)."""
+    w_min = max(1, math.ceil(work_seconds / 60))
+    focus_min = max(1, math.ceil(pref.work_interval_seconds / 60))
+    gap_min = max(1, round(gap.total_seconds() / 60))
+
+    if work_seconds == remaining_before and work_seconds <= pref.work_interval_seconds:
+        part1 = f"Gói gọn {w_min}p vừa đủ phần việc bước này"
+    elif capped_by_daily_limit:
+        part1 = f"Chia phiên {w_min}p theo giới hạn làm việc mỗi ngày"
+    elif capacity_seconds < remaining_before and work_seconds < pref.work_interval_seconds:
+        end_hm = slot_end.astimezone(local_tz).strftime("%H:%M")
+        part1 = f"Chia phiên {w_min}p cho vừa khe trống trước {end_hm}"
+    else:
+        part1 = f"Cắt theo nhịp {focus_min}p/phiên của bạn"
+
+    start_hm = left.astimezone(local_tz).strftime("%H:%M")
+    part2: str | None = None
+
+    if last_end is not None and abs((left - (last_end + gap)).total_seconds()) <= 60:
+        part2 = f"xếp lúc {start_hm} sau phiên trước và chừa {gap_min}p chuyển tiếp"
+    else:
+        # Kiểm tra xem có sự kiện Google/bận nhập tay kết thúc ngay trước left không
+        matched_ext: tuple[datetime, datetime] | None = None
+        for b_s, b_e in external_busy_intervals:
+            delta = (left - b_e).total_seconds()
+            if 0 <= delta <= 960 and abs((slot_start - b_e).total_seconds()) <= 960:
+                matched_ext = (b_s, b_e)
+                break
+        if matched_ext is not None:
+            bs_hm = matched_ext[0].astimezone(local_tz).strftime("%H:%M")
+            be_hm = matched_ext[1].astimezone(local_tz).strftime("%H:%M")
+            actual_gap_min = round((left - matched_ext[1]).total_seconds() / 60)
+            if actual_gap_min > 0:
+                part2 = (
+                    f"xếp lúc {start_hm} sau lịch bận {bs_hm}–{be_hm} "
+                    f"và chừa {actual_gap_min}p chuyển tiếp"
+                )
+            else:
+                part2 = f"xếp lúc {start_hm} ngay sau lịch bận {bs_hm}–{be_hm}"
+        else:
+            # Kiểm tra phiên cố định của Task khác
+            matched_fixed = any(
+                abs((left - (f_e + gap)).total_seconds()) <= 60
+                for _, f_e in fixed_session_intervals
+            )
+            if matched_fixed:
+                part2 = f"xếp lúc {start_hm} sau việc đã chốt khác và chừa {gap_min}p chuyển tiếp"
+            elif from_preferred_window:
+                part2 = f"xếp lúc {start_hm} theo khung ưu tiên sớm nhất"
+            else:
+                part2 = f"xếp lúc {start_hm} vào khung rảnh sớm nhất hợp lệ"
+
+    text = f"{part1}; {part2}."
+    return text[:180].rstrip()
+
+
 def _run_schedule_pass(
     ordered: list[CandidateStep],
     free_slots: list[tuple[datetime, datetime]],
@@ -352,6 +589,10 @@ def _run_schedule_pass(
     gap: timedelta,
     constraints: ExtraSchedulingConstraints,
     local_tz: ZoneInfo,
+    *,
+    external_busy_intervals: Sequence[tuple[datetime, datetime]] = (),
+    fixed_session_intervals: Sequence[tuple[datetime, datetime]] = (),
+    from_preferred_window: bool = False,
 ) -> tuple[list[CandidateSession], dict[str, int]]:
     slots = (
         _split_intervals_by_local_day(free_slots, local_tz)
@@ -392,11 +633,14 @@ def _run_schedule_pass(
                 continue
             target_work = remaining[key]
             local_day = left.astimezone(local_tz).date()
+            capped_daily = False
             if constraints.max_daily_work_seconds is not None:
                 used_today = daily_work.get(local_day, 0)
                 daily_remaining = constraints.max_daily_work_seconds - used_today
                 if daily_remaining <= 0:
                     continue
+                if daily_remaining < remaining[key]:
+                    capped_daily = True
                 target_work = min(remaining[key], daily_remaining)
                 if target_work < remaining[key] and target_work < min_chunk:
                     continue
@@ -409,6 +653,24 @@ def _run_schedule_pass(
             if work == 0 or (work < remaining[key] and work < min_chunk):
                 continue
             right = left + timedelta(seconds=duration)
+            rationale = _build_slot_rationale(
+                work_seconds=work,
+                remaining_before=remaining[key],
+                capacity_seconds=capacity,
+                slot_start=slot_start,
+                slot_end=slot_end,
+                left=left,
+                pref=pref,
+                gap=gap,
+                last_end=last_end,
+                external_busy_intervals=external_busy_intervals,
+                fixed_session_intervals=fixed_session_intervals,
+                local_tz=local_tz,
+                from_preferred_window=from_preferred_window,
+                capped_by_daily_limit=(
+                    capped_daily and work == target_work and work < pref.work_interval_seconds
+                ),
+            )
             scheduled.append(
                 CandidateSession(
                     client_session_key=f"session-{key}-{session_index}",
@@ -423,6 +685,7 @@ def _run_schedule_pass(
                     duration_seconds=duration,
                     start_state="waiting",
                     start_decision_due_at=left + timedelta(seconds=900),
+                    slot_rationale=rationale,
                 )
             )
             session_index += 1
@@ -448,6 +711,9 @@ def _run_two_pass_schedule(
     gap: timedelta,
     constraints: ExtraSchedulingConstraints,
     local_tz: ZoneInfo,
+    *,
+    external_busy_intervals: Sequence[tuple[datetime, datetime]] = (),
+    fixed_session_intervals: Sequence[tuple[datetime, datetime]] = (),
 ) -> tuple[list[CandidateSession], dict[str, int]]:
     scheduled: list[CandidateSession] = []
     remaining: dict[str, int] = {}
@@ -457,11 +723,27 @@ def _run_two_pass_schedule(
         )
         if preferred_free:
             scheduled, remaining = _run_schedule_pass(
-                ordered, preferred_free, pref, gap, constraints, local_tz
+                ordered,
+                preferred_free,
+                pref,
+                gap,
+                constraints,
+                local_tz,
+                external_busy_intervals=external_busy_intervals,
+                fixed_session_intervals=fixed_session_intervals,
+                from_preferred_window=True,
             )
     if not (bool(ordered) and remaining and sum(remaining.values()) == 0):
         scheduled, remaining = _run_schedule_pass(
-            ordered, free_slots, pref, gap, constraints, local_tz
+            ordered,
+            free_slots,
+            pref,
+            gap,
+            constraints,
+            local_tz,
+            external_busy_intervals=external_busy_intervals,
+            fixed_session_intervals=fixed_session_intervals,
+            from_preferred_window=False,
         )
     return scheduled, remaining
 
@@ -527,6 +809,10 @@ def schedule_candidate_sessions(
     task_priority_map: dict[str, tuple] | None = None,
     step_to_task_map: dict[str, str] | None = None,
     extra_requirements: Sequence[str] | None = None,
+    availability: Availability | DraftAvailability | None = None,
+    calendar_context: CalendarContext | None = None,
+    manual_busy: list[ManualBusyInterval] | None = None,
+    proactive_event_ids: Collection[str] | None = None,
 ) -> tuple[list[CandidateSession], FeasibilityReport]:
     """Trả lịch cụ thể và report cho các phần có Steps được đưa vào lần tính.
 
@@ -577,6 +863,7 @@ def schedule_candidate_sessions(
         task_priority_map=task_prio_map,
         step_to_task_map=s_to_t_map,
     )
+    total_base_work = sum(s.remaining_base_seconds for s in ordered)
     total_work = sum(
         calculate_buffered_work(s.remaining_base_seconds, s.buffer_multiplier)
         if s.remaining_base_seconds
@@ -586,8 +873,26 @@ def schedule_candidate_sessions(
     constraints = parse_extra_requirements(extra_requirements)
     local_tz = _resolve_tz(time_constraint.input_timezone)
 
+    ext_busy_intervals = extract_external_calendar_and_manual_busy(
+        calendar_context=calendar_context,
+        manual_busy=manual_busy,
+        proactive_event_ids=proactive_event_ids,
+    )
+    active_fixed_intervals = [
+        (s.scheduled_start.astimezone(UTC), s.scheduled_end.astimezone(UTC))
+        for s in fixed_sessions
+        if s.status not in ("cancelled", "skipped")
+    ]
+
     scheduled, remaining = _run_two_pass_schedule(
-        ordered, free, pref, gap, constraints, local_tz
+        ordered,
+        free,
+        pref,
+        gap,
+        constraints,
+        local_tz,
+        external_busy_intervals=ext_busy_intervals,
+        fixed_session_intervals=active_fixed_intervals,
     )
 
     unscheduled = sum(remaining.values())
@@ -600,12 +905,38 @@ def schedule_candidate_sessions(
         else [
             BlockingReason(
                 code="TOTAL_DEFICIT" if deficit else "FRAGMENTED_FREE_SLOTS",
-                message=f"Thiếu ít nhất {deficit} giây làm chính trong phạm vi lập lịch."
+                message=f"Thiếu ít nhất {math.ceil(deficit / 60)} phút làm chính trong phạm vi lập lịch."
                 if deficit
                 else _diagnose_fragmented_reason(free, constraints, total_work, local_tz),
             )
         ]
     )
+
+    raw_i0 = (
+        compute_raw_free_intervals(availability, start, end, task_id=task_id or None)
+        if availability is not None
+        else [
+            (max(start, iv.start_at.astimezone(UTC)), min(end, iv.end_at.astimezone(UTC)))
+            for iv in effective_intervals
+            if min(end, iv.end_at.astimezone(UTC)) > max(start, iv.start_at.astimezone(UTC))
+        ]
+    )
+    breakdown = compute_time_budget_breakdown(
+        raw_free_intervals=raw_i0,
+        external_busy_intervals=ext_busy_intervals if availability is not None else (),
+        fixed_session_intervals=active_fixed_intervals,
+        min_gap_seconds=min_gap_seconds,
+        work_interval_seconds=pref.work_interval_seconds,
+        constraints=constraints,
+        local_tz=local_tz,
+        base_work_seconds=total_base_work,
+        buffered_work_seconds=total_work,
+        buffer_multiplier=pref.buffer_multiplier,
+        deficit_seconds=deficit,
+        unscheduled_seconds=unscheduled,
+        status=status,
+    )
+
     return scheduled, FeasibilityReport(
         status=status,
         required_seconds=sum(s.duration_seconds for s in scheduled) if fully_scheduled else None,
@@ -620,6 +951,7 @@ def schedule_candidate_sessions(
         unscheduled_step_keys=[s.client_step_key for s in ordered if remaining[s.client_step_key]],
         extension_candidate_at=None,
         applied_extra_constraints=serialize_extra_constraints(constraints),
+        breakdown=breakdown,
     )
 
 
@@ -639,6 +971,9 @@ def find_earliest_feasible_end_at(
     task_id: str | None = None,
     task_priority_map: dict[str, tuple] | None = None,
     step_to_task_map: dict[str, str] | None = None,
+    proactive_event_ids: Collection[str] | None = None,
+    first_horizon_days: int | None = None,
+    require_all_within_first_horizon: bool = False,
 ) -> datetime | None:
     """Tìm mốc kết thúc khả thi sớm nhất bằng cách tìm kiếm mở rộng trong tối đa 365 ngày (U2-BE-05)."""
     if start_at.utcoffset() is None:
@@ -651,6 +986,8 @@ def find_earliest_feasible_end_at(
         return None
 
     search_days = max(1, min(365, max_search_days))
+    if require_all_within_first_horizon and first_horizon_days is not None and first_horizon_days > 0:
+        search_days = min(search_days, first_horizon_days)
     start_utc = start_at.astimezone(UTC)
     search_end_utc = start_utc + timedelta(days=search_days)
     fixed_list = list(fixed_sessions)
@@ -664,6 +1001,7 @@ def find_earliest_feasible_end_at(
         manual_busy=manual_busy_list,
         fixed_sessions=fixed_list,
         task_id=task_id,
+        proactive_event_ids=proactive_event_ids,
     )
     free = subtract_fixed_session_gaps(
         effective_intervals,
@@ -687,16 +1025,62 @@ def find_earliest_feasible_end_at(
     scheduled, remaining = _run_two_pass_schedule(
         ordered, free, pref, gap, constraints, local_tz
     )
-    if scheduled and sum(remaining.values()) == 0:
-        earliest_end = scheduled[-1].scheduled_end
-        if constraints.min_contiguous_slot_seconds is not None:
-            earliest_end = max(
-                earliest_end,
-                scheduled[-1].scheduled_start
-                + timedelta(seconds=constraints.min_contiguous_slot_seconds),
-            )
-        return earliest_end
-    return None
+    if not (scheduled and sum(remaining.values()) == 0):
+        return None
+
+    earliest_end = scheduled[-1].scheduled_end
+    if constraints.min_contiguous_slot_seconds is not None:
+        earliest_end = max(
+            earliest_end,
+            scheduled[-1].scheduled_start
+            + timedelta(seconds=constraints.min_contiguous_slot_seconds),
+        )
+
+    # Làm tròn lên phút tròn gần nhất (tránh UI HH:MM cắt giây làm fail khi áp dụng lại)
+    # mà vẫn giữ chặt Proof-of-Feasibility (rút 1 phút luôn < scheduled_end thực).
+    if earliest_end.second > 0 or earliest_end.microsecond > 0:
+        earliest_end = earliest_end.replace(second=0, microsecond=0) + timedelta(minutes=1)
+
+    # Kiểm chứng Rolling Horizon: nếu mốc vượt chặng 14 ngày đầu mà Bước 1 cũng vượt chặng 14 ngày
+    # (hoặc bắt buộc tất cả bước phải nằm trong 14 ngày), nới hạn sẽ không thể chốt được.
+    if first_horizon_days is not None and first_horizon_days > 0:
+        horizon_limit_dt = start_utc + timedelta(days=first_horizon_days)
+        if earliest_end > horizon_limit_dt:
+            if require_all_within_first_horizon:
+                return None
+            first_step_key = ordered[0].client_step_key
+            first_step_sessions = [s for s in scheduled if s.client_step_key == first_step_key]
+            if not first_step_sessions or first_step_sessions[-1].scheduled_end > horizon_limit_dt:
+                return None
+
+    # Kiểm chứng khép kín: cắt quỹ rảnh đúng tới earliest_end phải xếp lại được 100% khối lượng.
+    clipped_free = [(a, min(b, earliest_end)) for a, b in free if a < earliest_end]
+    verify_sched, verify_rem = _run_two_pass_schedule(
+        ordered, clipped_free, pref, gap, constraints, local_tz
+    )
+    if not (verify_sched and sum(verify_rem.values()) == 0):
+        containing_end = next(
+            (b for a, b in free if a <= scheduled[-1].scheduled_start and b >= earliest_end),
+            search_end_utc,
+        )
+        if containing_end.second > 0 or containing_end.microsecond > 0:
+            containing_end = containing_end.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        clipped_retry = [(a, min(b, containing_end)) for a, b in free if a < containing_end]
+        retry_sched, retry_rem = _run_two_pass_schedule(
+            ordered, clipped_retry, pref, gap, constraints, local_tz
+        )
+        if not (retry_sched and sum(retry_rem.values()) == 0):
+            return None
+        earliest_end = containing_end
+        if (
+            require_all_within_first_horizon
+            and first_horizon_days is not None
+            and first_horizon_days > 0
+            and earliest_end > start_utc + timedelta(days=first_horizon_days)
+        ):
+            return None
+
+    return earliest_end
 
 
 def estimate_extra_free_seconds_per_day(
@@ -742,6 +1126,9 @@ def compute_feasibility_recovery(
     max_search_days: int = 90,
     skip_deadline_extension: bool = False,
     task_id: str | None = None,
+    proactive_event_ids: Collection[str] | None = None,
+    first_horizon_days: int | None = None,
+    require_all_within_first_horizon: bool = False,
 ) -> tuple[datetime | None, int | None]:
     """Tính gợi ý nới deadline và mở thêm giờ rảnh/ngày cho phương án chưa khả thi (U2-BE-05/06)."""
     if report.fully_scheduled or not steps:
@@ -790,5 +1177,8 @@ def compute_feasibility_recovery(
             extra_requirements=extra_requirements,
             input_timezone=resolved_tz,
             task_id=task_id,
+            proactive_event_ids=proactive_event_ids,
+            first_horizon_days=first_horizon_days,
+            require_all_within_first_horizon=require_all_within_first_horizon,
         )
     return (earliest_end, extra_per_day)

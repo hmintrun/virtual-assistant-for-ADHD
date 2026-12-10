@@ -85,6 +85,7 @@ QUY TẮC BẤT BIẾN (STRICT GUARDRAILS):
    - Gắn nhãn trung thực; nếu không có phụ thuộc thứ tự cứng, ưu tiên Bước 1 là `"light"` (ít ma sát nhất) để tạo đà khởi động; tránh xếp `> 2` bước `"heavy"` liên tiếp mà không có bước `"light"` hoặc bước rà soát trung gian.
 5. ƯỚC LƯỢNG TRUNG BÌNH & RANH GIỚI HYBRID:
    - `estimated_minutes`: ước lượng ở mức năng lượng trung bình bền vững (KHÔNG ước lượng theo hyperfocus hay tốc độ tối đa).
+   - `estimation_rationale`: 1 câu ngắn (<= 150 ký tự) giải thích cơ sở định lượng cho `estimated_minutes` (VD: số trang/mục, độ khó thao tác), KHÔNG nhân `k_buffer`.
    - CHỈ phân rã `Task -> Steps`; TUYỆT ĐỐI KHÔNG tự chia Session, KHÔNG tính ngày giờ hay nhân `k_buffer`."""
 
 # [DEPRECATED - Legacy UF2 path; active production flow uses UF2_CANDIDATE_ADJUSTMENT_SYSTEM_PROMPT & adjust_candidate_by_nl]

@@ -110,6 +110,17 @@ class BlockingReason(ApiModel):
     message: str
 
 
+class TimeBudgetBreakdown(ApiModel):
+    """Bảng phân rã quỹ thời gian 4 tầng (Waterfall — 100% Python, không đếm đúp)."""
+
+    raw_free_seconds: int = Field(ge=0)
+    calendar_busy_deducted_seconds: int = Field(ge=0)
+    fixed_tasks_deducted_seconds: int = Field(ge=0)
+    net_available_seconds: int = Field(ge=0)
+    fragmented_unusable_seconds: int = Field(ge=0)
+    summary_lines: list[str] = Field(default_factory=list)
+
+
 class SessionSegment(ApiModel):
     order_index: int = Field(ge=0)
     kind: Literal["work", "rest"]
