@@ -6353,6 +6353,61 @@ class _MelbelTimePickerDialogState extends State<_MelbelTimePickerDialog> {
   }
 }
 
+/// Expands a daily availability [startTime]..[endTime] across
+/// [startDay]..[endDay] inclusive (capped at [maxDays]), skipping past slots
+/// and clamping each day's end time to [deadline] when applicable.
+List<({DateTime start, DateTime end})> expandDailyAvailabilitySlots({
+  required DateTime startDay,
+  required DateTime endDay,
+  required TimeOfDay startTime,
+  required TimeOfDay endTime,
+  DateTime? now,
+  DateTime? deadline,
+  int maxDays = 30,
+}) {
+  final startMin = startTime.hour * 60 + startTime.minute;
+  final endMin = endTime.hour * 60 + endTime.minute;
+  if (endMin <= startMin) return const [];
+  final first = DateUtils.dateOnly(startDay);
+  final last = DateUtils.dateOnly(endDay);
+  if (last.isBefore(first)) return const [];
+  final deadlineLocal = deadline?.toLocal();
+  final results = <({DateTime start, DateTime end})>[];
+  var cursor = first;
+  var count = 0;
+  while (!cursor.isAfter(last) && count < maxDays) {
+    final fromLocal = DateTime(
+      cursor.year,
+      cursor.month,
+      cursor.day,
+      startTime.hour,
+      startTime.minute,
+    );
+    var toLocal = DateTime(
+      cursor.year,
+      cursor.month,
+      cursor.day,
+      endTime.hour,
+      endTime.minute,
+    );
+    if (deadlineLocal != null && toLocal.isAfter(deadlineLocal)) {
+      if (!deadlineLocal.isAfter(fromLocal)) {
+        cursor = cursor.add(const Duration(days: 1));
+        count++;
+        continue;
+      }
+      toLocal = deadlineLocal;
+    }
+    if (toLocal.isAfter(fromLocal) &&
+        (now == null || toLocal.isAfter(now))) {
+      results.add((start: fromLocal.toUtc(), end: toLocal.toUtc()));
+    }
+    cursor = cursor.add(const Duration(days: 1));
+    count++;
+  }
+  return results;
+}
+
 /// Visual bottom-sheet picker for choosing an availability window with distinct
 /// Start -> End times, 1-tap date chips, quick presets, and sensible defaults.
 Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
@@ -6363,8 +6418,36 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
   bool hasExistingSlots = false,
   String title = 'Thêm khung giờ rảnh',
   String confirmLabel = 'Thêm khung giờ',
+}) async {
+  final slots = await showMelbelAvailabilitySlotsSheet(
+    context: context,
+    deadline: deadline,
+    initialStart: initialStart,
+    initialEnd: initialEnd,
+    hasExistingSlots: hasExistingSlots,
+    title: title,
+    confirmLabel: confirmLabel,
+    allowDailyRepeat: false,
+  );
+  if (slots == null || slots.isEmpty) return null;
+  return slots.first;
+}
+
+/// Multi-day capable variant of [showMelbelAvailabilityRangeSheet] supporting
+/// an explicit opt-in "Lặp lại hàng ngày" range.
+Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet({
+  required BuildContext context,
+  DateTime? deadline,
+  DateTime? initialStart,
+  DateTime? initialEnd,
+  bool hasExistingSlots = false,
+  String title = 'Thêm khung giờ rảnh',
+  String confirmLabel = 'Thêm khung giờ',
+  bool allowDailyRepeat = true,
 }) {
   var showPresets = !hasExistingSlots;
+  var repeatDaily = false;
+  DateTime? repeatUntilDay;
   final now = DateTime.now();
   final today = DateUtils.dateOnly(now);
   final tomorrow = today.add(const Duration(days: 1));
@@ -6442,13 +6525,41 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
   String clock(TimeOfDay t) =>
       '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
+  String shortDate(DateTime d) =>
+      '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}';
+
   String formatDateChip(DateTime d) {
     if (d == today) return 'Hôm nay';
     if (d == tomorrow) return 'Ngày mai';
-    return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}';
+    return shortDate(d);
   }
 
-  return showModalBottomSheet<({DateTime start, DateTime end})>(
+  DateTime defaultRepeatEndFor(DateTime day) {
+    final maxEnd = day.add(const Duration(days: 29));
+    if (deadlineLocal != null) {
+      final dlDay = DateUtils.dateOnly(deadlineLocal);
+      if (!dlDay.isBefore(day)) {
+        return dlDay.isAfter(maxEnd) ? maxEnd : dlDay;
+      }
+    }
+    return day.add(const Duration(days: 6));
+  }
+
+  DateTime clampRepeatEnd(DateTime day, DateTime? current) {
+    final maxEnd = day.add(const Duration(days: 29));
+    var candidate =
+        (current == null || current.isBefore(day)) ? defaultRepeatEndFor(day) : current;
+    if (deadlineLocal != null) {
+      final dlDay = DateUtils.dateOnly(deadlineLocal);
+      if (!dlDay.isBefore(day) && candidate.isAfter(dlDay)) {
+        candidate = dlDay;
+      }
+    }
+    if (candidate.isAfter(maxEnd)) candidate = maxEnd;
+    return candidate;
+  }
+
+  return showModalBottomSheet<List<({DateTime start, DateTime end})>>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
@@ -6473,13 +6584,41 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
           endTime.minute,
         );
         final currentNow = DateTime.now();
-        final invalidReason = !toLocal.isAfter(fromLocal)
-            ? 'Giờ kết thúc phải sau giờ bắt đầu.'
-            : !toLocal.isAfter(currentNow)
-                ? 'Khung giờ này đã qua. Hãy chọn giờ sau hiện tại.'
-                : deadlineLocal != null && toLocal.isAfter(deadlineLocal)
-                    ? 'Khung giờ vượt hạn chót (${formatDateChip(DateUtils.dateOnly(deadlineLocal))} ${clock(TimeOfDay.fromDateTime(deadlineLocal))}).'
-                    : null;
+        final effectiveEndDay = repeatDaily
+            ? clampRepeatEnd(selectedDay, repeatUntilDay)
+            : selectedDay;
+        final rawMaxEnd = selectedDay.add(const Duration(days: 29));
+        final dlDay =
+            deadlineLocal == null ? null : DateUtils.dateOnly(deadlineLocal);
+        final maxAllowedEnd = (dlDay != null &&
+                !dlDay.isBefore(selectedDay) &&
+                dlDay.isBefore(rawMaxEnd))
+            ? dlDay
+            : rawMaxEnd;
+        final expandedSlots = repeatDaily
+            ? expandDailyAvailabilitySlots(
+                startDay: selectedDay,
+                endDay: effectiveEndDay,
+                startTime: startTime,
+                endTime: endTime,
+                now: currentNow,
+                deadline: deadlineLocal,
+              )
+            : const <({DateTime start, DateTime end})>[];
+
+        final invalidReason = repeatDaily
+            ? (!toLocal.isAfter(fromLocal)
+                ? 'Giờ kết thúc phải sau giờ bắt đầu.'
+                : expandedSlots.isEmpty
+                    ? 'Không có ngày hợp lệ trong khoảng đã chọn.'
+                    : null)
+            : (!toLocal.isAfter(fromLocal)
+                ? 'Giờ kết thúc phải sau giờ bắt đầu.'
+                : !toLocal.isAfter(currentNow)
+                    ? 'Khung giờ này đã qua. Hãy chọn giờ sau hiện tại.'
+                    : deadlineLocal != null && toLocal.isAfter(deadlineLocal)
+                        ? 'Khung giờ vượt hạn chót (${formatDateChip(DateUtils.dateOnly(deadlineLocal))} ${clock(TimeOfDay.fromDateTime(deadlineLocal))}).'
+                        : null);
 
         final durationMin = toLocal.difference(fromLocal).inMinutes;
         final durationHours = durationMin ~/ 60;
@@ -6493,6 +6632,9 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
                     : 'Thời lượng: $durationHours giờ $durationRem phút';
 
         final isCustomDay = selectedDay != today && selectedDay != tomorrow;
+        final effectiveConfirmLabel = repeatDaily && expandedSlots.length > 1
+            ? 'Thêm ${expandedSlots.length} khung giờ'
+            : confirmLabel;
 
         return SafeArea(
           child: Padding(
@@ -6562,6 +6704,95 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
                       ),
                     ],
                   ),
+                  if (allowDailyRepeat) ...[
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: FilterChip(
+                        key: const ValueKey('availability-repeat-daily-toggle'),
+                        avatar: Icon(
+                          Icons.repeat_rounded,
+                          size: 16,
+                          color: repeatDaily
+                              ? palette.accentInk
+                              : palette.onSurfaceVariant,
+                        ),
+                        label: const Text('Lặp lại hàng ngày'),
+                        selected: repeatDaily,
+                        onSelected: (selected) => setSheetState(() {
+                          repeatDaily = selected;
+                          if (repeatDaily) {
+                            repeatUntilDay = clampRepeatEnd(
+                              selectedDay,
+                              repeatUntilDay,
+                            );
+                          }
+                        }),
+                      ),
+                    ),
+                    if (repeatDaily) ...[
+                      const SizedBox(height: 6),
+                      Container(
+                        key: const ValueKey('availability-repeat-range-bar'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: MelbelCalmSurface.warmCard(isDark),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: highContrast
+                                ? palette.controlOutline
+                                : palette.hairline,
+                            width: highContrast ? 1.5 : 1,
+                          ),
+                        ),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          alignment: WrapAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Áp dụng: ${shortDate(selectedDay)} – ${shortDate(effectiveEndDay)} (${expandedSlots.length} ngày)',
+                              style: textTheme.bodySmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: palette.onSurface,
+                              ),
+                            ),
+                            ActionChip(
+                              key: const ValueKey(
+                                'availability-repeat-end-date-btn',
+                              ),
+                              avatar: const Icon(
+                                Icons.date_range_outlined,
+                                size: 16,
+                              ),
+                              label: Text(
+                                'Đến ngày ${shortDate(effectiveEndDay)}',
+                              ),
+                              onPressed: () async {
+                                final pickedEnd = await showDatePicker(
+                                  context: context,
+                                  helpText: 'Lặp lại đến ngày',
+                                  firstDate: selectedDay,
+                                  lastDate: maxAllowedEnd,
+                                  initialDate: effectiveEndDay,
+                                );
+                                if (pickedEnd != null && context.mounted) {
+                                  setSheetState(
+                                    () => repeatUntilDay =
+                                        DateUtils.dateOnly(pickedEnd),
+                                  );
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
                   const SizedBox(height: 8),
                   Container(
                     key: const ValueKey('availability-time-range-frame'),
@@ -6856,14 +7087,21 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
                     ),
                   const SizedBox(height: 10),
                   PrimaryCta(
-                    label: confirmLabel,
+                    label: effectiveConfirmLabel,
                     icon: Icons.check_rounded,
                     onPressed: invalidReason != null
                         ? null
-                        : () => Navigator.pop(sheetContext, (
-                              start: fromLocal.toUtc(),
-                              end: toLocal.toUtc(),
-                            )),
+                        : () => Navigator.pop(
+                              sheetContext,
+                              repeatDaily
+                                  ? expandedSlots
+                                  : [
+                                      (
+                                        start: fromLocal.toUtc(),
+                                        end: toLocal.toUtc(),
+                                      ),
+                                    ],
+                            ),
                   ),
                 ],
               ),
