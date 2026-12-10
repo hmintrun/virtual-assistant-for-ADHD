@@ -25,6 +25,8 @@ from app.schemas.planning import (
     UndoCandidateRequest,
     UpdateCandidateRequest,
 )
+from app.schemas.task import CandidateAdjustmentResult
+from app.services.ai.sanitization import sanitize_uf2_estimation_rationale
 from app.services.plan._facade import get_ai_service, get_sources_fn
 from app.services.plan.candidates import (
     _candidate_payload,
@@ -74,6 +76,8 @@ def _apply_structural_step_ops(
     *,
     default_buffer: float,
     tracked_scope: set[str] | None = None,
+    adjustment: CandidateAdjustmentResult | None = None,
+    rationale_grounding: tuple[str, ...] = (),
 ) -> tuple[list[CandidateStep], dict[str, str], dict[str, str], bool]:
     """Áp dụng delete, merge, split, add và edit lên CandidateSteps; giữ và cập nhật tập khóa scope nếu truyền vào."""
     work_steps = list(steps)
@@ -118,7 +122,25 @@ def _apply_structural_step_ops(
             work_micro.pop(key, None)
         in_scope -= deleted_set
 
-    for merge_op in edits.merge_steps or []:
+    def structural_rationale(
+        manual: str,
+        *,
+        proposal: BaseModel | None,
+        title: str,
+        output: str,
+        base_seconds: int,
+    ) -> str:
+        if proposal is None:
+            return manual
+        return sanitize_uf2_estimation_rationale(
+            getattr(proposal, "estimation_rationale", None),
+            title=title,
+            expected_output=output,
+            estimated_base_seconds=base_seconds,
+            grounding=rationale_grounding,
+        )
+
+    for merge_index, merge_op in enumerate(edits.merge_steps or []):
         src_set = set(merge_op.source_step_keys)
         src_indices = [
             idx for idx, step in enumerate(work_steps) if step.client_step_key in src_set
@@ -145,7 +167,17 @@ def _apply_structural_step_ops(
                 buffer_multiplier=default_buffer,
                 estimate_source="user_confirmed",
                 status="pending",
-                estimation_rationale="Thời lượng được gộp từ các bước bạn chọn.",
+                estimation_rationale=structural_rationale(
+                    (
+                        "Thời lượng do bạn nhập cho bước gộp."
+                        if merge_op.estimated_base_seconds is not None
+                        else "Thời lượng gốc cộng từ các bước được chọn, theo giới hạn của bước gộp."
+                    ),
+                    proposal=adjustment.merge_steps[merge_index] if adjustment is not None else None,
+                    title=merge_op.title,
+                    output=merge_op.expected_output,
+                    base_seconds=merged_base_seconds,
+                ),
             )
         )
         merged_micro = (
@@ -162,7 +194,7 @@ def _apply_structural_step_ops(
             in_scope -= src_set
             in_scope.add(merged_key)
 
-    for split_op in edits.split_steps or []:
+    for split_index, split_op in enumerate(edits.split_steps or []):
         matches = [
             idx
             for idx, step in enumerate(work_steps)
@@ -174,7 +206,7 @@ def _apply_structural_step_ops(
         work_micro.pop(split_op.source_step_key, None)
         child_steps: list[CandidateStep] = []
         child_keys: list[str] = []
-        for item in split_op.new_steps:
+        for child_index, item in enumerate(split_op.new_steps):
             child_key = _next_step_key(used_keys)
             used_keys.add(child_key)
             child_keys.append(child_key)
@@ -190,7 +222,17 @@ def _apply_structural_step_ops(
                         buffer_multiplier=default_buffer,
                         estimate_source="user_confirmed",
                         status="pending",
-                        estimation_rationale="Thời lượng do bạn tách từ bước gốc.",
+                        estimation_rationale=structural_rationale(
+                            "Thời lượng do bạn nhập cho bước mới khi tách.",
+                            proposal=(
+                                adjustment.split_steps[split_index].new_steps[child_index]
+                                if adjustment is not None
+                                else None
+                            ),
+                            title=item.title,
+                            output=item.expected_output,
+                            base_seconds=item.estimated_base_seconds,
+                        ),
                     )
                 )
             )
@@ -200,7 +242,7 @@ def _apply_structural_step_ops(
             in_scope.discard(split_op.source_step_key)
             in_scope.update(child_keys)
 
-    for add_item in edits.add_steps or []:
+    for add_index, add_item in enumerate(edits.add_steps or []):
         new_key = _next_step_key(used_keys)
         used_keys.add(new_key)
         new_step = _with_step_buffer_fields(
@@ -214,7 +256,13 @@ def _apply_structural_step_ops(
                 buffer_multiplier=default_buffer,
                 estimate_source="user_confirmed",
                 status="pending",
-                estimation_rationale="Thời lượng do bạn thêm mới.",
+                estimation_rationale=structural_rationale(
+                    "Thời lượng do bạn nhập cho bước mới.",
+                    proposal=adjustment.add_steps[add_index] if adjustment is not None else None,
+                    title=add_item.title,
+                    output=add_item.expected_output,
+                    base_seconds=add_item.estimated_base_seconds,
+                ),
             )
         )
         work_micro[new_key] = add_item.micro_task_text or f"Chuẩn bị cho bước: {add_item.title}"
@@ -245,7 +293,9 @@ def _apply_structural_step_ops(
             changes = edit.model_dump(
                 exclude_unset=True, exclude={"client_step_key", "micro_task_text"}
             )
-            if "estimated_base_seconds" in changes:
+            if changes.get(
+                "estimated_base_seconds", work_steps[idx].estimated_base_seconds
+            ) != work_steps[idx].estimated_base_seconds:
                 changes["remaining_base_seconds"] = changes["estimated_base_seconds"]
                 changes["estimate_source"] = "user_confirmed"
                 changes["estimation_rationale"] = "Thời lượng do bạn chỉnh sửa."
@@ -516,6 +566,8 @@ async def patch_candidate(
     task_title_text = ""
     full_end: datetime | None = None
     extra_requirements: list[str] = []
+    adjustment: CandidateAdjustmentResult | None = None
+    rationale_grounding: tuple[str, ...] = ()
 
     if payload.user_instruction is not None:
         saved = await _receipt(db, user_id, idempotency_key, digest)
@@ -540,6 +592,15 @@ async def patch_candidate(
         initial_micro_tasks = _micro_tasks(row)
         task_title_text = draft.summary.title or draft.summary.description or ""
         extra_requirements = list(draft.summary.extra_requirements or [])
+        rationale_grounding = (
+            payload.user_instruction,
+            task_title_text,
+            draft.summary.description or "",
+            draft.summary.scope or "",
+            draft.summary.goal or "",
+            draft.user_step_proposal or "",
+            *extra_requirements,
+        )
         full_end = max(snapshot.planning_horizon.end_at, _full_project_end(draft))
         # Chụp DTO trước khi chờ AI; không giữ transaction/khóa DB khi gọi provider.
         await db.rollback()
@@ -639,6 +700,8 @@ async def patch_candidate(
                 edits,
                 default_buffer=initial_source.preferences.buffer_multiplier,
                 tracked_scope=tracked_scope,
+                adjustment=adjustment,
+                rationale_grounding=rationale_grounding,
             )
             selected = _resolve_selected_steps_after_ops(
                 snapshot,
@@ -894,7 +957,10 @@ async def undo_candidate_edit(
             for item in snap_steps
         }
         clean_steps = [
-            {k: v for k, v in item.items() if not k.startswith("_")} for item in snap_steps
+            _with_step_buffer_fields(
+                CandidateStep.model_validate({k: v for k, v in item.items() if not k.startswith("_")})
+            )
+            for item in snap_steps
         ]
         clean_feasibility, restored_reasoning = _extract_feasibility_and_reasoning(
             snap["feasibility"]

@@ -996,22 +996,15 @@ class StepPromptItem(BaseModel):
     )
     estimation_rationale: str | None = Field(
         default=None,
-        max_length=180,
-        description="1 câu ngắn nêu rõ cơ sở ước lượng số phút gốc của bước (chưa nhân buffer).",
+        description=(
+            "Một câu tiếng Việt tối đa 160 ký tự nêu công sức để đạt đầu ra của bước, "
+            "chỉ dùng số lượng có trong đầu vào và không nhắc thời gian đệm."
+        ),
     )
     complexity_tier: Literal["easy", "medium", "hard"] | None = Field(
         default=None,
         description="Mức độ phức tạp tùy chọn của bước/công việc: easy, medium hoặc hard.",
     )
-
-    @model_validator(mode="before")
-    @classmethod
-    def clamp_estimation_rationale(cls, value: Any) -> Any:
-        if isinstance(value, dict) and isinstance(value.get("estimation_rationale"), str):
-            cleaned = value["estimation_rationale"].strip()
-            value = dict(value)
-            value["estimation_rationale"] = cleaned[:180].rstrip() if cleaned else None
-        return value
 
     @model_validator(mode="after")
     def validate_non_blank_strings(self) -> StepPromptItem:
