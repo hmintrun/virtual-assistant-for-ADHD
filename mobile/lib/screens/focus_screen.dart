@@ -1688,8 +1688,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       children: [
         Text(
           session.stepTitle,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
           textAlign: TextAlign.center,
           style: text.titleSmall?.copyWith(
             fontSize: 15,
