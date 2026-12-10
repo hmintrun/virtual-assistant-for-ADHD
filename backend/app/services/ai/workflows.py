@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from google.genai import types
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.schemas.availability import DraftAvailability
 from app.schemas.common import TimeConstraint
@@ -30,6 +30,9 @@ from app.schemas.task import (
     LLMSessionEnrichmentPayload,
     LLMStrictTaskDecompositionPayload,
     LLMTaskExtractionPayload,
+    NLCandidateStepAdd,
+    NLCandidateStepMerge,
+    NLCandidateStepSplit,
     PlanAdjustmentResult,
     SessionEnrichmentResult,
     SplitSessionInputItem,
@@ -60,6 +63,7 @@ from app.services.ai.sanitization import (
     _is_degenerate_uf1_extraction,
     _normalize_audio_mime_type,
     _sanitize_audio_contextual_hints,
+    sanitize_uf2_estimation_rationale,
 )
 from app.services.ai.uf1_guardrails import enforce_uf1_temporal_guardrails
 from app.services.planning.complexity import (
@@ -70,6 +74,40 @@ from app.utils.temporal_parser import TemporalAnchor, extract_temporal_anchors
 from app.utils.vietnamese_itn import normalize_vietnamese_transcript
 
 logger = logging.getLogger(__name__)
+
+
+class _StepEstimationRationale(BaseModel):
+    estimation_rationale: str | None = Field(
+        default=None,
+        description="Một câu tiếng Việt tối đa 160 ký tự giải thích cơ sở thời lượng gốc theo đầu ra.",
+    )
+
+
+class _NLCandidateStepAdd(NLCandidateStepAdd, _StepEstimationRationale):
+    pass
+
+
+class _NLCandidateStepMerge(NLCandidateStepMerge, _StepEstimationRationale):
+    pass
+
+
+class _NLCandidateStepSplit(NLCandidateStepSplit):
+    new_steps: list[_NLCandidateStepAdd] = Field(  # ty: ignore[invalid-attribute-override]
+        min_length=2, max_length=10
+    )
+
+
+class _UF2AdjustmentPayload(LLMCandidateAdjustmentPayload):
+    """Wire schema nội bộ cho phần giải thích của các bước mới."""
+
+    add_steps: list[_NLCandidateStepAdd] = Field(default_factory=list)  # ty: ignore[invalid-attribute-override]
+    merge_steps: list[_NLCandidateStepMerge] = Field(default_factory=list)  # ty: ignore[invalid-attribute-override]
+    split_steps: list[_NLCandidateStepSplit] = Field(default_factory=list)  # ty: ignore[invalid-attribute-override]
+
+
+class _UF2AdjustmentResult(_UF2AdjustmentPayload, CandidateAdjustmentResult):
+    pass
+
 
 class AIWorkflowBase(AIFallbackBase):
     """Triển khai các hàm public LLM đa tầng cho Draft/Planning/Reschedule."""
@@ -580,21 +618,35 @@ class AIWorkflowBase(AIFallbackBase):
                 **llm_payload.model_dump(),
                 generation_tier=winner_tier,
             )
-            raw_result = raw_result.model_copy(
-                update={
-                    "steps": [
-                        step.model_copy(
-                            update={"complexity_tier": step.complexity_tier or complexity_profile.tier}
-                        )
-                        for step in raw_result.steps
-                    ]
-                }
+            rationale_grounding = (
+                cleaned_title, scope or "", cleaned_goal or "", cleaned_proposal or "",
+                *(extra_requirements or []),
             )
-            return calibrate_decomposition_for_complexity(
+            calibrated = calibrate_decomposition_for_complexity(
                 raw_result,
                 profile=complexity_profile,
                 goal=cleaned_goal,
                 user_step_proposal=cleaned_proposal,
+                rationale_grounding=rationale_grounding,
+            )
+            return calibrated.model_copy(
+                update={
+                    "steps": [
+                        step.model_copy(
+                            update={
+                                "complexity_tier": step.complexity_tier or complexity_profile.tier,
+                                "estimation_rationale": sanitize_uf2_estimation_rationale(
+                                    step.estimation_rationale,
+                                    title=step.title,
+                                    expected_output=step.expected_output or "",
+                                    estimated_base_seconds=step.estimated_base_seconds,
+                                    grounding=rationale_grounding,
+                                ),
+                            }
+                        )
+                        for step in calibrated.steps
+                    ]
+                }
             )
         except Exception as exc:
             logger.warning(
@@ -648,7 +700,7 @@ class AIWorkflowBase(AIFallbackBase):
                 flow_name="UF2_Candidate_Adjust",
                 system_prompt=UF2_CANDIDATE_ADJUSTMENT_SYSTEM_PROMPT,
                 user_prompt=json.dumps(context, ensure_ascii=False),
-                schema_cls=LLMCandidateAdjustmentPayload,
+                schema_cls=_UF2AdjustmentPayload,
                 profile=self._interactive_profile(),
             )
             effective_edits: list[CandidateStepAdjustment] = []
@@ -712,7 +764,7 @@ class AIWorkflowBase(AIFallbackBase):
                         )
             values = payload.model_dump()
             values["step_edits"] = effective_edits
-            return CandidateAdjustmentResult(**values, generation_tier=tier)
+            return _UF2AdjustmentResult(**values, generation_tier=tier)
         except Exception as exc:
             logger.warning("UF2 Candidate edit chưa hợp lệ: %s", type(exc).__name__)
             fallback = self._fallback_adjust_candidate_by_nl(instruction, snapshots)
