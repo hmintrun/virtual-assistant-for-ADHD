@@ -320,16 +320,17 @@ def _assert_pending_sunday(before, after, question=_SUNDAY_QUESTION):
 
 
 @pytest.mark.parametrize(
-    ("question", "protected", "structured"),
+    ("question", "protected", "structured", "echo_previous_window"),
     [
-        (_SUNDAY_QUESTION, False, True),
-        ("Bạn rảnh từ mấy giờ đến mấy giờ?", False, True),
-        (_SUNDAY_QUESTION, True, True),
-        ("Bạn rảnh vào lúc nào?", False, False),
+        (_SUNDAY_QUESTION, False, True, False),
+        ("Bạn rảnh từ mấy giờ đến mấy giờ?", False, True, False),
+        (_SUNDAY_QUESTION, True, True, False),
+        ("Bạn rảnh vào lúc nào?", False, False, False),
+        ("Bạn rảnh vào lúc nào?", False, False, True),
     ],
 )
 async def test_available_draft_keeps_followup_question_until_sunday_hours_are_given(
-    analyze, question, protected, structured,
+    analyze, question, protected, structured, echo_previous_window,
 ):
     sunday = {
         "kind": "weekly_rule", "weekday": 7, "raw_phrase": "Chủ Nhật từ 19:00 đến 21:00",
@@ -338,7 +339,12 @@ async def test_available_draft_keeps_followup_question_until_sunday_hours_are_gi
     followup = (
         _sunday_clarification(question)
         if structured
-        else extraction(scope="8 slide", clarification_questions=[question])
+        else extraction(
+            scope="8 slide",
+            structured_free_windows=_friday_draft().structured_free_windows
+            if echo_previous_window else [],
+            clarification_questions=[question],
+        )
     )
     before, pending, resolved = await analyze(
         _FRIDAY_REQUEST,

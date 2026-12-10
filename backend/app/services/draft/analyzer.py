@@ -1335,6 +1335,12 @@ async def _analyze_draft_impl(
                     and raw_times == [window["start_local"], window["end_local"]]
                     for window in _free_windows(eff_avail)
                 )
+                if slot_echoes_saved_availability:
+                    # Khung đã lưu không phải dữ liệu còn thiếu ở lượt trả lời sau.
+                    context["availability_windows"] = [
+                        w for w in context.get("availability_windows", [])
+                        if not (w["raw_phrase"] == slot["raw_phrase"] and w["is_ambiguous"])
+                    ]
 
     for item in extracted.clarification_issues:
         if _uf1_question_mentions_abandoned(item.question, abandoned_terms):
@@ -1464,13 +1470,21 @@ async def _analyze_draft_impl(
             question in generated_availability_questions or availability_followup_question
             or mentions_slot
         ):
-            if avail_bypass_issues:
+            if avail_bypass_issues and not (availability_followup_question or mentions_slot):
                 continue
             if mentions_slot and any(
                 label and f" {label} " in f" {_uf1_question_key(normalize_vietnamese_transcript(question))} "
                 for label in unresolved_labels
             ):
                 continue
+            if (
+                (availability_followup_question or mentions_slot)
+                and slot_echoes_saved_availability
+                and generated_slot_issue_index is not None
+                and ai_issues[generated_slot_issue_index] is generated_slot_issue
+            ):
+                ai_issues.pop(generated_slot_issue_index)
+                generated_slot_issue_index = None
             if not mentions_slot and any(
                 i.blocking and i.field_path == "availability" for i in ai_issues
             ):
