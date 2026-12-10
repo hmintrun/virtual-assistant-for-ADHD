@@ -373,6 +373,20 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('HelpScreen opens the focus guide without leaving Help',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: MelbelTheme.themeFor(isDark: false),
+      home: const HelpScreen(),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tập trung'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cách bắt đầu tập trung'), findsOneWidget);
+    expect(find.byType(HelpScreen), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('HelpScreen introduces Streak feature and opens guide sheet',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
