@@ -224,8 +224,7 @@ class TaskProvider extends ChangeNotifier {
         }
       }
     }
-    parsed.sort((a, b) => a.start.compareTo(b.start));
-    return List.unmodifiable(parsed);
+    return List.unmodifiable(normalizeAvailabilitySlots(parsed));
   }
 
   static (int, int)? _parseHm(String? value) {
@@ -1933,22 +1932,55 @@ class TaskProvider extends ChangeNotifier {
     _changed();
   }
 
+  static bool _sameVnDay(DateTime a, DateTime b) {
+    final va = AvailabilitySlot._inVietnam(a);
+    final vb = AvailabilitySlot._inVietnam(b);
+    return va.year == vb.year && va.month == vb.month && va.day == vb.day;
+  }
+
+  /// Sorts and merges overlapping or contiguous availability slots on the same VN day.
+  static List<AvailabilitySlot> normalizeAvailabilitySlots(
+    Iterable<AvailabilitySlot> raw,
+  ) {
+    final valid = [
+      for (final slot in raw)
+        if (slot.end.isAfter(slot.start))
+          AvailabilitySlot(
+            start: slot.start.toUtc(),
+            end: slot.end.toUtc(),
+          ),
+    ]..sort((a, b) {
+        final byStart = a.start.compareTo(b.start);
+        return byStart != 0 ? byStart : a.end.compareTo(b.end);
+      });
+
+    final merged = <AvailabilitySlot>[];
+    for (final slot in valid) {
+      if (merged.isEmpty) {
+        merged.add(slot);
+        continue;
+      }
+      final last = merged.last;
+      final sameDay = _sameVnDay(last.start, slot.start) &&
+          _sameVnDay(last.start, last.end) &&
+          _sameVnDay(slot.start, slot.end);
+      if (sameDay && !slot.start.isAfter(last.end)) {
+        final newEnd = slot.end.isAfter(last.end) ? slot.end : last.end;
+        merged[merged.length - 1] =
+            AvailabilitySlot(start: last.start, end: newEnd);
+      } else {
+        merged.add(slot);
+      }
+    }
+    return merged;
+  }
+
   void setAvailability(AvailabilitySlot value) {
     setAvailabilitySlots([value]);
   }
 
   void addAvailabilitySlot(AvailabilitySlot value) {
-    final existing = List<AvailabilitySlot>.of(editableAvailabilitySlots);
-    final duplicate = existing.any(
-      (slot) =>
-          slot.start.isAtSameMomentAs(value.start) &&
-          slot.end.isAtSameMomentAs(value.end),
-    );
-    if (!duplicate) {
-      existing.add(value);
-      existing.sort((a, b) => a.start.compareTo(b.start));
-    }
-    setAvailabilitySlots(existing);
+    setAvailabilitySlots([...editableAvailabilitySlots, value]);
   }
 
   void removeAvailabilitySlotAt(int index) {
@@ -1963,7 +1995,9 @@ class TaskProvider extends ChangeNotifier {
   }
 
   void setAvailabilitySlots(List<AvailabilitySlot> values) {
-    _availabilitySlots = List<AvailabilitySlot>.unmodifiable(values);
+    _availabilitySlots = List<AvailabilitySlot>.unmodifiable(
+      normalizeAvailabilitySlots(values),
+    );
     _previousClearedSlots = const [];
     _availabilityCleared = false;
     _candidate = null;
@@ -2034,25 +2068,29 @@ class TaskProvider extends ChangeNotifier {
       _deadline = deadline == null ? null : DateTime.tryParse(deadline);
       final rawSlots = data['availability_slots'];
       if (rawSlots is List && rawSlots.isNotEmpty) {
-        _availabilitySlots = [
-          for (final item in rawSlots.whereType<Map>())
-            if (item['start'] is String && item['end'] is String)
-              AvailabilitySlot(
-                start: DateTime.parse(item['start'] as String),
-                end: DateTime.parse(item['end'] as String),
-              ),
-        ];
+        _availabilitySlots = List<AvailabilitySlot>.unmodifiable(
+          normalizeAvailabilitySlots([
+            for (final item in rawSlots.whereType<Map>())
+              if (item['start'] is String && item['end'] is String)
+                AvailabilitySlot(
+                  start: DateTime.parse(item['start'] as String),
+                  end: DateTime.parse(item['end'] as String),
+                ),
+          ]),
+        );
       } else {
         final start = data['availability_start'] as String?;
         final end = data['availability_end'] as String?;
         _availabilitySlots = start == null || end == null
             ? const []
-            : [
-                AvailabilitySlot(
-                  start: DateTime.parse(start),
-                  end: DateTime.parse(end),
-                ),
-              ];
+            : List<AvailabilitySlot>.unmodifiable(
+                normalizeAvailabilitySlots([
+                  AvailabilitySlot(
+                    start: DateTime.parse(start),
+                    end: DateTime.parse(end),
+                  ),
+                ]),
+              );
       }
       _previousClearedSlots = const [];
       _availabilityCleared = data['availability_cleared'] as bool? ?? false;
