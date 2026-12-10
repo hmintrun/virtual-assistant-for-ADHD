@@ -1233,6 +1233,18 @@ class PlanLockedScreen extends StatelessWidget {
   const PlanLockedScreen({super.key});
 
   Future<void> _startFirstSession(BuildContext context) async {
+    final focus = context.read<FocusProvider>();
+    if (focus.isActiveRun || focus.hasUnfinishedServerRun) {
+      showMelbelSnackBar(
+        context,
+        'Bạn đang có phiên đang chạy hoặc chờ xác nhận.',
+      );
+      await Navigator.pushReplacement<void, void>(
+        context,
+        MaterialPageRoute<void>(builder: (_) => const FocusScreen()),
+      );
+      return;
+    }
     final taskProvider = context.read<TaskProvider>();
     final task = taskProvider.confirmedTask;
     if (task == null || task.sessions.isEmpty) {
@@ -1240,6 +1252,12 @@ class PlanLockedScreen extends StatelessWidget {
       return;
     }
     final session = task.sessions.first;
+    if (session.scheduledStart
+        .toLocal()
+        .isAfter(DateTime.now().add(const Duration(minutes: 15)))) {
+      showMelbelSnackBar(context, 'Chưa tới giờ bắt đầu phiên này.');
+      return;
+    }
     final matchingSteps =
         task.steps.where((step) => step.stepId == session.stepId);
     final step = matchingSteps.isNotEmpty
@@ -1264,9 +1282,9 @@ class PlanLockedScreen extends StatelessWidget {
       segments: session.segments,
       deadline: taskProvider.deadline,
     );
-    await context.read<FocusProvider>().startSession(focusSession);
+    await focus.startSession(focusSession);
     if (!context.mounted) return;
-    await Navigator.push(
+    await Navigator.pushReplacement<void, void>(
       context,
       MaterialPageRoute<void>(builder: (_) => const FocusScreen()),
     );
@@ -1303,7 +1321,8 @@ class PlanLockedScreen extends StatelessWidget {
     final firstMicroTask = firstSession?.microTaskText.trim() ?? '';
     final localizations = MaterialLocalizations.of(context);
     final firstStart = firstSession?.scheduledStart.toLocal();
-    final canStartNow = firstStart == null ||
+    final canStartNow = firstSession != null &&
+        firstStart != null &&
         !firstStart.isAfter(DateTime.now().add(const Duration(minutes: 15)));
     final deadlineAt =
         task.draft?.summary['time_constraint']?['deadline_at'] as String?;
@@ -1321,65 +1340,76 @@ class PlanLockedScreen extends StatelessWidget {
     final haloColor =
         isDark ? const Color(0xFFA797C4) : const Color(0xFFFFF8E2);
 
-    return MelbelPageBackdrop(
-      showTopCloud: false,
-      showBottomClouds: false,
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: const MelbelAppBar(
-          title: 'Kế hoạch đã sẵn sàng',
-          showBack: true,
-          showAccountAction: false,
-          showTitleRays: false,
-        ),
-        bottomNavigationBar: ColoredBox(
-          color: Colors.transparent,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              20,
-              8,
-              20,
-              16 + MediaQuery.paddingOf(context).bottom,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                PrimaryCta(
-                  label: !canStartNow
-                      ? 'Về trang chủ'
-                      : firstMinutes > 0
-                          ? 'Bắt đầu đếm giờ ${firstMinutes}p ngay bây giờ'
-                          : 'Bắt đầu phiên đầu tiên',
-                  icon: canStartNow
-                      ? Icons.play_arrow_rounded
-                      : Icons.notifications_active_outlined,
-                  onPressed: !canStartNow
-                      ? () => MainShellScreen.returnHome(context)
-                      : confirmedSessions.isEmpty
-                          ? null
-                          : () => _startFirstSession(context),
-                ),
-                const SizedBox(height: 10),
-                SecondaryCta(
-                  label: canStartNow
-                      ? 'Để sau, nhắc theo cài đặt'
-                      : 'Xem phiên sắp tới',
-                  icon: canStartNow
-                      ? Icons.notifications_active_outlined
-                      : Icons.schedule_rounded,
-                  height: 50,
-                  onPressed: !canStartNow
-                      ? (confirmedSessions.isEmpty
-                          ? null
-                          : () => _startFirstSession(context))
-                      : () {
-                          MainShellScreen.returnHome(context);
-                        },
-                ),
-              ],
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (MainShellScreen.hasActiveShell) {
+          MainShellScreen.returnHome(context);
+        } else if (Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        }
+      },
+      child: MelbelPageBackdrop(
+        showTopCloud: false,
+        showBottomClouds: false,
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          appBar: const MelbelAppBar(
+            title: 'Kế hoạch đã sẵn sàng',
+            showBack: false,
+            showAccountAction: false,
+            showTitleRays: false,
+          ),
+          bottomNavigationBar: ColoredBox(
+            color: Colors.transparent,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                8,
+                20,
+                16 + MediaQuery.paddingOf(context).bottom,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  PrimaryCta(
+                    label: !canStartNow
+                        ? 'Về trang chủ'
+                        : firstMinutes > 0
+                            ? 'Bắt đầu đếm giờ ${firstMinutes}p ngay bây giờ'
+                            : 'Bắt đầu phiên đầu tiên',
+                    icon: canStartNow
+                        ? Icons.play_arrow_rounded
+                        : Icons.notifications_active_outlined,
+                    onPressed: !canStartNow
+                        ? () => MainShellScreen.returnHome(context)
+                        : confirmedSessions.isEmpty
+                            ? null
+                            : () => _startFirstSession(context),
+                  ),
+                  const SizedBox(height: 10),
+                  SecondaryCta(
+                    label: canStartNow
+                        ? 'Để sau, nhắc theo cài đặt'
+                        : 'Xem phiên sắp tới',
+                    icon: canStartNow
+                        ? Icons.notifications_active_outlined
+                        : Icons.schedule_rounded,
+                    height: 50,
+                    onPressed: !canStartNow
+                        ? (confirmedSessions.isEmpty
+                            ? null
+                            : () =>
+                                MainShellScreen.returnHome(context, tabIndex: 1))
+                        : () {
+                            MainShellScreen.returnHome(context);
+                          },
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
         body: SafeArea(
           top: false,
           child: ListView(
@@ -1593,6 +1623,7 @@ class PlanLockedScreen extends StatelessWidget {
           ),
         ),
       ),
+    ),
     );
   }
 }
