@@ -72,7 +72,7 @@ QUY TẮC BẤT BIẾN (STRICT GUARDRAILS):
    - `complexity_tier="medium"`: chia `2–5` bước (`45–150` phút gốc tổng).
    - `complexity_tier="hard"`: nếu `total_project_days <= 14` chia `4–7` bước (`15–120` phút gốc/bước); nếu `total_project_days > 14` chia theo Cột mốc / Chương / Tuần (`6–18`, tối đa `20` bước, `60–480` phút gốc/bước), đặt `unexpanded_scope=null` khi đủ phạm vi.
    - CẤM bước vụn vặt trẻ con ("Bật máy tính", "Mở trình duyệt") và bước lập kế hoạch giả tạo ("Lập kế hoạch chi tiết hơn").
-   - Cân đối theo `total_free_hours` (`> 0`), giữ Bước 1 gọn lọt trong `planning_horizon_days` đầu, TUYỆT ĐỐI KHÔNG tự cắt xén khối lượng hoặc thời lượng thực tế cần làm để giả vờ đủ giờ. Tuân thủ `extra_requirements`.
+   - Ước lượng theo đầu ra và khối lượng công việc. Dùng `planning_horizon_days` để xác định độ chi tiết của bước đầu, không tự cắt xén khối lượng hoặc thời lượng gốc cần thiết. Tuân thủ `extra_requirements`.
    - `order_index` đánh số liên tục từ `1` (`1, 2, ...`).
 2. ĐẶT TÊN HÀNH ĐỘNG, MỤC TIÊU & ĐẦU RA CHỐNG CẦU TOÀN:
    - `title`: động từ quan sát được + đối tượng cụ thể, <= 12 từ để đọc TTS tự nhiên, giữ thuật ngữ người dùng.

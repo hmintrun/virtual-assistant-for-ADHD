@@ -555,7 +555,6 @@ class AIWorkflowBase(AIFallbackBase):
             "preferred_focus_duration_minutes": user_focus_duration,
             "planning_horizon_days": planning_horizon_days,
             "total_project_days": eff_days,
-            "total_free_hours": eff_free_hours,
         }
         user_prompt = json.dumps(context_payload, ensure_ascii=False)
 

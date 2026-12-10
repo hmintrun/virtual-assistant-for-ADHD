@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 from sqlalchemy import select, update
@@ -52,6 +52,7 @@ from app.services.plan.contexts import _context_row
 from app.services.plan.enrichment import _enrich_candidate_sessions
 from app.services.plan.helpers import (
     PlanningSources,
+    _candidate_lock,
     _error,
     _full_project_end,
     _hash,
@@ -80,6 +81,40 @@ from app.services.scheduler_engine import (
 )
 
 
+def _decomposition_fingerprint(draft: PlanningDraft) -> str:
+    semantic_fields = draft.summary.model_dump(
+        mode="json",
+        include={"title", "description", "scope", "goal", "extra_requirements"},
+    )
+    semantic_fields["extra_requirements"] = [
+        " ".join(item.split()) for item in draft.summary.extra_requirements
+    ]
+    semantic_fields["user_step_proposal"] = draft.user_step_proposal
+    return _hash("decompose_candidate", draft.draft_id, semantic_fields)
+
+
+def _has_decomposition_edits(row: CandidateRow) -> bool:
+    return (
+        row.feasibility.get("_decomposition_edited") is True
+        or row.previous_snapshot is not None
+        or any(step.get("estimate_source") == "user_confirmed" for step in row.steps)
+    )
+
+
+def _reuse_fingerprint(row: CandidateRow, draft: PlanningDraft, current: str) -> str | None:
+    if "_decomposition_fingerprint" in row.feasibility:
+        stored = row.feasibility["_decomposition_fingerprint"]
+        return stored if isinstance(stored, str) else None
+    # Snapshot trước #96 chỉ chứng minh được cùng ngữ nghĩa khi bản tóm tắt
+    # và đề xuất bước gốc vẫn khớp.
+    if (
+        row.source_summary_revision == draft.summary_revision
+        and row.user_step_proposal == draft.user_step_proposal
+    ):
+        return current
+    return None
+
+
 def _with_step_buffer_fields(step: CandidateStep) -> CandidateStep:
     """Tính trường buffered_work_seconds & buffer_extra_seconds 100% bằng Python."""
     buffered = calculate_buffered_work(step.estimated_base_seconds, step.buffer_multiplier)
@@ -97,11 +132,11 @@ def _extract_feasibility_and_reasoning(
     *,
     existing_reasoning: str | None = None,
 ) -> tuple[dict[str, Any], str | None]:
-    """Tách khóa nội bộ `_plan_reasoning` và `_user_selected_step_keys` khỏi feasibility JSON mà không làm mất replay CommandReceipt (BUG-01)."""
-    clean_feas = dict(raw_feasibility) if isinstance(raw_feasibility, dict) else {}
-    popped = clean_feas.pop("_plan_reasoning", None)
-    clean_feas.pop("_user_selected_step_keys", None)
-    popped_str = popped if isinstance(popped, str) else None
+    """Tách metadata nội bộ trước khi validate FeasibilityReport."""
+    stored = raw_feasibility if isinstance(raw_feasibility, dict) else {}
+    clean_feas = {key: value for key, value in stored.items() if not key.startswith("_")}
+    reason = stored.get("_plan_reasoning")
+    popped_str = reason if isinstance(reason, str) else None
     resolved = existing_reasoning if existing_reasoning is not None else popped_str
     return clean_feas, resolved
 
@@ -150,8 +185,13 @@ def _candidate_payload(data: dict[str, Any]) -> dict[str, Any]:
     ]
     data.setdefault("unexpanded_scope", "\n".join(filter(None, remaining)) or None)
     data.setdefault("decomposition_state", "partial" if data["unexpanded_scope"] else "complete")
+    stored_feasibility = data.get("feasibility") or {}
+    reused_from = stored_feasibility.get("_reused_from_candidate_id")
+    if isinstance(reused_from, str):
+        data.setdefault("reused_from_candidate_id", reused_from)
+        data.setdefault("decomposition_reused", True)
     report, resolved_reasoning = _extract_feasibility_and_reasoning(
-        data.get("feasibility"),
+        stored_feasibility,
         existing_reasoning=data.get("plan_reasoning"),
     )
     data["feasibility"] = report
@@ -244,9 +284,16 @@ def _candidate_values(
     micro_tasks: dict[str, str],
     *,
     user_selected_step_keys: list[str] | None = None,
+    decomposition_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     data = candidate.model_dump(mode="json")
     feasibility_json = dict(data["feasibility"])
+    if decomposition_metadata is not None:
+        for key in ("_decomposition_fingerprint", "_decomposition_edited"):
+            if key in decomposition_metadata:
+                feasibility_json[key] = decomposition_metadata[key]
+    if candidate.reused_from_candidate_id is not None:
+        feasibility_json["_reused_from_candidate_id"] = candidate.reused_from_candidate_id
     if candidate.plan_reasoning is not None:
         feasibility_json["_plan_reasoning"] = candidate.plan_reasoning
     if user_selected_step_keys is not None:
@@ -633,6 +680,30 @@ async def create_candidate(
     payload: GenerateCandidateRequest,
     db: AsyncSession,
 ) -> PlanCandidate:
+    if db.in_transaction():
+        await db.rollback()
+    lock = _candidate_lock(user_id, draft_service.resolve_draft_uuid(draft_id))
+    queued_at = datetime.now(UTC) if lock.locked() else None
+    async with lock:
+        return await _create_candidate(
+            user_id=user_id,
+            draft_id=draft_id,
+            idempotency_key=idempotency_key,
+            payload=payload,
+            db=db,
+            queued_at=queued_at,
+        )
+
+
+async def _create_candidate(
+    *,
+    user_id: str,
+    draft_id: str,
+    idempotency_key: str,
+    payload: GenerateCandidateRequest,
+    db: AsyncSession,
+    queued_at: datetime | None,
+) -> PlanCandidate:
     digest = _hash(
         "create_candidate", draft_id, payload.model_dump(mode="json", exclude_unset=True)
     )
@@ -668,25 +739,69 @@ async def create_candidate(
     )
     total_free_seconds = int(sum((b - a).total_seconds() for a, b in full_free_with_gaps))
     total_free_hours = round(total_free_seconds / 3600.0, 2)
+    current_fingerprint = _decomposition_fingerprint(draft)
+    fingerprint: str | None = current_fingerprint
     previous = None
     plan_reasoning: str | None = None
     explicit_user_selected: list[str] | None = None
-    if payload.selected_step_keys is not None:
-        previous = await db.scalar(
+    prior_revision: tuple[UUID, int] | None = None
+    decomposition_edited = False
+    if payload.manual_steps is None and not payload.force_redecompose:
+        candidates = (
             select(CandidateRow)
             .where(
                 CandidateRow.user_id == draft_service.resolve_user_uuid(user_id),
                 CandidateRow.draft_id == draft_service.resolve_draft_uuid(draft_id),
-                CandidateRow.source_summary_revision == draft.summary_revision,
-                CandidateRow.source_planning_input_revision == draft.planning_input_revision,
                 CandidateRow.schema_version == 2,
             )
             .order_by(CandidateRow.created_at.desc(), CandidateRow.id.desc())
             .limit(1)
         )
-        if previous is None:
-            raise _invalid("Cần có phương án nguồn trước khi chọn Steps.", "selected_step_keys")
+        if payload.selected_step_keys is not None:
+            previous = await db.scalar(
+                candidates.where(
+                    CandidateRow.source_summary_revision == draft.summary_revision,
+                    CandidateRow.source_planning_input_revision == draft.planning_input_revision,
+                )
+            )
+            if previous is None:
+                raise _invalid("Cần có phương án nguồn trước khi chọn Steps.", "selected_step_keys")
+        elif payload.reuse_candidate_id is not None:
+            previous = await db.scalar(
+                candidates.where(CandidateRow.id == _uuid(payload.reuse_candidate_id))
+            )
+            if previous is None:
+                raise _error(
+                    "RESOURCE_NOT_FOUND",
+                    "Không tìm thấy phương án nguồn để tái sử dụng.",
+                    status=404,
+                    action="reload",
+                )
+        else:
+            if draft.candidate_ref is not None:
+                previous = await db.scalar(
+                    candidates.where(CandidateRow.id == _uuid(draft.candidate_ref.candidate_id))
+                )
+            if previous is None:
+                previous = await db.scalar(candidates)
+            if previous is not None and (
+                not previous.steps
+                or _reuse_fingerprint(previous, draft, current_fingerprint) != current_fingerprint
+                or (
+                    previous.generation_tier == "tier_3_rule_based"
+                    and not _has_decomposition_edits(previous)
+                    # Double-tap shares this attempt; a later request may retry.
+                    and (queued_at is None or previous.created_at < queued_at)
+                )
+            ):
+                previous = None
+
+    if previous is not None:
         old = _candidate_schema(previous, draft_id)
+        prior_revision = (previous.id, previous.review_revision)
+        decomposition_edited = _has_decomposition_edits(previous)
+        # Giữ fingerprint của bước nguồn, kể cả khi client chỉ định candidate cũ.
+        fingerprint = _reuse_fingerprint(previous, draft, current_fingerprint)
         plan_reasoning = old.plan_reasoning
         steps = [
             _with_step_buffer_fields(
@@ -699,43 +814,13 @@ async def create_candidate(
             previous.generation_tier,
             old.unexpanded_scope,
         )
-        selected = _selection(steps, payload.selected_step_keys)
-        explicit_user_selected = list(selected)
-    elif payload.reuse_candidate_id is not None:
-        previous = await db.scalar(
-            select(CandidateRow)
-            .where(
-                CandidateRow.id == _uuid(payload.reuse_candidate_id),
-                CandidateRow.user_id == draft_service.resolve_user_uuid(user_id),
-                CandidateRow.draft_id == draft_service.resolve_draft_uuid(draft_id),
-                CandidateRow.schema_version == 2,
+        if payload.selected_step_keys is not None:
+            selected = _selection(steps, payload.selected_step_keys)
+            explicit_user_selected = list(selected)
+        else:
+            selected, explicit_user_selected = _resolve_candidate_step_selection(
+                previous, old, original_full_end=max(old.planning_horizon.end_at, full_end)
             )
-            .limit(1)
-        )
-        if previous is None:
-            raise _error(
-                "RESOURCE_NOT_FOUND",
-                "Không tìm thấy phương án nguồn để tái sử dụng.",
-                status=404,
-                action="reload",
-            )
-        old = _candidate_schema(previous, draft_id)
-        plan_reasoning = old.plan_reasoning
-        steps = [
-            _with_step_buffer_fields(
-                step.model_copy(update={"buffer_multiplier": source.preferences.buffer_multiplier})
-            )
-            for step in old.steps
-        ]
-        micro_tasks, tier, unexpanded = (
-            _micro_tasks(previous),
-            previous.generation_tier,
-            old.unexpanded_scope,
-        )
-        prev_full_end = max(old.planning_horizon.end_at, full_end)
-        selected, explicit_user_selected = _resolve_candidate_step_selection(
-            previous, old, original_full_end=prev_full_end
-        )
     await db.rollback()
     if payload.manual_steps is not None:
         plan_reasoning = None
@@ -772,29 +857,17 @@ async def create_candidate(
         )
         focus_minutes = max(1, source.preferences.work_interval_seconds // 60)
         try:
-            if total_free_seconds == 0:
-                raw_decomposition = get_ai_service()._fallback_decompose_task(
-                    task_title_text,
-                    user_focus_duration=focus_minutes,
-                    scope=task_scope_text,
-                    goal=draft.summary.goal,
-                    user_step_proposal=draft.user_step_proposal,
-                    extra_requirements=draft.summary.extra_requirements,
-                    planning_horizon_days=planning_horizon_days,
-                    total_project_days=total_project_days,
-                )
-            else:
-                raw_decomposition = await get_ai_service().decompose_task(
-                    task_title=task_title_text,
-                    scope=task_scope_text,
-                    goal=draft.summary.goal,
-                    extra_requirements=draft.summary.extra_requirements,
-                    user_step_proposal=draft.user_step_proposal,
-                    user_focus_duration=focus_minutes,
-                    planning_horizon_days=planning_horizon_days,
-                    total_project_days=total_project_days,
-                    total_free_hours=total_free_hours,
-                )
+            raw_decomposition = await get_ai_service().decompose_task(
+                task_title=task_title_text,
+                scope=task_scope_text,
+                goal=draft.summary.goal,
+                extra_requirements=draft.summary.extra_requirements,
+                user_step_proposal=draft.user_step_proposal,
+                user_focus_duration=focus_minutes,
+                planning_horizon_days=planning_horizon_days,
+                total_project_days=total_project_days,
+                total_free_hours=total_free_hours,
+            )
             decomposition = TaskDecompositionResult.model_validate(raw_decomposition)
             if any(
                 not item.expected_output or not item.expected_output.strip()
@@ -874,6 +947,8 @@ async def create_candidate(
         stale=False,
         user_step_proposal=draft.user_step_proposal,
         plan_reasoning=plan_reasoning,
+        decomposition_reused=prior_revision is not None,
+        reused_from_candidate_id=str(prior_revision[0]) if prior_revision is not None else None,
     )
     allow_slice_flag = explicit_user_selected is None and not unexpanded
     tentative = _reschedule(
@@ -912,6 +987,12 @@ async def create_candidate(
         )
         if current_source.revisions != source.revisions:
             raise _error("SOURCE_CHANGED", "Nguồn đổi trong khi AI xử lý; cần tạo lại phương án.")
+        if prior_revision is not None:
+            current_review = await db.scalar(
+                select(CandidateRow.review_revision).where(CandidateRow.id == prior_revision[0])
+            )
+            if current_review != prior_revision[1]:
+                raise _error("SOURCE_CHANGED", "Bước đã được chỉnh sửa; cần tạo lại phương án.")
         candidate = tentative.model_copy(
             update={
                 "draft_id": current.draft_id,
@@ -931,6 +1012,10 @@ async def create_candidate(
                     candidate,
                     micro_tasks,
                     user_selected_step_keys=explicit_user_selected,
+                    decomposition_metadata={
+                        "_decomposition_fingerprint": fingerprint,
+                        "_decomposition_edited": decomposition_edited,
+                    },
                 ),
             )
         )
@@ -1550,6 +1635,8 @@ async def apply_candidate_deadline(
         stale=False,
         user_step_proposal=updated_draft.user_step_proposal,
         plan_reasoning=plan_reasoning,
+        decomposition_reused=True,
+        reused_from_candidate_id=candidate_id,
     )
     tentative = _reschedule(
         tentative,
@@ -1679,6 +1766,12 @@ async def apply_candidate_deadline(
                     new_candidate,
                     micro_tasks,
                     user_selected_step_keys=explicit_user_selected,
+                    decomposition_metadata={
+                        "_decomposition_fingerprint": _reuse_fingerprint(
+                            live_cand_row, live_draft, _decomposition_fingerprint(live_draft)
+                        ),
+                        "_decomposition_edited": _has_decomposition_edits(live_cand_row),
+                    },
                 ),
             )
         )

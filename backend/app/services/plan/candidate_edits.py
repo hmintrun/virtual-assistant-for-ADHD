@@ -713,6 +713,7 @@ async def patch_candidate(
                 user_selected_step_keys=(
                     list(selected) if existing_user_selected is not None else None
                 ),
+                decomposition_metadata=row.feasibility,
             ).items():
                 setattr(row, name, value)
             await db.flush()
@@ -815,7 +816,10 @@ async def patch_candidate(
         row.previous_snapshot = _make_undo_snapshot(row)
         updated = updated.model_copy(update={"can_undo": True})
         for name, value in _candidate_values(
-            updated, micro_tasks, user_selected_step_keys=existing_user_selected
+            updated,
+            micro_tasks,
+            user_selected_step_keys=existing_user_selected,
+            decomposition_metadata=row.feasibility,
         ).items():
             setattr(row, name, value)
         await db.flush()
@@ -918,6 +922,8 @@ async def undo_candidate_edit(
                 "can_undo": False,
                 "user_step_proposal": candidate.user_step_proposal,
                 "plan_reasoning": restored_reasoning,
+                "decomposition_reused": candidate.decomposition_reused,
+                "reused_from_candidate_id": candidate.reused_from_candidate_id,
             }
         )
         restored = _review_feasibility(restored, source)
@@ -934,6 +940,7 @@ async def undo_candidate_edit(
             restored,
             restored_micro_tasks,
             user_selected_step_keys=restored_user_selected,
+            decomposition_metadata=snap["feasibility"],
         ).items():
             setattr(row, name, value)
         await db.flush()
