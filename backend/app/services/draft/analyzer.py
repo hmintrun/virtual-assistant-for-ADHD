@@ -1001,7 +1001,10 @@ async def _analyze_draft_impl(
         or _UF1_FIELD_MENTION_PATTERNS["availability"].search(edit_text)
     )
     followup_targets_availability = has_any_followup_avail_cue and (
-        (not requested_edits and "time_constraint" not in resolved_review_fields)
+        (
+            not requested_edits
+            and "time_constraint" not in (active_pending_fields | resolved_review_fields)
+        )
         or "availability" in requested_edits
         or _UF1_FIELD_MENTION_PATTERNS["availability"].search(edit_text) is not None
         or re.search(r"\b(?:thêm|đổi|sửa|chỉnh|mở)\s+(?:thêm\s+)?khung\b", edit_text, re.IGNORECASE)
