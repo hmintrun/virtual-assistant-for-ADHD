@@ -1,5 +1,7 @@
 // Gọi API Google Calendar của Backend: kết nối, chọn lịch, đọc giờ bận.
 // App KHÔNG giữ token Google — token nằm ở Backend, app chỉ dùng connection_id.
+import 'dart:math' as math;
+
 import 'package:dio/dio.dart';
 
 import '../core/api_client.dart';
@@ -207,6 +209,142 @@ class CalendarBusyEvent {
       );
 }
 
+/// Một khung giờ rảnh gợi ý đọc từ Google Calendar (KHÔNG tự động áp dụng).
+class CalendarFreeSlotSuggestion {
+  const CalendarFreeSlotSuggestion({
+    required this.start,
+    required this.end,
+    this.source = 'google_calendar_suggestion',
+    this.binding = false,
+  });
+
+  final DateTime start;
+  final DateTime end;
+  final String source;
+  final bool binding;
+
+  factory CalendarFreeSlotSuggestion.fromJson(Map<String, dynamic> json) {
+    final rawStart = (json['start_at'] ?? json['start']) as String;
+    final rawEnd = (json['end_at'] ?? json['end']) as String;
+    return CalendarFreeSlotSuggestion(
+      start: DateTime.parse(rawStart).toUtc(),
+      end: DateTime.parse(rawEnd).toUtc(),
+      source: json['source'] as String? ?? 'google_calendar_suggestion',
+      binding: json['binding'] as bool? ?? false,
+    );
+  }
+}
+
+/// Computes non-binding free availability suggestions inside waking hours
+/// (`dayStartHour..dayEndHour`) by subtracting [busyEvents] from
+/// `[max(windowStart, now), windowEnd]`.
+List<CalendarFreeSlotSuggestion> computeCalendarFreeSuggestions({
+  required List<CalendarBusyEvent> busyEvents,
+  required DateTime windowStart,
+  required DateTime windowEnd,
+  DateTime? now,
+  int minSlotMinutes = 30,
+  int dayStartHour = 8,
+  int dayEndHour = 22,
+  int maxSuggestions = 6,
+}) {
+  final winStartLocal = windowStart.toLocal();
+  final winEndLocal = windowEnd.toLocal();
+  final nowLocal = (now ?? DateTime.now()).toLocal();
+  final rawEffective =
+      winStartLocal.isAfter(nowLocal) ? winStartLocal : nowLocal;
+  final baseStart = DateTime(
+    rawEffective.year,
+    rawEffective.month,
+    rawEffective.day,
+    rawEffective.hour,
+    rawEffective.minute,
+  );
+  final hasSubMinute = rawEffective.second > 0 ||
+      rawEffective.millisecond > 0 ||
+      rawEffective.microsecond > 0;
+  final rem = baseStart.minute % 5;
+  final effectiveStart = (rem == 0 && !hasSubMinute)
+      ? baseStart
+      : baseStart.add(Duration(minutes: rem == 0 ? 5 : 5 - rem));
+
+  if (!winEndLocal.isAfter(effectiveStart) || maxSuggestions <= 0) {
+    return const [];
+  }
+
+  final busyLocal = [
+    for (final b in busyEvents)
+      if (b.endAt.isAfter(b.startAt))
+        (start: b.startAt.toLocal(), end: b.endAt.toLocal()),
+  ]..sort((a, b) => a.start.compareTo(b.start));
+
+  final results = <CalendarFreeSlotSuggestion>[];
+  var day = DateTime(
+    effectiveStart.year,
+    effectiveStart.month,
+    effectiveStart.day,
+  );
+  final lastDay = DateTime(
+    winEndLocal.year,
+    winEndLocal.month,
+    winEndLocal.day,
+  );
+
+  while (!day.isAfter(lastDay) && results.length < maxSuggestions) {
+    final dayOpen = DateTime(day.year, day.month, day.day, dayStartHour);
+    final dayClose = DateTime(day.year, day.month, day.day, dayEndHour);
+    final winStart =
+        effectiveStart.isAfter(dayOpen) ? effectiveStart : dayOpen;
+    final winEnd = winEndLocal.isBefore(dayClose) ? winEndLocal : dayClose;
+
+    if (winEnd.difference(winStart).inMinutes >= minSlotMinutes) {
+      final clippedBusy = <({DateTime start, DateTime end})>[];
+      for (final b in busyLocal) {
+        if (!b.end.isAfter(winStart) || !b.start.isBefore(winEnd)) continue;
+        final cs = b.start.isAfter(winStart) ? b.start : winStart;
+        final ce = b.end.isBefore(winEnd) ? b.end : winEnd;
+        if (!ce.isAfter(cs)) continue;
+        if (clippedBusy.isEmpty || cs.isAfter(clippedBusy.last.end)) {
+          clippedBusy.add((start: cs, end: ce));
+        } else if (ce.isAfter(clippedBusy.last.end)) {
+          clippedBusy[clippedBusy.length - 1] = (
+            start: clippedBusy.last.start,
+            end: ce,
+          );
+        }
+      }
+
+      var cursor = winStart;
+      for (final b in clippedBusy) {
+        if (b.start.difference(cursor).inMinutes >= minSlotMinutes) {
+          results.add(
+            CalendarFreeSlotSuggestion(
+              start: cursor.toUtc(),
+              end: b.start.toUtc(),
+              binding: false,
+            ),
+          );
+          if (results.length >= maxSuggestions) break;
+        }
+        if (b.end.isAfter(cursor)) cursor = b.end;
+      }
+      if (results.length < maxSuggestions &&
+          winEnd.difference(cursor).inMinutes >= minSlotMinutes) {
+        results.add(
+          CalendarFreeSlotSuggestion(
+            start: cursor.toUtc(),
+            end: winEnd.toUtc(),
+            binding: false,
+          ),
+        );
+      }
+    }
+    day = day.add(const Duration(days: 1));
+  }
+
+  return List.unmodifiable(results.take(math.max(0, maxSuggestions)));
+}
+
 class CalendarApi {
   CalendarApi({ApiClient? client}) : _api = client ?? ApiClient();
 
@@ -287,6 +425,84 @@ class CalendarApi {
       },
     );
     return items.map(CalendarBusyEvent.fromJson).toList();
+  }
+
+  /// Tải danh sách khung giờ rảnh GỢI Ý từ Google Calendar (không tự áp dụng).
+  /// Ưu tiên endpoint `/free-slot-suggestions`; nếu Backend chưa có (404/405),
+  /// fallback tính từ `/events` trong khoảng `[windowStart, windowEnd]`.
+  Future<List<CalendarFreeSlotSuggestion>> loadFreeSlotSuggestions({
+    required DateTime windowStart,
+    required DateTime windowEnd,
+    int minSlotMinutes = 30,
+    int maxSuggestions = 6,
+  }) async {
+    try {
+      final connections = await listConnections();
+      final active = connections
+          .where(
+            (c) =>
+                c.state != 'disconnected' &&
+                c.state != 'needs_reconnect' &&
+                c.readCalendarIds.isNotEmpty,
+          )
+          .toList();
+      if (active.isEmpty) return const [];
+
+      final primaryConn = active.first;
+      try {
+        final response = await _api.dio.get<Map<String, dynamic>>(
+          '/calendar/connections/${Uri.encodeComponent(primaryConn.connectionId)}/free-slot-suggestions',
+          queryParameters: {
+            'from': windowStart.toUtc().toIso8601String(),
+            'to': windowEnd.toUtc().toIso8601String(),
+            'min_slot_minutes': minSlotMinutes,
+          },
+        );
+        final rawData = response.data?['data'];
+        final rawItems = rawData is List
+            ? rawData
+            : (rawData is Map
+                ? (rawData['items'] ?? rawData['suggestions']) as List?
+                : null);
+        if (rawItems != null) {
+          return rawItems
+              .whereType<Map>()
+              .map(
+                (e) => CalendarFreeSlotSuggestion.fromJson(
+                  Map<String, dynamic>.from(e),
+                ),
+              )
+              .take(maxSuggestions)
+              .toList(growable: false);
+        }
+      } on DioException catch (error) {
+        final status = error.response?.statusCode;
+        if (status != 404 && status != 405) rethrow;
+      }
+
+      final busy = <CalendarBusyEvent>[];
+      for (final conn in active) {
+        for (final calId in conn.readCalendarIds) {
+          busy.addAll(
+            await listBusyEvents(
+              connectionId: conn.connectionId,
+              googleCalendarId: calId,
+              from: windowStart,
+              to: windowEnd,
+            ),
+          );
+        }
+      }
+      return computeCalendarFreeSuggestions(
+        busyEvents: busy,
+        windowStart: windowStart,
+        windowEnd: windowEnd,
+        minSlotMinutes: minSlotMinutes,
+        maxSuggestions: maxSuggestions,
+      );
+    } catch (_) {
+      return const [];
+    }
   }
 
   /// Ngắt kết nối: Backend thôi đọc/ghi lịch của tài khoản này. Kết nối lại

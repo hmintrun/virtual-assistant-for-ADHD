@@ -9,6 +9,7 @@ import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../models/planning_models.dart';
 import '../providers/task_provider.dart';
+import '../services/calendar_api.dart';
 import '../services/plan_voice_intent.dart';
 import '../services/plan_voice_summary.dart';
 import '../services/schedule_service.dart';
@@ -26,6 +27,8 @@ class TaskSummaryScreen extends StatefulWidget {
     this.speaker,
     this.listener,
     this.scheduledSessions,
+    this.calendarSuggestions,
+    this.calendarApi,
   });
 
   final bool returnToReview;
@@ -38,6 +41,12 @@ class TaskSummaryScreen extends StatefulWidget {
 
   /// Phiên đã chốt truyền sẵn cho test/màn gọi; null → tự tải ngầm nếu có session.
   final List<Map<String, dynamic>>? scheduledSessions;
+
+  /// Gợi ý từ Google Calendar truyền sẵn cho test/demo (strictly non-binding).
+  final List<CalendarFreeSlotSuggestion>? calendarSuggestions;
+
+  /// CalendarApi dùng để tải gợi ý giờ rảnh nếu chưa truyền [calendarSuggestions].
+  final CalendarApi? calendarApi;
 
   /// Bản tóm tắt đã đọc gần nhất: mở lại màn không đọc lặp.
   static String? _lastRecapKey;
@@ -67,6 +76,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   TaskProvider? _taskProvider;
   final List<AvailabilitySlot> _pendingRemovedSlots = [];
   List<Map<String, dynamic>> _scheduledSessions = const [];
+  List<CalendarFreeSlotSuggestion> _calendarSuggestions = const [];
   bool _isSubmitting = false;
   bool _editingTitle = false;
   String? _clarificationError;
@@ -293,6 +303,27 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       _scheduledSessions = widget.scheduledSessions!;
     } else if (ApiSession.current != null) {
       unawaited(_loadScheduledSessions());
+    }
+    if (widget.calendarSuggestions != null) {
+      _calendarSuggestions = List.of(widget.calendarSuggestions!);
+    } else if (widget.calendarApi != null || ApiSession.current != null) {
+      unawaited(_loadCalendarSuggestions());
+    }
+  }
+
+  Future<void> _loadCalendarSuggestions() async {
+    final now = DateTime.now();
+    final deadline = _taskProvider?.deadline;
+    final windowEnd = (deadline != null && deadline.isAfter(now))
+        ? deadline
+        : now.add(const Duration(days: 7));
+    final items =
+        await (widget.calendarApi ?? CalendarApi()).loadFreeSlotSuggestions(
+      windowStart: now,
+      windowEnd: windowEnd,
+    );
+    if (mounted) {
+      setState(() => _calendarSuggestions = items);
     }
   }
 
@@ -1337,6 +1368,114 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                             ),
                             label: const Text('Thêm khung giờ'),
                           ),
+                          if (_calendarSuggestions
+                              .where(
+                                (sug) => !editableSlots.any(
+                                  (s) =>
+                                      !s.start.isAfter(sug.start) &&
+                                      !s.end.isBefore(sug.end),
+                                ),
+                              )
+                              .toList()
+                              case final visibleSuggestions
+                              when visibleSuggestions.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            Container(
+                              key: const ValueKey('calendar-suggestions-box'),
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: MelbelCalmSurface.goldWash(isDark),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: highContrast
+                                      ? palette.controlOutline
+                                      : palette.amber.withValues(
+                                          alpha: isDark ? 0.45 : 0.6,
+                                        ),
+                                  width: highContrast ? 1.5 : 1.2,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        Icons.auto_awesome_outlined,
+                                        size: 16,
+                                        color: palette.amberInk,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          'Gợi ý từ Google Calendar',
+                                          style: textTheme.labelLarge?.copyWith(
+                                            fontWeight: FontWeight.w800,
+                                            color: palette.onSurface,
+                                          ),
+                                        ),
+                                      ),
+                                      const MelbelStatusPill(
+                                        label: 'Gợi ý',
+                                        tone: MelbelCardTone.amber,
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Chưa áp dụng — chạm để thêm vào giờ rảnh của bạn',
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: palette.onSurfaceVariant,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    children: [
+                                      for (var i = 0;
+                                          i < visibleSuggestions.length;
+                                          i++)
+                                        ActionChip(
+                                          key: ValueKey(
+                                            'calendar-suggestion-chip-$i',
+                                          ),
+                                          avatar: Icon(
+                                            Icons.add_rounded,
+                                            size: 16,
+                                            color: palette.amberInk,
+                                          ),
+                                          label: Text(
+                                            AvailabilitySlot(
+                                              start:
+                                                  visibleSuggestions[i].start,
+                                              end: visibleSuggestions[i].end,
+                                            ).label,
+                                          ),
+                                          onPressed: _isSubmitting ||
+                                                  task.isApiBusy
+                                              ? null
+                                              : () {
+                                                  final sug =
+                                                      visibleSuggestions[i];
+                                                  task.addAvailabilitySlot(
+                                                    AvailabilitySlot(
+                                                      start: sug.start,
+                                                      end: sug.end,
+                                                    ),
+                                                  );
+                                                  showMelbelSnackBar(
+                                                    context,
+                                                    'Đã thêm khung giờ gợi ý vào giờ rảnh.',
+                                                  );
+                                                },
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                           if (task.hasAvailability ||
                               canUseQuickDefaults ||
                               (canKeepCurrentAvailability && !hasAnyReview))

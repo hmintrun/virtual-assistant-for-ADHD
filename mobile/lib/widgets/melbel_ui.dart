@@ -6409,6 +6409,8 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
       builder: (context, setSheetState) {
         final palette = context.melbel;
         final textTheme = Theme.of(context).textTheme;
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final highContrast = MediaQuery.highContrastOf(context);
         final fromLocal = DateTime(
           selectedDay.year,
           selectedDay.month,
@@ -6687,25 +6689,56 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
                       ),
                     )
                   else
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        for (final preset in const [
-                          ('Sáng 09:00–11:00', 9, 0, 11, 0),
-                          ('Chiều 14:00–16:00', 14, 0, 16, 0),
-                          ('Tối 19:30–21:30', 19, 30, 21, 30),
-                        ])
-                          ActionChip(
-                            label: Text(preset.$1),
-                            onPressed: () => setSheetState(() {
-                              startTime =
-                                  TimeOfDay(hour: preset.$2, minute: preset.$3);
-                              endTime =
-                                  TimeOfDay(hour: preset.$4, minute: preset.$5);
-                            }),
+                    Container(
+                      key: const ValueKey('availability-quick-presets-box'),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: MelbelCalmSurface.warmCard(isDark),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: highContrast
+                              ? palette.controlOutline
+                              : palette.hairline,
+                          width: highContrast ? 1.5 : 1,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            'Gợi ý nhanh',
+                            style: textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: palette.onSurfaceVariant,
+                            ),
                           ),
-                      ],
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            children: [
+                              for (final preset in const [
+                                ('Sáng 09:00–11:00', 9, 0, 11, 0),
+                                ('Chiều 14:00–16:00', 14, 0, 16, 0),
+                                ('Tối 19:30–21:30', 19, 30, 21, 30),
+                              ])
+                                ActionChip(
+                                  label: Text(preset.$1),
+                                  onPressed: () => setSheetState(() {
+                                    startTime = TimeOfDay(
+                                      hour: preset.$2,
+                                      minute: preset.$3,
+                                    );
+                                    endTime = TimeOfDay(
+                                      hour: preset.$4,
+                                      minute: preset.$5,
+                                    );
+                                  }),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   const SizedBox(height: 6),
                   Wrap(
