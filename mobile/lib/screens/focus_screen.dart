@@ -2607,8 +2607,13 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       remainingNote: note,
       preserveFocusMode: false,
     );
-    if (!mounted || focus.canAnswerCheckIn || focus.runError != null) return;
-    await Navigator.of(context).push(
+    if (!mounted) return;
+    if (focus.runError != null) {
+      showMelbelSnackBar(context, focus.runError!);
+      return;
+    }
+    if (focus.canAnswerCheckIn) return;
+    await Navigator.of(context).pushReplacement<void, void>(
       MaterialPageRoute<void>(
         builder: (_) => ScheduleChangeReasonScreen(
           session: session,
@@ -2634,8 +2639,13 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       stepCompleted: stepCompleted,
       preserveFocusMode: true,
     );
-    if (!mounted || focus.canAnswerCheckIn || focus.runError != null) return;
-    await Navigator.of(context).push(
+    if (!mounted) return;
+    if (focus.runError != null) {
+      showMelbelSnackBar(context, focus.runError!);
+      return;
+    }
+    if (focus.canAnswerCheckIn) return;
+    await Navigator.of(context).pushReplacement<void, void>(
       MaterialPageRoute<void>(
         builder: (_) => NextFocusActionScreen(session: session),
       ),
