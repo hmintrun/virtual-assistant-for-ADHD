@@ -2564,7 +2564,12 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       final messenger = ScaffoldMessenger.maybeOf(context);
       final runId = focus.serverRunId;
       await focus.answerCheckIn('busy', preserveFocusMode: false);
-      if (!mounted || focus.canAnswerCheckIn || focus.runError != null) return;
+      if (!mounted) return;
+      if (focus.runError != null) {
+        showMelbelSnackBar(context, focus.runError!);
+        return;
+      }
+      if (focus.canAnswerCheckIn) return;
       final effectiveRunId = focus.serverRunId ?? runId;
       final adaptation = widget.adaptationApi ?? AdaptationApi(ApiClient());
       unawaited(
@@ -2572,6 +2577,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           adaptation,
           runId: effectiveRunId,
           taskId: session.taskId,
+          onProposalCached: focus.markScheduleSynced,
         ),
       );
       if (MainShellScreen.hasActiveShell) {
@@ -2579,10 +2585,12 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       } else {
         Navigator.of(context).maybePop();
       }
-      showMelbelSnackBarWithMessenger(
-        messenger,
-        'Đã ghi bận đột xuất. Lúc bạn quay lại, Melbel đề xuất lịch mới nhé.',
-      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        showMelbelSnackBarWithMessenger(
+          messenger,
+          'Đã ghi bận đột xuất. Lúc bạn quay lại, Melbel đề xuất lịch mới nhé.',
+        );
+      });
       return;
     }
     String? note;
@@ -2638,12 +2646,20 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     AdaptationApi adaptation, {
     required String? runId,
     required String? taskId,
+    VoidCallback? onProposalCached,
   }) async {
     try {
       Map<String, dynamic>? proposal;
       if (runId != null && runId.isNotEmpty) {
-        proposal = await adaptation.createProposal(runId, 'checkin_busy');
-      } else if (taskId != null && taskId.isNotEmpty) {
+        try {
+          proposal = await adaptation.createProposal(runId, 'checkin_busy');
+        } catch (_) {
+          proposal = null;
+        }
+      }
+      if ((proposal == null || proposal['status'] != 'pending') &&
+          taskId != null &&
+          taskId.isNotEmpty) {
         proposal = await adaptation.createProposalForTask(
           taskId: taskId,
           reason: 'checkin_busy',
@@ -2651,6 +2667,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       }
       if (proposal != null && proposal['status'] == 'pending') {
         await adaptation.cacheProposal(proposal);
+        onProposalCached?.call();
       }
     } catch (_) {
       // Người dùng đang có việc gấp → không chặn thoát ra vì lỗi mạng khi tạo đề xuất.
