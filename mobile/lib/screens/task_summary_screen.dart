@@ -19,14 +19,6 @@ import 'candidate_review_screen.dart';
 import 'drafts_screen.dart';
 import 'uf2_screens.dart';
 
-class _DeadlineCalendarDelegate extends GregorianCalendarDelegate {
-  const _DeadlineCalendarDelegate();
-
-  @override
-  String formatMonthYear(DateTime date, MaterialLocalizations localizations) =>
-      'Năm ${date.year}';
-}
-
 class TaskSummaryScreen extends StatefulWidget {
   const TaskSummaryScreen({
     super.key,
@@ -749,7 +741,6 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       firstDate: DateUtils.dateOnly(now),
       lastDate: DateTime(9999, 12, 31),
       helpText: 'Chọn hạn chót',
-      calendarDelegate: const _DeadlineCalendarDelegate(),
     );
     if (day == null || !mounted) return;
     final time = await showMelbelTimePicker(

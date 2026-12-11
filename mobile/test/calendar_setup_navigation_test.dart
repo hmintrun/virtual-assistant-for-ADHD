@@ -33,12 +33,12 @@ void main() {
     final now = DateTime.now();
     await tester.pumpWidget(MaterialApp(home: CalendarScreen(client: client)));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Tháng ${now.month}, ${now.year} ▾'));
+    await tester.tap(find.text('Tháng ${now.month}, ${now.year}'));
     await tester.pumpAndSettle();
     expect(find.text('Chọn năm'), findsOneWidget);
     await tester.tap(find.text('${now.year - 1}').last);
     await tester.pumpAndSettle();
-    expect(find.text('Tháng ${now.month}, ${now.year - 1} ▾'), findsOneWidget);
+    expect(find.text('Tháng ${now.month}, ${now.year - 1}'), findsOneWidget);
     expect(client.requestedMonths.last, DateTime(now.year - 1, now.month));
     expect(tester.takeException(), isNull);
   });

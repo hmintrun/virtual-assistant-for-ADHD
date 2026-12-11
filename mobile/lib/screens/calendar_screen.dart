@@ -1234,13 +1234,21 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                     alignment: Alignment.centerLeft,
                                     padding: EdgeInsets.zero,
                                   ),
-                                  child: Text(
-                                    'Tháng ${_month.month}, ${_month.year} ▾',
-                                    style: theme.textTheme.headlineSmall?.copyWith(
-                                      fontSize: 21,
-                                      fontWeight: FontWeight.w800,
-                                      color: surface.ink,
-                                    ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          'Tháng ${_month.month}, ${_month.year}',
+                                          style: theme.textTheme.headlineSmall?.copyWith(
+                                            fontSize: 21,
+                                            fontWeight: FontWeight.w800,
+                                            color: surface.ink,
+                                          ),
+                                        ),
+                                      ),
+                                      Icon(Icons.arrow_drop_down, color: surface.ink),
+                                    ],
                                   ),
                                 ),
                               ),
