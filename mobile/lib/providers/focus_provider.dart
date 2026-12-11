@@ -3587,14 +3587,15 @@ class _InboxSilenceDetector {
   /// Giọng nói phải to hơn tiếng nền ít nhất chừng này…
   static const double aboveNoiseDb = 10;
 
-  /// …và kéo dài liên tục ít nhất chừng này, để một tiếng động lẻ (cộc, gõ
-  /// bàn) không bị tính là đã nói rồi tự lưu clip rỗng.
-  static const Duration minSpeech = Duration(milliseconds: 300);
+  /// …và có ít nhất 2 mẫu như vậy trong cửa sổ này (mẫu cách nhau ~200ms),
+  /// để một tiếng động lẻ (cộc, gõ bàn) chỉ 1 mẫu không bị tính là đã nói.
+  /// Không đòi liên tục: lọc ồn làm khoảng giữa các từ tụt xuống -60…-80 dB.
+  static const Duration speechWindow = Duration(seconds: 1);
 
   bool _heardSpeech = false;
   double _peakDb = -160;
   double? _noiseDb;
-  DateTime? _speechStartedAt;
+  final List<DateTime> _loudAt = [];
   double _candidatePeakDb = -160;
   DateTime? _silenceStartedAt;
 
@@ -3602,7 +3603,7 @@ class _InboxSilenceDetector {
     _heardSpeech = false;
     _peakDb = -160;
     _noiseDb = null;
-    _speechStartedAt = null;
+    _loudAt.clear();
     _candidatePeakDb = -160;
     _silenceStartedAt = null;
   }
@@ -3627,16 +3628,16 @@ class _InboxSilenceDetector {
         _noiseDb = db;
         return false;
       }
+      _loudAt.removeWhere((t) => timestamp.difference(t) > speechWindow);
+      if (_loudAt.isEmpty) _candidatePeakDb = -160;
       if (db >= _speechGateDb) {
-        _speechStartedAt ??= timestamp;
+        _loudAt.add(timestamp);
         if (db > _candidatePeakDb) _candidatePeakDb = db;
-        if (timestamp.difference(_speechStartedAt!) >= minSpeech) {
+        if (_loudAt.length >= 2) {
           _heardSpeech = true;
           _peakDb = _candidatePeakDb;
         }
       } else {
-        _speechStartedAt = null;
-        _candidatePeakDb = -160;
         // Ước lượng tiếng nền từ các mẫu không phải giọng nói.
         final noise = _noiseDb;
         _noiseDb = noise == null ? db : noise * 0.8 + db * 0.2;
