@@ -428,6 +428,41 @@ void main() {
   });
 
   group('Issue #26 Item 3: Decluttered TaskSummaryScreen & 1-tap default skip', () {
+    testWidgets('deadline picker shows the month being browsed', (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final mock = await _buildSummaryMockTask(initialSummary: {
+        'title': 'Viết báo cáo môn học',
+        'scope': '3 trang',
+        'can_plan': false,
+        'clarification_issues': [],
+      });
+      addTearDown(mock.task.dispose);
+      final initial = DateTime.now().add(const Duration(days: 2));
+      mock.task.setDeadline(initial);
+      await tester.pumpWidget(ChangeNotifierProvider<TaskProvider>.value(
+        value: mock.task,
+        child: MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: const TaskSummaryScreen(),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Chọn ngày'));
+      await tester.pumpAndSettle();
+      final localizations = MaterialLocalizations.of(
+        tester.element(find.byType(CalendarDatePicker)),
+      );
+      expect(find.text(localizations.formatMonthYear(initial)), findsOneWidget);
+      await tester.tap(find.byTooltip(localizations.nextMonthTooltip));
+      await tester.pumpAndSettle();
+      final nextMonth = DateTime(initial.year, initial.month + 1);
+      expect(find.text(localizations.formatMonthYear(nextMonth)), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets(
         'TaskSummaryScreen hides Cần bổ sung card and unlocks canPlan via direct deadline/availability edits',
         (tester) async {

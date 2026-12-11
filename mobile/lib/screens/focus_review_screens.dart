@@ -20,6 +20,7 @@ import '../widgets/melbel_budget_breakdown.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/streak_widgets.dart';
 import '../widgets/task_delete_sheet.dart';
+import 'focus_screen.dart';
 import 'main_shell_screen.dart';
 
 class ReviewHeader extends StatelessWidget {
@@ -380,7 +381,9 @@ class _NextFocusActionScreenState extends State<NextFocusActionScreen> {
     await focus.startRun();
     if (!mounted) return;
     if (focus.isActiveRun) {
-      Navigator.of(context).pop();
+      await Navigator.of(context).pushReplacement<void, void>(
+        MaterialPageRoute<void>(builder: (_) => const FocusScreen()),
+      );
       return;
     }
     await focus.restAfterCheckIn();
@@ -925,10 +928,15 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
   Future<void> _act(String action) => _perform(() async {
         final updated = await _api.updateProposal(action, _proposal!);
         if (!mounted) return;
-        await _api.cacheProposal(action == 'rebuild' ? updated : null);
-        if (action == 'approve') {
-          unawaited(PreSessionReminderSync.instance.sync());
+        if (action == 'approve' && updated['status'] != 'approved') {
+          setState(() {
+            _proposal = updated;
+            _error =
+                'Chưa thể áp dụng lịch mới. Vui lòng kiểm tra lại phương án.';
+          });
+          return;
         }
+        await _api.cacheProposal(action == 'rebuild' ? updated : null);
         if (!mounted) return;
         if (action == 'rebuild') {
           setState(() {
@@ -938,13 +946,53 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
           });
           return;
         }
-        showMelbelSnackBar(
-          context,
-          action == 'approve'
-              ? 'Đã áp dụng lịch mới.'
-              : 'Đã giữ lịch hiện tại.',
-        );
-        Navigator.pop(context, true);
+        if (action == 'approve') {
+          unawaited(PreSessionReminderSync.instance.sync());
+          try {
+            Provider.of<FocusProvider>(context, listen: false)
+                .markScheduleSynced();
+          } catch (_) {
+            // Tests mounting ScheduleComparisonScreen without FocusProvider skip sync bump.
+          }
+          final syncStatus = (updated['calendar_sync_summary'] ??
+                  updated['calendar_sync_status'])
+              ?.toString()
+              .trim();
+          final message = switch (syncStatus) {
+            'synced' => 'Đã áp dụng lịch mới và đồng bộ Google Calendar.',
+            'pending' ||
+            'queued' ||
+            'outbox_queued' =>
+              'Đã áp dụng lịch mới trên app (đang đồng bộ Google Calendar).',
+            'failed' ||
+            'conflict' =>
+              'Đã áp dụng lịch mới trên app (Google Calendar chưa đồng bộ).',
+            _ => 'Đã áp dụng lịch mới.',
+          };
+          final messenger = ScaffoldMessenger.maybeOf(context);
+          if (MainShellScreen.hasActiveShell) {
+            MainShellScreen.returnHome(context, tabIndex: 1);
+          } else if (Navigator.of(context).canPop()) {
+            Navigator.of(context).popUntil((route) => route.isFirst);
+          } else {
+            setState(() {
+              _proposal = updated;
+              _explanationExpanded = null;
+              _showAllChanges = false;
+            });
+          }
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            showMelbelSnackBarWithMessenger(messenger, message);
+          });
+          return;
+        }
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        if (Navigator.of(context).canPop()) {
+          Navigator.pop(context, true);
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          showMelbelSnackBarWithMessenger(messenger, 'Đã giữ lịch hiện tại.');
+        });
       });
 
   Future<void> _openAvailabilityEditor() async {

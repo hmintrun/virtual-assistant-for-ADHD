@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -757,6 +758,66 @@ void main() {
       activeFocus.dispose();
       recoveryFocus.dispose();
       endedFocus.dispose();
+    }
+  });
+
+  testWidgets('FocusScreen shows the full step title at 320dp and 2x text scale',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const longStepTitle =
+        'Thu thập tài liệu tham khảo, đọc và ghi chú các ý chính cho báo cáo khoa học lượng tử';
+    final start = DateTime(2027, 2, 1, 9);
+    final session = FocusSessionInfo(
+      sessionId: 'sess-long-step-title',
+      taskTitle: 'Viết báo cáo khoa học lượng tử',
+      stepTitle: longStepTitle,
+      scheduledStart: start,
+      scheduledEnd: start.add(const Duration(minutes: 25)),
+      workSeconds: 1500,
+      restSeconds: 300,
+      microTaskText: 'Mở tài liệu đầu tiên',
+      segments: const [],
+    );
+    final task = TaskProvider();
+    final focus = _WorkshopFocusProvider(
+      testStage: FocusStage.active,
+      testSession: session,
+    );
+    try {
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<TaskProvider>.value(value: task),
+            ChangeNotifierProvider<FocusProvider>.value(value: focus),
+          ],
+          child: MaterialApp(
+            theme: MelbelTheme.themeFor(isDark: false),
+            home: Builder(
+              builder: (context) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  textScaler: const TextScaler.linear(2),
+                ),
+                child: const FocusScreen(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final title = tester.renderObject<RenderParagraph>(find.text(longStepTitle));
+      expect(title.didExceedMaxLines, isFalse);
+      expect(find.text('15:00'), findsOneWidget);
+      expect(find.byKey(const ValueKey('focus-hold-to-end')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      task.dispose();
+      focus.dispose();
     }
   });
 
