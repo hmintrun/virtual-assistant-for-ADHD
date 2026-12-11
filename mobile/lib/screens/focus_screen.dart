@@ -2961,7 +2961,7 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
     final focus = context.read<FocusProvider>();
     showMelbelUndoSnackBar(
       context,
-      message: 'Đã cất ghi âm · Ghi âm đã được lưu vào máy',
+      message: 'Đã lưu ghi âm',
       onUndo: () => unawaited(focus.undoLastThought()),
     );
   }
