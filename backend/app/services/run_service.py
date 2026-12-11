@@ -47,7 +47,11 @@ from app.schemas.execution import (
 )
 from app.services import command_service
 from app.services.planning.availability import compute_effective_free_intervals
-from app.services.planning.durations import calculate_buffered_work
+from app.services.planning.work_progress import (
+    buffered_historical_work,
+    latest_closed_run_snapshot,
+    unscheduled_step_work,
+)
 
 MIN_INTER_SESSION_GAP_SECONDS = 900
 START_GRACE_SECONDS = 900
@@ -180,65 +184,60 @@ async def resolve_session_snapshot_context(
         and step_row.status not in ("completed", "skipped")
         and step_row.remaining_base_seconds > 0
     )
-    eff_buf = 1.2
+    eff_buf = None
     if snapshot_metadata is not None or has_work_left:
-        if step_row is not None and step_row.buffer_multiplier > 0:
-            eff_buf = float(step_row.buffer_multiplier)
-        else:
-            pref_buf = await db.scalar(
-                select(UserPreferenceRow.buffer_multiplier).where(
-                    UserPreferenceRow.user_id == owner_uuid
-                )
-            )
-            if pref_buf is not None and pref_buf > 0:
-                eff_buf = float(pref_buf)
+        eff_buf = await _step_buffer_multiplier(db, owner_uuid, step_row)
         if snapshot_metadata is not None:
             snapshot_metadata["_step_buffer_multiplier"] = eff_buf
 
     if other_remaining_id is not None:
         return task_id_str, task_title_str, False
-
-    if step_row is not None and has_work_left:
-        remaining_base = step_row.remaining_base_seconds
-        covered_work = Decimal(session.work_seconds if session.status not in ("cancelled", "skipped") else 0)
-        # Các bước chưa cập nhật phần còn lại vẫn giữ ngân sách gốc.
-        # Với ngân sách đã giảm, không ghi công các phiên cũ lần nữa.
-        if remaining_base == step_row.estimated_base_seconds:
-            historical_snapshot = (
-                select(SessionRun.settings_snapshot)
-                .where(
-                    SessionRun.user_id == owner_uuid,
-                    SessionRun.session_id == SessionRow.id,
-                    SessionRun.run_state.in_(("closed", "ended")),
-                )
-                .order_by(SessionRun.started_at.desc(), SessionRun.id.desc())
-                .limit(1)
-                .correlate(SessionRow)
-                .scalar_subquery()
-            )
-            history = await db.execute(
-                select(SessionRow.work_seconds, historical_snapshot).where(
-                    SessionRow.user_id == owner_uuid,
-                    SessionRow.step_id == step_row.id,
-                    SessionRow.id != session.id,
-                    SessionRow.status.notin_(("scheduled", "in_progress", "cancelled", "skipped")),
-                )
-            )
-            current_buffer = Decimal(str(eff_buf))
-            for work_seconds, saved in history:
-                old_buffer = saved.get("_step_buffer_multiplier") if isinstance(saved, dict) else None
-                if (
-                    isinstance(old_buffer, (int, float))
-                    and not isinstance(old_buffer, bool)
-                    and 1 <= old_buffer <= 2
-                ):
-                    covered_work += Decimal(work_seconds) * current_buffer / Decimal(str(old_buffer))
-                else:
-                    covered_work += Decimal(work_seconds)
-        if covered_work < calculate_buffered_work(remaining_base, eff_buf):
-            return task_id_str, task_title_str, False
+    if step_row is not None and has_work_left and await last_session_leaves_unscheduled_work(
+        db, owner_uuid, step_row, session, step_row.remaining_base_seconds, buffer=eff_buf
+    ):
+        return task_id_str, task_title_str, False
 
     return task_id_str, task_title_str, True
+
+
+async def _step_buffer_multiplier(
+    db: AsyncSession, owner_uuid: UUID, step: StepRow | None,
+) -> float:
+    if step is not None and step.buffer_multiplier > 0:
+        return float(step.buffer_multiplier)
+    pref_buf = await db.scalar(
+        select(UserPreferenceRow.buffer_multiplier).where(UserPreferenceRow.user_id == owner_uuid)
+    )
+    return float(pref_buf) if pref_buf is not None and pref_buf > 0 else 1.2
+
+
+async def last_session_leaves_unscheduled_work(
+    db: AsyncSession,
+    owner_uuid: UUID,
+    step_row: StepRow,
+    session: SessionRow,
+    remaining_base: int,
+    *,
+    buffer: float | None = None,
+) -> bool:
+    """Kiểm tra phần việc chưa xếp khi không còn phiên dự kiến khác của Step."""
+    eff_buf = buffer if buffer is not None else await _step_buffer_multiplier(db, owner_uuid, step_row)
+    current_work = session.work_seconds if session.status not in ("cancelled", "skipped") else 0
+    history = await db.execute(
+        select(SessionRow.work_seconds, latest_closed_run_snapshot(owner_uuid)).where(
+            SessionRow.user_id == owner_uuid,
+            SessionRow.step_id == step_row.id,
+            SessionRow.id != session.id,
+            SessionRow.status.notin_(("scheduled", "in_progress", "cancelled", "skipped")),
+        )
+    )
+    historical_work = sum(
+        (buffered_historical_work(work, snapshot, eff_buf) for work, snapshot in history),
+        start=Decimal(0),
+    )
+    return unscheduled_step_work(
+        step_row.estimated_base_seconds, remaining_base, eff_buf, current_work, historical_work
+    ) > 0
 
 
 async def _resolve_settings_snapshot(

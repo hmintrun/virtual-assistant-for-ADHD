@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import make_engine, session_factory
 from app.models.calendar import CalendarConnection, PlanningContext
-from app.models.execution import SessionRun
+from app.models.execution import CheckIn, SessionRun
 from app.models.planning import ScheduleVersion as ScheduleVersionRow
 from app.models.session import Session as SessionRow
 from app.models.settings import Availability as AvailabilityRow
@@ -20,13 +20,14 @@ from app.models.step import Step as StepRow
 from app.models.task import Task as TaskRow
 from app.models.user import User
 from app.models.user import UserPreference as UserPreferenceRow
+from app.schemas.execution import CheckInResponseRequest
 from app.schemas.reschedule import (
     ApproveProposalRequest,
     ContinuationRequest,
     CreateProposalRequest,
     ProposalSourceRevisions,
 )
-from app.services import reschedule_service, run_service
+from app.services import checkin_service, reschedule_service, run_service
 from app.services.reschedule import approval as reschedule_approval
 from app.services.reschedule import planner as reschedule_planner
 
@@ -352,6 +353,62 @@ async def test_snapshot_uses_remaining_budget_and_historical_buffer(
             )
             assert is_last is expected
             assert snapshot_metadata["_step_buffer_multiplier"] == current_buffer
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_final_checkin_keeps_step_open_with_unscheduled_remaining_work(sqlite_migration):
+    url, alembic = sqlite_migration
+    alembic("upgrade", "head")
+    engine = make_engine(url)
+    try:
+        async with session_factory(engine)() as db:
+            env = await _seed_partial_step_env(
+                db, remaining_base_seconds=2500, step_buffer=1.2,
+                scheduled_sessions=[(1500, "completed"), (1500, "in_progress")],
+            )
+            step = await db.get(StepRow, env["step_id"])
+            current = await db.get(SessionRow, env["session_ids"][-1])
+            assert step is not None and current is not None
+            step.estimated_base_seconds = 3750
+            now = env["now_ref"] + timedelta(hours=3)
+            run = SessionRun(
+                user_id=env["user_id"], session_id=current.id, device_id="pixel_test",
+                started_at=current.scheduled_start, ended_at=now,
+                run_state="closed", active_phase="ended", segment_index=0,
+                work_elapsed_seconds=1500, rest_elapsed_seconds=0,
+                actual_work_seconds=1500, actual_source="timer_proxy", outcome="completed",
+                settings_snapshot={},
+            )
+            db.add(run)
+            await db.flush()
+            checkin = CheckIn(user_id=env["user_id"], run_id=run.id, kind="final", asked_at=now)
+            db.add(checkin)
+            await db.commit()
+
+            work = await reschedule_planner._get_unscheduled_pending_steps_with_work(
+                db, env["user_id"], env["task_id"],
+            )
+            assert [(item.id, seconds) for item, seconds in work] == [(step.id, 1500)]
+
+            await checkin_service.respond_to_checkin(
+                db, user_id=str(env["user_id"]), checkin_id=str(checkin.id),
+                idempotency_key="complete-only-this-session",
+                payload=CheckInResponseRequest(
+                    expected_response_revision=0, responded_at=now, session_outcome="completed",
+                ),
+                now=now,
+            )
+            await db.refresh(step)
+            await db.refresh(current)
+            assert current.status == "completed"
+            assert step.status == "in_progress"
+            assert step.remaining_base_seconds == 2500
+            work_after_checkin = await reschedule_planner._get_unscheduled_pending_steps_with_work(
+                db, env["user_id"], env["task_id"],
+            )
+            assert [(item.id, seconds) for item, seconds in work_after_checkin] == [(step.id, 1500)]
     finally:
         await engine.dispose()
 

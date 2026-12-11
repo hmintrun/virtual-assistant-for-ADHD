@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -57,6 +58,11 @@ from app.services.planning.scheduling import (
     compute_time_budget_breakdown,
     estimate_extra_free_seconds_per_day,
     find_earliest_feasible_end_at,
+)
+from app.services.planning.work_progress import (
+    buffered_historical_work,
+    latest_closed_run_snapshot,
+    unscheduled_step_work,
 )
 from app.services.reschedule._facade import get_ai_service
 from app.services.reschedule.availability import (
@@ -442,31 +448,38 @@ async def _get_unscheduled_pending_steps_with_work(
     )
     if not steps:
         return []
-    step_ids = [st.id for st in steps]
-    scheduled_rows = (
-        await db.execute(
-            select(SessionRow.step_id, func.coalesce(func.sum(SessionRow.work_seconds), 0))
-            .where(
-                SessionRow.user_id == owner,
-                SessionRow.step_id.in_(step_ids),
-                SessionRow.status.notin_(("cancelled", "skipped")),
-            )
-            .group_by(SessionRow.step_id)
-        )
-    ).all()
-    scheduled_by_step: dict[UUID, int] = {
-        sid: int(total or 0) for sid, total in scheduled_rows
-    }
     eff_default_buf = default_buffer if default_buffer > 0 else 1.2
+    buffers = {
+        st.id: float(st.buffer_multiplier) if st.buffer_multiplier > 0 else eff_default_buf
+        for st in steps
+    }
+    scheduled_rows = await db.execute(
+        select(
+            SessionRow.step_id,
+            SessionRow.status,
+            SessionRow.work_seconds,
+            latest_closed_run_snapshot(owner),
+        ).where(
+            SessionRow.user_id == owner,
+            SessionRow.step_id.in_(buffers),
+            SessionRow.status.notin_(("cancelled", "skipped")),
+        )
+    )
+    scheduled_by_step: dict[UUID, int] = {}
+    historical_by_step: dict[UUID, Decimal] = {}
+    for sid, status, work, snapshot in scheduled_rows:
+        if status in ("scheduled", "in_progress"):
+            scheduled_by_step[sid] = scheduled_by_step.get(sid, 0) + work
+        else:
+            historical_by_step[sid] = historical_by_step.get(sid, Decimal(0)) + buffered_historical_work(
+                work, snapshot, buffers[sid]
+            )
     result: list[tuple[StepRow, int]] = []
     for st in steps:
-        eff_buf = (
-            float(st.buffer_multiplier)
-            if st.buffer_multiplier and st.buffer_multiplier > 0
-            else eff_default_buf
+        unscheduled_work = unscheduled_step_work(
+            st.estimated_base_seconds, st.remaining_base_seconds, buffers[st.id],
+            scheduled_by_step.get(st.id, 0), historical_by_step.get(st.id, Decimal(0)),
         )
-        expected_buffered = calculate_buffered_work(st.remaining_base_seconds, eff_buf)
-        unscheduled_work = expected_buffered - scheduled_by_step.get(st.id, 0)
         if unscheduled_work > 0:
             result.append((st, unscheduled_work))
     return result
