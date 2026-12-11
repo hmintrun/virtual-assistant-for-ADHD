@@ -37,12 +37,19 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.ForeignKeyConstraint(
+            ["thought_id", "user_id"],
+            ["thoughts.id", "thoughts.user_id"],
+            name="fk_thought_audio_blobs_thought_id_owner",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
             ["user_id"],
             ["users.id"],
             name="fk_thought_audio_blobs_user_id_users",
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_thought_audio_blobs"),
+        sa.UniqueConstraint("id", "user_id", name="uq_thought_audio_blobs_id_user"),
         sa.UniqueConstraint("thought_id", name="uq_thought_audio_blobs_thought_id"),
     )
     op.create_index(

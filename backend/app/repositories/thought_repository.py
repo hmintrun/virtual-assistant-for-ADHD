@@ -108,6 +108,23 @@ async def delete_thought(
             PlanningDraft.source_thought_id.is_(None) & (_legacy_source_key() == thought_id.hex),
         ),
     )
+    eligible = await db.scalar(
+        select(Thought.id).where(
+            Thought.user_id == user_id,
+            Thought.id == thought_id,
+            Thought.revision == expected_revision,
+            ~linked_draft.exists(),
+        )
+    )
+    if eligible is None:
+        return False
+    # Xóa blob trước vì FK ghép owner (thought_id, user_id) dùng ondelete=RESTRICT.
+    await db.execute(
+        delete(ThoughtAudioBlob).where(
+            ThoughtAudioBlob.user_id == user_id,
+            ThoughtAudioBlob.thought_id == thought_id,
+        )
+    )
     deleted_id = await db.scalar(
         delete(Thought)
         .where(
@@ -119,12 +136,4 @@ async def delete_thought(
         .returning(Thought.id)
         .execution_options(synchronize_session="fetch")
     )
-    if deleted_id is None:
-        return False
-    await db.execute(
-        delete(ThoughtAudioBlob).where(
-            ThoughtAudioBlob.user_id == user_id,
-            ThoughtAudioBlob.thought_id == thought_id,
-        )
-    )
-    return True
+    return deleted_id is not None

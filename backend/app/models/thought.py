@@ -35,7 +35,7 @@ class Thought(OwnedMixin, RecordMixin, Base):
     text_content: Mapped[str | None] = mapped_column(Text)
     attempt_count: Mapped[int]
     capture_state: Mapped[str] = mapped_column(String(32))
-    retention_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    retention_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), index=True)
 
 
 class ThoughtAudioBlob(OwnedMixin, RecordMixin, Base):
