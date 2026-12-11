@@ -428,14 +428,19 @@ class CalendarApi {
   }
 
   /// Tải danh sách khung giờ rảnh GỢI Ý từ Google Calendar (không tự áp dụng).
-  /// Ưu tiên endpoint `/free-slot-suggestions`; nếu Backend chưa có (404/405),
-  /// fallback tính từ `/events` trong khoảng `[windowStart, windowEnd]`.
+  /// Ưu tiên endpoint Backend #98 `/free-slot-suggestions`; nếu Backend chưa
+  /// hỗ trợ (404/405), fallback tính từ `/events` trong khoảng tối đa 30 ngày.
   Future<List<CalendarFreeSlotSuggestion>> loadFreeSlotSuggestions({
     required DateTime windowStart,
     required DateTime windowEnd,
     int minSlotMinutes = 30,
     int maxSuggestions = 6,
   }) async {
+    final maxWindowEnd = windowStart.add(const Duration(days: 30));
+    final effectiveEnd =
+        windowEnd.isAfter(maxWindowEnd) ? maxWindowEnd : windowEnd;
+    if (!effectiveEnd.isAfter(windowStart)) return const [];
+
     try {
       final connections = await listConnections();
       final active = connections
@@ -453,16 +458,20 @@ class CalendarApi {
         final response = await _api.dio.get<Map<String, dynamic>>(
           '/calendar/connections/${Uri.encodeComponent(primaryConn.connectionId)}/free-slot-suggestions',
           queryParameters: {
-            'from': windowStart.toUtc().toIso8601String(),
-            'to': windowEnd.toUtc().toIso8601String(),
-            'min_slot_minutes': minSlotMinutes,
+            'window_start': windowStart.toUtc().toIso8601String(),
+            'window_end': effectiveEnd.toUtc().toIso8601String(),
+            'min_slot_minutes': minSlotMinutes.clamp(5, 720),
+            'timezone': 'Asia/Ho_Chi_Minh',
           },
         );
         final rawData = response.data?['data'];
         final rawItems = rawData is List
             ? rawData
             : (rawData is Map
-                ? (rawData['items'] ?? rawData['suggestions']) as List?
+                ? (rawData['slots'] ??
+                        rawData['items'] ??
+                        rawData['suggestions'])
+                    as List?
                 : null);
         if (rawItems != null) {
           return rawItems
@@ -488,7 +497,7 @@ class CalendarApi {
               connectionId: conn.connectionId,
               googleCalendarId: calId,
               from: windowStart,
-              to: windowEnd,
+              to: effectiveEnd,
             ),
           );
         }
@@ -496,7 +505,7 @@ class CalendarApi {
       return computeCalendarFreeSuggestions(
         busyEvents: busy,
         windowStart: windowStart,
-        windowEnd: windowEnd,
+        windowEnd: effectiveEnd,
         minSlotMinutes: minSlotMinutes,
         maxSuggestions: maxSuggestions,
       );

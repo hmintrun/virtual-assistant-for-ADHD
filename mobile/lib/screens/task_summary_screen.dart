@@ -77,6 +77,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   final List<AvailabilitySlot> _pendingRemovedSlots = [];
   List<Map<String, dynamic>> _scheduledSessions = const [];
   List<CalendarFreeSlotSuggestion> _calendarSuggestions = const [];
+  bool _calendarSuggestionsRequested = false;
   bool _isSubmitting = false;
   bool _editingTitle = false;
   String? _clarificationError;
@@ -306,8 +307,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     }
     if (widget.calendarSuggestions != null) {
       _calendarSuggestions = List.of(widget.calendarSuggestions!);
-    } else if (widget.calendarApi != null || ApiSession.current != null) {
-      unawaited(_loadCalendarSuggestions());
+      _calendarSuggestionsRequested = true;
     }
   }
 
@@ -347,6 +347,12 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _taskProvider = context.read<TaskProvider>();
+    if (!_calendarSuggestionsRequested &&
+        widget.calendarSuggestions == null &&
+        (widget.calendarApi != null || ApiSession.current != null)) {
+      _calendarSuggestionsRequested = true;
+      unawaited(_loadCalendarSuggestions());
+    }
   }
 
   @override
@@ -1428,11 +1434,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                           ),
                           if (_calendarSuggestions
                               .where(
-                                (sug) => !editableSlots.any(
-                                  (s) =>
-                                      !s.start.isAfter(sug.start) &&
-                                      !s.end.isBefore(sug.end),
-                                ),
+                                (sug) =>
+                                    (task.deadline == null ||
+                                        !sug.end.isAfter(task.deadline!)) &&
+                                    !editableSlots.any(
+                                      (s) =>
+                                          !s.start.isAfter(sug.start) &&
+                                          !s.end.isBefore(sug.end),
+                                    ),
                               )
                               .toList()
                               case final visibleSuggestions

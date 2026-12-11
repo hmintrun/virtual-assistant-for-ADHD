@@ -45,7 +45,8 @@ void main() {
   test(
       'CalendarApi.loadFreeSlotSuggestions uses /free-slot-suggestions when 200 and falls back cleanly on 404 to busy-event subtraction',
       () async {
-    // Case A: 200 OK from /free-slot-suggestions
+    // Case A: 200 OK from Backend #98 /free-slot-suggestions
+    Map<String, dynamic>? capturedQuery;
     final dio200 = Dio(BaseOptions(baseUrl: 'http://backend.test/api/v1'));
     dio200.interceptors.add(
       InterceptorsWrapper(
@@ -70,18 +71,34 @@ void main() {
             return;
           }
           if (options.path == '/calendar/connections/conn-1/free-slot-suggestions') {
+            capturedQuery = Map<String, dynamic>.from(options.queryParameters);
             handler.resolve(
               Response<Map<String, dynamic>>(
                 requestOptions: options,
                 statusCode: 200,
                 data: {
-                  'data': [
-                    {
-                      'start_at': '2026-12-12T02:00:00Z',
-                      'end_at': '2026-12-12T04:00:00Z',
-                      'binding': false,
-                    },
-                  ],
+                  'data': {
+                    'connection_id': 'conn-1',
+                    'timezone': 'Asia/Ho_Chi_Minh',
+                    'window_start': '2026-12-12T01:00:00Z',
+                    'window_end': '2026-12-12T15:00:00Z',
+                    'effective_window_start': '2026-12-12T01:00:00Z',
+                    'min_slot_minutes': 30,
+                    'active_start_local': '07:00',
+                    'active_end_local': '23:00',
+                    'calendar_ids_checked': ['primary'],
+                    'binding': false,
+                    'source': 'google_calendar_suggestion',
+                    'slots': [
+                      {
+                        'start_at': '2026-12-12T02:00:00Z',
+                        'end_at': '2026-12-12T04:00:00Z',
+                        'duration_minutes': 120,
+                        'binding': false,
+                        'source': 'google_calendar_suggestion',
+                      },
+                    ],
+                  },
                 },
               ),
             );
@@ -98,9 +115,24 @@ void main() {
       windowStart: DateTime.utc(2026, 12, 12, 1),
       windowEnd: DateTime.utc(2026, 12, 12, 15),
     );
+    expect(capturedQuery?['window_start'], '2026-12-12T01:00:00.000Z');
+    expect(capturedQuery?['window_end'], '2026-12-12T15:00:00.000Z');
+    expect(capturedQuery?['min_slot_minutes'], 30);
+    expect(capturedQuery?['timezone'], 'Asia/Ho_Chi_Minh');
     expect(direct, hasLength(1));
     expect(direct.first.binding, isFalse);
     expect(direct.first.start, DateTime.utc(2026, 12, 12, 2));
+
+    // Clamp >30d window to avoid Backend 422 (_MAX_FREE_SLOT_WINDOW_DAYS=31)
+    await api200.loadFreeSlotSuggestions(
+      windowStart: DateTime.utc(2026, 12, 12, 1),
+      windowEnd: DateTime.utc(2027, 2, 15, 1),
+    );
+    expect(
+      DateTime.parse(capturedQuery!['window_end'] as String)
+          .difference(DateTime.utc(2026, 12, 12, 1)),
+      const Duration(days: 30),
+    );
 
     // Case B: 404 on /free-slot-suggestions -> falls back to /events subtraction
     final now = DateTime.now();
@@ -409,5 +441,127 @@ void main() {
     logProof(
       '[api] Untapped suggestions omitted availability in PATCH #1; opted-in 08:30-10:00 serialized in PATCH #2 PASS',
     );
+  });
+
+  testWidgets(
+      'TaskSummaryScreen hides suggestions ending after deadline & loads via didChangeDependencies using deadline',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final now = DateTime.now();
+    final tomorrow = DateTime(now.year, now.month, now.day)
+        .add(const Duration(days: 1));
+    final deadline = DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 12, 0);
+
+    Map<String, dynamic>? requestedQuery;
+    final dio = Dio(BaseOptions(baseUrl: 'http://backend.test/api/v1'));
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          if (options.path == '/calendar/connections') {
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: {
+                  'data': [
+                    {
+                      'connection_id': 'conn-dl',
+                      'account_ref': 'user@example.com',
+                      'connection_state': 'connected',
+                      'read_calendar_ids': ['primary'],
+                    },
+                  ],
+                },
+              ),
+            );
+            return;
+          }
+          if (options.path == '/calendar/connections/conn-dl/free-slot-suggestions') {
+            requestedQuery = Map<String, dynamic>.from(options.queryParameters);
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: {
+                  'data': {
+                    'connection_id': 'conn-dl',
+                    'timezone': 'Asia/Ho_Chi_Minh',
+                    'binding': false,
+                    'source': 'google_calendar_suggestion',
+                    'slots': [
+                      {
+                        'start_at': DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 8, 30)
+                            .toUtc()
+                            .toIso8601String(),
+                        'end_at': DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 10, 0)
+                            .toUtc()
+                            .toIso8601String(),
+                        'duration_minutes': 90,
+                        'binding': false,
+                      },
+                      {
+                        'start_at': DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 15, 0)
+                            .toUtc()
+                            .toIso8601String(),
+                        'end_at': DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 17, 0)
+                            .toUtc()
+                            .toIso8601String(),
+                        'duration_minutes': 120,
+                        'binding': false,
+                      },
+                    ],
+                  },
+                },
+              ),
+            );
+            return;
+          }
+          handler.resolve(
+            Response<Map<String, dynamic>>(
+              requestOptions: options,
+              statusCode: 200,
+              data: const {'data': <String, dynamic>{}},
+            ),
+          );
+        },
+      ),
+    );
+
+    final task = TaskProvider();
+    addTearDown(task.dispose);
+    await task.openServerDraft(
+      const PlanningDraftModel(
+        draftId: 'draft-77-dl',
+        stage: 'collecting',
+        summary: {'title': 'Hạn trưa mai', 'scope': '1 phần'},
+        summaryRevision: 1,
+        planningInputRevision: 1,
+        inputSource: 'text',
+      ),
+    );
+    task.setDeadline(deadline);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<TaskProvider>.value(
+        value: task,
+        child: MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: TaskSummaryScreen(
+            calendarApi: CalendarApi(client: ApiClient(dio: dio, bindSession: false)),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(requestedQuery?['window_end'], deadline.toUtc().toIso8601String());
+    expect(find.byType(ActionChip), findsOneWidget);
+    expect(find.textContaining('08:30–10:00'), findsOneWidget);
+    expect(find.textContaining('15:00–17:00'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

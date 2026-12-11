@@ -6644,12 +6644,17 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
               20,
               MediaQuery.viewInsetsOf(context).bottom + 14,
             ),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
                     title,
                     style: textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w800,
@@ -7116,29 +7121,32 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
                         ],
                       ),
                     ),
-                  const SizedBox(height: 10),
-                  PrimaryCta(
-                    label: effectiveConfirmLabel,
-                    icon: Icons.check_rounded,
-                    onPressed: invalidReason != null
-                        ? null
-                        : () => Navigator.pop(
-                              sheetContext,
-                              repeatDaily
-                                  ? expandedSlots
-                                  : [
-                                      (
-                                        start: fromLocal.toUtc(),
-                                        end: toLocal.toUtc(),
-                                      ),
-                                    ],
-                            ),
-                  ),
                 ],
               ),
             ),
           ),
-        );
+          const SizedBox(height: 10),
+          PrimaryCta(
+            label: effectiveConfirmLabel,
+            icon: Icons.check_rounded,
+            onPressed: invalidReason != null
+                ? null
+                : () => Navigator.pop(
+                      sheetContext,
+                      repeatDaily
+                          ? expandedSlots
+                          : [
+                              (
+                                start: fromLocal.toUtc(),
+                                end: toLocal.toUtc(),
+                              ),
+                            ],
+                    ),
+          ),
+        ],
+      ),
+    ),
+  );
       },
     ),
   );
