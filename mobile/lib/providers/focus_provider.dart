@@ -91,6 +91,18 @@ class ThoughtRecord {
   String? get text => textContent;
   String? get audioPath => localAudioPath;
 
+  bool get isAudio => inputType == 'audio';
+
+  /// Có bằng chứng server đã nhận bản ghi: hết cờ chờ và đã có ID server.
+  bool get isSyncedToAccount => !isPendingSync && serverThoughtId != null;
+
+  /// Nhãn phạm vi lưu của từng mục trong Hộp suy nghĩ (#91). File ghi âm
+  /// không bao giờ được tải lên server nên luôn chỉ nằm trên máy này.
+  String get storageLabel {
+    if (isAudio) return 'Ghi âm đã được lưu vào máy';
+    return isSyncedToAccount ? 'Đã đồng bộ' : 'Đang chờ đồng bộ';
+  }
+
   final String clientThoughtId;
   final DateTime createdAt;
   final DateTime undoDeadlineAt;
