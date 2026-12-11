@@ -6180,6 +6180,16 @@
               }
             ],
             "title": "Supersedes Suggestion Id"
+          },
+          "estimation_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BufferEstimationBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -6621,6 +6631,56 @@
           "file"
         ],
         "title": "Body_create_transcription_api_v1_voice_transcriptions_post"
+      },
+      "BufferEstimationBasis": {
+        "properties": {
+          "pace_by_group": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "propertyNames": {
+              "enum": [
+                "analytical",
+                "writing_synthesis",
+                "creative_open",
+                "routine",
+                "general"
+              ]
+            },
+            "type": "object",
+            "title": "Pace By Group"
+          },
+          "residual_p75": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Residual P75"
+          },
+          "buffer_multiplier": {
+            "type": "number",
+            "minimum": 1.0,
+            "title": "Buffer Multiplier"
+          },
+          "user_override_respected": {
+            "type": "boolean",
+            "const": true,
+            "title": "User Override Respected"
+          },
+          "plain_language_summary": {
+            "type": "string",
+            "title": "Plain Language Summary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "pace_by_group",
+          "residual_p75",
+          "buffer_multiplier",
+          "user_override_respected",
+          "plain_language_summary"
+        ],
+        "title": "BufferEstimationBasis",
+        "description": "Các hệ số đã dùng để tính gợi ý dự phòng UF7."
       },
       "BusyInterval": {
         "properties": {
@@ -7998,6 +8058,16 @@
             "type": "number",
             "minimum": 1.0,
             "title": "Buffer Multiplier"
+          },
+          "estimation_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EstimationBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "estimate_source": {
             "type": "string",
@@ -9901,6 +9971,101 @@
           "meta"
         ],
         "title": "ErrorEnvelope"
+      },
+      "EstimationBasis": {
+        "properties": {
+          "cognitive_group": {
+            "type": "string",
+            "enum": [
+              "analytical",
+              "writing_synthesis",
+              "creative_open",
+              "routine",
+              "general"
+            ],
+            "title": "Cognitive Group"
+          },
+          "pace_multiplier": {
+            "type": "number",
+            "maximum": 1.5,
+            "minimum": 0.75,
+            "title": "Pace Multiplier"
+          },
+          "buffer_multiplier": {
+            "type": "number",
+            "minimum": 1.0,
+            "title": "Buffer Multiplier"
+          },
+          "combined_effective_multiplier": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Combined Effective Multiplier"
+          },
+          "sample_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Sample Count"
+          },
+          "global_sample_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Global Sample Count"
+          },
+          "shrinkage_weight": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Shrinkage Weight"
+          },
+          "prior_pace": {
+            "type": "number",
+            "maximum": 1.5,
+            "minimum": 0.75,
+            "title": "Prior Pace"
+          },
+          "winsorized_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Winsorized Count"
+          },
+          "outlier_excluded_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Outlier Excluded Count"
+          },
+          "formula": {
+            "type": "string",
+            "title": "Formula"
+          },
+          "user_override_respected": {
+            "type": "boolean",
+            "const": true,
+            "title": "User Override Respected"
+          },
+          "plain_language_summary": {
+            "type": "string",
+            "title": "Plain Language Summary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cognitive_group",
+          "pace_multiplier",
+          "buffer_multiplier",
+          "combined_effective_multiplier",
+          "sample_count",
+          "global_sample_count",
+          "shrinkage_weight",
+          "prior_pace",
+          "winsorized_count",
+          "outlier_excluded_count",
+          "formula",
+          "user_override_respected",
+          "plain_language_summary"
+        ],
+        "title": "EstimationBasis",
+        "description": "Nhật ký ước lượng thời lượng cho một bước."
       },
       "EventChangeConfirmRequest": {
         "properties": {
@@ -14052,6 +14217,16 @@
             "type": "number",
             "minimum": 1.0,
             "title": "Buffer Multiplier"
+          },
+          "estimation_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EstimationBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "estimate_source": {
             "type": "string",

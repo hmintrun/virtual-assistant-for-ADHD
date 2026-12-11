@@ -4,12 +4,11 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,6 +28,7 @@ from app.schemas.draft import UpdateDraftRequest
 from app.schemas.settings import (
     SUPPORTED_REMINDER_STYLES,
     AdaptationSuggestionData,
+    BufferEstimationBasis,
     CancelSettingsChangeRequest,
     CancelSettingsChangeResult,
     SettingsChangeRequest,
@@ -41,7 +41,7 @@ from app.schemas.settings import (
 )
 from app.services import command_service, draft_service, reschedule_service
 from app.services.command_service import durable_command, owner_uuid
-from app.services.scheduler_engine import evaluate_buffer_adaptation
+from app.services.planning.adaptation import evaluate_pace_and_buffer
 
 DEFAULT_WORK_INTERVAL_SECONDS = 1500
 DEFAULT_REST_INTERVAL_SECONDS = 300
@@ -126,6 +126,11 @@ def _suggestion_to_schema(row: SuggestionRow) -> AdaptationSuggestionData:
         policy_revision=row.policy_revision,
         sample_refs=list(row.sample_refs or []),
         model_revision=row.model_revision,
+        estimation_basis=(
+            BufferEstimationBasis.model_validate(row.estimation_basis)
+            if row.estimation_basis is not None
+            else None
+        ),
         status=status,
         supersedes_suggestion_id=(
             str(row.supersedes_suggestion_id) if row.supersedes_suggestion_id else None
@@ -1203,126 +1208,79 @@ async def collect_buffer_step_samples(
     *,
     owner: UUID,
 ) -> list[dict[str, Any]]:
-    """Tổng hợp mẫu Step hoàn thành sạch (actual từ SessionRun đã kết thúc) theo thứ tự cũ -> mới."""
-    step_rows = (
-        await db.scalars(
-            select(StepRow)
-            .join(TaskRow, StepRow.task_id == TaskRow.id)
-            .where(
-                StepRow.user_id == owner,
-                StepRow.status == "completed",
-                StepRow.estimated_base_seconds > 0,
-                TaskRow.user_id == owner,
-                TaskRow.status != "cancelled",
-            )
-            .order_by(StepRow.created_at.asc(), StepRow.id.asc())
+    """Trả một mẫu cho mỗi Step, theo thứ tự kết thúc từ cũ đến mới."""
+    # Mỗi Run có tối đa một check-in loại final. Gộp tại DB để UF2 không phải tải
+    # các hàng Session/Run/CheckIn hoặc truyền danh sách ID lớn cho mỗi phương án.
+    history = (
+        select(
+            SessionRow.step_id,
+            func.sum(SessionRunRow.actual_work_seconds).label("actual_work"),
+            func.max(SessionRunRow.ended_at).label("completed_at"),
+            func.max(
+                case((SessionRunRow.actual_source == "self_report", 1), else_=0)
+            ).label("has_self_report"),
         )
-    ).all()
-    if not step_rows:
-        return []
-
-    step_ids = [s.id for s in step_rows]
-    session_rows = (
-        await db.scalars(
-            select(SessionRow).where(
-                SessionRow.user_id == owner,
-                SessionRow.step_id.in_(step_ids),
-            )
+        .join(SessionRunRow, SessionRunRow.session_id == SessionRow.id)
+        .outerjoin(
+            CheckIn,
+            (CheckIn.run_id == SessionRunRow.id)
+            & (CheckIn.user_id == owner)
+            & (CheckIn.kind == "final"),
         )
-    ).all()
-    if not session_rows:
-        return []
-
-    session_to_step = {sess.id: sess.step_id for sess in session_rows}
-    session_ids = list(session_to_step.keys())
-    run_rows = (
-        await db.scalars(
-            select(SessionRunRow)
-            .where(
-                SessionRunRow.user_id == owner,
-                SessionRunRow.session_id.in_(session_ids),
-            )
-            .order_by(SessionRunRow.created_at.asc())
+        .where(
+            SessionRow.user_id == owner,
+            SessionRunRow.user_id == owner,
+            SessionRunRow.ended_at.is_not(None),
+            SessionRunRow.run_state.not_in(("running", "paused", "awaiting_checkin")),
+            SessionRunRow.outcome.not_in(("cancelled", "unknown", "no_response", "skipped")),
+            SessionRunRow.actual_work_seconds > 0,
+            SessionRunRow.actual_source.in_(("timer_proxy", "self_report")),
+            (CheckIn.response_state == "answered")
+            | (
+                CheckIn.id.is_(None)
+                & SessionRunRow.run_state.in_(("closed", "ended"))
+                & (SessionRunRow.outcome == "completed")
+            ),
         )
-    ).all()
-
-    run_ids = [r.id for r in run_rows]
-    final_checkins = (
-        await db.scalars(
-            select(CheckIn)
-            .where(
-                CheckIn.user_id == owner,
-                CheckIn.run_id.in_(run_ids),
-                CheckIn.kind == "final",
-            )
-            .order_by(CheckIn.responded_at.desc(), CheckIn.updated_at.desc())
+        .group_by(SessionRow.step_id)
+        .subquery()
+    )
+    rows = await db.execute(
+        select(
+            StepRow.id,
+            StepRow.estimated_base_seconds,
+            StepRow.estimate_source,
+            StepRow.estimation_basis,
+            StepRow.cognitive_load,
+            StepRow.title,
+            history.c.actual_work,
+            history.c.has_self_report,
         )
-    ).all() if run_ids else []
-
-    final_ci_by_run_id: dict[UUID, CheckIn] = {}
-    for ci in final_checkins:
-        if ci.run_id not in final_ci_by_run_id:
-            final_ci_by_run_id[ci.run_id] = ci
-
-    runs_by_step: dict[UUID, list[SessionRunRow]] = {}
-    for run in run_rows:
-        step_id = session_to_step.get(run.session_id)
-        if step_id is None:
-            continue
-        if run.ended_at is None or run.run_state in ("running", "paused", "awaiting_checkin"):
-            continue
-        if run.outcome in ("cancelled", "unknown", "no_response", "skipped"):
-            continue
-        if run.actual_work_seconds is None or run.actual_work_seconds <= 0:
-            continue
-        if run.actual_source not in ("timer_proxy", "self_report"):
-            continue
-        final_ci = final_ci_by_run_id.get(run.id)
-        if final_ci is not None:
-            if final_ci.response_state != "answered":
-                continue
-        else:
-            if not (run.run_state in ("closed", "ended") and run.outcome == "completed"):
-                continue
-        runs_by_step.setdefault(step_id, []).append(run)
-
-    ordered_entries: list[tuple[datetime, dict[str, Any]]] = []
-    for step in step_rows:
-        valid_runs = runs_by_step.get(step.id)
-        if not valid_runs:
-            continue
-        total_actual = sum(int(r.actual_work_seconds or 0) for r in valid_runs)
-        if total_actual <= 0:
-            continue
-        source = (
-            "self_report"
-            if any(r.actual_source == "self_report" for r in valid_runs)
-            else "timer_proxy"
+        .join(TaskRow, StepRow.task_id == TaskRow.id)
+        .join(history, history.c.step_id == StepRow.id)
+        .where(
+            StepRow.user_id == owner,
+            StepRow.status == "completed",
+            StepRow.estimated_base_seconds > 0,
+            TaskRow.user_id == owner,
+            TaskRow.status != "cancelled",
         )
-        completion_stamps = [
-            _as_utc(r.ended_at or r.updated_at) for r in valid_runs if (r.ended_at or r.updated_at)
-        ]
-        completed_at = (
-            max(st for st in completion_stamps if st is not None)
-            if completion_stamps
-            else (_as_utc(step.updated_at) or datetime.now(UTC))
-        )
-        ordered_entries.append(
-            (
-                completed_at,
-                {
-                    "step_id": str(step.id),
-                    "status": step.status,
-                    "estimated_base_seconds": step.estimated_base_seconds,
-                    "actual_work_seconds": total_actual,
-                    "scope_modified": step.estimate_source == "scope_modified",
-                    "actual_source": source,
-                },
-            )
-        )
-
-    ordered_entries.sort(key=lambda item: item[0])
-    return [item[1] for item in ordered_entries]
+        .order_by(history.c.completed_at, StepRow.created_at, StepRow.id)
+    )
+    return [
+        {
+            "step_id": str(step_id),
+            "status": "completed",
+            "estimated_base_seconds": base,
+            "actual_work_seconds": actual,
+            "scope_modified": estimate_source == "scope_modified",
+            "actual_source": "self_report" if self_report else "timer_proxy",
+            "cognitive_group": (basis or {}).get("cognitive_group"),
+            "cognitive_load": cognitive_load,
+            "step_title": title,
+        }
+        for step_id, base, estimate_source, basis, cognitive_load, title, actual, self_report in rows
+    ]
 
 
 async def _get_in_flight_suggestion_ids(db: AsyncSession, owner: UUID) -> set[UUID]:
@@ -1360,7 +1318,7 @@ async def get_current_suggestion(
     now: datetime | None = None,
     commit_if_created: bool = False,
 ) -> AdaptationSuggestionData | None:
-    """Đọc gợi ý pending hiện hành hoặc đánh giá A20 từ các mẫu Step hoàn thành sạch."""
+    """Đọc gợi ý pending hoặc tính dự phòng FB22 từ phần dư sau khi tách tốc độ."""
     calc_now = _utc_now(now)
     owner = owner_uuid(user_id)
 
@@ -1464,7 +1422,7 @@ async def get_current_suggestion(
 
     samples = await collect_buffer_step_samples(db, owner=owner)
     current_buffer = preferences.buffer_multiplier if preferences else DEFAULT_BUFFER_MULTIPLIER
-    eval_result = evaluate_buffer_adaptation(
+    evaluation = evaluate_pace_and_buffer(
         step_samples=samples,
         current_buffer_multiplier=current_buffer,
         min_sample_count=SUGGESTION_MIN_SAMPLES,
@@ -1477,17 +1435,22 @@ async def get_current_suggestion(
         current_time=calc_now,
         cooldown_seconds=SUGGESTION_COOLDOWN_SECONDS,
     )
+    eval_result = evaluation["buffer_suggestion"]
     if eval_result is None:
         if pref_created and commit_if_created:
             await db.commit()
         return None
 
-    # Quy tắc UF7 (A20): chỉ tạo gợi ý khi |k_user - k_history| > 0.2.
-    diff = abs(Decimal(str(eval_result["suggested_value"])) - Decimal(str(current_buffer)))
-    if diff <= Decimal(str(BUFFER_DELTA_THRESHOLD)):
-        if pref_created and commit_if_created:
-            await db.commit()
-        return None
+    basis = BufferEstimationBasis(
+        pace_by_group=evaluation["pace_by_group"],
+        residual_p75=evaluation["residual_p75"],
+        buffer_multiplier=current_buffer,
+        user_override_respected=True,
+        plain_language_summary=(
+            "Ước lượng tính theo những bước tương tự bạn đã làm. "
+            "Thời gian dự phòng hiện tại giữ theo cài đặt của bạn."
+        ),
+    )
 
     created = SuggestionRow(
         user_id=owner,
@@ -1498,6 +1461,7 @@ async def get_current_suggestion(
         reason=eval_result["reason"],
         policy_revision=eval_result["policy_revision"],
         sample_refs=list(eval_result["sample_refs"]),
+        estimation_basis=basis.model_dump(mode="json"),
         model_revision=eval_result["model_revision"],
         status="pending",
         supersedes_suggestion_id=None,

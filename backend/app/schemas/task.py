@@ -15,6 +15,7 @@ from app.schemas.common import (
     ApiModel,
     AvailabilityRef,
     ClarificationIssue,
+    EstimationBasis,
     SessionSegment,
     TimeConstraint,
 )
@@ -167,6 +168,7 @@ class Step(ApiModel):
     estimated_base_seconds: int = Field(gt=0)
     remaining_base_seconds: int = Field(ge=0)
     buffer_multiplier: float = Field(ge=1)
+    estimation_basis: EstimationBasis | None = None
     estimate_source: str = Field(min_length=1)
     status: str = Field(min_length=1)
 

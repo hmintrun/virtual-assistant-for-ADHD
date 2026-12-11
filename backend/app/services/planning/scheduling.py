@@ -435,7 +435,7 @@ def compute_time_budget_breakdown(
         if buffer_extra > 0 and eff_base > 0:
             summary_lines.append(
                 f"Tổng khối lượng cần xếp là {_format_ceil_minutes_vi(eff_buffered)} "
-                f"(gốc {_format_ceil_minutes_vi(eff_base)} + đệm {_format_ceil_minutes_vi(buffer_extra)} "
+                f"(ước tính {_format_ceil_minutes_vi(eff_base)} + đệm {_format_ceil_minutes_vi(buffer_extra)} "
                 f"theo hệ số {buffer_multiplier:g}x)."
             )
         else:
@@ -600,7 +600,9 @@ def _run_schedule_pass(
         else free_slots
     )
     remaining = {
-        s.client_step_key: calculate_buffered_work(s.remaining_base_seconds, s.buffer_multiplier)
+        s.client_step_key: calculate_buffered_work(
+            s.remaining_base_seconds, s.buffer_multiplier, pace_multiplier=s.pace_multiplier
+        )
         if s.remaining_base_seconds
         else 0
         for s in ordered
@@ -863,9 +865,15 @@ def schedule_candidate_sessions(
         task_priority_map=task_prio_map,
         step_to_task_map=s_to_t_map,
     )
-    total_base_work = sum(s.remaining_base_seconds for s in ordered)
+    total_base_work = sum(
+        calculate_buffered_work(s.remaining_base_seconds, 1.0, pace_multiplier=s.pace_multiplier)
+        for s in ordered
+        if s.remaining_base_seconds
+    )
     total_work = sum(
-        calculate_buffered_work(s.remaining_base_seconds, s.buffer_multiplier)
+        calculate_buffered_work(
+            s.remaining_base_seconds, s.buffer_multiplier, pace_multiplier=s.pace_multiplier
+        )
         if s.remaining_base_seconds
         else 0
         for s in ordered

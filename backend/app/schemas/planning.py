@@ -9,6 +9,7 @@ from app.schemas.common import (
     ApiModel,
     BlockingReason,
     CalendarContextRef,
+    EstimationBasis,
     SessionSegment,
     SourceRevisions,
     TimeBudgetBreakdown,
@@ -25,12 +26,17 @@ class CandidateStep(ApiModel):
     estimated_base_seconds: int = Field(gt=0)
     remaining_base_seconds: int = Field(ge=0)
     buffer_multiplier: float = Field(ge=1)
+    estimation_basis: EstimationBasis | None = None
     estimate_source: str = Field(min_length=1)
     status: str = Field(min_length=1)
     estimation_rationale: str | None = Field(default=None, max_length=180)
     complexity_tier: Literal["easy", "medium", "hard"] | None = None
     buffered_work_seconds: int | None = Field(default=None, ge=0)
     buffer_extra_seconds: int | None = Field(default=None, ge=0)
+
+    @property
+    def pace_multiplier(self) -> float:
+        return self.estimation_basis.pace_multiplier if self.estimation_basis else 1.0
 
 
 class CandidateSession(ApiModel):

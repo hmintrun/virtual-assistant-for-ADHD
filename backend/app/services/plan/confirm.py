@@ -61,6 +61,7 @@ _STEP_ROW_PERSISTED_FIELDS = frozenset(
         "estimated_base_seconds",
         "remaining_base_seconds",
         "buffer_multiplier",
+        "estimation_basis",
         "estimate_source",
         "status",
     }

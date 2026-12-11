@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, Text
+from sqlalchemy import JSON, CheckConstraint, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, RecordMixin
@@ -29,9 +29,14 @@ class Step(RecordMixin, Base):
     estimated_base_seconds: Mapped[int]
     remaining_base_seconds: Mapped[int]
     buffer_multiplier: Mapped[float]
+    estimation_basis: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     estimate_source: Mapped[str] = mapped_column(String(32))
     cognitive_load: Mapped[str | None] = mapped_column(String(32))
     status: Mapped[str] = mapped_column(String(32), default="pending")
+    @property
+    def pace_multiplier(self) -> float:
+        return float(self.estimation_basis["pace_multiplier"]) if self.estimation_basis else 1.0
+
     task: Mapped[Task] = relationship(back_populates="steps", lazy="raise", foreign_keys=[task_id])
     sessions: Mapped[list[Session]] = relationship(
         back_populates="step",

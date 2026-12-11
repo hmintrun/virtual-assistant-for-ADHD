@@ -58,10 +58,16 @@ def _make_sample(
     return sample
 
 
-def run_heterogeneous_simulation(seed: int = 20261210, n_steps: int = 180) -> dict[str, Any]:
+def run_heterogeneous_simulation(
+    seed: int = 20261210,
+    n_steps: int = 180,
+    *,
+    pace_profile: dict[str, float] | None = None,
+    accept: bool = True,
+) -> dict[str, Any]:
     """Mô phỏng 180 Step trên nhiều nhóm nhận thức + ~6% outlier quên tắt timer để so sánh Old A20 vs FB22."""
     rng = random.Random(seed)
-    true_pace_by_group = {
+    true_pace_by_group = pace_profile or {
         "analytical": 1.40,
         "writing_synthesis": 1.15,
         "routine": 0.75,
@@ -83,6 +89,7 @@ def run_heterogeneous_simulation(seed: int = 20261210, n_steps: int = 180) -> di
     last_old_sug: datetime | None = None
     last_new_sug: datetime | None = None
     now0 = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+    cooldown = (7 if accept else 14) * 24 * 3600
 
     for i in range(n_steps):
         grp = groups[i % len(groups)]
@@ -105,7 +112,7 @@ def run_heterogeneous_simulation(seed: int = 20261210, n_steps: int = 180) -> di
             target_cognitive_group=grp,
             last_suggestion_at=last_new_sug,
             current_time=cur_t,
-            cooldown_seconds=7 * 24 * 3600,
+            cooldown_seconds=cooldown,
         )
         new_pace = eval_new["pace_multiplier"]
         new_planned = calculate_buffered_work(base, new_k, pace_multiplier=new_pace)
@@ -134,11 +141,12 @@ def run_heterogeneous_simulation(seed: int = 20261210, n_steps: int = 180) -> di
             old_k,
             last_suggestion_at=last_old_sug,
             current_time=cur_t,
-            cooldown_seconds=7 * 24 * 3600,
+            cooldown_seconds=cooldown,
         )
         if old_sug is not None:
             old_suggestions += 1
-            old_k = float(old_sug["suggested_value"])
+            if accept:
+                old_k = float(old_sug["suggested_value"])
             last_old_sug = cur_t
 
         post_new = evaluate_pace_and_buffer(
@@ -147,11 +155,12 @@ def run_heterogeneous_simulation(seed: int = 20261210, n_steps: int = 180) -> di
             target_cognitive_group=grp,
             last_suggestion_at=last_new_sug,
             current_time=cur_t,
-            cooldown_seconds=7 * 24 * 3600,
+            cooldown_seconds=cooldown,
         )
         if post_new["buffer_suggestion"] is not None:
             new_suggestions += 1
-            new_k = float(post_new["buffer_suggestion"]["suggested_value"])
+            if accept:
+                new_k = float(post_new["buffer_suggestion"]["suggested_value"])
             last_new_sug = cur_t
 
     clean_n = len(old_abs_errors)
@@ -341,7 +350,8 @@ def test_group_switching_and_w3c_coga_estimation_basis_transparency() -> None:
     assert basis["combined_effective_multiplier"] == pytest.approx(
         round(res_ana["pace_multiplier"] * 1.2, 4)
     )
-    assert "k_buffer=1.20" in basis["plain_language_summary"]
+    assert "mức dự phòng trong cài đặt của bạn" in basis["plain_language_summary"]
+    assert "c_pace" not in basis["plain_language_summary"]
 
 
 def test_empirical_simulation_separating_pace_improves_mae_over_coupled_buffer() -> None:
@@ -354,3 +364,29 @@ def test_empirical_simulation_separating_pace_improves_mae_over_coupled_buffer()
     # c_pace(analytical) phải cao hơn c_pace(routine) theo đúng tốc độ thực tế của user
     paces = metrics["final_pace_by_group"]
     assert paces["analytical"] > paces["writing_synthesis"] > paces["routine"]
+
+
+BENCHMARK_PROFILES = {
+    "mixed": {"analytical": 1.40, "writing_synthesis": 1.15, "routine": 0.75},
+    "mostly_slow": {"analytical": 1.65, "writing_synthesis": 1.30, "routine": 1.00},
+    "mostly_fast": {"analytical": 1.15, "writing_synthesis": 0.90, "routine": 0.70},
+    "similar_pace": {"analytical": 1.10, "writing_synthesis": 1.05, "routine": 1.00},
+}
+
+
+def test_multiple_profile_benchmark(capsys):
+    results = []
+    for name, profile in BENCHMARK_PROFILES.items():
+        accepted = run_heterogeneous_simulation(pace_profile=profile)
+        rejected = run_heterogeneous_simulation(pace_profile=profile, accept=False)
+        with capsys.disabled():
+            print(name, accepted, "rejected", rejected["old_suggestions"], rejected["new_suggestions"])
+        assert rejected["final_old_k"] == rejected["final_new_k"] == 1.35
+        assert rejected["new_suggestions"] <= math.ceil(60 / 14)
+        results.append(accepted)
+    assert sum(row["new_mae_ratio"] for row in results) < sum(
+        row["old_mae_ratio"] for row in results
+    )
+    assert sum(row["new_overrun_rate"] for row in results) < sum(
+        row["old_overrun_rate"] for row in results
+    )

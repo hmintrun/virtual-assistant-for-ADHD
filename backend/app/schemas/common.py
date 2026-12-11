@@ -18,6 +18,27 @@ class ApiModel(BaseModel):
 StrictSchema = ApiModel
 
 
+CognitiveGroup = Literal["analytical", "writing_synthesis", "creative_open", "routine", "general"]
+
+
+class EstimationBasis(ApiModel):
+    """Nhật ký ước lượng thời lượng cho một bước."""
+
+    cognitive_group: CognitiveGroup
+    pace_multiplier: float = Field(ge=0.75, le=1.5)
+    buffer_multiplier: float = Field(ge=1)
+    combined_effective_multiplier: float = Field(gt=0)
+    sample_count: int = Field(ge=0)
+    global_sample_count: int = Field(ge=0)
+    shrinkage_weight: float = Field(ge=0, le=1)
+    prior_pace: float = Field(ge=0.75, le=1.5)
+    winsorized_count: int = Field(ge=0)
+    outlier_excluded_count: int = Field(ge=0)
+    formula: str
+    user_override_respected: Literal[True]
+    plain_language_summary: str
+
+
 class ResponseMeta(ApiModel):
     request_id: str
     server_time: datetime

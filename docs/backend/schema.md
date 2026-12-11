@@ -246,7 +246,8 @@ API liên quan: [dòng 9](https://docs.google.com/spreadsheets/d/1RTI0Hv0DydDX5S
 | `order_index` | integer | Thứ tự duy nhất của Step trong Task; giữ thứ tự khi chia tiếp, không cần cấp Part. |
 | `estimated_base_seconds` | integer | Ước lượng làm chính gốc, chưa buffer, micro-task hoặc nghỉ; không bị ghi đè bằng actual hay thời lượng đã nhân k. |
 | `remaining_base_seconds` | integer | Ước lượng phần còn lại để lập lịch tiếp; không tự lấy timer trừ estimate. |
-| `buffer_multiplier` | number | Hệ số dự phòng đã dùng; chỉ nhân một lần vào làm chính. |
+| `buffer_multiplier` | number | Hệ số dự phòng có hiệu lực của Step. |
+| `estimation_basis` | object hoặc null | Ảnh chụp FB22 gồm nhóm, nhịp đã dùng, mức dự phòng, trọng số shrinkage, số mẫu, công thức và câu giải thích. Giá trị null dùng hệ số tốc độ 1.0 trong lịch cũ. |
 | `status` | string enum | Bước đang chờ, đang làm, hoàn thành hay bị bỏ qua. |
 | `estimate_source` | string enum | Nguồn ước lượng gốc và revision liên quan; phân biệt AI đề xuất với người dùng đã chỉnh/xác nhận. |
 | `step_id` | string | Trường bổ sung từ response Sheet; mã tài nguyên hoặc liên kết server. |
@@ -496,6 +497,7 @@ API liên quan: [dòng 43](https://docs.google.com/spreadsheets/d/1RTI0Hv0DydDX5
 | --- | --- | --- |
 | `kind` | string enum | Gợi ý đổi buffer hoặc giảm tần suất lời nhắc. |
 | `sample_count` | integer | Số mẫu hợp lệ đã dùng; một Step không thành nhiều mẫu theo số phiên. |
+| `estimation_basis` | object hoặc null | Gợi ý FB22 chứa `pace_by_group`, `residual_p75`, `buffer_multiplier`, `user_override_respected` và `plain_language_summary`. Gợi ý cũ hoặc loại nhắc lịch có thể trả null. |
 | `current_value` | number \| array<integer> | Theo kind: buffer_multiplier dùng number dương trong miền policy; reminder_offset đích đồng bộ theo cấu hình nhắc tuần 2: mảng 1–3 integer >=0, không trùng; code/contract gợi ý UF7 hiện chưa được xác nhận hỗ trợ nhiều mốc, phải review khi triển khai UF7. Không nhận object cấu hình tùy ý chưa có schema. |
 | `suggested_value` | number \| array<integer> | Giá trị gợi ý cùng biến thể với current_value; edited_value/accepted_value của API cũng theo kind này. |
 | `reason` | string | Giải thích vì sao có gợi ý; không suy diễn chẩn đoán. |
@@ -938,7 +940,7 @@ Server tạo client keys và ghi estimate_source=user_confirmed cho nguồn th�
 | Cấu trúc | Nhận diện và quan hệ |
 |---|---|
 
-| CandidateStep | client_step_key; title/expected_output/order_index/estimated_base_seconds/remaining_base_seconds/buffer_multiplier/estimate_source/status như O08; không có client_part_key. |
+| CandidateStep | client_step_key; title/expected_output/order_index/estimated_base_seconds/remaining_base_seconds/buffer_multiplier/estimate_source/status như O08; không có client_part_key. Có `estimation_basis` (nullable) và số giây làm chính/dự phòng FB22. |
 | CandidateSession | client_session_key + client_step_key; scheduled_start/end, micro-task, work/rest/segments/duration và start state như JSON dòng 9; không áp thêm mọi cột của Session đã lưu |
 | KeyMapping | steps/sessions là map client key → server ID; không có tầng Part. |
 | StepChange / SessionChange | Thiết kế UF6: add dùng client key và after; sửa/dời/hủy dùng ID và before/after. Không thay việc đã hoàn tất hoặc Run đang active. |

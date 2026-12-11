@@ -95,10 +95,11 @@ def unscheduled_step_work(
     historical_work: Decimal,
     *,
     manual_budget_reset: bool = False,
+    pace_multiplier: float = 1.0,
 ) -> int:
-    target = calculate_buffered_work(remaining_base, buffer)
+    target = calculate_buffered_work(remaining_base, buffer, pace_multiplier=pace_multiplier)
     # Phần đã trừ khỏi ước lượng gốc không được ghi công thêm từ lịch sử.
     deducted_base = 0 if manual_budget_reset else max(estimated_base - remaining_base, 0)
-    deducted_work = Decimal(deducted_base) * Decimal(str(buffer))
+    deducted_work = Decimal(deducted_base) * Decimal(str(pace_multiplier)) * Decimal(str(buffer))
     credited_work = max(Decimal(0), historical_work - deducted_work)
     return max(0, ceil(target - scheduled_work - credited_work))
