@@ -1678,12 +1678,25 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   }) async {
     _pauseVoiceForOverlay();
     final task = context.read<TaskProvider>();
+    if (task.planLocked && task.confirmedTask != null) {
+      final currentRoute = ModalRoute.of(context);
+      await Navigator.pushAndRemoveUntil<void>(
+        context,
+        MaterialPageRoute<void>(builder: (_) => const PlanLockedScreen()),
+        (route) => route.isFirst && route != currentRoute,
+      );
+      return;
+    }
     try {
       await task.confirmCandidateOnBackend(allowPartial: allowPartial);
       unawaited(PreSessionReminderSync.instance.sync());
       if (!context.mounted) return;
-      await Navigator.push(context,
-          MaterialPageRoute<void>(builder: (_) => const PlanLockedScreen()));
+      final currentRoute = ModalRoute.of(context);
+      await Navigator.pushAndRemoveUntil<void>(
+        context,
+        MaterialPageRoute<void>(builder: (_) => const PlanLockedScreen()),
+        (route) => route.isFirst && route != currentRoute,
+      );
     } catch (error) {
       if (context.mounted) {
         showMelbelSnackBar(context, 'Chưa chốt được kế hoạch: $error');
