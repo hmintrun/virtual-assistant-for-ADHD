@@ -793,6 +793,35 @@ class _CalendarScreenState extends State<CalendarScreen> {
     _load();
   }
 
+  Future<void> _chooseYear() async {
+    final selectedYear = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Chọn năm'),
+        content: SizedBox(
+          width: 320,
+          height: 300,
+          child: YearPicker(
+            firstDate: DateTime(1900),
+            lastDate: DateTime(2100, 12, 31),
+            selectedDate: _month,
+            onChanged: (date) => Navigator.pop(dialogContext, date.year),
+          ),
+        ),
+      ),
+    );
+    if (!mounted || selectedYear == null || selectedYear == _month.year) return;
+    setState(() {
+      _month = DateTime(selectedYear, _month.month);
+      final lastDay = DateUtils.getDaysInMonth(selectedYear, _month.month);
+      _selectedDay = DateTime(selectedYear, _month.month,
+          _selectedDay.day.clamp(1, lastDay));
+      _hoveredDay = null;
+      _focusedDay = null;
+    });
+    await _load();
+  }
+
   Widget _quickHeaderPill({
     required IconData icon,
     required String tooltip,
@@ -1199,13 +1228,27 @@ class _CalendarScreenState extends State<CalendarScreen> {
                           Row(
                             children: [
                               Expanded(
-                                child: Text(
-                                  'Tháng ${_month.month}, ${_month.year}',
-                                  style:
-                                      theme.textTheme.headlineSmall?.copyWith(
-                                    fontSize: 21,
-                                    fontWeight: FontWeight.w800,
-                                    color: surface.ink,
+                                child: TextButton(
+                                  onPressed: _chooseYear,
+                                  style: TextButton.styleFrom(
+                                    alignment: Alignment.centerLeft,
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          'Tháng ${_month.month}, ${_month.year}',
+                                          style: theme.textTheme.headlineSmall?.copyWith(
+                                            fontSize: 21,
+                                            fontWeight: FontWeight.w800,
+                                            color: surface.ink,
+                                          ),
+                                        ),
+                                      ),
+                                      Icon(Icons.arrow_drop_down, color: surface.ink),
+                                    ],
                                   ),
                                 ),
                               ),
