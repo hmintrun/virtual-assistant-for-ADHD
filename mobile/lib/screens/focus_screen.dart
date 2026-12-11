@@ -2908,13 +2908,26 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
   bool _isConverting = false;
   List<PlanningDraftModel> _serverDrafts = const [];
   bool _loadingDrafts = false;
+  Timer? _autoSyncTimer;
   static const String _inboxWhisper = 'Cất ý tưởng';
+
+  /// Khoảng thử đồng bộ lại khi Hộp đang mở mà còn ghi chú chữ chưa lên
+  /// server (#91): có mạng lại là nhãn tự chuyển "Đã đồng bộ", không cần chạm.
+  static const Duration autoSyncInterval = Duration(seconds: 10);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_syncAndLoadThoughts());
+    });
+    _autoSyncTimer = Timer.periodic(autoSyncInterval, (_) {
+      if (!mounted) return;
+      final hasPendingText = context
+          .read<FocusProvider>()
+          .thoughts
+          .any((t) => !t.isAudio && !t.isSyncedToAccount);
+      if (hasPendingText) unawaited(_syncAndLoadThoughts());
     });
   }
 
@@ -3040,6 +3053,7 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
 
   @override
   void dispose() {
+    _autoSyncTimer?.cancel();
     _audioPlayer.dispose();
     _quickThoughtController.dispose();
     super.dispose();
@@ -3104,10 +3118,6 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
     final captureCardBg =
         isDark ? const Color(0xFF40334F) : const Color(0xFFF3E9FF);
-    final syncPillBg =
-        isDark ? const Color(0xFF4E3B68) : const Color(0xFFE6CDFA);
-    final syncPillInk =
-        isDark ? const Color(0xFFD9B8F1) : const Color(0xFF7040B5);
     final inputFill = isDark ? MelbelCalmSurface.warmCard(true) : Colors.white;
     final addBtnColor = isDark ? palette.sage : const Color(0xFF7040B5);
     final addBtnIconColor = isDark ? palette.onSage : Colors.white;
@@ -3151,53 +3161,6 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
                               fontWeight: FontWeight.w700,
                               color: MelbelCalmSurface.ink(isDark),
                             ),
-                          ),
-                          Builder(
-                            builder: (_) {
-                              final summary =
-                                  thoughtInboxStorageSummary(focus.thoughts);
-                              if (summary == null) {
-                                return const SizedBox.shrink();
-                              }
-                              return Padding(
-                                padding: const EdgeInsets.only(top: 8),
-                                child: Material(
-                                color: syncPillBg,
-                                borderRadius: BorderRadius.circular(18),
-                                clipBehavior: Clip.antiAlias,
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(18),
-                                  onTap: () => unawaited(_syncAndLoadThoughts()),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 5,
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            summary,
-                                            key: const ValueKey(
-                                                'thought-inbox-storage-summary'),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: theme.textTheme.labelSmall
-                                                ?.copyWith(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w700,
-                                              color: syncPillInk,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              );
-                            },
                           ),
                         ],
                       ),

@@ -44,34 +44,6 @@ void main() {
     });
   });
 
-  group('thoughtInboxStorageSummary', () {
-    test('không còn gì chờ đồng bộ thì ẩn dòng trạng thái', () {
-      expect(thoughtInboxStorageSummary(const []), isNull);
-      expect(thoughtInboxStorageSummary([_thought(id: '1')]), isNull);
-      expect(
-          thoughtInboxStorageSummary([_thought(id: '1', inputType: 'audio')]),
-          isNull);
-      expect(
-        thoughtInboxStorageSummary([
-          _thought(id: '1'),
-          _thought(id: '2', inputType: 'audio', pending: true, serverId: null),
-        ]),
-        isNull,
-      );
-    });
-
-    test('ghi chú chữ đang chờ thì báo số mục chờ, không tính ghi âm', () {
-      expect(
-        thoughtInboxStorageSummary([
-          _thought(id: '1', pending: true, serverId: null),
-          _thought(id: '2'),
-          _thought(id: '3', inputType: 'audio', pending: true, serverId: null),
-        ]),
-        'Đang chờ đồng bộ 1 ghi chú · Chạm để thử lại',
-      );
-    });
-  });
-
   testWidgets('FocusThoughtTile hiển thị phạm vi lưu cạnh giờ cất',
       (tester) async {
     await tester.pumpWidget(MaterialApp(

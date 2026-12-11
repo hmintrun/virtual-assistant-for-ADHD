@@ -65,18 +65,6 @@ enum FocusStage {
   ended,
 }
 
-/// Dòng trạng thái chung ở đầu Hộp suy nghĩ (#91): phân biệt ghi chú chữ
-/// (đồng bộ theo tài khoản) với ghi âm (chỉ lưu trên máy), dựa trên trạng thái
-/// lưu/đồng bộ thực tế của từng mục chứ không dựa vào việc đã đăng nhập.
-/// Dòng trạng thái đầu Hộp suy nghĩ. Chỉ hiện khi còn ghi chú chữ chưa đồng bộ
-/// (để người dùng chạm thử lại); mỗi mục đã tự ghi trạng thái lưu của nó.
-String? thoughtInboxStorageSummary(Iterable<ThoughtRecord> thoughts) {
-  final pendingText =
-      thoughts.where((t) => !t.isAudio && !t.isSyncedToAccount).length;
-  if (pendingText == 0) return null;
-  return 'Đang chờ đồng bộ $pendingText ghi chú · Chạm để thử lại';
-}
-
 class ThoughtRecord {
   const ThoughtRecord({
     required this.clientThoughtId,
