@@ -513,8 +513,8 @@ async def test_thought_deepgram_budget_covers_slow_third_tier(monkeypatch) -> No
     def handler(req: httpx.Request) -> httpx.Response:
         read_limit = req.extensions["timeout"]["read"]
         attempted_read_limits.append(read_limit)
-        if read_limit < 7.0:
-            raise httpx.ReadTimeout("7-second response exceeds the read budget", request=req)
+        if read_limit < 12.0:
+            raise httpx.ReadTimeout("12-second response exceeds the read budget", request=req)
         return httpx.Response(200, json=_deepgram_ok_json("Mở tài liệu và ôn chương ba"))
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -541,11 +541,12 @@ async def test_thought_deepgram_budget_covers_slow_third_tier(monkeypatch) -> No
                 _build_synthetic_adts_aac(), content_type="audio/aac", filename="note.aac",
                 purpose="thought_to_draft",
             )
-            assert thought_voice._timeout_seconds == standard_voice._timeout_seconds == 12.0
+            assert standard_voice._timeout_seconds == 12.0
+            assert thought_voice._timeout_seconds == 20.0
         finally:
             voice_service_module.get_thought_voice_service.cache_clear()
 
-    assert attempted_read_limits == [5.0, 10.0]
+    assert attempted_read_limits == [5.0, 15.0]
     assert result.provider == "deepgram"
     assert result.text == "Mở tài liệu và ôn chương ba"
 
