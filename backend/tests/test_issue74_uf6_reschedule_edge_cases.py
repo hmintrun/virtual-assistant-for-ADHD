@@ -487,8 +487,8 @@ async def test_user_reschedule_request_text_honors_clock_cascades_without_spurio
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("with_daily_cap", [True, False])
-async def test_explicit_clock_respects_daily_cap_and_omits_noop(with_daily_cap):
+@pytest.mark.parametrize("mode", ["natural", "no-op", "manual", "manual_conflict"])
+async def test_explicit_clock_respects_daily_cap_and_omits_noop(mode):
     engine = make_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
         await conn.run_sync(User.metadata.create_all)
@@ -506,25 +506,38 @@ async def test_explicit_clock_respects_daily_cap_and_omits_noop(with_daily_cap):
                 ],
             )
             task_id = env["task1_id"]
+            first, second = env["t1_session_ids"]
             target = str(task_id)
-            if with_daily_cap:
+            if mode != "no-op":
                 task = await db.get(TaskRow, task_id)
                 assert task is not None
                 task.extra_requirements = ["Tối đa 30 phút/ngày"]
                 await db.commit()
+            manual = None
+            if mode in ("manual", "manual_conflict"):
+                moves = [
+                    ManualSessionMoveRequest(session_id=str(first), target_start=next_afternoon.replace(hour=10))
+                ]
+                if mode == "manual_conflict":
+                    moves.append(
+                        ManualSessionMoveRequest(session_id=str(second), target_start=next_afternoon)
+                    )
+                manual = ManualRescheduleEdits(session_moves=moves)
             _, _, changes, feasibility, _ = await reschedule_planner._build_normal_proposal_plan(
                 db, env["user_id"], calc_now=now, trigger_reason="user_reschedule",
-                target_task_id=target, allowed_task_ids=[target],
-                request_text="Đổi sang 10:00 ngày mai" if with_daily_cap else "Đổi sang 09:00",
+                target_task_id=target, allowed_task_ids=[target], manual_edits=manual,
+                request_text="Đổi sang 09:00" if mode == "no-op" else "Đổi sang 10:00 ngày mai",
             )
-            if with_daily_cap:
-                assert feasibility.confirmable
-                moves = {UUID(move.session_id): move.to_start.astimezone(TZ_VN)
-                         for move in changes.sessions_to_move}
-                first, second = env["t1_session_ids"]
-                assert moves[first] == next_afternoon.replace(hour=10)
-                assert moves[second].date() > moves[first].date()
-            else:
+            if mode == "manual_conflict":
+                assert not feasibility.confirmable
+                assert any(r.code == "MAX_DAILY_WORK_EXCEEDED" for r in feasibility.blocking_reasons)
+            elif mode == "no-op":
                 assert not changes.sessions_to_move
+            else:
+                assert feasibility.confirmable
+                proposed = {UUID(move.session_id): move.to_start.astimezone(TZ_VN)
+                            for move in changes.sessions_to_move}
+                assert proposed[first] == next_afternoon.replace(hour=10)
+                assert proposed[second].date() > proposed[first].date()
     finally:
         await engine.dispose()

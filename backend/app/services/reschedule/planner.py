@@ -1753,6 +1753,16 @@ async def _build_normal_proposal_plan(
                 orig_e = _ensure_aware(s_obj.scheduled_end)
                 s_tid_u = step_to_task.get(s_obj.step_id, target_uuid)
                 s_tid = str(s_tid_u) if s_tid_u else None
+                t_obj = tasks_map.get(s_tid_u) if s_tid_u is not None else target_row
+                constraints = _get_constraints(s_tid_u, t_obj)
+                daily_used = daily_work_by_task.setdefault(s_tid_u, {})
+                if not _fits_daily_cap(
+                    mv_start, mv_end, s_obj.work_seconds, constraints.max_daily_work_seconds, daily_used
+                ):
+                    _add_blocking_reason(
+                        "MAX_DAILY_WORK_EXCEEDED",
+                        "Các phiên đã chốt giờ vượt tổng thời gian làm việc tối đa trong ngày.",
+                    )
                 if mv_start != orig_s or mv_end != orig_e:
                     moves.append(
                         ProposedSessionMoveItem(
@@ -1851,9 +1861,13 @@ async def _build_normal_proposal_plan(
             violates_past = s_start < calc_now
             violates_prev_cursor = t_uuid in task_cursors and s_start < task_cursors[t_uuid]
             violates_next_locked = upper_bound is not None and s_end + gap_td > upper_bound
+            violates_daily_cap = not _fits_daily_cap(
+                s_start, s_end, sess.work_seconds, constraints.max_daily_work_seconds, t_daily_used
+            )
 
             needs_auto_shift = (
                 sess.id in cascaded_same_task_session_ids
+                or violates_daily_cap
                 or violates_past
                 or violates_deadline
                 or violates_start_bound
