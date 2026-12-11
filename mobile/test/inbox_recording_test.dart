@@ -1,6 +1,12 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:proplan_va/core/api_client.dart';
+import 'package:proplan_va/providers/task_provider.dart';
+import 'package:proplan_va/screens/focus_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:proplan_va/core/api_session.dart';
 import 'package:proplan_va/providers/focus_provider.dart';
@@ -9,6 +15,21 @@ import 'package:proplan_va/repositories/local_run_repository.dart';
 import 'package:proplan_va/repositories/local_thought_repository.dart';
 import 'package:proplan_va/services/audio_recorder_service.dart';
 import 'package:proplan_va/services/timer_service.dart';
+
+class _OfflineAdapter implements HttpClientAdapter {
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,
+      Stream<List<int>>? requestStream, Future<void>? cancelFuture) async {
+    throw DioException(
+      requestOptions: options,
+      type: DioExceptionType.connectionError,
+      message: 'Offline',
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
 
 class _TestClock implements Clock {
   _TestClock(this.nowTime);
@@ -25,6 +46,8 @@ class _FakeRecorder extends AudioRecorderService {
   _FakeRecorder({this.startError}) : super.taskEntry();
 
   RecorderException? startError;
+  Completer<void>? startGate;
+  Completer<void>? cancelGate;
   final amplitude = StreamController<double>.broadcast();
   int startCalls = 0;
   int cancelCalls = 0;
@@ -42,6 +65,7 @@ class _FakeRecorder extends AudioRecorderService {
     startCalls++;
     lastMaxDuration = maxDuration;
     enhancementAtStart = voiceEnhancement;
+    if (startGate != null) await startGate!.future;
     if (startError != null) throw startError!;
     _recording = true;
   }
@@ -65,6 +89,7 @@ class _FakeRecorder extends AudioRecorderService {
   @override
   Future<void> cancel() async {
     cancelCalls++;
+    if (cancelGate != null) await cancelGate!.future;
     _recording = false;
   }
 }
@@ -153,7 +178,9 @@ void main() {
     await sample(-60);
     expect(provider.isInboxRecording, isTrue);
 
-    await sample(-20); // đang nói
+    await sample(-20); // đang nói (liên tục ≥ 300ms)
+    clock.advance(const Duration(milliseconds: 400));
+    await sample(-20);
     await sample(-60); // bắt đầu im lặng
     clock.advance(const Duration(seconds: 2));
     await sample(-60);
@@ -222,8 +249,12 @@ void main() {
       await pumpEventQueue();
     }
 
+    await sample(double.negativeInfinity); // vừa bấm, chưa nói
+    clock.advance(const Duration(milliseconds: 200));
     await sample(-3); // đang nói
-    clock.advance(const Duration(milliseconds: 500));
+    clock.advance(const Duration(milliseconds: 400));
+    await sample(-5);
+    clock.advance(const Duration(milliseconds: 100));
     await sample(double.negativeInfinity); // ngừng nói: im tuyệt đối
     clock.advance(const Duration(seconds: 2));
     await sample(double.negativeInfinity);
@@ -232,6 +263,106 @@ void main() {
     await sample(double.negativeInfinity);
     expect(provider.isInboxRecording, isFalse);
     expect(saved, hasLength(1));
+  });
+
+  test('Tiếng động lẻ ở phòng ồn không bị tính là đã nói (không tự lưu clip rỗng)',
+      () async {
+    final clock = _TestClock(DateTime.utc(2026, 12, 11, 10));
+    final recorder = _FakeRecorder();
+    final provider = await buildProvider(recorder, clock);
+    addTearDown(provider.dispose);
+    final saved = <ThoughtRecord>[];
+    provider.onInboxRecordingSaved = saved.add;
+
+    await provider.beginInboxRecording();
+    Future<void> sample(double db) async {
+      recorder.amplitude.add(db);
+      await pumpEventQueue();
+    }
+
+    for (var i = 0; i < 4; i++) {
+      await sample(-38); // nền ồn
+      clock.advance(const Duration(milliseconds: 200));
+    }
+    await sample(-20); // tiếng cộc 1 mẫu
+    clock.advance(const Duration(milliseconds: 200));
+    for (var i = 0; i < 25; i++) {
+      await sample(-38);
+      clock.advance(const Duration(milliseconds: 200));
+    }
+    expect(provider.isInboxRecording, isTrue,
+        reason: '5 giây chỉ có nền ồn sau tiếng cộc: chưa nói gì nên chưa lưu');
+    expect(saved, isEmpty);
+  });
+
+  test('Bấm mic 2 lần khi micro đang khởi động chỉ gọi start 1 lần', () async {
+    final clock = _TestClock(DateTime.utc(2026, 12, 11, 10));
+    final recorder = _FakeRecorder()..startGate = Completer<void>();
+    final provider = await buildProvider(recorder, clock);
+    addTearDown(provider.dispose);
+
+    final first = provider.beginInboxRecording();
+    await pumpEventQueue();
+    expect(provider.inboxRecordingState, InboxRecordingState.starting);
+    await provider.beginInboxRecording();
+    recorder.startGate!.complete();
+    await first;
+
+    expect(recorder.startCalls, 1);
+    expect(provider.isInboxRecording, isTrue);
+  });
+
+  test('Rời màn khi micro đang khởi động: hủy ngay sau khi khởi động, không thu ngầm',
+      () async {
+    final clock = _TestClock(DateTime.utc(2026, 12, 11, 10));
+    final recorder = _FakeRecorder()..startGate = Completer<void>();
+    final provider = await buildProvider(recorder, clock);
+    addTearDown(provider.dispose);
+
+    final begin = provider.beginInboxRecording();
+    await pumpEventQueue();
+    await provider.cancelInboxRecording(); // màn Hộp dispose gọi hàm này
+    recorder.startGate!.complete();
+    await begin;
+
+    expect(recorder.cancelCalls, 1);
+    expect(recorder.isRecording, isFalse);
+    expect(provider.inboxRecordingState, InboxRecordingState.idle);
+    expect(provider.thoughts, isEmpty);
+  });
+
+  test('Đang hủy thì Dừng / hết giờ im lặng không lưu chồng lên', () async {
+    final clock = _TestClock(DateTime.utc(2026, 12, 11, 10));
+    final recorder = _FakeRecorder();
+    final provider = await buildProvider(recorder, clock);
+    addTearDown(provider.dispose);
+    final saved = <ThoughtRecord>[];
+    provider.onInboxRecordingSaved = saved.add;
+
+    await provider.beginInboxRecording();
+    recorder.cancelGate = Completer<void>();
+    final cancel = provider.cancelInboxRecording();
+    expect(provider.inboxRecordingState, InboxRecordingState.cancelling);
+    await provider.stopAndSaveInboxRecording();
+    recorder.cancelGate!.complete();
+    await cancel;
+
+    expect(saved, isEmpty);
+    expect(provider.thoughts, isEmpty);
+    expect(provider.inboxRecordingState, InboxRecordingState.idle);
+  });
+
+  test('Provider bị hủy khi đang thu trong Hộp thì hủy luôn bản ghi', () async {
+    final clock = _TestClock(DateTime.utc(2026, 12, 11, 10));
+    final recorder = _FakeRecorder();
+    final provider = await buildProvider(recorder, clock);
+
+    await provider.beginInboxRecording();
+    provider.dispose();
+    await pumpEventQueue();
+
+    expect(recorder.cancelCalls, 1);
+    expect(recorder.isRecording, isFalse);
   });
 
   test('Thiếu quyền micro: báo lỗi rõ, không tạo bản ghi', () async {
@@ -312,4 +443,73 @@ void main() {
     expect(recorder.startCalls, 0);
     expect(errors.single, contains('phiên tập trung'));
   });
+
+  for (final scale in [1.3, 2.0]) {
+    testWidgets(
+        'Hộp suy nghĩ ở 320dp chữ ${scale}×: nút mic và hàng "Đang ghi âm" không tràn',
+        (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final clock = _TestClock(DateTime.utc(2026, 12, 11, 10));
+      final recorder = _FakeRecorder();
+      final dio = Dio()..httpClientAdapter = _OfflineAdapter();
+      final focus = FocusProvider(
+        clock: clock,
+        timer: FocusTimerService(clock: clock),
+        recorder: recorder,
+        api: ApiClient(dio: dio),
+        repository: InMemoryRunRepository(),
+        thoughtRepository: InMemoryThoughtRepository(),
+        outboxRepository: InMemoryOutboxRepository(),
+      );
+      final tasks = TaskProvider(ownerId: 'user_inbox');
+      addTearDown(() {
+        focus.dispose();
+        tasks.dispose();
+      });
+
+      await tester.pumpWidget(MultiProvider(
+        providers: [
+          ChangeNotifierProvider<FocusProvider>.value(value: focus),
+          ChangeNotifierProvider<TaskProvider>.value(value: tasks),
+        ],
+        child: MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(scale)),
+            child: child!,
+          ),
+          home: const ThoughtInboxScreen(),
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      final mic = find.byKey(const ValueKey('thought-inbox-record'));
+      expect(mic, findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Nút mic còn dừng AudioPlayer (plugin không có trong test) trước khi
+      // thu, nên gọi thẳng provider để dựng trạng thái đang ghi.
+      await tester.runAsync(focus.beginInboxRecording);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey('thought-inbox-recording-row')),
+          findsOneWidget);
+      expect(find.textContaining('Đang ghi âm'), findsOneWidget);
+      expect(find.byKey(const ValueKey('thought-inbox-record-cancel')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('thought-inbox-record-stop')),
+          findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const ValueKey('thought-inbox-record-cancel')));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey('thought-inbox-recording-row')),
+          findsNothing);
+      expect(recorder.cancelCalls, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 }

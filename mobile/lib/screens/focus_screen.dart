@@ -3105,14 +3105,21 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
   Widget _buildInboxRecordingRow(BuildContext context, FocusProvider focus) {
     final palette = context.melbel;
     final theme = Theme.of(context);
-    final saving = focus.inboxRecordingState == InboxRecordingState.saving;
-    final label = saving
-        ? 'Đang lưu ghi âm…'
-        : 'Đang ghi âm ${_formatRecordingElapsed(focus.inboxRecordingElapsed)}';
+    final state = focus.inboxRecordingState;
+    final saving = state == InboxRecordingState.saving ||
+        state == InboxRecordingState.cancelling;
+    final starting = state == InboxRecordingState.starting;
+    final label = switch (state) {
+      InboxRecordingState.saving => 'Đang lưu ghi âm…',
+      InboxRecordingState.cancelling => 'Đang hủy…',
+      InboxRecordingState.starting => 'Đang mở micro…',
+      _ =>
+        'Đang ghi âm ${_formatRecordingElapsed(focus.inboxRecordingElapsed)}',
+    };
     return Row(
       key: const ValueKey('thought-inbox-recording-row'),
       children: [
-        if (saving)
+        if (saving || starting)
           const SizedBox(
             width: 14,
             height: 14,
@@ -3143,7 +3150,9 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
             ),
           ),
         ),
-        if (!saving) ...[
+        // Lúc micro đang mở không hiện nút: lần chạm thứ hai của bấm đúp mic
+        // sẽ không rơi trúng Hủy. Rời màn vẫn hủy được (dispose).
+        if (!saving && !starting) ...[
           TextButton(
             key: const ValueKey('thought-inbox-record-cancel'),
             onPressed: () => unawaited(focus.cancelInboxRecording()),
@@ -3178,8 +3187,9 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
     _autoSyncTimer?.cancel();
     final focus = _focusForRecording;
     _detachRecordingCallbacks();
-    if (focus != null && focus.isInboxRecording) {
-      // Rời màn khi đang thu: hủy bản dở, không lưu ngầm.
+    if (focus != null) {
+      // Rời màn khi đang thu hoặc micro còn đang khởi động: hủy bản dở, không
+      // lưu và không thu ngầm.
       unawaited(focus.cancelInboxRecording());
     }
     _audioPlayer.dispose();

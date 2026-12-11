@@ -66,7 +66,11 @@ enum FocusStage {
 }
 
 /// Trạng thái nút ghi âm trực tiếp trong Hộp suy nghĩ (#92, ngoài phiên).
-enum InboxRecordingState { idle, recording, saving }
+///
+/// `starting`: đang chờ micro khởi động (xin quyền, mở phần cứng) — chặn bấm
+/// đúp và cho phép hủy trước khi thu thật. `cancelling`: đang hủy — chặn Dừng
+/// hoặc hết giờ im lặng chạy chồng lên.
+enum InboxRecordingState { idle, starting, recording, saving, cancelling }
 
 class ThoughtRecord {
   const ThoughtRecord({
@@ -2240,6 +2244,7 @@ class FocusProvider extends ChangeNotifier {
   Timer? _inboxTicker;
   StreamSubscription<double>? _inboxAmplitudeSub;
   final _InboxSilenceDetector _inboxSilence = _InboxSilenceDetector();
+  bool _inboxCancelRequested = false;
 
   /// Màn Hộp suy nghĩ đăng ký để hiện SnackBar thành công / thất bại cho cả
   /// trường hợp tự dừng (im lặng, hết thời lượng).
@@ -2269,6 +2274,10 @@ class FocusProvider extends ChangeNotifier {
           'Đang có phiên tập trung. Hãy dùng nút Cất suy nghĩ trong phiên.');
       return;
     }
+    // Khóa ngay trước khi await để lần bấm thứ hai bị chặn ở guard phía trên.
+    _inboxRecordingState = InboxRecordingState.starting;
+    _inboxCancelRequested = false;
+    _notify();
     try {
       // Giới hạn của service để dư ra; giới hạn thật do [_inboxMaxTimer] giữ,
       // tránh callback onAutoStopped của UF4 lưu nhầm thành suy nghĩ trong phiên.
@@ -2282,7 +2291,24 @@ class FocusProvider extends ChangeNotifier {
       }
     } catch (error) {
       recorder.resetFailures();
-      onInboxRecordingFailed?.call(_inboxErrorMessage(error));
+      _inboxRecordingState = InboxRecordingState.idle;
+      _inboxCancelRequested = false;
+      if (!_disposed) {
+        onInboxRecordingFailed?.call(_inboxErrorMessage(error));
+        _notify();
+      }
+      return;
+    }
+    if (_inboxCancelRequested || _disposed) {
+      // Rời màn / Hủy / provider bị hủy trong lúc micro khởi động: dừng ngay,
+      // không để thu ngầm.
+      try {
+        await recorder.cancel();
+      } catch (_) {}
+      recorder.resetFailures();
+      _inboxRecordingState = InboxRecordingState.idle;
+      _inboxCancelRequested = false;
+      if (!_disposed) _notify();
       return;
     }
     _inboxRecordingState = InboxRecordingState.recording;
@@ -2339,15 +2365,23 @@ class FocusProvider extends ChangeNotifier {
   }
 
   Future<void> cancelInboxRecording() async {
+    if (_inboxRecordingState == InboxRecordingState.starting) {
+      // beginInboxRecording sẽ hủy ngay khi micro khởi động xong.
+      _inboxCancelRequested = true;
+      return;
+    }
     if (_inboxRecordingState != InboxRecordingState.recording) return;
+    // Đổi trạng thái TRƯỚC khi await để Dừng / hết giờ im lặng không lọt vào.
+    _inboxRecordingState = InboxRecordingState.cancelling;
     _stopInboxTimers();
+    _notify();
     try {
       await recorder.cancel();
     } catch (_) {}
     recorder.resetFailures();
     _inboxRecordingState = InboxRecordingState.idle;
     _inboxRecordingStartedAt = null;
-    _notify();
+    if (!_disposed) _notify();
   }
 
   void _stopInboxTimers() {
@@ -3509,6 +3543,14 @@ class FocusProvider extends ChangeNotifier {
     _checkInExpiryTicker?.cancel();
     _stopOfflineProbe();
     _stopInboxTimers();
+    if (_inboxRecordingState == InboxRecordingState.starting) {
+      _inboxCancelRequested = true;
+    } else if (_inboxRecordingState == InboxRecordingState.recording) {
+      _inboxRecordingState = InboxRecordingState.cancelling;
+      try {
+        unawaited(recorder.cancel().catchError((_) {}));
+      } catch (_) {}
+    }
     onInboxRecordingSaved = null;
     onInboxRecordingFailed = null;
     _undoExpiry?.cancel();
@@ -3542,14 +3584,34 @@ class _InboxSilenceDetector {
   static const double maxSilenceDb = -30;
   static const double dropFromPeakDb = 15;
 
+  /// Giọng nói phải to hơn tiếng nền ít nhất chừng này…
+  static const double aboveNoiseDb = 10;
+
+  /// …và kéo dài liên tục ít nhất chừng này, để một tiếng động lẻ (cộc, gõ
+  /// bàn) không bị tính là đã nói rồi tự lưu clip rỗng.
+  static const Duration minSpeech = Duration(milliseconds: 300);
+
   bool _heardSpeech = false;
   double _peakDb = -160;
+  double? _noiseDb;
+  DateTime? _speechStartedAt;
+  double _candidatePeakDb = -160;
   DateTime? _silenceStartedAt;
 
   void reset() {
     _heardSpeech = false;
     _peakDb = -160;
+    _noiseDb = null;
+    _speechStartedAt = null;
+    _candidatePeakDb = -160;
     _silenceStartedAt = null;
+  }
+
+  double get _speechGateDb {
+    final noise = _noiseDb;
+    if (noise == null) return speechThresholdDb;
+    final gate = noise + aboveNoiseDb;
+    return gate > speechThresholdDb ? gate : speechThresholdDb;
   }
 
   bool onSample(double db, DateTime timestamp) {
@@ -3557,11 +3619,32 @@ class _InboxSilenceDetector {
     // Lọc ồn làm khoảng lặng thành im tuyệt đối: micro báo -Infinity. Đó là
     // im lặng thật, phải được đếm, nếu không phòng yên tĩnh sẽ không tự lưu.
     if (db == double.negativeInfinity) db = -160;
-    if (db >= speechThresholdDb) {
-      _heardSpeech = true;
-      if (db > _peakDb) _peakDb = db;
+
+    if (!_heardSpeech) {
+      if (_noiseDb == null) {
+        // Mẫu đầu tiên (~0,2 giây sau khi bấm) lấy làm tiếng nền ban đầu: phòng
+        // ồn -38 dB vượt ngưỡng cố định -40 dB nên không thể coi là giọng nói.
+        _noiseDb = db;
+        return false;
+      }
+      if (db >= _speechGateDb) {
+        _speechStartedAt ??= timestamp;
+        if (db > _candidatePeakDb) _candidatePeakDb = db;
+        if (timestamp.difference(_speechStartedAt!) >= minSpeech) {
+          _heardSpeech = true;
+          _peakDb = _candidatePeakDb;
+        }
+      } else {
+        _speechStartedAt = null;
+        _candidatePeakDb = -160;
+        // Ước lượng tiếng nền từ các mẫu không phải giọng nói.
+        final noise = _noiseDb;
+        _noiseDb = noise == null ? db : noise * 0.8 + db * 0.2;
+      }
+      return false;
     }
-    if (!_heardSpeech) return false;
+
+    if (db > _peakDb) _peakDb = db;
     final silenceDb =
         (_peakDb - dropFromPeakDb).clamp(minSilenceDb, maxSilenceDb);
     if (db <= silenceDb) {
