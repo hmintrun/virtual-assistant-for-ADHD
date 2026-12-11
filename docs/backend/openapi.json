@@ -16282,9 +16282,10 @@
         "properties": {
           "text": {
             "type": "string",
-            "maxLength": 600,
+            "maxLength": 2000,
             "minLength": 1,
-            "title": "Text"
+            "title": "Text",
+            "description": "Giới hạn tải lên là 2.000 ký tự. Cả hai endpoint TTS từ chối văn bản vượt VOICE_TTS_MAX_CHARS của máy chủ (mặc định 600), trả 422 TTS_TEXT_TOO_LONG."
           },
           "voice": {
             "anyOf": [

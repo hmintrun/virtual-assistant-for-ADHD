@@ -1,4 +1,4 @@
-"""Tests for Issue #100: TtsSynthesizeRequest.text (max_length=600) & CalendarRefreshResponse."""
+"""Tests for Issue #100: giới hạn runtime TTS & CalendarRefreshResponse."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from app.api.deps import get_current_user, get_db
-from app.core.config import settings
+from app.core.config import MAX_TTS_TEXT_CHARS, Settings
 from app.core.database import make_engine, session_factory
 from app.core.security import resolve_dev_current_user
 from app.main import app
@@ -28,6 +28,7 @@ from app.services.calendar_service import _resolve_uuid
 from app.services.credential_crypto import encrypt_credentials
 from app.services.google_calendar_client import reset_fake_calendar_client
 from app.services.voice_service import FakeTtsProvider, TtsService
+from tests.test_gemini_tts_stream import _FakeModels, _response, _streamer
 
 DOCS = Path(__file__).resolve().parents[2] / "docs/backend"
 
@@ -59,20 +60,22 @@ async def client_db():
         reset_fake_calendar_client()
 
 
-def test_tts_request_schema_matches_runtime_max_chars():
-    assert settings.VOICE_TTS_MAX_CHARS == 600
+def test_tts_request_schema_matches_configurable_ceiling():
+    assert Settings.model_fields["VOICE_TTS_MAX_CHARS"].default == 600
     field_info = TtsSynthesizeRequest.model_fields["text"]
     max_len_meta = next(
         (m.max_length for m in field_info.metadata if hasattr(m, "max_length")),
         None,
     )
-    assert max_len_meta == 600
+    config_max = next(m.le for m in Settings.model_fields["VOICE_TTS_MAX_CHARS"].metadata if hasattr(m, "le"))
+    assert max_len_meta == config_max == MAX_TTS_TEXT_CHARS
 
 
-def test_openapi_snapshot_reflects_tts_600_and_calendar_refresh_dto():
+def test_openapi_snapshot_describes_tts_limit_and_calendar_refresh_dto():
     spec = json.loads((DOCS / "openapi.json").read_text(encoding="utf-8"))
     tts_text = spec["components"]["schemas"]["TtsSynthesizeRequest"]["properties"]["text"]
-    assert tts_text["maxLength"] == 600
+    assert tts_text["maxLength"] == MAX_TTS_TEXT_CHARS
+    assert "VOICE_TTS_MAX_CHARS" in tts_text["description"]
     assert tts_text["minLength"] == 1
 
     cal_schema = spec["components"]["schemas"]["CalendarRefreshResponse"]
@@ -98,27 +101,35 @@ def test_openapi_snapshot_reflects_tts_600_and_calendar_refresh_dto():
         assert data_ref.endswith("/CalendarRefreshResponse")
 
 
+@pytest.mark.parametrize("endpoint", ["tts", "tts/stream"])
 @pytest.mark.parametrize(
-    ("text", "expected_status"),
+    ("limit", "length", "expected_status", "error_code"),
     [
-        ("Ă" * 599, 200),
-        ("Tiếng Việt có dấu 🐱🎯" * 30, 200),  # 20 chars * 30 = 600 exact boundary
-        ("Ă" * 601, 422),
-        ("Ă" * 2000, 422),
+        (600, 599, 200, None),
+        (600, 600, 200, None),
+        (600, 601, 422, "TTS_TEXT_TOO_LONG"),
+        (1000, 800, 200, None),
+        (400, 401, 422, "TTS_TEXT_TOO_LONG"),
+        (2000, 2000, 200, None),
+        (2000, 2001, 422, "VALIDATION_ERROR"),
     ],
 )
-async def test_tts_endpoint_boundary_lengths(client_db, text: str, expected_status: int):
+async def test_tts_endpoint_boundary_lengths(client_db, endpoint, limit, length, expected_status, error_code):
     client, _ = client_db
-    fake_tts = TtsService(FakeTtsProvider(), max_chars=settings.VOICE_TTS_MAX_CHARS)
-    with patch("app.api.v1.voice.get_tts_service", return_value=fake_tts):
-        resp = await client.post("/api/v1/voice/tts", json={"text": text})
+    fake_tts = TtsService(FakeTtsProvider(), max_chars=limit)
+    fake_streamer = _streamer(_FakeModels([_response(b"\x00\x00")]), max_chars=limit)
+    with (
+        patch("app.api.v1.voice.get_tts_service", return_value=fake_tts),
+        patch("app.api.v1.voice.get_gemini_tts_streamer", return_value=fake_streamer),
+    ):
+        resp = await client.post(f"/api/v1/voice/{endpoint}", json={"text": "Ă" * length})
     assert resp.status_code == expected_status, resp.text
-    if expected_status == 200:
-        body = resp.json()
-        assert body["data"]["provider"] == "fake"
+    if error_code:
+        assert resp.json()["error"]["code"] == error_code
+    elif endpoint == "tts":
+        assert resp.json()["data"]["provider"] == "fake"
     else:
-        body = resp.json()
-        assert body["error"]["code"] == "VALIDATION_ERROR"
+        assert resp.content == b"\x00\x00"
 
 
 async def test_calendar_refresh_and_sync_now_return_integer_dto(client_db):
