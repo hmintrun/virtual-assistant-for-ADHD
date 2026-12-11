@@ -94,6 +94,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   bool _checkInTranscribing = false;
   bool _checkInOnDeviceOnly = false;
   String? _checkInVoiceHint;
+  int? _seenThoughtSavedSignal;
 
   ({String title, IconData icon}) _runErrorBannerMeta(FocusProvider focus) {
     return switch (focus.runErrorCode) {
@@ -506,9 +507,28 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// #87: cất suy nghĩ xong vẫn ở lại màn tập trung; chỉ hiện SnackBar nhẹ
+  /// kèm Hoàn tác 5 giây (Project.md §7.2). Lần build đầu chỉ ghi nhận mốc để
+  /// không hiện lại SnackBar cũ khi mở lại màn hình.
+  void _maybeShowThoughtSavedSnackBar(FocusProvider focus) {
+    final signal = focus.thoughtSavedSignal;
+    final seen = _seenThoughtSavedSignal;
+    _seenThoughtSavedSignal = signal;
+    if (seen == null || signal == seen) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      showMelbelUndoSnackBar(
+        context,
+        message: 'Đã cất vào Hộp suy nghĩ',
+        onUndo: () => unawaited(focus.undoLastThought()),
+      );
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final focus = context.watch<FocusProvider>();
+    _maybeShowThoughtSavedSnackBar(focus);
     final session = focus.session;
     final runId = focus.serverRunId;
     if (focus.stage == FocusStage.ended &&
@@ -795,7 +815,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       case FocusStage.recovery:
         return 'Tiếp tục phiên';
       case FocusStage.thoughtSaved:
-        return 'Đã cất suy nghĩ';
+        return 'Tập trung chuyên sâu';
       case FocusStage.saveFailed:
         return 'Chưa lưu được ghi âm';
       case FocusStage.textFallback:
@@ -822,13 +842,12 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       case FocusStage.lateStart:
         return _late(context, focus, session);
       case FocusStage.active:
+      case FocusStage.thoughtSaved:
         return _active(context, focus, session);
       case FocusStage.breakTime:
         return _break(context, focus, session);
       case FocusStage.recovery:
         return _recovery(context, focus, session);
-      case FocusStage.thoughtSaved:
-        return _thoughtSaved(context, focus, session);
       case FocusStage.saveFailed:
         return _saveFailed(context, focus, session);
       case FocusStage.textFallback:
@@ -1953,38 +1972,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _thoughtSaved(
-    BuildContext context,
-    FocusProvider focus,
-    FocusSessionInfo session,
-  ) {
-    return MelbelEntrance(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          FocusSessionSummaryCard(session: session, compact: true),
-          const SizedBox(height: 14),
-          _captureClock(context, focus),
-          const SizedBox(height: 14),
-          const FocusInfoCard(
-            icon: Icons.check_circle_outline_rounded,
-            title: 'Đã cất suy nghĩ',
-            subtitle: 'Đã cất vào Hộp suy nghĩ và đồng bộ tài khoản.',
-            tone: MelbelCardTone.sage,
-          ),
-          if (focus.canUndoThought) ...[
-            const SizedBox(height: 12),
-            SecondaryCta(
-              label: 'Hoàn tác trong 5 giây',
-              icon: Icons.undo_rounded,
-              onPressed: focus.undoLastThought,
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
   Widget _saveFailed(
     BuildContext context,
     FocusProvider focus,
@@ -2705,12 +2692,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       builder: (_) => const _QuickTypeThoughtSheet(),
     );
     if (savedText == null || savedText.isEmpty || !context.mounted) return;
-    await focus.saveQuickThought(savedText);
-    if (!context.mounted) return;
-    showMelbelSnackBar(
-      context,
-      'Đã cất vào Hộp suy nghĩ và đồng bộ tài khoản.',
-    );
+    // Trong phiên: cùng đường lưu với ghi âm để có Hoàn tác 5 giây (#87).
+    await focus.saveTextThought(savedText);
   }
 
   Future<void> _showThoughts(BuildContext context, FocusProvider focus) =>

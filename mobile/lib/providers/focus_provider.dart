@@ -59,6 +59,9 @@ enum FocusStage {
   active,
   breakTime,
   recovery,
+
+  /// Giữ lại chỉ để đọc snapshot cũ đã lưu trên máy; không còn được đặt mới.
+  /// Cất suy nghĩ giờ giữ nguyên màn tập trung và báo bằng SnackBar (#87).
   thoughtSaved,
   saveFailed,
   textFallback,
@@ -790,7 +793,7 @@ class FocusProvider extends ChangeNotifier {
   int _restoreGeneration = 0;
   Timer? _undoExpiry;
   Timer? _deleteUndoExpiry;
-  Timer? _toastExpiry;
+  int _thoughtSavedSignal = 0;
   bool _isFlushingOutbox = false;
   bool _isLoadingThoughts = false;
   final Set<String> _undoneThoughtIds = {};
@@ -886,6 +889,11 @@ class FocusProvider extends ChangeNotifier {
   FocusStage get stage => _stage;
   FocusStage get resumeStage => _resumeStage;
   List<ThoughtRecord> get thoughts => List.unmodifiable(_thoughts);
+
+  /// Tăng 1 mỗi lần cất suy nghĩ trong phiên thành công (kể cả khi ghi âm tự
+  /// dừng vì hết thời lượng). Màn tập trung theo dõi giá trị này để hiện
+  /// SnackBar "Đã cất" kèm Hoàn tác 5 giây mà không đổi màn hình (#87).
+  int get thoughtSavedSignal => _thoughtSavedSignal;
   int get remainingSeconds => timer.remainingSeconds;
   int get microTaskRemainingSeconds => microTaskTimer.remainingSeconds;
   double get progress => timer.progress;
@@ -1103,6 +1111,9 @@ class FocusProvider extends ChangeNotifier {
         (stage) => stage.name == json['stage'],
         orElse: () => FocusStage.active,
       );
+      if (_resumeStage == FocusStage.thoughtSaved) {
+        _resumeStage = FocusStage.active;
+      }
       try {
         _dndApplied = supportsDnd && await dnd.isAppliedFor(_focusOwnerId);
       } catch (_) {
@@ -2187,14 +2198,19 @@ class FocusProvider extends ChangeNotifier {
     unawaited(_confirmAudioSaved());
     _recordingAttempts = 0;
     recorder.resetFailures();
-    if (_stage != FocusStage.thoughtSaved) _resumeStage = _stage;
-    _stage = FocusStage.thoughtSaved;
-    _toastExpiry?.cancel();
-    _toastExpiry = Timer(const Duration(seconds: 5), () {
-      if (_stage == FocusStage.thoughtSaved) _stage = _resumeStage;
-      _notify();
-    });
+    _markThoughtSavedInSession();
     _scheduleOutboxFlush();
+  }
+
+  /// Sau khi cất thành công: ở lại màn tập trung, chỉ phát tín hiệu cho UI hiện
+  /// SnackBar. Nếu đang ở màn lỗi thu/nhập chữ dự phòng thì quay lại phiên.
+  void _markThoughtSavedInSession() {
+    if (_stage == FocusStage.saveFailed ||
+        _stage == FocusStage.textFallback ||
+        _stage == FocusStage.thoughtSaved) {
+      _stage = FocusStage.active;
+    }
+    _thoughtSavedSignal++;
   }
 
   Future<void> _onAutoRecordingSaved(ThoughtRecording recording) async {
@@ -2303,15 +2319,7 @@ class FocusProvider extends ChangeNotifier {
     await _saveThought(thought);
     _recordingAttempts = 0;
     recorder.resetFailures();
-    if (_stage != FocusStage.thoughtSaved) {
-      _resumeStage = _stage;
-    }
-    _stage = FocusStage.thoughtSaved;
-    _toastExpiry?.cancel();
-    _toastExpiry = Timer(const Duration(seconds: 5), () {
-      if (_stage == FocusStage.thoughtSaved) _stage = _resumeStage;
-      _notify();
-    });
+    _markThoughtSavedInSession();
     _scheduleOutboxFlush();
     await _persistRun();
     _notify();
@@ -2336,7 +2344,6 @@ class FocusProvider extends ChangeNotifier {
   Future<void> undoLastThought() async {
     if (!canUndoThought || _thoughts.isEmpty) return;
     _undoExpiry?.cancel();
-    _toastExpiry?.cancel();
     final thought = _thoughts.removeAt(0);
     _undoneThoughtIds.add(thought.clientThoughtId);
     if (thought.localAudioPath != null) {
@@ -2351,7 +2358,6 @@ class FocusProvider extends ChangeNotifier {
     if (_outboxRepository != null) {
       await _outboxRepository.cancelOutboxRecord(thought.clientThoughtId);
     }
-    if (_stage == FocusStage.thoughtSaved) _stage = _resumeStage;
     _scheduleOutboxFlush();
     await _persistRun();
     _notify();
@@ -3350,7 +3356,6 @@ class FocusProvider extends ChangeNotifier {
     _stopOfflineProbe();
     _undoExpiry?.cancel();
     _deleteUndoExpiry?.cancel();
-    _toastExpiry?.cancel();
     final voice = _voicePlayback;
     if (voice != null) {
       unawaited(voice.dispose().catchError((_) {}));
