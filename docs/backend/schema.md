@@ -386,7 +386,10 @@ API liên quan: [dòng 24](https://docs.google.com/spreadsheets/d/1RTI0Hv0DydDX5
 | `linked_draft_id` | string \| null | Nháp tạo việc từ suy nghĩ; chưa chứng minh đã tạo Task. |
 | `converted_task_id` | string \| null | Task thật sau UF2 xác nhận và lưu thành công. |
 | `capture_state` | string enum | Đang thu, đã lưu (`saved`), hoặc `failed`; `GET /api/v1/thoughts` tự động lọc bỏ `capture_state == "failed"` và chặn cursor `failed` (`422`). |
-| `retention_expires_at` | date-time \| null | Mốc giữ/xóa khi đã có chính sách; null khi chưa áp dụng. Không mặc định một số ngày khi nhóm chưa chốt. |
+| `retention_expires_at` | date-time \| null | Mốc hết hạn lưu trữ file âm thanh trên server (`created_at + 30 ngày` khi tải audio lên); `maintenance_worker` dọn blob quá hạn ở bảng `thought_audio_blobs` và đặt `audio_storage_ref = null` nhưng vẫn giữ nguyên bản ghi `Thought`. |
+| `has_audio` | boolean | Cờ báo Thought có file audio khả dụng trên server hay không (mặc định `false`; không select cột `BYTEA`). |
+| `audio_byte_size` | integer \| null | Kích thước (bytes, tối đa `10 MB`) của audio lưu trong `thought_audio_blobs`, tách riêng khỏi truy vấn cột nhị phân `data`. |
+| `audio_storage_ref` | string \| null | Tham chiếu lưu trữ server (`db://thought_audio_blobs/{thought_id}`); tự động về `null` khi hết hạn TTL 30 ngày hoặc khi xóa blob. |
 | `created_at` | date-time \| null | *(BE-UF4-02)* Thời điểm tạo Thought (UTC `AwareDatetime`) để hiển thị trong Inbox. |
 | `thought_id` | string | Trường bổ sung từ response Sheet; mã tài nguyên hoặc liên kết server. |
 | `thought_revision` | integer | Trường bổ sung từ response Sheet; xem điều kiện trả của endpoint tương ứng (kể cả `current_revisions.thought_revision` khi `DELETE` trả `409`). |
@@ -969,7 +972,10 @@ Bảng này là chỉ mục, không thay request validation. Các trường dư�
 | 25 | GET `/api/v1/thoughts` | query: limit; body: null |
 | 26 | GET `/api/v1/thoughts/{thought_id}` | path: thought_id; body: null |
 | 27 | POST `/api/v1/thoughts/{thought_id}/draft` | path: thought_id; body: expected_thought_revision, text_content |
-| 28 | DELETE `/api/v1/thoughts/{thought_id}` | path: thought_id; body: expected_thought_revision |
+| 28 | DELETE `/api/v1/thoughts/{thought_id}` | path: thought_id; body: expected_thought_revision (xóa đồng thời blob trong `thought_audio_blobs`) |
+| 28a | PUT `/api/v1/thoughts/{thought_id}/audio` | path: thought_id; header: `Idempotency-Key`; body: multipart `file` hoặc nhị phân thô `.m4a`/`.aac`/`.wav` ($\le 10\text{ MB}$) |
+| 28b | GET `/api/v1/thoughts/{thought_id}/audio` | path: thought_id; body: null (trả luồng nhị phân kèm `Content-Type` và `ETag`) |
+| 28c | POST `/api/v1/thoughts/{thought_id}/transcribe` | path: thought_id; header: `Idempotency-Key`; body: null (STT 3 tầng từ `audio_storage_ref`, giữ Zero-AI guard) |
 | 29 | GET `/api/v1/runs/{run_id}/check-ins` | path: run_id; query: kind; body: null |
 | 30 | POST `/api/v1/runs/{run_id}/check-ins` | path: run_id; body: kind, asked_at, expected_run_revision |
 | 31 | PUT `/api/v1/check-ins/{checkin_id}/response` | path: checkin_id; body: expected_response_revision, responded_at, session_outcome, step_completed, task_completed, skip_scope, remaining_note |
@@ -2585,6 +2591,9 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
             "thought_revision": 1,
             "linked_draft_id": null,
             "converted_task_id": null,
+            "has_audio": false,
+            "audio_byte_size": null,
+            "audio_storage_ref": null,
             "retention_expires_at": null,
             "created_at": "2026-11-20T03:00:00Z"
           },

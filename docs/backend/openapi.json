@@ -4577,6 +4577,219 @@
         }
       }
     },
+    "/api/v1/thoughts/{thought_id}/audio": {
+      "put": {
+        "tags": [
+          "Thoughts - UF4"
+        ],
+        "summary": "Upload Thought Audio",
+        "description": "Tải lên file ghi âm thô (.m4a/.aac/.wav) của Thought; cap RAM <= 10 MB trước khi lưu PostgreSQL.",
+        "operationId": "upload_thought_audio_api_v1_thoughts__thought_id__audio_put",
+        "security": [
+          {
+            "AppBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "thought_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Thought Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope_ThoughtAudioUploadResult_"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Không tìm thấy Thought",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "File âm thanh vượt quá 10 MB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "File rỗng hoặc sai định dạng âm thanh",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Thoughts - UF4"
+        ],
+        "summary": "Download Thought Audio",
+        "description": "Tải xuống nhị phân file ghi âm của Thought cho chủ sở hữu.",
+        "operationId": "download_thought_audio_api_v1_thoughts__thought_id__audio_get",
+        "security": [
+          {
+            "AppBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "thought_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Thought Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "audio/mp4": {},
+              "audio/aac": {},
+              "audio/wav": {}
+            }
+          },
+          "404": {
+            "description": "Không tìm thấy Thought hoặc audio đã hết hạn",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/thoughts/{thought_id}/transcribe": {
+      "post": {
+        "tags": [
+          "Thoughts - UF4"
+        ],
+        "summary": "Transcribe Thought Audio",
+        "description": "Phiên âm từ file audio đã lưu trên server (tuân thủ Zero-AI guard ngoài phiên).",
+        "operationId": "transcribe_thought_audio_api_v1_thoughts__thought_id__transcribe_post",
+        "security": [
+          {
+            "AppBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "thought_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Thought Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope_ThoughtTranscribeResult_"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Không tìm thấy Thought hoặc file ghi âm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Đang có phiên tập trung chạy (Zero-AI guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/thoughts/{thought_id}/draft": {
       "post": {
         "tags": [
@@ -14414,6 +14627,23 @@
         ],
         "title": "SuccessEnvelope[Task]"
       },
+      "SuccessEnvelope_ThoughtAudioUploadResult_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ThoughtAudioUploadResult"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "SuccessEnvelope[ThoughtAudioUploadResult]"
+      },
       "SuccessEnvelope_ThoughtData_": {
         "properties": {
           "data": {
@@ -14481,6 +14711,23 @@
           "meta"
         ],
         "title": "SuccessEnvelope[ThoughtToDraftResult]"
+      },
+      "SuccessEnvelope_ThoughtTranscribeResult_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ThoughtTranscribeResult"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "SuccessEnvelope[ThoughtTranscribeResult]"
       },
       "SuccessEnvelope_TokenBundle_": {
         "properties": {
@@ -15594,6 +15841,63 @@
         ],
         "title": "TaskSummary"
       },
+      "ThoughtAudioUploadResult": {
+        "properties": {
+          "thought_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Thought Id"
+          },
+          "thought_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Thought Revision"
+          },
+          "audio_storage_ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Audio Storage Ref"
+          },
+          "content_type": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Content Type"
+          },
+          "byte_size": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Byte Size"
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Sha256"
+          },
+          "retention_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Retention Expires At"
+          },
+          "idempotent_replay": {
+            "type": "boolean",
+            "title": "Idempotent Replay",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "thought_id",
+          "thought_revision",
+          "audio_storage_ref",
+          "content_type",
+          "byte_size",
+          "sha256",
+          "retention_expires_at"
+        ],
+        "title": "ThoughtAudioUploadResult"
+      },
       "ThoughtCreateRequest": {
         "properties": {
           "client_thought_id": {
@@ -15736,6 +16040,34 @@
               }
             ],
             "title": "Converted Task Id"
+          },
+          "has_audio": {
+            "type": "boolean",
+            "title": "Has Audio",
+            "default": false
+          },
+          "audio_byte_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Byte Size"
+          },
+          "audio_storage_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Storage Ref"
           },
           "retention_expires_at": {
             "anyOf": [
@@ -15898,6 +16230,38 @@
           "draft"
         ],
         "title": "ThoughtToDraftResult"
+      },
+      "ThoughtTranscribeResult": {
+        "properties": {
+          "thought_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Thought Id"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Text"
+          },
+          "input_source": {
+            "type": "string",
+            "const": "thought",
+            "title": "Input Source",
+            "default": "thought"
+          },
+          "low_confidence": {
+            "type": "boolean",
+            "title": "Low Confidence",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "thought_id",
+          "text"
+        ],
+        "title": "ThoughtTranscribeResult"
       },
       "TimeBudgetBreakdown": {
         "properties": {

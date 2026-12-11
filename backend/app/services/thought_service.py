@@ -1,6 +1,7 @@
-"""W07: cất metadata không gọi AI; tạo Draft sau phiên và giữ liên kết nguồn."""
+"""W07: cất metadata không gọi AI; quản lý audio nhị phân, phiên âm STT và tạo Draft sau phiên."""
 
-from typing import Literal, cast
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, or_, select, update
@@ -13,6 +14,7 @@ from app.models.thought import Thought
 from app.repositories import run_repository, thought_repository
 from app.schemas.draft import PlanningDraft
 from app.schemas.thought import (
+    ThoughtAudioUploadResult,
     ThoughtCreateRequest,
     ThoughtData,
     ThoughtDeleteRequest,
@@ -20,8 +22,85 @@ from app.schemas.thought import (
     ThoughtListResult,
     ThoughtToDraftRequest,
     ThoughtToDraftResult,
+    ThoughtTranscribeResult,
 )
 from app.services import command_service, draft_service
+from app.services.thought_audio_storage import (
+    THOUGHT_AUDIO_TTL_DAYS,
+    ThoughtAudioBlobData,
+    ThoughtAudioMetadata,
+    compute_audio_sha256,
+    detect_and_validate_thought_audio,
+    get_thought_audio_storage,
+)
+from app.services.user_vocabulary_service import get_user_vocabulary_service
+from app.services.voice_service import SttError, SttErrorCode, get_voice_service
+
+_STT_ERROR_MAP: dict[SttErrorCode, tuple[int, str, str, str]] = {
+    SttErrorCode.NO_SPEECH: (
+        422,
+        "NO_SPEECH_DETECTED",
+        "Chưa nghe rõ lời nói trong bản ghi. Bạn thử nói lại gần micro hơn hoặc gõ chữ nhé.",
+        "record_again_or_type",
+    ),
+    SttErrorCode.UNSUPPORTED_AUDIO: (
+        422,
+        "UNSUPPORTED_AUDIO",
+        "File âm thanh không đọc được. Bạn thử ghi âm lại hoặc gõ chữ nhé.",
+        "record_again_or_type",
+    ),
+    SttErrorCode.AUDIO_TOO_LARGE: (
+        413,
+        "AUDIO_TOO_LARGE",
+        "Bản ghi quá dài. Bạn thử nói ngắn gọn hơn hoặc gõ chữ nhé.",
+        "record_again_or_type",
+    ),
+    SttErrorCode.PROVIDER_UNAVAILABLE: (
+        503,
+        "STT_UNAVAILABLE",
+        "Dịch vụ nhận giọng nói tạm thời chưa sẵn sàng. Bạn có thể nói lại hoặc gõ chữ.",
+        "use_on_device_stt_or_type",
+    ),
+    SttErrorCode.RATE_LIMITED: (
+        503,
+        "STT_RATE_LIMITED",
+        "Dịch vụ nhận giọng nói đang bận. Bạn có thể nói lại hoặc gõ chữ.",
+        "use_on_device_stt_or_type",
+    ),
+    SttErrorCode.TIMEOUT: (
+        504,
+        "STT_TIMEOUT",
+        "Nhận giọng nói mất nhiều thời gian hơn dự kiến. Bạn có thể nói lại hoặc gõ chữ.",
+        "use_on_device_stt_or_type",
+    ),
+    SttErrorCode.PROVIDER_ERROR: (
+        503,
+        "STT_PROVIDER_ERROR",
+        "Dịch vụ nhận giọng nói gặp sự cố. Bạn có thể nói lại hoặc gõ chữ.",
+        "use_on_device_stt_or_type",
+    ),
+}
+
+_EXT_BY_CONTENT_TYPE: dict[str, str] = {
+    "audio/wav": "thought.wav",
+    "audio/mp4": "thought.m4a",
+    "audio/aac": "thought.aac",
+}
+
+
+def _stt_error_to_app_error(exc: SttError) -> AppError:
+    status_code, code, message, next_action = _STT_ERROR_MAP[exc.code]
+    return AppError(
+        status_code=status_code,
+        code=code,
+        message=message,
+        next_action=next_action,
+        retryable=exc.retryable,
+    )
+
+
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 def _error(code: str, message: str, *, status: int = 422, revision: int | None = None) -> AppError:
@@ -57,7 +136,11 @@ async def _get(db: AsyncSession, user_id: str, thought_id: str) -> Thought:
     return row
 
 
-def _data(row: Thought, linked: thought_repository.ThoughtLinks | None = None) -> ThoughtData:
+def _data(
+    row: Thought,
+    linked: thought_repository.ThoughtLinks | None = None,
+    audio_meta: ThoughtAudioMetadata | None = None,
+) -> ThoughtData:
     return ThoughtData(
         thought_id=str(row.id),
         thought_revision=row.revision,
@@ -67,6 +150,9 @@ def _data(row: Thought, linked: thought_repository.ThoughtLinks | None = None) -
         capture_state=row.capture_state,
         attempt_count=row.attempt_count,
         text_content=row.text_content,
+        has_audio=(audio_meta is not None) or bool(row.audio_storage_ref),
+        audio_byte_size=audio_meta.byte_size if audio_meta is not None else None,
+        audio_storage_ref=row.audio_storage_ref,
         retention_expires_at=row.retention_expires_at,
         created_at=row.created_at,
         linked_draft_id=str(linked.draft.id) if linked else None,
@@ -123,7 +209,10 @@ async def capture_thought(
                 row.text_content = payload.text_content
     await db.flush()
     links = await thought_repository.get_links(db, owner, [row.id])
-    return _data(row, links.get(row.id))
+    audio_map = await get_thought_audio_storage().get_audio_metadata_map(
+        db, user_id=owner, thought_ids=[row.id]
+    )
+    return _data(row, links.get(row.id), audio_map.get(row.id))
 
 
 async def list_thoughts(
@@ -152,17 +241,245 @@ async def list_thoughts(
         )
     )
     page = rows[:limit]
-    links = await thought_repository.get_links(db, owner, [r.id for r in page]) if page else {}
+    page_ids = [r.id for r in page]
+    links = await thought_repository.get_links(db, owner, page_ids) if page else {}
+    audio_map = (
+        await get_thought_audio_storage().get_audio_metadata_map(
+            db, user_id=owner, thought_ids=page_ids
+        )
+        if page
+        else {}
+    )
     return ThoughtListResult(
-        items=[_data(row, links.get(row.id)) for row in page],
+        items=[_data(row, links.get(row.id), audio_map.get(row.id)) for row in page],
         next_cursor=str(page[-1].id) if len(rows) > limit else None,
     )
 
 
 async def get_thought_detail(db: AsyncSession, *, user_id: str, thought_id: str) -> ThoughtData:
     row = await _get(db, user_id, thought_id)
-    links = await thought_repository.get_links(db, command_service.owner_uuid(user_id), [row.id])
-    return _data(row, links.get(row.id))
+    owner = command_service.owner_uuid(user_id)
+    links = await thought_repository.get_links(db, owner, [row.id])
+    audio_map = await get_thought_audio_storage().get_audio_metadata_map(
+        db, user_id=owner, thought_ids=[row.id]
+    )
+    return _data(row, links.get(row.id), audio_map.get(row.id))
+
+
+async def upload_thought_audio(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    thought_id: str,
+    idempotency_key: str,
+    data: bytes,
+    declared_content_type: str | None = None,
+    filename: str | None = None,
+) -> ThoughtAudioUploadResult:
+    """Tải lên và lưu nhị phân file ghi âm thô của Thought vào PostgreSQL (TTL 30 ngày)."""
+    canonical_ct, _ = detect_and_validate_thought_audio(
+        data,
+        declared_content_type=declared_content_type,
+        filename=filename,
+    )
+    sha256 = compute_audio_sha256(data)
+    digest = command_service.command_hash(
+        "upload_thought_audio",
+        thought_id,
+        {"sha256": sha256, "content_type": canonical_ct, "byte_size": len(data)},
+    )
+    saved = await command_service.replay(db, user_id, idempotency_key, digest)
+    if saved is not None:
+        return ThoughtAudioUploadResult.model_validate(saved)
+
+    if db.in_transaction():
+        await db.rollback()
+
+    owner = command_service.owner_uuid(user_id)
+    storage = get_thought_audio_storage()
+    try:
+        await command_service.lock_owner(db, user_id)
+        saved = await command_service.replay(db, user_id, idempotency_key, digest)
+        if saved is not None:
+            await db.rollback()
+            return ThoughtAudioUploadResult.model_validate(saved)
+
+        row = await _get(db, user_id, thought_id)
+        if row.input_type != "audio":
+            raise _error(
+                "VALIDATION_ERROR",
+                "Chỉ Thought dạng âm thanh mới tải lên được file ghi âm.",
+            )
+
+        storage_ref = f"db://thought_audio_blobs/{row.id}"
+        created_utc = _as_utc(row.created_at) if row.created_at else datetime.now(UTC)
+        retention_at = (
+            _as_utc(row.retention_expires_at)
+            if row.retention_expires_at is not None
+            else created_utc + timedelta(days=THOUGHT_AUDIO_TTL_DAYS)
+        )
+
+        existing_map = await storage.get_audio_metadata_map(
+            db, user_id=owner, thought_ids=[row.id]
+        )
+        existing_meta = existing_map.get(row.id)
+        if existing_meta is not None and (
+            existing_meta.sha256 != sha256 or existing_meta.content_type != canonical_ct
+        ):
+            links = await thought_repository.get_links(db, owner, [row.id])
+            if row.id in links:
+                raise _error(
+                    "THOUGHT_ALREADY_LINKED",
+                    "Không thể thay file ghi âm của suy nghĩ đã chuyển sang bản nháp.",
+                    status=409,
+                    revision=row.revision,
+                )
+
+        meta, changed_blob = await storage.put_audio(
+            db,
+            user_id=owner,
+            thought_id=row.id,
+            content_type=canonical_ct,
+            data=data,
+            sha256=sha256,
+        )
+        idempotent_hit = (
+            not changed_blob
+            and row.audio_storage_ref == storage_ref
+            and row.retention_expires_at is not None
+        )
+        if not idempotent_hit:
+            if row.audio_storage_ref != storage_ref:
+                row.audio_storage_ref = storage_ref
+            if row.retention_expires_at is None:
+                row.retention_expires_at = retention_at
+            if row.capture_state != "saved":
+                row.capture_state = "saved"
+            await db.flush()
+
+        result = ThoughtAudioUploadResult(
+            thought_id=str(row.id),
+            thought_revision=row.revision,
+            audio_storage_ref=row.audio_storage_ref or storage_ref,
+            content_type=meta.content_type,
+            byte_size=meta.byte_size,
+            sha256=meta.sha256,
+            retention_expires_at=_as_utc(row.retention_expires_at or retention_at),
+            idempotent_replay=idempotent_hit,
+        )
+        command_service.record(
+            db, user_id, idempotency_key, digest, "upload_thought_audio", result
+        )
+        await db.commit()
+        return result
+    except Exception:
+        if db.in_transaction():
+            await db.rollback()
+        raise
+
+
+async def download_thought_audio(
+    db: AsyncSession, *, user_id: str, thought_id: str
+) -> ThoughtAudioBlobData:
+    """Kiểm tra ownership và trả về nhị phân audio của Thought."""
+    row = await _get(db, user_id, thought_id)
+    owner = command_service.owner_uuid(user_id)
+    blob = await get_thought_audio_storage().get_audio(
+        db, user_id=owner, thought_id=row.id
+    )
+    if blob is None:
+        raise _error(
+            "AUDIO_NOT_FOUND",
+            "Không tìm thấy file ghi âm cho suy nghĩ này hoặc file đã hết hạn lưu trữ.",
+            status=404,
+        )
+    return blob
+
+
+async def transcribe_thought_audio(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    thought_id: str,
+    idempotency_key: str,
+) -> ThoughtTranscribeResult:
+    """Phiên âm audio lưu trên server bằng STT 3 tầng; bắt buộc giữ Zero-AI guard."""
+    digest = command_service.command_hash(
+        "transcribe_thought_audio", thought_id, {"thought_id": thought_id}
+    )
+    saved = await command_service.replay(db, user_id, idempotency_key, digest)
+    if saved is not None:
+        return ThoughtTranscribeResult.model_validate(saved)
+
+    owner = command_service.owner_uuid(user_id)
+    row = await ensure_thought_eligible_for_draft_conversion(db, owner, _uuid(thought_id))
+    if row.input_type != "audio":
+        raise _error(
+            "VALIDATION_ERROR",
+            "Chỉ hỗ trợ phiên âm cho suy nghĩ dạng âm thanh.",
+        )
+
+    blob = await get_thought_audio_storage().get_audio(
+        db, user_id=owner, thought_id=row.id
+    )
+    if blob is None:
+        raise _error(
+            "AUDIO_NOT_FOUND",
+            "Không tìm thấy file ghi âm trên server để phiên âm.",
+            status=404,
+        )
+
+    contextual_hints: list[str] = []
+    try:
+        contextual_hints = await get_user_vocabulary_service().get_hints(db, owner)
+    except Exception:
+        contextual_hints = []
+
+    # Đóng transaction đọc DB trước khi gọi STT IO bên ngoài (DEVELOPER.md §2.6).
+    if db.in_transaction():
+        await db.rollback()
+
+    voice_service: Any = get_voice_service()
+    try:
+        stt_result = await voice_service.transcribe(
+            blob.data,
+            content_type=blob.content_type,
+            filename=_EXT_BY_CONTENT_TYPE.get(blob.content_type, "thought.m4a"),
+            purpose="thought_to_draft",
+            contextual_hints=contextual_hints,
+        )
+    except TypeError:
+        stt_result = await voice_service.transcribe(
+            blob.data,
+            content_type=blob.content_type,
+            filename=_EXT_BY_CONTENT_TYPE.get(blob.content_type, "thought.m4a"),
+        )
+    except SttError as exc:
+        raise _stt_error_to_app_error(exc) from exc
+
+    result = ThoughtTranscribeResult(
+        thought_id=str(row.id),
+        text=stt_result.text,
+        input_source="thought",
+        low_confidence=bool(getattr(stt_result, "low_confidence", False)),
+    )
+
+    try:
+        await command_service.lock_owner(db, user_id)
+        await ensure_thought_eligible_for_draft_conversion(db, owner, row.id)
+        saved = await command_service.replay(db, user_id, idempotency_key, digest)
+        if saved is not None:
+            await db.rollback()
+            return ThoughtTranscribeResult.model_validate(saved)
+        command_service.record(
+            db, user_id, idempotency_key, digest, "transcribe_thought_audio", result
+        )
+        await db.commit()
+        return result
+    except Exception:
+        if db.in_transaction():
+            await db.rollback()
+        raise
 
 
 async def ensure_thought_eligible_for_draft_conversion(

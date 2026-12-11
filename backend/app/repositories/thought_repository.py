@@ -11,7 +11,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from app.models.planning import PlanningDraft
 from app.models.task import Task
-from app.models.thought import Thought
+from app.models.thought import Thought, ThoughtAudioBlob
 
 
 @dataclass(frozen=True)
@@ -119,4 +119,12 @@ async def delete_thought(
         .returning(Thought.id)
         .execution_options(synchronize_session="fetch")
     )
-    return deleted_id is not None
+    if deleted_id is None:
+        return False
+    await db.execute(
+        delete(ThoughtAudioBlob).where(
+            ThoughtAudioBlob.user_id == user_id,
+            ThoughtAudioBlob.thought_id == thought_id,
+        )
+    )
+    return True
