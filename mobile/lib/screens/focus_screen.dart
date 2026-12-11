@@ -515,11 +515,15 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     final seen = _seenThoughtSavedSignal;
     _seenThoughtSavedSignal = signal;
     if (seen == null || signal == seen) return;
+    // Câu ngắn để không bị cắt chữ cạnh nút Hoàn tác.
+    final isAudio = focus.thoughts.isNotEmpty &&
+        focus.thoughts.first.inputType == 'audio';
+    final message = isAudio ? 'Đã lưu ghi âm' : 'Đã lưu ghi chú';
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       showMelbelUndoSnackBar(
         context,
-        message: 'Đã cất vào Hộp suy nghĩ',
+        message: message,
         onUndo: () => unawaited(focus.undoLastThought()),
       );
     });

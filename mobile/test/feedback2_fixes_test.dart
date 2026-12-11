@@ -478,7 +478,7 @@ void main() {
       isTrue,
     );
     // #87: gõ nhanh trong phiên dùng SnackBar + Hoàn tác 5 giây.
-    expect(find.text('Đã cất vào Hộp suy nghĩ'), findsOneWidget);
+    expect(find.text('Đã lưu ghi chú'), findsOneWidget);
     expect(find.text('Hoàn tác'), findsOneWidget);
     await tester.pump(const Duration(seconds: 6));
     // Provider dùng đồng hồ thật nên hẹn giờ gửi outbox sẽ tự lên lịch lại
