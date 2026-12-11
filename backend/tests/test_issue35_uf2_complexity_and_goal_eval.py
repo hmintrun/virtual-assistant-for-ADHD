@@ -330,7 +330,7 @@ async def test_issue35_api_candidates_passes_goal_separately_in_both_tfree_branc
             assert 15 <= total_base_min <= 45
             assert "Kịp nộp hồ sơ sau bảo vệ khóa luận" in cand1["steps"][-1]["expected_output"]
 
-            # Nhánh 2: total_free_seconds == 0 (lịch bận che kín) -> gọi _fallback_decompose_task vẫn truyền goal
+            # Nhánh 2: lịch bận che kín; UF2 vẫn gửi goal trong lần phân rã đầu tiên
             target_start = start_day.replace(hour=9, minute=0)
             summary_zero = {
                 **summary_free,
@@ -398,7 +398,9 @@ async def test_issue35_api_candidates_passes_goal_separately_in_both_tfree_branc
             assert r_cand2.status_code == 201, r_cand2.text
             cand2 = r_cand2.json()["data"]
             assert len(cand2["steps"]) == 2
-            assert len(captured_prompts) == 1
+            assert len(captured_prompts) == 2
+            assert captured_prompts[-1]["goal"] == captured_prompts[0]["goal"]
+            assert cand2["sessions"] == []
             assert "Kịp nộp hồ sơ sau bảo vệ khóa luận" in cand2["steps"][-1]["expected_output"]
     finally:
         app.dependency_overrides.clear()
@@ -408,7 +410,8 @@ async def test_issue35_api_candidates_passes_goal_separately_in_both_tfree_branc
 def test_issue35_prompt_budget_and_tokens() -> None:
     assert len(UF2_DECOMPOSITION_SYSTEM_PROMPT) <= 3400
     assert not re.search(r"\[(?:P|S)\d+\]", UF2_DECOMPOSITION_SYSTEM_PROMPT)
-    for token in ("complexity_tier", "goal", "total_free_hours", "expected_output"):
+    assert "total_free_hours" not in UF2_DECOMPOSITION_SYSTEM_PROMPT
+    for token in ("complexity_tier", "goal", "expected_output"):
         assert token in UF2_DECOMPOSITION_SYSTEM_PROMPT
 
 

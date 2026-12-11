@@ -1526,7 +1526,7 @@ async def test_risk_uf2_04_offline_fallbacks_for_user_step_proposal_and_nl_adjus
 # ---------------------------------------------------------------------------
 
 
-async def test_risk_uf2_06_zero_free_seconds_skips_ai_and_get_candidate_no_for_update(
+async def test_risk_uf2_06_zero_free_seconds_decomposes_and_get_candidate_no_for_update(
     api, monkeypatch
 ):
     client, factory = api
@@ -1561,14 +1561,12 @@ async def test_risk_uf2_06_zero_free_seconds_skips_ai_and_get_candidate_no_for_u
     )
     assert ctx_resp.status_code == 201, ctx_resp.text
 
-    ai_mock = AsyncMock(
-        side_effect=AssertionError("AI must NOT be called when total_free_seconds == 0")
-    )
+    ai_mock = AsyncMock(wraps=ai_service.decompose_task)
     monkeypatch.setattr(ai_service, "decompose_task", ai_mock)
 
     cand_resp = await _create_candidate_api(client, draft, "uf206-cand")
     assert cand_resp.status_code == 201, cand_resp.text
-    assert ai_mock.call_count == 0
+    ai_mock.assert_awaited_once()
     plan = cand_resp.json()["data"]
     assert plan["feasibility"]["status"] == "infeasible"
     assert plan["feasibility"]["deficit_seconds"] > 0

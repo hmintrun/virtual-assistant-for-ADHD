@@ -44,8 +44,10 @@ def _fallback_continuation_micro(clean_title: str, part_index: int, total: int) 
     return f"{prefix_txt}{clean_title[:max_title].rstrip()}{suffix_txt}"
 
 
-async def _enrich_candidate_sessions(candidate: PlanCandidate, task_title: str) -> PlanCandidate:
-    """Làm giàu title/session_goal/expected_output/micro_task_text cho sessions (chạy không giữ lock DB)."""
+async def _enrich_candidate_sessions(
+    candidate: PlanCandidate, task_title: str, *, allow_llm: bool = False
+) -> PlanCandidate:
+    """Điền hướng dẫn phiên bằng Python; chỉ lúc chốt mới cho phép một batch LLM."""
     if not candidate.sessions:
         return candidate
 
@@ -99,7 +101,7 @@ async def _enrich_candidate_sessions(candidate: PlanCandidate, task_title: str) 
                 title=clean_title,
                 expected_output=clean_output,
             )
-        elif len(group) <= 50:
+        elif allow_llm and len(group) <= 50:
             total = len(group)
             group_inputs: list[SplitSessionInputItem] = []
             try:
@@ -150,13 +152,11 @@ async def _enrich_candidate_sessions(candidate: PlanCandidate, task_title: str) 
     if split_inputs:
         enrichment_results: list[Any] = []
         try:
-            for start in range(0, len(split_inputs), 60):
-                chunk = split_inputs[start : start + 60]
-                res = await get_ai_service().enrich_split_sessions(
-                    split_sessions=chunk, task_title=task_title
-                )
-                enrichment_results.extend(res.sessions)
-        except (ValidationError, ValueError):
+            result = await get_ai_service().enrich_split_sessions(
+                split_sessions=split_inputs[:60], task_title=task_title
+            )
+            enrichment_results.extend(result.sessions)
+        except (ValidationError, ValueError, TimeoutError):
             enrichment_results = []
         enriched_map = {item.client_session_key: item for item in enrichment_results}
         for sess in candidate.sessions:

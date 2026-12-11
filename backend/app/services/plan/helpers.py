@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Collection
@@ -9,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -132,6 +134,17 @@ def _record(
             result_reference={**refs, "_response": response.model_dump(mode="json")},
             applied_at=datetime_cls().now(UTC),
         )
+    )
+
+
+_candidate_locks: WeakValueDictionary[tuple[UUID, UUID], asyncio.Lock] = WeakValueDictionary()
+
+
+def _candidate_lock(user_id: str, resource_id: UUID) -> asyncio.Lock:
+    # Serialize duplicate requests in the API process without a DB transaction
+    # during the LLM call. Waiting callers keep the lock alive until they finish.
+    return _candidate_locks.setdefault(
+        (draft_service.resolve_user_uuid(user_id), resource_id), asyncio.Lock()
     )
 
 

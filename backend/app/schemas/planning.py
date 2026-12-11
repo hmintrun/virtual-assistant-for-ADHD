@@ -128,6 +128,8 @@ class PlanCandidate(ApiModel):
     can_undo: bool = False
     user_step_proposal: str | None = None
     plan_reasoning: str | None = None
+    decomposition_reused: bool = False
+    reused_from_candidate_id: str | None = None
 
     @model_validator(mode="after")
     def valid_client_keys(self):
@@ -197,6 +199,7 @@ class GenerateCandidateRequest(ApiModel):
     manual_steps: list[ManualStepInput] | None = Field(default=None, min_length=1)
     unexpanded_scope: str | None = None
     reuse_candidate_id: str | None = Field(default=None, min_length=1)
+    force_redecompose: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -220,6 +223,12 @@ class GenerateCandidateRequest(ApiModel):
                 raise ValueError(
                     "Không kết hợp reuse_candidate_id với manual_steps hoặc selected_step_keys"
                 )
+        if self.force_redecompose and (
+            self.manual_steps is not None
+            or self.selected_step_keys is not None
+            or self.reuse_candidate_id is not None
+        ):
+            raise ValueError("force_redecompose chỉ dùng khi yêu cầu phân rã mới")
         if self.manual_steps is None:
             if self.unexpanded_scope is not None:
                 raise ValueError("unexpanded_scope chỉ gửi cùng manual_steps")

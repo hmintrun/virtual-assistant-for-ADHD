@@ -10360,6 +10360,11 @@
               }
             ],
             "title": "Reuse Candidate Id"
+          },
+          "force_redecompose": {
+            "type": "boolean",
+            "title": "Force Redecompose",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -10834,6 +10839,22 @@
               }
             ],
             "title": "Plan Reasoning"
+          },
+          "decomposition_reused": {
+            "type": "boolean",
+            "title": "Decomposition Reused",
+            "default": false
+          },
+          "reused_from_candidate_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reused From Candidate Id"
           }
         },
         "additionalProperties": false,

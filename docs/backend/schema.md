@@ -186,6 +186,8 @@ API liên quan: [dòng 9](https://docs.google.com/spreadsheets/d/1RTI0Hv0DydDX5S
 | `feasibility` | O10 | Kết quả kiểm tra phương án có đáp ứng các ràng buộc. |
 | `min_inter_session_gap_seconds` | integer | Khoảng cách tối thiểu giữa phiên: 900 giây, kể cả khác Task. |
 | `review_revision` | integer | Phiên bản phương án người dùng xem; xác nhận phải đúng bản này. |
+| `decomposition_reused` | boolean | Phương án tái sử dụng Steps từ candidate nguồn. |
+| `reused_from_candidate_id` | string \| null | ID candidate chứa bản phân rã nguồn khi tái sử dụng. |
 | `decomposition_state` | partial \| complete | partial khi còn phạm vi chưa chia; không dùng kết quả giai đoạn đầu để tuyên bố toàn Task đã hoàn tất phân rã. |
 | `unexpanded_scope` | string \| null | Mô tả phạm vi còn tổng quan/chưa chia; bắt buộc có nội dung khi partial. Không phải một thực thể con. |
 | `planning_horizon` | TimeInterval | Khoảng bắt đầu–kết thúc của giai đoạn chi tiết, mặc định 14 ngày sắp tới và không vượt window được xác nhận. |
@@ -714,10 +716,13 @@ Các cấu trúc dưới đây phục vụ endpoint cụ thể, không tự đá
 
 ### Tạo và chỉnh Candidate UF2 — bổ sung 03/11/2026
 
-`POST /api/v1/drafts/{draft_id}/candidates` giữ source_summary_revision, source_planning_input_revision, planning_horizon và calendar_context_ref. Có ba cách lấy Steps: để AI chia (mặc định); chọn selected_step_keys của Candidate nguồn hợp lệ; hoặc gửi manual_steps. Không gửi đồng thời manual_steps và selected_step_keys.
+`POST /api/v1/drafts/{draft_id}/candidates` nhận revisions, horizon và CalendarContext. Khi chỉ đổi nguồn xếp lịch, server tìm candidate v2 mới nhất với cùng fingerprint ngữ nghĩa để giữ Steps, thời lượng gốc, micro-task và chỉnh sửa. Snapshot cũ chưa có fingerprint được đọc bình thường; client vẫn có thể chỉ định `reuse_candidate_id`. Bản fallback chưa chỉnh tay có thể thử lại LLM. Preview, đổi hạn và chỉnh lịch dùng Python để tạo hướng dẫn phiên. Tối đa một batch LLM làm giàu hướng dẫn lúc chốt.
 
 | Trường bổ sung | Kiểu | Ý nghĩa |
 |---|---|---|
+| force_redecompose | boolean, mặc định false | Yêu cầu sinh Steps mới; dùng riêng với các lựa chọn nguồn bên dưới |
+| reuse_candidate_id | string hoặc null | Chỉ định candidate v2 cùng Draft để lấy Steps |
+| selected_step_keys | array<string> hoặc null | Chọn dãy bước liên tiếp từ bước đầu của candidate nguồn |
 | manual_steps | array<ManualStepInput> hoặc null | User tự cung cấp Steps khi AI chưa sẵn sàng. Không gọi AI phân rã ở nhánh này |
 | manual_steps[].order_index | integer >= 0 | Dãy liên tục 0..N−1, không trùng |
 | manual_steps[].title | string 1–255 ký tự | Tên bước; theo giới hạn cột Step hiện có |
