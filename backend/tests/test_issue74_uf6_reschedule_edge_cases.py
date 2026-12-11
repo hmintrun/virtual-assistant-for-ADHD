@@ -8,18 +8,27 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import make_engine, session_factory
+from app.core.errors import AppError
 from app.models.calendar import CalendarConnection, PlanningContext
 from app.models.planning import ScheduleVersion as ScheduleVersionRow
+from app.models.schedule_proposal import RescheduleProposal
 from app.models.session import Session as SessionRow
 from app.models.settings import Availability as AvailabilityRow
 from app.models.step import Step as StepRow
 from app.models.task import Task as TaskRow
 from app.models.user import User
 from app.models.user import UserPreference as UserPreferenceRow
-from app.schemas.reschedule import ManualRescheduleEdits, ManualSessionMoveRequest
+from app.schemas.reschedule import (
+    ApproveProposalRequest,
+    ManualRescheduleEdits,
+    ManualSessionMoveRequest,
+    ProposalSourceRevisions,
+)
+from app.services import reschedule_service
 from app.services.reschedule import planner as reschedule_planner
 
 TZ_VN = timezone(timedelta(hours=7))
@@ -523,16 +532,52 @@ async def test_explicit_clock_respects_daily_cap_and_omits_noop(mode):
                         ManualSessionMoveRequest(session_id=str(second), target_start=next_afternoon)
                     )
                 manual = ManualRescheduleEdits(session_moves=moves)
+            if mode == "no-op":
+                with pytest.raises(AppError) as exc:
+                    await reschedule_planner._build_normal_proposal_plan(
+                        db, env["user_id"], calc_now=now, trigger_reason="user_reschedule",
+                        target_task_id=target, allowed_task_ids=[target],
+                        request_text="Đổi sang 09:00",
+                    )
+                assert exc.value.code == "INVALID_STATE_TRANSITION"
+                revisions = ProposalSourceRevisions(task=1, schedule=1, availability=1, settings=1, calendar=1)
+                legacy = RescheduleProposal(
+                    user_id=env["user_id"], target_task_id=task_id, trigger_reason="user_reschedule",
+                    allowed_task_ids=[target], affected_task_ids=[],
+                    base_schedule_revision=1, source_revisions=revisions.model_dump(mode="json"),
+                    proposed_changes={"sessions_to_move": [{
+                        "session_id": str(first),
+                        "from_start": morning.isoformat(),
+                        "from_end": (morning + duration).isoformat(),
+                        "to_start": morning.isoformat(),
+                        "to_end": (morning + duration).isoformat(),
+                        "reason": "user_reschedule",
+                    }]},
+                    feasibility={"status": "feasible", "confirmable": True},
+                    explanation="Lịch hiện tại", created_at=now, updated_at=now,
+                )
+                db.add(legacy)
+                await db.commit()
+                with pytest.raises(AppError) as approval_error:
+                    await reschedule_service.approve_proposal(
+                        db, user_id=str(env["user_id"]), proposal_id=str(legacy.id),
+                        idempotency_key="approve-old-empty-proposal", now=now,
+                        payload=ApproveProposalRequest(
+                            expected_proposal_revision=1, expected_base_schedule_revision=1,
+                            expected_source_revisions=revisions,
+                        ),
+                    )
+                assert approval_error.value.code == "PLAN_NOT_CONFIRMABLE"
+                assert await db.scalar(select(func.max(ScheduleVersionRow.version_number))) == 1
+                return
             _, _, changes, feasibility, _ = await reschedule_planner._build_normal_proposal_plan(
                 db, env["user_id"], calc_now=now, trigger_reason="user_reschedule",
                 target_task_id=target, allowed_task_ids=[target], manual_edits=manual,
-                request_text="Đổi sang 09:00" if mode == "no-op" else "Đổi sang 10:00 ngày mai",
+                request_text="Đổi sang 10:00 ngày mai",
             )
             if mode == "manual_conflict":
                 assert not feasibility.confirmable
                 assert any(r.code == "MAX_DAILY_WORK_EXCEEDED" for r in feasibility.blocking_reasons)
-            elif mode == "no-op":
-                assert not changes.sessions_to_move
             else:
                 assert feasibility.confirmable
                 proposed = {UUID(move.session_id): move.to_start.astimezone(TZ_VN)

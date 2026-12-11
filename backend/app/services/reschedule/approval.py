@@ -73,6 +73,7 @@ from app.services.reschedule.continuation import (
     _unpack_suggestion_id,
     _validate_continuation_chain_at_time,
 )
+from app.services.reschedule.empathy import _has_schedule_diff
 from app.services.reschedule.planner import _get_unscheduled_pending_steps
 from app.services.reschedule.settings_bridge import sync_active_steps_buffer_multiplier
 from app.services.reschedule.staleness import _validate_postpone_replacements_live
@@ -932,6 +933,13 @@ async def approve_proposal(
     changes, _, cont_req, gap_ex, start_win, app_env, _ = _unpack_proposal_meta(
         row.proposed_changes
     )
+    if row.trigger_reason == "user_reschedule" and cont_req is None and not _has_schedule_diff(changes):
+        raise AppError(
+            status_code=409,
+            code="PLAN_NOT_CONFIRMABLE",
+            message="Lịch đã ở đúng thời gian yêu cầu. Không có thay đổi cần áp dụng.",
+            next_action="rebuild_and_review",
+        )
 
     # Kiểm tra R05: start_window & approval_envelope theo thời điểm bấm thực tế (approve_now)
     if start_win is not None:

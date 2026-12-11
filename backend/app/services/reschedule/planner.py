@@ -3055,6 +3055,18 @@ async def _build_normal_proposal_plan(
         next_horizon_from=horizon_from_dt,
         next_horizon_to=horizon_to_dt,
     )
+    if (
+        trigger_reason == "user_reschedule"
+        and (manual_edits is not None or parsed_req_cursor is not None)
+        and not blocking_reasons
+        and not _has_schedule_diff(changes)
+    ):
+        raise AppError(
+            status_code=409,
+            code="INVALID_STATE_TRANSITION",
+            message="Lịch đã ở đúng thời gian yêu cầu. Không có thay đổi cần áp dụng.",
+            next_action="rebuild_and_review",
+        )
     horizon_preview = (
         {
             "expanded_steps_count": expanded_steps_count,
