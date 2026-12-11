@@ -3553,7 +3553,10 @@ class _InboxSilenceDetector {
   }
 
   bool onSample(double db, DateTime timestamp) {
-    if (db.isNaN || !db.isFinite) return false;
+    if (db.isNaN || db == double.infinity) return false;
+    // Lọc ồn làm khoảng lặng thành im tuyệt đối: micro báo -Infinity. Đó là
+    // im lặng thật, phải được đếm, nếu không phòng yên tĩnh sẽ không tự lưu.
+    if (db == double.negativeInfinity) db = -160;
     if (db >= speechThresholdDb) {
       _heardSpeech = true;
       if (db > _peakDb) _peakDb = db;

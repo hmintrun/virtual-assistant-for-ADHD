@@ -207,6 +207,33 @@ void main() {
     expect(saved, hasLength(1));
   });
 
+  test('Phòng yên tĩnh: lọc ồn báo -Infinity khi im vẫn được tính là im lặng',
+      () async {
+    final clock = _TestClock(DateTime.utc(2026, 12, 11, 10));
+    final recorder = _FakeRecorder();
+    final provider = await buildProvider(recorder, clock);
+    addTearDown(provider.dispose);
+    final saved = <ThoughtRecord>[];
+    provider.onInboxRecordingSaved = saved.add;
+
+    await provider.beginInboxRecording();
+    Future<void> sample(double db) async {
+      recorder.amplitude.add(db);
+      await pumpEventQueue();
+    }
+
+    await sample(-3); // đang nói
+    clock.advance(const Duration(milliseconds: 500));
+    await sample(double.negativeInfinity); // ngừng nói: im tuyệt đối
+    clock.advance(const Duration(seconds: 2));
+    await sample(double.negativeInfinity);
+    expect(provider.isInboxRecording, isTrue);
+    clock.advance(const Duration(seconds: 2));
+    await sample(double.negativeInfinity);
+    expect(provider.isInboxRecording, isFalse);
+    expect(saved, hasLength(1));
+  });
+
   test('Thiếu quyền micro: báo lỗi rõ, không tạo bản ghi', () async {
     final clock = _TestClock(DateTime.utc(2026, 12, 11, 10));
     final recorder = _FakeRecorder(
