@@ -65,6 +65,25 @@ enum FocusStage {
   ended,
 }
 
+/// Dòng trạng thái chung ở đầu Hộp suy nghĩ (#91): phân biệt ghi chú chữ
+/// (đồng bộ theo tài khoản) với ghi âm (chỉ lưu trên máy), dựa trên trạng thái
+/// lưu/đồng bộ thực tế của từng mục chứ không dựa vào việc đã đăng nhập.
+String thoughtInboxStorageSummary(Iterable<ThoughtRecord> thoughts) {
+  final items = thoughts.toList();
+  if (items.isEmpty) return 'Chưa có ghi chú nào';
+  final texts = items.where((t) => !t.isAudio).toList();
+  final hasAudio = texts.length != items.length;
+  final pendingText = texts.where((t) => !t.isSyncedToAccount).length;
+  if (pendingText > 0) {
+    return 'Đang chờ đồng bộ $pendingText ghi chú · Chạm để thử lại';
+  }
+  if (hasAudio && texts.isNotEmpty) {
+    return 'Ghi chú chữ đã đồng bộ · Ghi âm lưu trên máy';
+  }
+  if (hasAudio) return 'Ghi âm đã được lưu vào máy';
+  return 'Đã đồng bộ theo tài khoản';
+}
+
 class ThoughtRecord {
   const ThoughtRecord({
     required this.clientThoughtId,
@@ -87,6 +106,18 @@ class ThoughtRecord {
   String get id => clientThoughtId;
   String? get text => textContent;
   String? get audioPath => localAudioPath;
+
+  bool get isAudio => inputType == 'audio';
+
+  /// Có bằng chứng server đã nhận bản ghi: hết cờ chờ và đã có ID server.
+  bool get isSyncedToAccount => !isPendingSync && serverThoughtId != null;
+
+  /// Nhãn phạm vi lưu của từng mục trong Hộp suy nghĩ (#91). File ghi âm
+  /// không bao giờ được tải lên server nên luôn chỉ nằm trên máy này.
+  String get storageLabel {
+    if (isAudio) return 'Ghi âm đã được lưu vào máy';
+    return isSyncedToAccount ? 'Đã đồng bộ' : 'Đang chờ đồng bộ';
+  }
 
   final String clientThoughtId;
   final DateTime createdAt;

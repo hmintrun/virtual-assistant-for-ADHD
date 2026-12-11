@@ -3155,11 +3155,8 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
                           const SizedBox(height: 8),
                           Builder(
                             builder: (_) {
-                              final pendingCount = focus.thoughts
-                                  .where((t) =>
-                                      t.isPendingSync ||
-                                      t.serverThoughtId == null)
-                                  .length;
+                              final summary =
+                                  thoughtInboxStorageSummary(focus.thoughts);
                               return Material(
                                 color: syncPillBg,
                                 borderRadius: BorderRadius.circular(18),
@@ -3175,19 +3172,11 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Icon(
-                                          pendingCount > 0
-                                              ? Icons.cloud_upload_outlined
-                                              : Icons.cloud_done_outlined,
-                                          size: 15,
-                                          color: syncPillInk,
-                                        ),
-                                        const SizedBox(width: 5),
                                         Flexible(
                                           child: Text(
-                                            pendingCount > 0
-                                                ? 'Đang đồng bộ $pendingCount mục · Chạm để thử lại'
-                                                : 'Đã đồng bộ theo tài khoản',
+                                            summary,
+                                            key: const ValueKey(
+                                                'thought-inbox-storage-summary'),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: theme.textTheme.labelSmall

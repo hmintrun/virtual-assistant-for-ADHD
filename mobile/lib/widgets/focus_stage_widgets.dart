@@ -789,6 +789,20 @@ class FocusThoughtTile extends StatelessWidget {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 3),
+                  // #91: phạm vi lưu thực tế của mục này (chữ đồng bộ / ghi âm
+                  // chỉ trên máy), không kèm icon.
+                  Text(
+                    thought.storageLabel,
+                    key: ValueKey('thought-storage-${thought.id}'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.labelMedium?.copyWith(
+                      fontSize: 13,
+                      color: palette.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   if (onConvert != null) ...[
                     const SizedBox(height: 6),
                     Material(

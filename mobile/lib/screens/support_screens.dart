@@ -48,7 +48,7 @@ class _HelpScreenState extends State<HelpScreen> {
     ),
     (
       'Dữ liệu của tôi được lưu ở đâu?',
-      'Đồng bộ theo tài khoản · Cá nhân → Hộp suy nghĩ.',
+      'Ghi chú chữ đồng bộ theo tài khoản, ghi âm chỉ lưu trên máy này · Cá nhân → Hộp suy nghĩ.',
     ),
     (
       'Tôi có thể bỏ qua quyền hệ thống không?',
@@ -320,7 +320,7 @@ class _HelpScreenState extends State<HelpScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Khi đang tập trung, hãy giữ nút nói hoặc bấm "Gõ nhanh suy nghĩ" để cất ý tưởng chợt nảy ra. Ghi chú sẽ được đồng bộ theo tài khoản để bạn chuyển thành công việc sau khi hết phiên.',
+                'Khi đang tập trung, hãy giữ nút nói hoặc bấm "Gõ nhanh suy nghĩ" để cất ý tưởng chợt nảy ra. Ghi chú chữ được đồng bộ theo tài khoản, còn ghi âm chỉ lưu trên máy này. Hết phiên, bạn có thể chuyển chúng thành công việc.',
                 style: Theme.of(sheetContext).textTheme.bodyMedium?.copyWith(
                       color: palette.onSurfaceVariant,
                       height: 1.4,
@@ -689,7 +689,7 @@ class _AccountScreenState extends State<AccountScreen> {
                   icon: Icons.inbox_outlined,
                   title: 'Hộp suy nghĩ',
                   subtitle: (focus?.thoughts.isNotEmpty ?? false)
-                      ? '${focus!.thoughts.length} ghi chú đã cất · Đồng bộ tài khoản'
+                      ? '${focus!.thoughts.length} ghi chú đã cất'
                       : 'Cất nhanh ý tưởng chợt đến khi tập trung',
                   onTap: () => Navigator.of(context).pushNamed('/thoughts'),
                 ),
