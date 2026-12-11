@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -57,6 +58,12 @@ from app.services.planning.scheduling import (
     compute_time_budget_breakdown,
     estimate_extra_free_seconds_per_day,
     find_earliest_feasible_end_at,
+)
+from app.services.planning.work_progress import (
+    buffered_historical_work,
+    latest_closed_run_id,
+    manual_budget_reset_times,
+    unscheduled_step_work,
 )
 from app.services.reschedule._facade import get_ai_service
 from app.services.reschedule.availability import (
@@ -442,31 +449,46 @@ async def _get_unscheduled_pending_steps_with_work(
     )
     if not steps:
         return []
-    step_ids = [st.id for st in steps]
-    scheduled_rows = (
-        await db.execute(
-            select(SessionRow.step_id, func.coalesce(func.sum(SessionRow.work_seconds), 0))
-            .where(
-                SessionRow.user_id == owner,
-                SessionRow.step_id.in_(step_ids),
-                SessionRow.status.notin_(("cancelled", "skipped")),
-            )
-            .group_by(SessionRow.step_id)
-        )
-    ).all()
-    scheduled_by_step: dict[UUID, int] = {
-        sid: int(total or 0) for sid, total in scheduled_rows
-    }
     eff_default_buf = default_buffer if default_buffer > 0 else 1.2
+    buffers = {
+        st.id: float(st.buffer_multiplier) if st.buffer_multiplier > 0 else eff_default_buf
+        for st in steps
+    }
+    reset_times = await manual_budget_reset_times(
+        db, owner, {st.id for st in steps if st.remaining_base_seconds < st.estimated_base_seconds},
+    )
+    scheduled_rows = await db.execute(
+        select(
+            SessionRow.step_id,
+            SessionRow.status,
+            SessionRow.work_seconds,
+            SessionRun.settings_snapshot,
+            SessionRun.ended_at,
+            SessionRow.scheduled_end,
+        )
+        .outerjoin(SessionRun, SessionRun.id == latest_closed_run_id(owner))
+        .where(
+            SessionRow.user_id == owner,
+            SessionRow.step_id.in_(buffers),
+            SessionRow.status.notin_(("cancelled", "skipped")),
+        )
+    )
+    scheduled_by_step: dict[UUID, int] = {}
+    historical_by_step: dict[UUID, Decimal] = {}
+    for sid, status, work, snapshot, ended_at, scheduled_end in scheduled_rows:
+        if status in ("scheduled", "in_progress"):
+            scheduled_by_step[sid] = scheduled_by_step.get(sid, 0) + work
+        elif sid not in reset_times or (ended_at or scheduled_end) > reset_times[sid]:
+            historical_by_step[sid] = historical_by_step.get(sid, Decimal(0)) + buffered_historical_work(
+                work, snapshot, buffers[sid]
+            )
     result: list[tuple[StepRow, int]] = []
     for st in steps:
-        eff_buf = (
-            float(st.buffer_multiplier)
-            if st.buffer_multiplier and st.buffer_multiplier > 0
-            else eff_default_buf
+        unscheduled_work = unscheduled_step_work(
+            st.estimated_base_seconds, st.remaining_base_seconds, buffers[st.id],
+            scheduled_by_step.get(st.id, 0), historical_by_step.get(st.id, Decimal(0)),
+            manual_budget_reset=st.id in reset_times,
         )
-        expected_buffered = calculate_buffered_work(st.remaining_base_seconds, eff_buf)
-        unscheduled_work = expected_buffered - scheduled_by_step.get(st.id, 0)
         if unscheduled_work > 0:
             result.append((st, unscheduled_work))
     return result
@@ -564,6 +586,33 @@ async def _build_normal_proposal_plan(
     if manual_edits is not None and manual_edits.availability_override is not None:
         effective_override_availability = manual_edits.availability_override.model_dump(mode="json")
 
+    pref_row = await db.scalar(
+        select(UserPreferenceRow).where(UserPreferenceRow.user_id == owner)
+    )
+    old_work_int = pref_row.work_interval_seconds if pref_row else 1500
+    old_rest_int = pref_row.rest_interval_seconds if pref_row else 300
+    old_micro_sec = (
+        pref_row.micro_task_seconds
+        if (pref_row is not None and pref_row.micro_task_seconds is not None)
+        else 120
+    )
+    old_buffer = float(pref_row.buffer_multiplier) if pref_row else 1.2
+
+    eff_override_prefs: dict[str, Any] = {}
+    if override_preferences:
+        eff_override_prefs = dict(override_preferences)
+    elif (
+        trigger_reason == "settings_change"
+        and pref_row is not None
+        and isinstance(pref_row.requested_changes, dict)
+    ):
+        eff_override_prefs = dict(pref_row.requested_changes)
+
+    new_work_int = int(eff_override_prefs.get("work_interval_seconds", old_work_int))
+    new_rest_int = int(eff_override_prefs.get("rest_interval_seconds", old_rest_int))
+    new_micro_sec = int(eff_override_prefs.get("micro_task_seconds", old_micro_sec))
+    new_buffer = float(eff_override_prefs.get("buffer_multiplier", old_buffer))
+
     pending_unscheduled_steps: list[tuple[StepRow, int]] = []
     if trigger_reason == "expand_next_horizon":
         if target_row is None:
@@ -581,7 +630,9 @@ async def _build_normal_proposal_plan(
                 if allowed_task_ids and str(cand_t.id) not in allowed_task_ids:
                     continue
                 cand_unexpanded = bool(cand_t.unexpanded_scope and cand_t.unexpanded_scope.strip())
-                cand_pending = await _get_unscheduled_pending_steps_with_work(db, owner, cand_t.id)
+                cand_pending = await _get_unscheduled_pending_steps_with_work(
+                    db, owner, cand_t.id, default_buffer=new_buffer
+                )
                 if cand_unexpanded or cand_pending:
                     target_row = cand_t
                     target_uuid = cand_t.id
@@ -589,7 +640,7 @@ async def _build_normal_proposal_plan(
                     break
         else:
             pending_unscheduled_steps = await _get_unscheduled_pending_steps_with_work(
-                db, owner, target_row.id
+                db, owner, target_row.id, default_buffer=new_buffer
             )
         has_unexpanded = bool(
             target_row is not None
@@ -665,7 +716,7 @@ async def _build_normal_proposal_plan(
     if trigger_reason == "expand_next_horizon" and target_row is not None:
         # C2: Sau _extend_planning_context_if_needed (có thể gọi db.rollback()), phải nạp lại pending_unscheduled_steps
         pending_unscheduled_steps = await _get_unscheduled_pending_steps_with_work(
-            db, owner, target_row.id
+            db, owner, target_row.id, default_buffer=new_buffer
         )
 
     avail_row = await db.scalar(
@@ -760,33 +811,6 @@ async def _build_normal_proposal_plan(
         and trigger_reason
         in ("settings_change", "expand_next_horizon", "early_completion_pull_forward")
     )
-
-    pref_row = await db.scalar(
-        select(UserPreferenceRow).where(UserPreferenceRow.user_id == owner)
-    )
-    old_work_int = pref_row.work_interval_seconds if pref_row else 1500
-    old_rest_int = pref_row.rest_interval_seconds if pref_row else 300
-    old_micro_sec = (
-        pref_row.micro_task_seconds
-        if (pref_row is not None and pref_row.micro_task_seconds is not None)
-        else 120
-    )
-    old_buffer = float(pref_row.buffer_multiplier) if pref_row else 1.2
-
-    eff_override_prefs: dict[str, Any] = {}
-    if override_preferences:
-        eff_override_prefs = dict(override_preferences)
-    elif (
-        trigger_reason == "settings_change"
-        and pref_row is not None
-        and isinstance(pref_row.requested_changes, dict)
-    ):
-        eff_override_prefs = dict(pref_row.requested_changes)
-
-    new_work_int = int(eff_override_prefs.get("work_interval_seconds", old_work_int))
-    new_rest_int = int(eff_override_prefs.get("rest_interval_seconds", old_rest_int))
-    new_micro_sec = int(eff_override_prefs.get("micro_task_seconds", old_micro_sec))
-    new_buffer = float(eff_override_prefs.get("buffer_multiplier", old_buffer))
 
     seg_config_changed = trigger_reason == "settings_change" and (
         new_work_int != old_work_int
