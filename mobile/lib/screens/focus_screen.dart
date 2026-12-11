@@ -3152,12 +3152,16 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
                               color: MelbelCalmSurface.ink(isDark),
                             ),
                           ),
-                          const SizedBox(height: 8),
                           Builder(
                             builder: (_) {
                               final summary =
                                   thoughtInboxStorageSummary(focus.thoughts);
-                              return Material(
+                              if (summary == null) {
+                                return const SizedBox.shrink();
+                              }
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: Material(
                                 color: syncPillBg,
                                 borderRadius: BorderRadius.circular(18),
                                 clipBehavior: Clip.antiAlias,
@@ -3191,6 +3195,7 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
                                     ),
                                   ),
                                 ),
+                              ),
                               );
                             },
                           ),

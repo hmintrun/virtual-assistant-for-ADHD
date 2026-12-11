@@ -45,29 +45,18 @@ void main() {
   });
 
   group('thoughtInboxStorageSummary', () {
-    test('hộp trống không hứa hẹn đồng bộ', () {
-      expect(thoughtInboxStorageSummary(const []), 'Chưa có ghi chú nào');
-    });
-
-    test('chỉ có ghi chú chữ đã đồng bộ', () {
-      expect(thoughtInboxStorageSummary([_thought(id: '1')]),
-          'Đã đồng bộ theo tài khoản');
-    });
-
-    test('chỉ có ghi âm thì không nói đã đồng bộ', () {
-      final summary =
-          thoughtInboxStorageSummary([_thought(id: '1', inputType: 'audio')]);
-      expect(summary, 'Ghi âm đã được lưu vào máy');
-      expect(summary, isNot(contains('đồng bộ')));
-    });
-
-    test('vừa chữ vừa ghi âm thì tách bạch hai phạm vi', () {
+    test('không còn gì chờ đồng bộ thì ẩn dòng trạng thái', () {
+      expect(thoughtInboxStorageSummary(const []), isNull);
+      expect(thoughtInboxStorageSummary([_thought(id: '1')]), isNull);
+      expect(
+          thoughtInboxStorageSummary([_thought(id: '1', inputType: 'audio')]),
+          isNull);
       expect(
         thoughtInboxStorageSummary([
           _thought(id: '1'),
-          _thought(id: '2', inputType: 'audio'),
+          _thought(id: '2', inputType: 'audio', pending: true, serverId: null),
         ]),
-        'Ghi chú chữ đã đồng bộ · Ghi âm lưu trên máy',
+        isNull,
       );
     });
 
