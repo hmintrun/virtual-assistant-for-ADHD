@@ -848,6 +848,151 @@
         }
       }
     },
+    "/api/v1/calendar/connections/{connection_id}/free-slot-suggestions": {
+      "get": {
+        "tags": [
+          "calendar"
+        ],
+        "summary": "Gợi ý khung giờ rảnh (non-binding) từ Google Calendar và lịch ProPlan cho UF1",
+        "description": "Read-only endpoint thuần Python tính khung giờ rảnh gợi ý (binding=False), không ghi vào draft/lịch.",
+        "operationId": "get_free_slot_suggestions_api_v1_calendar_connections__connection_id__free_slot_suggestions_get",
+        "security": [
+          {
+            "AppBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Connection Id"
+            }
+          },
+          {
+            "name": "window_start",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "Thời điểm bắt đầu cửa sổ tìm kiếm (ISO-8601)",
+              "title": "Window Start"
+            },
+            "description": "Thời điểm bắt đầu cửa sổ tìm kiếm (ISO-8601)"
+          },
+          {
+            "name": "window_end",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "Thời điểm kết thúc cửa sổ tìm kiếm (ISO-8601)",
+              "title": "Window End"
+            },
+            "description": "Thời điểm kết thúc cửa sổ tìm kiếm (ISO-8601)"
+          },
+          {
+            "name": "min_slot_minutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 720,
+              "minimum": 5,
+              "description": "Thời lượng tối thiểu (phút) của mỗi khung giờ rảnh gợi ý",
+              "default": 30,
+              "title": "Min Slot Minutes"
+            },
+            "description": "Thời lượng tối thiểu (phút) của mỗi khung giờ rảnh gợi ý"
+          },
+          {
+            "name": "timezone",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Múi giờ IANA dùng để lọc khung giờ sinh hoạt và chuẩn hóa all-day",
+              "default": "Asia/Ho_Chi_Minh",
+              "title": "Timezone"
+            },
+            "description": "Múi giờ IANA dùng để lọc khung giờ sinh hoạt và chuẩn hóa all-day"
+          },
+          {
+            "name": "active_start_local",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Giờ bắt đầu khung sinh hoạt trong ngày (HH:MM, mặc định 07:00)",
+              "default": "07:00",
+              "title": "Active Start Local"
+            },
+            "description": "Giờ bắt đầu khung sinh hoạt trong ngày (HH:MM, mặc định 07:00)"
+          },
+          {
+            "name": "active_end_local",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Giờ kết thúc khung sinh hoạt trong ngày (HH:MM, mặc định 23:00)",
+              "default": "23:00",
+              "title": "Active End Local"
+            },
+            "description": "Giờ kết thúc khung sinh hoạt trong ngày (HH:MM, mặc định 23:00)"
+          },
+          {
+            "name": "google_calendar_ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Danh sách ID lịch Google cần trừ bận (mặc định dùng read_calendar_ids của connection)",
+              "title": "Google Calendar Ids"
+            },
+            "description": "Danh sách ID lịch Google cần trừ bận (mặc định dùng read_calendar_ids của connection)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope_FreeSlotSuggestionsResponse_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/calendar/connections/{connection_id}/events/{event_id}": {
       "get": {
         "tags": [
@@ -9956,6 +10101,126 @@
         ],
         "title": "FieldSource"
       },
+      "FreeSlotSuggestionItem": {
+        "properties": {
+          "start_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start At"
+          },
+          "end_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "End At"
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Duration Minutes"
+          },
+          "binding": {
+            "type": "boolean",
+            "const": false,
+            "title": "Binding",
+            "default": false
+          },
+          "source": {
+            "type": "string",
+            "const": "google_calendar_suggestion",
+            "title": "Source",
+            "default": "google_calendar_suggestion"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start_at",
+          "end_at",
+          "duration_minutes"
+        ],
+        "title": "FreeSlotSuggestionItem",
+        "description": "Một khung giờ rảnh gợi ý (non-binding) trích xuất bằng Python từ Google Calendar & lịch ProPlan (Issue #98)."
+      },
+      "FreeSlotSuggestionsResponse": {
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "title": "Connection Id"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "window_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Window Start"
+          },
+          "window_end": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Window End"
+          },
+          "effective_window_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Effective Window Start"
+          },
+          "min_slot_minutes": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Min Slot Minutes"
+          },
+          "active_start_local": {
+            "type": "string",
+            "title": "Active Start Local"
+          },
+          "active_end_local": {
+            "type": "string",
+            "title": "Active End Local"
+          },
+          "calendar_ids_checked": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Calendar Ids Checked"
+          },
+          "binding": {
+            "type": "boolean",
+            "const": false,
+            "title": "Binding",
+            "default": false
+          },
+          "source": {
+            "type": "string",
+            "const": "google_calendar_suggestion",
+            "title": "Source",
+            "default": "google_calendar_suggestion"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/FreeSlotSuggestionItem"
+            },
+            "type": "array",
+            "title": "Slots"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "connection_id",
+          "timezone",
+          "window_start",
+          "window_end",
+          "effective_window_start",
+          "min_slot_minutes",
+          "active_start_local",
+          "active_end_local"
+        ],
+        "title": "FreeSlotSuggestionsResponse",
+        "description": "Danh sách khung giờ rảnh gợi ý read-only cho UF1 (không tự ghi vào draft hay lịch chính thức)."
+      },
       "GapException": {
         "properties": {
           "from_session_ref": {
@@ -14124,6 +14389,23 @@
           "meta"
         ],
         "title": "SuccessEnvelope[EventChangePreviewResponse]"
+      },
+      "SuccessEnvelope_FreeSlotSuggestionsResponse_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/FreeSlotSuggestionsResponse"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "SuccessEnvelope[FreeSlotSuggestionsResponse]"
       },
       "SuccessEnvelope_GoogleLoginData_": {
         "properties": {
