@@ -1291,10 +1291,10 @@ async def get_active_run(
     """Dòng 17 trên API Sheet (GET /api/v1/runs/active - HTTP 200)."""
     await reconcile_expired_checkins(db, user_id, now=now, commit_if_read=True)
     user_uuid = command_service.owner_uuid(user_id)
-    run = await run_repository.get_live_run(db, user_uuid)
-    if run is None:
+    snapshot = await run_repository.get_run_with_final_checkin(db, user_uuid)
+    if snapshot is None:
         return None
-    final_checkin = await run_repository.get_final_checkin(db, user_uuid, run.id)
+    run, final_checkin = snapshot
     return await _run_to_schema(db, run, check_in=final_checkin, now=now)
 
 
@@ -1309,15 +1309,15 @@ async def get_run_detail(
     await reconcile_expired_checkins(db, user_id, now=now, commit_if_read=True)
     user_uuid = command_service.owner_uuid(user_id)
     run_uuid = _parse_uuid(run_id)
-    run = await run_repository.get_run(db, user_uuid, run_uuid)
-    if run is None:
+    snapshot = await run_repository.get_run_with_final_checkin(db, user_uuid, run_id=run_uuid)
+    if snapshot is None:
         raise AppError(
             status_code=404,
             code="RESOURCE_NOT_FOUND",
             message="Không tìm thấy tài nguyên trong phạm vi bạn được phép truy cập.",
             next_action="reload",
         )
-    final_checkin = await run_repository.get_final_checkin(db, user_uuid, run.id)
+    run, final_checkin = snapshot
     return await _run_to_schema(db, run, check_in=final_checkin, now=now)
 
 

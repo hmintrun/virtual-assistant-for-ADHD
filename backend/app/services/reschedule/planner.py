@@ -1104,6 +1104,16 @@ async def _build_normal_proposal_plan(
         parsed_req_cursor, parsed_req_explicit_clock = _extract_request_cursor_from_text(
             request_text, calc_now, local_tz
         )
+        if (
+            trigger_reason == "user_reschedule"
+            and parsed_req_explicit_clock
+            and parsed_req_cursor is not None
+            and parsed_req_cursor < calc_now + timedelta(minutes=2)
+        ):
+            raise _validation_error(
+                "Giờ bắt đầu mới phải sau thời điểm hiện tại ít nhất 2 phút.",
+                "request_text",
+            )
         if parsed_req_cursor is not None:
             initial_cursor = max(initial_cursor, parsed_req_cursor)
     else:

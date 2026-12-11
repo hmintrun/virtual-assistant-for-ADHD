@@ -307,7 +307,24 @@ async def get_candidate_by_id(
         stale = candidate.stale or source.revisions != candidate.source_revisions
     except AppError:
         stale = True
-    return candidate.model_copy(update={"stale": stale})
+    if not stale:
+        return candidate
+    return candidate.model_copy(
+        update={
+            "stale": True,
+            "feasibility": FeasibilityReport(
+                status="not_checked",
+                fully_scheduled=False,
+                verification_scope=candidate.feasibility.verification_scope,
+                blocking_reasons=[
+                    BlockingReason(
+                        code="SOURCE_CHANGED",
+                        message="Nguồn lập lịch đã đổi. Hãy tính lại phương án từ dữ liệu hiện tại.",
+                    )
+                ],
+            ),
+        }
+    )
 
 
 def _micro_tasks(row: CandidateRow) -> dict[str, str]:
