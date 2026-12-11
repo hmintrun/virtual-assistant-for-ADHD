@@ -1459,13 +1459,15 @@ async def approve_proposal(
             st_row.remaining_base_seconds = 0
         else:
             rem_active_work = sum(int(s.work_seconds) for s in rem_active)
-            buf = max(1.0, float(st_row.buffer_multiplier or 1.0))
-            base_deduct = sum(math.floor(int(s.work_seconds) / buf) for s in cancelled_list)
+            work_multiplier = max(1.0, float(st_row.buffer_multiplier or 1.0)) * st_row.pace_multiplier
+            base_deduct = sum(
+                math.floor(int(s.work_seconds) / work_multiplier) for s in cancelled_list
+            )
             st_row.remaining_base_seconds = max(
                 0,
                 min(
                     int(st_row.remaining_base_seconds) - base_deduct,
-                    math.floor(rem_active_work / buf),
+                    math.floor(rem_active_work / work_multiplier),
                 ),
             )
         st_row.revision += 1

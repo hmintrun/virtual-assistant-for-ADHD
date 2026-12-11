@@ -249,6 +249,7 @@ async def last_session_leaves_unscheduled_work(
     return unscheduled_step_work(
         step_row.estimated_base_seconds, remaining_base, eff_buf, current_work, historical_work,
         manual_budget_reset=reset_at is not None,
+        pace_multiplier=step_row.pace_multiplier,
     ) > 0
 
 

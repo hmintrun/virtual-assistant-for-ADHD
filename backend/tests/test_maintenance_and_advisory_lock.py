@@ -222,7 +222,7 @@ async def test_maintenance_a20_sweep_rotation_cooldown_and_isolated_sessions(tmp
                     ended_at=end_ts,
                     run_state="closed",
                     outcome="completed",
-                    actual_work_seconds=actual_sec,
+                    actual_work_seconds=1000 if idx < step_count // 2 + 1 else actual_sec,
                     actual_source="timer_proxy",
                     settings_snapshot={},
                 )

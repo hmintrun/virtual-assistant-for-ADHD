@@ -24,6 +24,7 @@ from app.schemas.common import (
     BlockingReason,
     CalendarContextRef,
     CandidateRef,
+    EstimationBasis,
     FieldError,
     SourceRevisions,
     TimeConstraint,
@@ -41,7 +42,7 @@ from app.schemas.planning import (
 from app.schemas.task import (
     TaskDecompositionResult,
 )
-from app.services import draft_service
+from app.services import draft_service, settings_service
 from app.services.ai.sanitization import sanitize_uf2_estimation_rationale
 from app.services.draft.persistence import decomposition_fingerprint
 from app.services.plan._facade import (
@@ -67,6 +68,11 @@ from app.services.plan.helpers import (
     _require_draft,
     _update_draft,
     _uuid,
+)
+from app.services.planning.adaptation import (
+    apply_estimation_buffer,
+    classify_cognitive_group,
+    evaluate_pace_and_buffer,
 )
 from app.services.planning.complexity import classify_task_complexity
 from app.services.planning.scheduling import _resolve_tz, parse_extra_requirements
@@ -107,9 +113,32 @@ def _reuse_fingerprint(row: CandidateRow, draft: PlanningDraft, current: str) ->
     return None
 
 
+async def _candidate_pace_basis(
+    db: AsyncSession, user_id: str, buffer: float
+) -> dict[str, EstimationBasis]:
+    samples = await settings_service.collect_buffer_step_samples(
+        db, owner=draft_service.resolve_user_uuid(user_id)
+    )
+    evaluated = evaluate_pace_and_buffer(samples, buffer)
+    return {
+        group: EstimationBasis.model_validate(basis)
+        for group, basis in evaluated["estimation_basis_by_group"].items()
+    }
+
+
 def _with_step_buffer_fields(step: CandidateStep) -> CandidateStep:
     """Tính thời gian đệm và điền lý do thiếu trên snapshot cũ."""
-    buffered = calculate_buffered_work(step.estimated_base_seconds, step.buffer_multiplier)
+    buffered = calculate_buffered_work(
+        step.estimated_base_seconds, step.buffer_multiplier, pace_multiplier=step.pace_multiplier
+    )
+    adjusted_base = calculate_buffered_work(
+        step.estimated_base_seconds, 1.0, pace_multiplier=step.pace_multiplier
+    )
+    basis = step.estimation_basis
+    if basis is not None and basis.buffer_multiplier != step.buffer_multiplier:
+        basis = EstimationBasis.model_validate(
+            apply_estimation_buffer(basis.model_dump(), step.buffer_multiplier)
+        )
     rationale = step.estimation_rationale
     if not (rationale or "").strip():
         rationale = (
@@ -125,7 +154,8 @@ def _with_step_buffer_fields(step: CandidateStep) -> CandidateStep:
     return step.model_copy(
         update={
             "buffered_work_seconds": buffered,
-            "buffer_extra_seconds": buffered - step.estimated_base_seconds,
+            "buffer_extra_seconds": buffered - adjusted_base,
+            "estimation_basis": basis,
             "estimation_rationale": rationale,
         }
     )
@@ -470,7 +500,9 @@ def _reschedule(
         visible_step_keys: list[str] = []
         for step in ordered_steps:
             expected_work = (
-                calculate_buffered_work(step.remaining_base_seconds, step.buffer_multiplier)
+                calculate_buffered_work(
+                    step.remaining_base_seconds, step.buffer_multiplier, pace_multiplier=step.pace_multiplier
+                )
                 if step.remaining_base_seconds
                 else 0
             )
@@ -502,9 +534,15 @@ def _reschedule(
         if full_report.fully_scheduled and visible_step_keys:
             sessions = visible_sessions
             visible_steps_list = [s for s in ordered_steps if s.client_step_key in visible_step_keys]
-            slice_base = sum(s.remaining_base_seconds for s in visible_steps_list)
+            slice_base = sum(
+                calculate_buffered_work(s.remaining_base_seconds, 1.0, pace_multiplier=s.pace_multiplier)
+                for s in visible_steps_list
+                if s.remaining_base_seconds
+            )
             slice_buffered = sum(
-                calculate_buffered_work(s.remaining_base_seconds, s.buffer_multiplier)
+                calculate_buffered_work(
+                    s.remaining_base_seconds, s.buffer_multiplier, pace_multiplier=s.pace_multiplier
+                )
                 if s.remaining_base_seconds
                 else 0
                 for s in visible_steps_list
@@ -559,9 +597,17 @@ def _reschedule(
                 fallback_unscheduled = report.unscheduled_seconds
                 fallback_unscheduled_keys = report.unscheduled_step_keys
                 step1 = ordered_steps[0]
-                step1_base = step1.remaining_base_seconds
+                step1_base = (
+                    calculate_buffered_work(
+                        step1.remaining_base_seconds, 1.0, pace_multiplier=step1.pace_multiplier
+                    )
+                    if step1.remaining_base_seconds
+                    else 0
+                )
                 step1_buffered = (
-                    calculate_buffered_work(step1.remaining_base_seconds, step1.buffer_multiplier)
+                    calculate_buffered_work(
+                        step1.remaining_base_seconds, step1.buffer_multiplier, pace_multiplier=step1.pace_multiplier
+                    )
                     if step1.remaining_base_seconds
                     else 0
                 )
@@ -840,6 +886,11 @@ async def _create_candidate(
             selected, explicit_user_selected = _resolve_candidate_step_selection(
                 previous, old, original_full_end=max(old.planning_horizon.end_at, full_end)
             )
+    pace_basis = (
+        await _candidate_pace_basis(db, user_id, source.preferences.buffer_multiplier)
+        if previous is None or any(step.estimation_basis is None for step in steps)
+        else {}
+    )
     await db.rollback()
     if payload.manual_steps is not None:
         plan_reasoning = None
@@ -942,6 +993,14 @@ async def _create_candidate(
             )
             micro_tasks[key] = item.micro_task_prompt
         selected = _selection(steps, None)
+    steps = [
+        step.model_copy(
+            update={"estimation_basis": pace_basis[classify_cognitive_group(step_title=step.title)]}
+        )
+        if step.estimation_basis is None
+        else step
+        for step in steps
+    ]
     draft_title_text = draft.summary.title or draft.summary.description or ""
     tentative = PlanCandidate(
         candidate_id=str(uuid4()),
@@ -1101,7 +1160,9 @@ def _concrete_issues(candidate: PlanCandidate, source: PlanningSources) -> list[
             )
         children = [item for item in sessions if item.client_step_key == step.client_step_key]
         expected_work = (
-            calculate_buffered_work(step.remaining_base_seconds, step.buffer_multiplier)
+            calculate_buffered_work(
+                step.remaining_base_seconds, step.buffer_multiplier, pace_multiplier=step.pace_multiplier
+            )
             if step.remaining_base_seconds
             else 0
         )

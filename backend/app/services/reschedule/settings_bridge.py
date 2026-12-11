@@ -20,6 +20,7 @@ from app.models.user import UserPreference as UserPreferenceRow
 from app.schemas.reschedule import (
     ProposalData,
 )
+from app.services.planning.adaptation import apply_estimation_buffer
 from app.services.reschedule._facade import current_utc_now, get_call_uf6_fn
 from app.services.reschedule.availability import (
     _compute_db_source_revisions,
@@ -95,6 +96,8 @@ async def sync_active_steps_buffer_multiplier(
             continue
         if abs(float(st_row.buffer_multiplier) - new_buffer) > 1e-9:
             st_row.buffer_multiplier = new_buffer
+            if st_row.estimation_basis is not None:
+                st_row.estimation_basis = apply_estimation_buffer(st_row.estimation_basis, new_buffer)
             st_row.revision += 1
             st_row.updated_at = now
             updated_count += 1

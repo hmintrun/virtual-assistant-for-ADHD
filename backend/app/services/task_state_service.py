@@ -52,7 +52,9 @@ async def get_task_planning_states(
             and not task.unexpanded_scope
             and all(
                 (work.get(step.id, 0) or 0)
-                >= calculate_buffered_work(step.remaining_base_seconds, step.buffer_multiplier)
+                >= calculate_buffered_work(
+                    step.remaining_base_seconds, step.buffer_multiplier, pace_multiplier=step.pace_multiplier
+                )
                 if step.remaining_base_seconds
                 else True
                 for step in children

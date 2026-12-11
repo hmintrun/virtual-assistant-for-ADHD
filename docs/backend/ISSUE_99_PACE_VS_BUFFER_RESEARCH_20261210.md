@@ -56,9 +56,9 @@ Chạy mô phỏng có seed cố định (`seed=20261210`, `n_steps=180`, 170 m�
 
 ---
 
-## 5. Ranh giới Tích hợp Hiện tại
+## 5. Tích hợp UF2 và UF7
 
-FB22 mới có mô phỏng và helper. UF2 và UF7 trên API vẫn dùng Pilot A20. `estimation_basis` mới có trong kết quả Python. Cần tích hợp lịch, nguồn lịch sử, DTO/OpenAPI và kiểm thử API để hoàn tất #99.
+UF2 xếp lịch, kiểm tra khả thi và lưu ảnh chụp `estimation_basis` khi chốt. UF7 dùng P75 của phần dư và lưu cơ sở của gợi ý khi tạo. Các DTO cũ nhận null và lịch đã chốt trước migration dùng pace 1.0. Các dự đoán mới có thể học từ lịch sử hợp lệ của Step cũ.
 
 - `calculate_buffered_work(..., pace_multiplier=1.0)` và `prepare_step_durations(..., pace_multiplier=1.0)` bảo toàn hành vi của caller hiện tại khi không truyền hệ số pace.
 - `evaluate_buffer_adaptation` giữ nguyên chữ ký & ngữ nghĩa Pilot A20 cho mọi caller/test hiện có; `evaluate_pace_and_buffer`, `classify_cognitive_group`, và `COGNITIVE_GROUPS` được export qua `scheduler_engine.py` để tích hợp an toàn ở luồng UF2/UF7.

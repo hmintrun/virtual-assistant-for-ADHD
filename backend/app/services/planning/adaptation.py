@@ -390,6 +390,16 @@ def _compute_eb_group_pace(
     return rounded, float(round(weight, 4)), winsorized_refs
 
 
+def apply_estimation_buffer(basis: dict[str, Any], buffer: float) -> dict[str, Any]:
+    return {
+        **basis,
+        "buffer_multiplier": buffer,
+        "combined_effective_multiplier": float(
+            Decimal(str(basis["pace_multiplier"])) * Decimal(str(buffer))
+        ),
+    }
+
+
 def evaluate_pace_and_buffer(
     step_samples: list[dict[str, Any]],
     current_buffer_multiplier: float,
@@ -492,6 +502,7 @@ def evaluate_pace_and_buffer(
 
     pace_by_group: dict[str, float] = {}
     group_weights: dict[str, float] = {}
+    group_counts: dict[str, int] = {}
     all_winsorized_refs: set[str] = set(global_winsorized)
     for grp in COGNITIVE_GROUPS:
         grp_window = [s for s in non_outlier_samples if s.group == grp][-sliding_window_steps:]
@@ -507,10 +518,10 @@ def evaluate_pace_and_buffer(
         )
         pace_by_group[grp] = float(grp_pace)
         group_weights[grp] = grp_w
+        group_counts[grp] = len(grp_window)
         all_winsorized_refs.update(grp_wins)
 
     eff_pace = Decimal(str(pace_by_group[target_group]))
-    target_grp_samples = [s for s in non_outlier_samples if s.group == target_group][-sliding_window_steps:]
 
     # Phần dư sau khi đã tách tốc độ c_pace(g): r_res = actual / (base * c_pace(g_i)) -> chống nhân đôi!
     residual_ratios = [
@@ -551,9 +562,8 @@ def evaluate_pace_and_buffer(
             "sample_count": len(global_window),
             "sample_refs": [s.step_id for s in global_window],
             "reason": (
-                f"Sau khi đã tách hệ số tốc độ nhóm c_pace, phần dư trên {len(global_window)} "
-                f"Step sạch có phân vị 75% là {residual_p75:.3f}. Gợi ý {direction} hệ số đệm dự phòng "
-                f"từ {current_buf:.3f} thành {recommended_buf:.3f}; cài đặt hiện tại vẫn được giữ nguyên nếu bạn chưa duyệt."
+                f"Dựa trên {len(global_window)} bước đã làm, bạn có thể {direction} thời gian dự phòng. "
+                "Chỉ khi bạn đồng ý thì cài đặt mới thay đổi."
             ),
             "policy_revision": policy_revision.strip(),
             "model_revision": None,
@@ -561,26 +571,29 @@ def evaluate_pace_and_buffer(
             "supersedes_suggestion_id": existing_suggestion_id,
         }
 
-    combined_mult = float((eff_pace * current_buf).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
-    estimation_basis = {
-        "cognitive_group": target_group,
-        "pace_multiplier": float(eff_pace),
-        "buffer_multiplier": float(current_buf),
-        "combined_effective_multiplier": combined_mult,
-        "sample_count": len(target_grp_samples),
-        "global_sample_count": len(non_outlier_samples),
-        "shrinkage_weight": group_weights[target_group],
-        "prior_pace": float(prior_for_groups) if target_grp_samples else 1.0,
-        "winsorized_count": len(all_winsorized_refs),
-        "outlier_excluded_count": len(excluded_outlier_refs),
-        "formula": "ceil(estimated_base_seconds * c_pace(g) * k_buffer)",
-        "user_override_respected": True,
-        "plain_language_summary": (
-            f"Nhóm '{target_group}' đang dùng tốc độ c_pace={float(eff_pace):.2f} "
-            f"(dựa trên {len(target_grp_samples)} bước sạch gần nhất) và hệ số dự phòng "
-            f"k_buffer={float(current_buf):.2f} bạn đã chọn; không tự ghi đè cài đặt."
-        ),
-    }
+    basis_by_group: dict[str, dict[str, Any]] = {}
+    for group, pace in pace_by_group.items():
+        count = group_counts[group]
+        history_summary = (
+            f"Ước lượng dựa trên {count} bước tương tự bạn đã làm."
+            if count
+            else "Chưa có bước tương tự nên dùng ước lượng ban đầu."
+        )
+        basis_by_group[group] = {
+            "cognitive_group": group,
+            "pace_multiplier": pace,
+            "buffer_multiplier": float(current_buf),
+            "combined_effective_multiplier": float(Decimal(str(pace)) * current_buf),
+            "sample_count": count,
+            "global_sample_count": len(non_outlier_samples),
+            "shrinkage_weight": group_weights[group],
+            "prior_pace": float(prior_for_groups) if count else 1.0,
+            "winsorized_count": len(all_winsorized_refs),
+            "outlier_excluded_count": len(excluded_outlier_refs),
+            "formula": "ceil(estimated_base_seconds * c_pace(g) * k_buffer)",
+            "user_override_respected": True,
+            "plain_language_summary": f"{history_summary} Lịch dùng mức dự phòng trong cài đặt của bạn.",
+        }
 
     return {
         "target_cognitive_group": target_group,
@@ -589,7 +602,9 @@ def evaluate_pace_and_buffer(
         "current_buffer_multiplier": float(current_buf),
         "recommended_buffer_multiplier": float(recommended_buf),
         "buffer_suggestion": buffer_suggestion,
-        "estimation_basis": estimation_basis,
+        "estimation_basis": basis_by_group[target_group],
+        "estimation_basis_by_group": basis_by_group,
+        "residual_p75": float(residual_p75),
         "winsorized_sample_refs": sorted(all_winsorized_refs),
         "excluded_outlier_refs": excluded_outlier_refs,
         "policy_revision": policy_revision.strip(),

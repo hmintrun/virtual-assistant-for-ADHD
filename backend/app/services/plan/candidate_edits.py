@@ -30,6 +30,7 @@ from app.services.ai.sanitization import sanitize_uf2_estimation_rationale
 from app.services.plan._facade import get_ai_service, get_sources_fn
 from app.services.plan.candidates import (
     _USER_ESTIMATE_RATIONALE,
+    _candidate_pace_basis,
     _candidate_payload,
     _candidate_values,
     _extract_feasibility_and_reasoning,
@@ -54,6 +55,7 @@ from app.services.plan.helpers import (
     _require_draft,
     _update_draft,
 )
+from app.services.planning.adaptation import classify_cognitive_group
 
 _MANUAL_DURATION_RATIONALE = "Thời lượng do bạn chỉnh sửa."
 _MANUAL_MERGE_RATIONALE = "Thời lượng do bạn nhập cho bước gộp."
@@ -640,7 +642,10 @@ async def patch_candidate(
         try:
             adjustment = await get_ai_service().adjust_candidate_by_nl(
                 payload.user_instruction,
-                current_steps=snapshot.steps,
+                current_steps=[
+                    step.model_dump(mode="json", exclude={"estimation_basis"})
+                    for step in snapshot.steps
+                ],
                 time_constraint=draft.summary.time_constraint,
                 availability=draft.summary.availability,
                 unexpanded_scope=snapshot.unexpanded_scope,
@@ -750,6 +755,22 @@ async def patch_candidate(
                 adjustment=adjustment,
                 rationale_grounding=rationale_grounding,
             )
+            new_keys = {item.client_step_key for item in new_steps} - {
+                item.client_step_key for item in snapshot.steps
+            }
+            if new_keys:
+                pace_basis = await _candidate_pace_basis(
+                    db, user_id, initial_source.preferences.buffer_multiplier
+                )
+                await db.rollback()
+                new_steps = [
+                    item.model_copy(update={
+                        "estimation_basis": pace_basis[classify_cognitive_group(step_title=item.title)]
+                    })
+                    if item.client_step_key in new_keys
+                    else item
+                    for item in new_steps
+                ]
             selected = _resolve_selected_steps_after_ops(
                 snapshot,
                 new_steps,

@@ -488,6 +488,7 @@ async def _get_unscheduled_pending_steps_with_work(
             st.estimated_base_seconds, st.remaining_base_seconds, buffers[st.id],
             scheduled_by_step.get(st.id, 0), historical_by_step.get(st.id, Decimal(0)),
             manual_budget_reset=st.id in reset_times,
+            pace_multiplier=st.pace_multiplier,
         )
         if unscheduled_work > 0:
             result.append((st, unscheduled_work))
@@ -1992,6 +1993,7 @@ async def _build_normal_proposal_plan(
 
             scheduled_work = sum(s.work_seconds for s in step_sessions)
             has_other_step_sessions = bool(other_sessions_by_step.get(step_id))
+            pace = step_row.pace_multiplier if step_row is not None else 1.0
             if abs(new_buffer - old_buffer) > 1e-9 and scheduled_work > 0:
                 eff_old_buffer = (
                     old_buffer
@@ -2009,8 +2011,8 @@ async def _build_normal_proposal_plan(
                 ):
                     rem_base = step_row.remaining_base_seconds
                 else:
-                    rem_base = max(1, round(scheduled_work / eff_old_buffer))
-                target_work = calculate_buffered_work(rem_base, new_buffer)
+                    rem_base = max(1, round(scheduled_work / (eff_old_buffer * pace)))
+                target_work = calculate_buffered_work(rem_base, new_buffer, pace_multiplier=pace)
             else:
                 target_work = scheduled_work
 

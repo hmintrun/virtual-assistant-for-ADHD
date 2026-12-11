@@ -46,7 +46,7 @@ Tài liệu này được nạp tự động vào mọi phiên làm việc của
   - **Giữ nguyên bản phân rã khi đổi nguồn xếp lịch:** Khóa Steps và thời lượng gốc theo fingerprint ngữ nghĩa. Chỉ đổi giờ rảnh, deadline, CalendarContext, horizon hoặc thiết lập sẽ chạy lại thuật toán Python. Có thể phân rã mới khi đổi ngữ nghĩa, yêu cầu `force_redecompose` hoặc thử lại fallback chưa chỉnh. Dùng Python để điền tiêu đề/micro-task các phiên ở preview và edit. Tối đa một batch LLM làm giàu các phiên khi chốt, giữ nội dung đã chỉnh tay.
   - **Áp dụng Rolling Horizon:** Giữ tổng quan cả dự án nhưng chỉ xếp lịch chi tiết các phiên cho **2–3 tuần gần nhất**.
   - **Công thức kiểm tra khả thi trước Deadline:**
-    $$T_{\text{req}} = \sum_{i=1}^{N} \left( \text{PlannedDuration}_i \times k_{\text{buffer}} + \text{BreakDuration}_i \right)$$
+    $$T_{\text{req}} = \sum_{i=1}^{N} \left( \left\lceil \text{EstimatedBase}_i \times c_{\text{pace}}(g_i) \times k_{\text{buffer}} \right\rceil + \text{BreakDuration}_i \right)$$
     Nếu $T_{\text{req}} > T_{\text{free}}$ (quỹ giờ rảnh khả dụng trước Deadline):
     $$\Delta T_{\text{deficit}} = T_{\text{req}} - T_{\text{free}}$$
     - **Phạm vi dời lịch:** **Tuyệt đối không tự ý dời hoặc xáo trộn các Task khác đã chốt**. Chỉ xếp vào các khung giờ rảnh trống ($T_{\text{free}}$). Nếu thiếu thời gian, báo rõ con số $\Delta T_{\text{deficit}}$ để người dùng nới deadline hoặc mở thêm giờ rảnh.
@@ -74,11 +74,10 @@ Tài liệu này được nạp tự động vào mọi phiên làm việc của
   - Thay đổi cài đặt không bao giờ làm thay đổi phiên đang chạy (chỉ áp dụng từ phiên tiếp theo).
   - Đổi giọng đọc/tần suất nhắc $\rightarrow$ áp dụng ngay cho phiên kế tiếp.
   - Đổi thời lượng phiên/nghỉ ảnh hưởng lịch tương lai $\rightarrow$ dùng thuật toán Python tính lại các phiên chưa chạy và đẩy qua **UF6** để người dùng duyệt (kèm cooldown chống làm phiền).
-  - **Quy tắc tính Hệ số đệm ($k_{\text{buffer}}$ — Pilot A20):**
-    - FB22 (#99) đang ở lớp nghiên cứu và helper Python. Luồng UF2/UF7 triển khai vẫn dùng A20, và hợp đồng API hiện hành chưa có `estimation_basis`.
-    - Tính $k_{\text{suggested}}$ theo **A20 Median Step** (`adaptation.py` & `settings_service.py`): dùng **trung vị (Median)** tỷ số `actual_work_seconds / estimated_base_seconds` trên **tối thiểu 7 Step hoàn tất sạch** (`SUGGESTION_MIN_SAMPLES = 7`) trong cửa sổ **10 Step sạch gần nhất** (`SUGGESTION_SLIDING_WINDOW = 10`, cùng user/phạm vi, `scope_modified=False`, `actual_source` thuộc `timer_proxy`/`self_report`, `actual_work_seconds > 0`, đã loại trùng/xung đột ID), làm tròn bước **`0.05`** (`ROUND_HALF_UP`) và kẹp miền **`[1.0, 2.0]`**.
-    - Ưu tiên **100%** cấu hình thủ công của người dùng ($k_{\text{user}}$); tuyệt đối không tự động ghi đè.
-    - Chỉ gợi ý khi **`|k_{\text{suggested}} - k_{\text{user}}| > 0.20`** (lệch đúng `0.20` không gợi ý) và $k_{\text{suggested}} \neq k_{\text{user}}$; kèm cooldown **`7 ngày`** (`604800s`) khi từ chối thường và **`14 ngày`** (`1209600s`) khi từ chối có `annoyance_feedback`.
+  - **Ước lượng FB22 (Issue #99):**
+    - UF2 dùng `ceil(estimated_base_seconds * c_pace(g) * k_user)`, giữ nguyên thời lượng gốc. Mỗi Step đã xếp giữ ảnh chụp nhịp của nó. Step cũ dùng pace 1.0. `estimation_basis` là field tùy chọn trong DTO đọc.
+    - UF7 tính P75 của `actual / (base * c_pace(g))` trên 7–10 Step sạch gần nhất theo [Project.md](./Project.md). Làm tròn bước 0.05 và kẹp [1.0, 2.0]. Chỉ gợi ý khi chênh tuyệt đối >0.20. Từ chối kích hoạt cooldown 7 ngày hoặc 14 ngày khi có `annoyance_feedback`.
+    - Ưu tiên cấu hình thủ công `k_user`. Gợi ý chỉ áp dụng khi được người dùng duyệt. Phiên đang chạy giữ snapshot.
 
 ---
 
@@ -86,7 +85,7 @@ Tài liệu này được nạp tự động vào mọi phiên làm việc của
 
 | Mã Flow | Đầu vào (Trigger) | Trạng thái / Đầu ra (Output State) | Luồng đích (Next Flow) | Ràng buộc Nghiệp vụ Cốt lõi |
 | :--- | :--- | :--- | :--- | :--- |
-| **UF7** | Mở Cài đặt / Lần đầu dùng app | Cấu hình lưu vào `USER_PREFERENCE` (áp dụng từ phiên sau) | **UF1** (nếu cài đặt ban đầu) hoặc **UF6** (nếu lệch lịch đã chốt) | Giữ nguyên phiên đang chạy; tính Pilot A20 (trung vị tối thiểu 7/10 Step sạch, `[1.0, 2.0]`, bước `0.05`); ưu tiên 100% $k_{\text{user}}$; gợi ý khi `|k_suggested - k_user| > 0.20`; cooldown `7d`/`14d`. |
+| **UF7** | Mở Cài đặt / Lần đầu dùng app | Cấu hình lưu vào `USER_PREFERENCE` (áp dụng từ phiên sau) | **UF1** (nếu cài đặt ban đầu) hoặc **UF6** (nếu lệch lịch đã chốt) | Giữ nguyên phiên đang chạy; tính FB22 (P75 phần dư của tối thiểu 7/10 Step sạch, `[1.0, 2.0]`, bước `0.05`); ưu tiên 100% $k_{\text{user}}$; gợi ý khi `|k_suggested - k_user| > 0.20`; cooldown `7d`/`14d`. |
 | **UF1** | Nhập công việc bằng Voice (STT 3 tầng `Gemini 3.5 Transcribe → ElevenLabs Scribe v2 → Deepgram Nova-3` hoặc 1–2 tầng tùy key cấu hình) hay Text | `TASK(status='draft')` nếu thiếu tin; `TASK(status='confirmed')` khi đủ 4 trường | **UF2** (khi đủ 4 thông tin & bấm xác nhận) | Gộp toàn bộ câu hỏi làm rõ vào 1 vòng duy nhất; tự động lưu nháp nếu thoát app; đọc giờ bận từ Google Calendar MCP. |
 | **UF2** | `TASK(status='confirmed')` từ UF1 | `SESSION(status='scheduled')` thuộc `Official Schedule` | **UF3** | AI sinh sẵn đề xuất chia bước tránh tê liệt khởi động; thuật toán tính $\Delta T_{\text{deficit}}$; tuyệt đối không tự ý dời Task khác; đồng bộ Google Calendar qua MCP sau khi bấm xác nhận. |
 | **UF3** | Đến mốc nhắc (15/10/5p) & User bấm "Bắt đầu" | Kích hoạt Focus Mode + Bật DND + Chạy Visual Timer trên 1-Step UI | **UF4** (nhánh phụ), **UF5** (hết giờ/báo kết quả), **UF6** (đột xuất) | Giao diện tuân thủ 1-Step UI; chạy offline hoàn toàn nếu mất mạng; chuông báo thức chính xác $\le 1\text{s}$. |
@@ -153,4 +152,4 @@ Tài liệu này được nạp tự động vào mọi phiên làm việc của
 - **Tuần 2 — Giai đoạn Thực thi Tập trung (Execution Phase: UF3 + UF4):**
   - Nhắc trước phiên (15/10/5p) $\rightarrow$ Micro-task 2 phút $\rightarrow$ 1-Tap Start (Focus + DND + 1-Step UI) $\rightarrow$ Chuông báo thức Doze Mode chính xác $\le 1\text{s}$ $\rightarrow$ Nút Cất suy nghĩ Raw Audio UF4 (retry 3 lần $\rightarrow$ mở ô text).
 - **Tuần 3–4 — Giai đoạn Thích ứng, Tái lập lịch, Cài đặt & Nghiệm thu (Adaptation & Integration):**
-  - Voice Check-in 2 chiều cuối phiên (3 chip Bỏ qua, tự tắt DND sau 5p) $\rightarrow$ Adaptive Rescheduling UF6 (lưu `pending_approval`, tịnh tiến giờ thực tế khi mở lại app) $\rightarrow$ Màn hình Cài đặt UF7 hoàn chỉnh + Tiến hóa Buffer Pilot A20 (Median `7/10` Step sạch, `> 0.20`, cooldown `7d`/`14d`) $\rightarrow$ Nghiệm thu E2E toàn trình.
+  - Voice Check-in 2 chiều cuối phiên (3 chip Bỏ qua, tự tắt DND sau 5p) $\rightarrow$ Adaptive Rescheduling UF6 (lưu `pending_approval`, tịnh tiến giờ thực tế khi mở lại app) $\rightarrow$ Màn hình Cài đặt UF7 hoàn chỉnh + Ước lượng FB22 (P75 phần dư của `7/10` Step sạch, `> 0.20`, cooldown `7d`/`14d`) $\rightarrow$ Nghiệm thu E2E toàn trình.

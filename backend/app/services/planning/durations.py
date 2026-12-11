@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 
 from app.schemas.common import SessionSegment
 from app.schemas.planning import CandidateStep
@@ -44,7 +45,9 @@ def calculate_buffered_work(
 
     if pace_multiplier == 1.0:
         return int(math.ceil(estimated_base_seconds * buffer_multiplier))
-    return int(math.ceil(estimated_base_seconds * pace_multiplier * buffer_multiplier))
+    return math.ceil(
+        Decimal(estimated_base_seconds) * Decimal(str(pace_multiplier)) * Decimal(str(buffer_multiplier))
+    )
 
 
 def build_session_segments(
@@ -113,7 +116,7 @@ def prepare_step_durations(
     step: CandidateStep,
     pref: UserPreference,
     *,
-    pace_multiplier: float = 1.0,
+    pace_multiplier: float | None = None,
 ) -> tuple[int, list[SessionSegment], int, int, int]:
     """Tính toán toàn bộ thông số thời lượng cho một Step (A05 + A08 + FB22).
 
@@ -122,7 +125,7 @@ def prepare_step_durations(
     Args:
         step: CandidateStep cần tính.
         pref: UserPreference chứa cấu hình effective.
-        pace_multiplier: Hệ số tốc độ nhóm nhận thức c_pace(g) > 0 (mặc định 1.0).
+        pace_multiplier: Hệ số tốc độ cần dùng nếu muốn thay giá trị đã lưu của Step.
 
     Returns:
         tuple (buffered_work_seconds, segments, total_work, total_rest, duration_seconds)
@@ -132,7 +135,7 @@ def prepare_step_durations(
     buffered_work = calculate_buffered_work(
         step.remaining_base_seconds,
         step.buffer_multiplier if step.buffer_multiplier > 0 else pref.buffer_multiplier,
-        pace_multiplier=pace_multiplier,
+        pace_multiplier=step.pace_multiplier if pace_multiplier is None else pace_multiplier,
     )
     segments, total_work, total_rest, duration = build_session_segments(
         buffered_work_seconds=buffered_work,
