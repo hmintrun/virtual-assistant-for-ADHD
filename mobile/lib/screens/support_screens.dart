@@ -301,8 +301,11 @@ class _HelpScreenState extends State<HelpScreen> {
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
+      // Chữ hướng dẫn dài hơn (#91): cho sheet cao theo nội dung và cuộn được
+      // để không tràn ở cỡ chữ lớn, giống _showFocusGuide.
+      isScrollControlled: true,
       builder: (sheetContext) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -312,9 +315,11 @@ class _HelpScreenState extends State<HelpScreen> {
                 children: [
                   Icon(Icons.inbox_outlined, color: palette.accentInk),
                   const SizedBox(width: 8),
-                  Text(
-                    'Cách dùng Hộp suy nghĩ',
-                    style: Theme.of(sheetContext).textTheme.titleLarge,
+                  Expanded(
+                    child: Text(
+                      'Cách dùng Hộp suy nghĩ',
+                      style: Theme.of(sheetContext).textTheme.titleLarge,
+                    ),
                   ),
                 ],
               ),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:proplan_va/core/theme.dart';
 import 'package:proplan_va/providers/focus_provider.dart';
+import 'package:proplan_va/screens/support_screens.dart';
 import 'package:proplan_va/widgets/focus_stage_widgets.dart';
 
 /// #91: Hộp suy nghĩ phải phân biệt ghi chú chữ (đồng bộ theo tài khoản) với
@@ -70,6 +71,41 @@ void main() {
 
     expect(find.textContaining('Ghi âm đã được lưu vào máy'), findsOneWidget);
     expect(find.textContaining('Đang chờ đồng bộ'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Sheet hướng dẫn Hộp suy nghĩ cuộn được, không tràn ở 320dp chữ 2×',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(MaterialApp(
+      theme: MelbelTheme.themeFor(isDark: false),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: const TextScaler.linear(2)),
+        child: child!,
+      ),
+      home: const HelpScreen(),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Hộp suy nghĩ').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Cách dùng Hộp suy nghĩ'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    final scroll = find.descendant(
+      of: find.byType(BottomSheet),
+      matching: find.byType(SingleChildScrollView),
+    );
+    expect(scroll, findsOneWidget);
+    await tester.drag(scroll, const Offset(0, -600));
+    await tester.pumpAndSettle();
+    expect(find.text('Mở Hộp suy nghĩ'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
