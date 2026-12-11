@@ -149,8 +149,7 @@ class Settings(BaseSettings):
     DEEPGRAM_STT_BASE_URL: str = "https://api.deepgram.com/v1/listen"
     DEEPGRAM_STT_USE_KEYTERMS: bool = False
     DEEPGRAM_STT_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0.0, le=30.0)
-    VOICE_STT_THOUGHT_DEEPGRAM_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0, le=30.0)
-    VOICE_STT_THOUGHT_TIMEOUT_SECONDS: float = Field(default=20.0, gt=0.0, le=120.0)
+    VOICE_STT_THOUGHT_TIMEOUT_SECONDS: float = Field(default=20.0, gt=0.0, le=30.0)
     GEMINI_STT_MODEL: str = "gemini-3.5-transcribe"
     GEMINI_STT_TRANSPORT: Literal["auto", "inline", "transcribe_inline", "transcribe_api"] = "auto"
     GEMINI_STT_MODE: Literal["smart", "verbatim"] = "verbatim"

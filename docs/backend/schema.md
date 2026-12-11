@@ -980,7 +980,7 @@ Bảng này là chỉ mục, không thay request validation. Các trường dư�
 | 28 | DELETE `/api/v1/thoughts/{thought_id}` | path: thought_id; body: expected_thought_revision (xóa đồng thời blob trong `thought_audio_blobs`) |
 | 28a | PUT `/api/v1/thoughts/{thought_id}/audio` | path: thought_id; header: `Idempotency-Key`; body: multipart `file` hoặc nhị phân thô `.m4a`/`.aac`/`.wav` ($\le 10\text{ MB}$) |
 | 28b | GET `/api/v1/thoughts/{thought_id}/audio` | path: thought_id; body: null (trả luồng nhị phân kèm `Content-Type` và `ETag`) |
-| 28c | POST `/api/v1/thoughts/{thought_id}/transcribe` | path: thought_id; header: `Idempotency-Key`; body: null (STT 3 tầng từ `audio_storage_ref`, giữ Zero-AI guard; Deepgram có timeout riêng 15 giây, cả chuỗi phiên âm Thought mặc định 20 giây) |
+| 28c | POST `/api/v1/thoughts/{thought_id}/transcribe` | path: thought_id; header: `Idempotency-Key`; body: null (STT 3 tầng từ `audio_storage_ref`, giữ Zero-AI guard; Deepgram dùng phần thời gian còn lại trong ngân sách mặc định 20 giây cho cả chuỗi phiên âm Thought) |
 | 29 | GET `/api/v1/runs/{run_id}/check-ins` | path: run_id; query: kind; body: null |
 | 30 | POST `/api/v1/runs/{run_id}/check-ins` | path: run_id; body: kind, asked_at, expected_run_revision |
 | 31 | PUT `/api/v1/check-ins/{checkin_id}/response` | path: checkin_id; body: expected_response_revision, responded_at, session_outcome, step_completed, task_completed, skip_scope, remaining_note |
