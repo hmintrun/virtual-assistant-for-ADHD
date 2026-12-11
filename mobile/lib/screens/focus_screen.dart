@@ -2867,6 +2867,7 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
   bool _loadingDrafts = false;
   Timer? _autoSyncTimer;
   static const String _inboxWhisper = 'Cất ý tưởng';
+  FocusProvider? _focusForRecording;
 
   /// Khoảng thử đồng bộ lại khi Hộp đang mở mà còn ghi chú chữ chưa lên
   /// server (#91): có mạng lại là nhãn tự chuyển "Đã đồng bộ", không cần chạm.
@@ -2886,6 +2887,62 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
           .any((t) => !t.isAudio && !t.isSyncedToAccount);
       if (hasPendingText) unawaited(_syncAndLoadThoughts());
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final focus = context.read<FocusProvider>();
+    if (!identical(focus, _focusForRecording)) {
+      _detachRecordingCallbacks();
+      _focusForRecording = focus;
+      focus.onInboxRecordingSaved = _onInboxRecordingSaved;
+      focus.onInboxRecordingFailed = _onInboxRecordingFailed;
+    }
+  }
+
+  void _detachRecordingCallbacks() {
+    final focus = _focusForRecording;
+    if (focus == null) return;
+    if (focus.onInboxRecordingSaved == _onInboxRecordingSaved) {
+      focus.onInboxRecordingSaved = null;
+    }
+    if (focus.onInboxRecordingFailed == _onInboxRecordingFailed) {
+      focus.onInboxRecordingFailed = null;
+    }
+  }
+
+  /// #92: lưu ghi âm xong chỉ thêm 1 mục mới, không tự STT/LLM hay tạo việc.
+  void _onInboxRecordingSaved(ThoughtRecord thought) {
+    if (!mounted) return;
+    final focus = context.read<FocusProvider>();
+    showMelbelUndoSnackBar(
+      context,
+      message: 'Đã lưu ghi âm',
+      onUndo: () => unawaited(focus.undoLastThought()),
+    );
+  }
+
+  void _onInboxRecordingFailed(String message) {
+    if (!mounted) return;
+    showMelbelSnackBar(context, message);
+  }
+
+  Future<void> _toggleInboxRecording(FocusProvider focus) async {
+    if (focus.isInboxRecording) {
+      await focus.stopAndSaveInboxRecording();
+    } else {
+      FocusScope.of(context).unfocus();
+      await _audioPlayer.stop();
+      if (mounted) setState(() => _playingThoughtId = null);
+      await focus.beginInboxRecording();
+    }
+  }
+
+  String _formatRecordingElapsed(Duration elapsed) {
+    final m = elapsed.inMinutes;
+    final s = (elapsed.inSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
   }
 
   Future<void> _syncAndLoadThoughts() async {
@@ -3001,6 +3058,80 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
     return 'Chờ xem lại & lên lịch';
   }
 
+  /// Hàng thay cho ô gõ khi đang thu / đang lưu ghi âm trong Hộp suy nghĩ.
+  Widget _buildInboxRecordingRow(BuildContext context, FocusProvider focus) {
+    final palette = context.melbel;
+    final theme = Theme.of(context);
+    final state = focus.inboxRecordingState;
+    final saving = state == InboxRecordingState.saving ||
+        state == InboxRecordingState.cancelling;
+    final starting = state == InboxRecordingState.starting;
+    final label = switch (state) {
+      InboxRecordingState.saving => 'Đang lưu ghi âm…',
+      InboxRecordingState.cancelling => 'Đang hủy…',
+      InboxRecordingState.starting => 'Đang mở micro…',
+      _ =>
+        'Đang ghi âm ${_formatRecordingElapsed(focus.inboxRecordingElapsed)}',
+    };
+    return Row(
+      key: const ValueKey('thought-inbox-recording-row'),
+      children: [
+        if (saving || starting)
+          const SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        else
+          Container(
+            width: 12,
+            height: 12,
+            decoration: const BoxDecoration(
+              color: Color(0xFFD64545),
+              shape: BoxShape.circle,
+            ),
+          ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Semantics(
+            liveRegion: true,
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: palette.onSurface,
+              ),
+            ),
+          ),
+        ),
+        // Lúc micro đang mở không hiện nút: lần chạm thứ hai của bấm đúp mic
+        // sẽ không rơi trúng Hủy. Rời màn vẫn hủy được (dispose).
+        if (!saving && !starting) ...[
+          TextButton(
+            key: const ValueKey('thought-inbox-record-cancel'),
+            onPressed: () => unawaited(focus.cancelInboxRecording()),
+            style: TextButton.styleFrom(minimumSize: const Size(48, 44)),
+            child: const Text('Hủy'),
+          ),
+          Tooltip(
+            message: 'Dừng và lưu',
+            child: IconButton(
+              key: const ValueKey('thought-inbox-record-stop'),
+              onPressed: () => unawaited(focus.stopAndSaveInboxRecording()),
+              icon: const Icon(Icons.stop_circle_rounded),
+              color: const Color(0xFFD64545),
+              iconSize: 30,
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   Future<void> _submitQuickThought(FocusProvider focus) async {
     final text = _quickThoughtController.text.trim();
     if (text.isEmpty) return;
@@ -3011,6 +3142,13 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
   @override
   void dispose() {
     _autoSyncTimer?.cancel();
+    final focus = _focusForRecording;
+    _detachRecordingCallbacks();
+    if (focus != null) {
+      // Rời màn khi đang thu hoặc micro còn đang khởi động: hủy bản dở, không
+      // lưu và không thu ngầm.
+      unawaited(focus.cancelInboxRecording());
+    }
     _audioPlayer.dispose();
     _quickThoughtController.dispose();
     super.dispose();
@@ -3136,7 +3274,10 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
                               )
                             : null,
                       ),
-                      child: Row(
+                      child: focus.inboxRecordingState !=
+                              InboxRecordingState.idle
+                          ? _buildInboxRecordingRow(context, focus)
+                          : Row(
                         children: [
                           Expanded(
                             child: TextField(
@@ -3164,7 +3305,25 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
                               ),
                             ),
                           ),
-                          const SizedBox(width: 6),
+                          const SizedBox(width: 2),
+                          Tooltip(
+                            message: 'Ghi âm suy nghĩ',
+                            child: IconButton(
+                              key: const ValueKey('thought-inbox-record'),
+                              onPressed: focus.canRecordInInbox
+                                  ? () =>
+                                      unawaited(_toggleInboxRecording(focus))
+                                  : null,
+                              icon: const Icon(Icons.mic_none_rounded),
+                              color: addBtnColor,
+                              iconSize: 24,
+                              constraints: const BoxConstraints(
+                                minWidth: 44,
+                                minHeight: 44,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 2),
                           Tooltip(
                             message: 'Cất suy nghĩ',
                             child: Semantics(
