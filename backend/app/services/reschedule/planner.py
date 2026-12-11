@@ -1054,6 +1054,19 @@ async def _build_normal_proposal_plan(
         task_constraints_cache[t_uuid] = res
         return res
 
+    def _fits_daily_cap(
+        start: datetime,
+        end: datetime,
+        work_seconds: int,
+        daily_cap: int | None,
+        daily_used: dict[date, int],
+    ) -> bool:
+        if daily_cap is None:
+            return True
+        day = start.astimezone(local_tz).date()
+        last_day = (end - timedelta(microseconds=1)).astimezone(local_tz).date()
+        return day == last_day and daily_used.get(day, 0) + work_seconds <= daily_cap
+
     def _record_daily_work(t_uuid: UUID | None, start_utc: datetime, work_secs_val: int) -> None:
         if t_uuid is None or work_secs_val <= 0:
             return
@@ -2278,7 +2291,6 @@ async def _build_normal_proposal_plan(
             task_cursor = task_cursors.get(t_uuid, initial_cursor)
             constraints = _get_constraints(t_uuid, task_row)
             t_daily_used = daily_work_by_task.setdefault(t_uuid, {})
-
             task_free, t_deadline = _task_free_windows(task_row)
             avail_for_existing = _subtract_blocked_from_free(task_free, fixed_intervals)
             existing_valid = any(fs <= s_start and s_end <= fe for fs, fe in avail_for_existing)
@@ -2393,6 +2405,9 @@ async def _build_normal_proposal_plan(
                     not prior_in_prog_conflict
                     and (t_start_lim is None or req_start >= t_start_lim)
                     and (t_end_lim is None or req_end <= t_end_lim)
+                    and _fits_daily_cap(
+                        req_start, req_end, sess.work_seconds, constraints.max_daily_work_seconds, t_daily_used
+                    )
                     and not any(
                         not (req_end <= b.start or b.end <= req_start)
                         for b in (*ext_google_busy, *manual_busy_items)
@@ -2418,6 +2433,9 @@ async def _build_normal_proposal_plan(
                     and existing_valid
                     and s_start >= task_cursor
                     and s_start > calc_now
+                    and _fits_daily_cap(
+                        s_start, s_end, sess.work_seconds, constraints.max_daily_work_seconds, t_daily_used
+                    )
                 ):
                     fixed_intervals.append((s_start, s_end, f"session:{sess.id}"))
                     _record_daily_work(t_uuid, s_start, sess.work_seconds)
@@ -2455,24 +2473,25 @@ async def _build_normal_proposal_plan(
                 continue
 
             candidate_start, candidate_end = slot
-            shift_secs = int((candidate_start - s_start).total_seconds())
-            moves.append(
-                ProposedSessionMoveItem(
-                    session_id=str(sess.id),
-                    task_id=s_task_id or None,
-                    step_id=str(sess.step_id),
-                    from_start=s_start,
-                    from_end=s_end,
-                    to_start=candidate_start,
-                    to_end=candidate_end,
-                    before=ProposalTimeRange(start=s_start, end=s_end),
-                    after=ProposalTimeRange(start=candidate_start, end=candidate_end),
-                    shift_seconds=shift_secs,
-                    reason=trigger_reason,
+            if (candidate_start, candidate_end) != (s_start, s_end):
+                shift_secs = int((candidate_start - s_start).total_seconds())
+                moves.append(
+                    ProposedSessionMoveItem(
+                        session_id=str(sess.id),
+                        task_id=s_task_id or None,
+                        step_id=str(sess.step_id),
+                        from_start=s_start,
+                        from_end=s_end,
+                        to_start=candidate_start,
+                        to_end=candidate_end,
+                        before=ProposalTimeRange(start=s_start, end=s_end),
+                        after=ProposalTimeRange(start=candidate_start, end=candidate_end),
+                        shift_seconds=shift_secs,
+                        reason=trigger_reason,
+                    )
                 )
-            )
-            if s_task_id and s_task_id not in affected_tasks:
-                affected_tasks.append(s_task_id)
+                if s_task_id and s_task_id not in affected_tasks:
+                    affected_tasks.append(s_task_id)
             fixed_intervals.append((candidate_start, candidate_end, f"session:{sess.id}"))
             _record_daily_work(t_uuid, candidate_start, sess.work_seconds)
             task_cursors[t_uuid] = max(

@@ -484,3 +484,47 @@ async def test_user_reschedule_request_text_honors_clock_cascades_without_spurio
             assert moved_am[s1_am] == datetime(2026, 12, 10, 9, 0, tzinfo=TZ_VN)
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_daily_cap", [True, False])
+async def test_explicit_clock_respects_daily_cap_and_omits_noop(with_daily_cap):
+    engine = make_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(User.metadata.create_all)
+    try:
+        async with session_factory(engine)() as db:
+            now = datetime(2026, 12, 10, 8, tzinfo=TZ_VN)
+            morning = now.replace(hour=9)
+            next_afternoon = now.replace(hour=14) + timedelta(days=1)
+            duration = timedelta(minutes=30)
+            env = await _seed_edge_case_env(
+                db, now_ref=now, task1_deadline=now + timedelta(days=3),
+                task1_sessions=[
+                    (1, morning, morning + duration, "scheduled"),
+                    (2, next_afternoon, next_afternoon + duration, "scheduled"),
+                ],
+            )
+            task_id = env["task1_id"]
+            target = str(task_id)
+            if with_daily_cap:
+                task = await db.get(TaskRow, task_id)
+                assert task is not None
+                task.extra_requirements = ["Tối đa 30 phút/ngày"]
+                await db.commit()
+            _, _, changes, feasibility, _ = await reschedule_planner._build_normal_proposal_plan(
+                db, env["user_id"], calc_now=now, trigger_reason="user_reschedule",
+                target_task_id=target, allowed_task_ids=[target],
+                request_text="Đổi sang 10:00 ngày mai" if with_daily_cap else "Đổi sang 09:00",
+            )
+            if with_daily_cap:
+                assert feasibility.confirmable
+                moves = {UUID(move.session_id): move.to_start.astimezone(TZ_VN)
+                         for move in changes.sessions_to_move}
+                first, second = env["t1_session_ids"]
+                assert moves[first] == next_afternoon.replace(hour=10)
+                assert moves[second].date() > moves[first].date()
+            else:
+                assert not changes.sessions_to_move
+    finally:
+        await engine.dispose()
