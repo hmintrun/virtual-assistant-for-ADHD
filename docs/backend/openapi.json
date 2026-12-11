@@ -1059,7 +1059,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SuccessEnvelope_dict_str__str__"
+                  "$ref": "#/components/schemas/SuccessEnvelope_CalendarRefreshResponse_"
                 }
               }
             }
@@ -1116,7 +1116,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SuccessEnvelope_dict_str__str__"
+                  "$ref": "#/components/schemas/SuccessEnvelope_CalendarRefreshResponse_"
                 }
               }
             }
@@ -6950,6 +6950,51 @@
         "type": "object",
         "title": "CalendarRefreshRequest",
         "description": "Yêu cầu làm mới dữ liệu nguồn Calendar."
+      },
+      "CalendarRefreshResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "links_enqueued": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Links Enqueued"
+          },
+          "jobs_processed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Jobs Processed"
+          },
+          "links_checked": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Links Checked"
+          },
+          "links_deleted_externally": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Links Deleted Externally"
+          },
+          "links_diverged": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Links Diverged"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "links_enqueued",
+          "jobs_processed",
+          "links_checked",
+          "links_deleted_externally",
+          "links_diverged"
+        ],
+        "title": "CalendarRefreshResponse",
+        "description": "Kết quả làm mới, backfill phiên thiếu và đối soát liên kết Google Calendar."
       },
       "CalendarSource": {
         "properties": {
@@ -13842,6 +13887,23 @@
         ],
         "title": "SuccessEnvelope[CalendarListResponse]"
       },
+      "SuccessEnvelope_CalendarRefreshResponse_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/CalendarRefreshResponse"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "SuccessEnvelope[CalendarRefreshResponse]"
+      },
       "SuccessEnvelope_CalendarSyncJobRead_": {
         "properties": {
           "data": {
@@ -14612,27 +14674,6 @@
           "meta"
         ],
         "title": "SuccessEnvelope[dict[str, Any]]"
-      },
-      "SuccessEnvelope_dict_str__str__": {
-        "properties": {
-          "data": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object",
-            "title": "Data"
-          },
-          "meta": {
-            "$ref": "#/components/schemas/ResponseMeta"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "SuccessEnvelope[dict[str, str]]"
       },
       "SuccessEnvelope_list_CalendarConnectionRead__": {
         "properties": {
@@ -16243,7 +16284,8 @@
             "type": "string",
             "maxLength": 2000,
             "minLength": 1,
-            "title": "Text"
+            "title": "Text",
+            "description": "Giới hạn tải lên là 2.000 ký tự. Cả hai endpoint TTS từ chối văn bản vượt VOICE_TTS_MAX_CHARS của máy chủ (mặc định 600), trả 422 TTS_TEXT_TOO_LONG."
           },
           "voice": {
             "anyOf": [

@@ -42,6 +42,7 @@ from app.schemas.calendar import (
     CalendarEvent,
     CalendarListResponse,
     CalendarRefreshRequest,
+    CalendarRefreshResponse,
     CalendarSelectionUpdateRequest,
     CalendarSyncJobRead,
     CalendarSyncJobRetryRequest,
@@ -825,7 +826,7 @@ async def _execute_calendar_refresh(
     connection_id: UUID,
     user_id: str,
     db: DbSessionDep,
-) -> SuccessEnvelope[dict[str, str]]:
+) -> SuccessEnvelope[CalendarRefreshResponse]:
     service = CalendarService(db)
     uid = _resolve_uuid(user_id)
     probe_conn = await service.get_connection_by_id(user_id, connection_id)
@@ -873,14 +874,14 @@ async def _execute_calendar_refresh(
             raise _calendar_client_error(exc) from exc
 
     return SuccessEnvelope(
-        data={
-            "status": "refreshed",
-            "links_enqueued": str(enqueued),
-            "jobs_processed": str(processed),
-            "links_checked": str(reconciled["links_checked"]),
-            "links_deleted_externally": str(reconciled["links_deleted_externally"]),
-            "links_diverged": str(reconciled["links_diverged"]),
-        },
+        data=CalendarRefreshResponse(
+            status="refreshed",
+            links_enqueued=int(enqueued),
+            jobs_processed=int(processed),
+            links_checked=int(reconciled["links_checked"]),
+            links_deleted_externally=int(reconciled["links_deleted_externally"]),
+            links_diverged=int(reconciled["links_diverged"]),
+        ),
         meta=build_response_meta(),
     )
 
@@ -888,7 +889,7 @@ async def _execute_calendar_refresh(
 # 57 | POST /api/v1/calendar/connections/{connection_id}/refresh
 @router.post(
     "/connections/{connection_id}/refresh",
-    response_model=SuccessEnvelope[dict[str, str]],
+    response_model=SuccessEnvelope[CalendarRefreshResponse],
     summary="Kích hoạt làm mới, backfill phiên thiếu và chạy worker xử lý sync jobs",
 )
 async def refresh_calendar(
@@ -899,7 +900,7 @@ async def refresh_calendar(
         CalendarRefreshRequest,
         Body(default_factory=CalendarRefreshRequest),
     ],
-) -> SuccessEnvelope[dict[str, str]]:
+) -> SuccessEnvelope[CalendarRefreshResponse]:
     _ = payload
     return await _execute_calendar_refresh(
         connection_id=connection_id,
@@ -910,7 +911,7 @@ async def refresh_calendar(
 
 @router.post(
     "/connections/{connection_id}/sync-now",
-    response_model=SuccessEnvelope[dict[str, str]],
+    response_model=SuccessEnvelope[CalendarRefreshResponse],
     summary="Alias của /refresh: backfill phiên thiếu và đồng bộ ngay sang Google Calendar",
 )
 async def sync_calendar_now(
@@ -921,7 +922,7 @@ async def sync_calendar_now(
         CalendarRefreshRequest,
         Body(default_factory=CalendarRefreshRequest),
     ],
-) -> SuccessEnvelope[dict[str, str]]:
+) -> SuccessEnvelope[CalendarRefreshResponse]:
     _ = payload
     return await _execute_calendar_refresh(
         connection_id=connection_id,
