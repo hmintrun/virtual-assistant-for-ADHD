@@ -39,6 +39,7 @@ from app.services.voice_service import (
     get_gemini_tts_streamer,
     get_tts_service,
     get_voice_service,
+    normalize_tts_input,
 )
 
 router = APIRouter(prefix="/voice", tags=["voice"])
@@ -565,9 +566,10 @@ async def stream_speech(
     """Chờ mẩu âm thanh đầu tiên rồi mới trả 200 → lỗi luôn là JSON có mã rõ ràng."""
     _ = current_user
     streamer = get_gemini_tts_streamer()
-    if streamer is None:
-        raise _tts_error_to_app_error(TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, "disabled"))
     try:
+        if streamer is None:
+            normalize_tts_input(payload.text, settings.VOICE_TTS_MAX_CHARS)
+            raise TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, "disabled")
         chunks, cached = await streamer.open_stream(payload.text)
     except TtsError as exc:
         raise _tts_error_to_app_error(exc) from exc

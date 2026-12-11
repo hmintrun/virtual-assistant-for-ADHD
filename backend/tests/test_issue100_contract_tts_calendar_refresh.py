@@ -11,7 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from app.api.deps import get_current_user, get_db
-from app.core.config import MAX_TTS_TEXT_CHARS, Settings
+from app.core.config import MAX_TTS_TEXT_CHARS, Settings, settings
 from app.core.database import make_engine, session_factory
 from app.core.security import resolve_dev_current_user
 from app.main import app
@@ -130,6 +130,21 @@ async def test_tts_endpoint_boundary_lengths(client_db, endpoint, limit, length,
         assert resp.json()["data"]["provider"] == "fake"
     else:
         assert resp.content == b"\x00\x00"
+
+
+@pytest.mark.parametrize(
+    ("length", "status", "code"),
+    [(400, 503, "TTS_UNAVAILABLE"), (401, 422, "TTS_TEXT_TOO_LONG")],
+)
+async def test_tts_stream_validates_configured_length_with_provider_disabled(
+    client_db, monkeypatch, length, status, code,
+):
+    client, _ = client_db
+    monkeypatch.setattr(settings, "VOICE_TTS_MAX_CHARS", 400)
+    with patch("app.api.v1.voice.get_gemini_tts_streamer", return_value=None):
+        response = await client.post("/api/v1/voice/tts/stream", json={"text": "Ă" * length})
+    assert response.status_code == status
+    assert response.json()["error"]["code"] == code
 
 
 async def test_calendar_refresh_and_sync_now_return_integer_dto(client_db):
