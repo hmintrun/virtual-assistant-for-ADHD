@@ -16,6 +16,9 @@ ENV_FILE_PATH = BACKEND_DIR / ".env"
 DEFAULT_SECRET_KEY = "change-this-to-a-super-secret-jwt-key"
 
 
+MAX_TTS_TEXT_CHARS = 2000
+
+
 class Settings(BaseSettings):
     """Cấu hình trung tâm cho Backend ProPlan VA (Pydantic v2 Settings)."""
 
@@ -163,7 +166,7 @@ class Settings(BaseSettings):
     VOICE_TTS_PROVIDER: Literal["edge_tts", "fake"] = "edge_tts"
     VOICE_TTS_DEFAULT_VOICE: str = "vi-VN-HoaiMyNeural"
     VOICE_TTS_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0, le=60.0)
-    VOICE_TTS_MAX_CHARS: int = Field(default=600, gt=0, le=2000)
+    VOICE_TTS_MAX_CHARS: int = Field(default=600, gt=0, le=MAX_TTS_TEXT_CHARS)
     VOICE_TTS_CACHE_SIZE: int = Field(default=64, ge=0, le=512)
     # Edge-TTS ~0,6s/câu nhưng có đợt chậm 4–10s → sau mốc này gửi thêm 1 request song song (0 = tắt).
     VOICE_TTS_HEDGE_DELAY_SECONDS: float = Field(default=1.2, ge=0.0, le=10.0)

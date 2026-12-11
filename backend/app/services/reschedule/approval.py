@@ -73,6 +73,7 @@ from app.services.reschedule.continuation import (
     _unpack_suggestion_id,
     _validate_continuation_chain_at_time,
 )
+from app.services.reschedule.empathy import _has_schedule_diff
 from app.services.reschedule.planner import _get_unscheduled_pending_steps
 from app.services.reschedule.settings_bridge import sync_active_steps_buffer_multiplier
 from app.services.reschedule.staleness import _validate_postpone_replacements_live
@@ -932,6 +933,13 @@ async def approve_proposal(
     changes, _, cont_req, gap_ex, start_win, app_env, _ = _unpack_proposal_meta(
         row.proposed_changes
     )
+    if row.trigger_reason == "user_reschedule" and cont_req is None and not _has_schedule_diff(changes):
+        raise AppError(
+            status_code=409,
+            code="PLAN_NOT_CONFIRMABLE",
+            message="Lịch đã ở đúng thời gian yêu cầu. Không có thay đổi cần áp dụng.",
+            next_action="rebuild_and_review",
+        )
 
     # Kiểm tra R05: start_window & approval_envelope theo thời điểm bấm thực tế (approve_now)
     if start_win is not None:
@@ -1761,33 +1769,15 @@ async def approve_proposal(
                 CalendarEventLink.is_current.is_(True),
             )
         )
-        cont_step_row = await db.scalar(
-            select(StepRow).where(
-                StepRow.id == continuation_session_row.step_id,
-                StepRow.user_id == owner,
+        snapshot_metadata: dict[str, Any] = {}
+        cont_task_id, cont_task_title, cont_is_last = (
+            await run_service.resolve_session_snapshot_context(
+                db,
+                owner,
+                continuation_session_row,
+                exclude_remaining_session_ids=(source_run.session_id,),
+                snapshot_metadata=snapshot_metadata,
             )
-        )
-        cont_task_id: str | None = None
-        cont_task_title: str | None = None
-        if cont_step_row is not None:
-            cont_task_row = await db.scalar(
-                select(TaskRow).where(
-                    TaskRow.id == cont_step_row.task_id,
-                    TaskRow.user_id == owner,
-                )
-            )
-            if cont_task_row is not None:
-                cont_task_id = str(cont_task_row.id)
-                cont_task_title = cont_task_row.title
-        cont_other_remaining = await db.scalar(
-            select(SessionRow.id)
-            .where(
-                SessionRow.user_id == owner,
-                SessionRow.step_id == continuation_session_row.step_id,
-                SessionRow.id.notin_((continuation_session_row.id, source_run.session_id)),
-                SessionRow.status.in_(("scheduled", "in_progress")),
-            )
-            .limit(1)
         )
         snap_model = SettingsSnapshot(
             effective_revision=eff_rev,
@@ -1796,7 +1786,7 @@ async def approve_proposal(
                 step_id=str(continuation_session_row.step_id),
                 task_id=cont_task_id,
                 task_title=cont_task_title,
-                is_last_session_of_step=cont_other_remaining is None,
+                is_last_session_of_step=cont_is_last,
                 scheduled_start=_ensure_aware(continuation_session_row.scheduled_start),
                 scheduled_end=_ensure_aware(continuation_session_row.scheduled_end),
                 title=continuation_session_row.title,
@@ -1824,7 +1814,7 @@ async def approve_proposal(
                 ),
             ),
         )
-        raw_snap = snap_model.model_dump(mode="json")
+        raw_snap = {**snap_model.model_dump(mode="json"), **snapshot_metadata}
         raw_snap["_continuation_of_run_id"] = str(source_run.id)
 
         cont_run_row = SessionRun(

@@ -3839,10 +3839,10 @@ async def test_sync_worker_concurrent_refresh_and_background_loop_no_false_412_o
 
                 assert ref_resp_1.status_code == 200, ref_resp_1.text
                 assert ref_resp_2.status_code == 200, ref_resp_2.text
-                assert ref_resp_1.json()["data"]["links_diverged"] == "0"
-                assert ref_resp_2.json()["data"]["links_diverged"] == "0"
-                assert ref_resp_1.json()["data"]["links_deleted_externally"] == "0"
-                assert ref_resp_2.json()["data"]["links_deleted_externally"] == "0"
+                assert ref_resp_1.json()["data"]["links_diverged"] == 0
+                assert ref_resp_2.json()["data"]["links_diverged"] == 0
+                assert ref_resp_1.json()["data"]["links_deleted_externally"] == 0
+                assert ref_resp_2.json()["data"]["links_deleted_externally"] == 0
                 assert (
                     bg_processed
                     + int(ref_resp_1.json()["data"]["jobs_processed"])

@@ -42,6 +42,7 @@ from app.schemas.task import (
     TaskDecompositionResult,
 )
 from app.services import draft_service
+from app.services.ai.sanitization import sanitize_uf2_estimation_rationale
 from app.services.plan._facade import (
     datetime_cls,
     get_ai_service,
@@ -80,6 +81,8 @@ from app.services.scheduler_engine import (
     subtract_fixed_session_gaps,
 )
 
+_USER_ESTIMATE_RATIONALE = "Thời lượng do bạn tự ước lượng."
+
 
 def _decomposition_fingerprint(draft: PlanningDraft) -> str:
     semantic_fields = draft.summary.model_dump(
@@ -116,13 +119,25 @@ def _reuse_fingerprint(row: CandidateRow, draft: PlanningDraft, current: str) ->
 
 
 def _with_step_buffer_fields(step: CandidateStep) -> CandidateStep:
-    """Tính trường buffered_work_seconds & buffer_extra_seconds 100% bằng Python."""
+    """Tính thời gian đệm và điền lý do thiếu trên snapshot cũ."""
     buffered = calculate_buffered_work(step.estimated_base_seconds, step.buffer_multiplier)
-    extra = max(0, buffered - step.estimated_base_seconds)
+    rationale = step.estimation_rationale
+    if not (rationale or "").strip():
+        rationale = (
+            _USER_ESTIMATE_RATIONALE
+            if step.estimate_source == "user_confirmed"
+            else sanitize_uf2_estimation_rationale(
+                None,
+                title=step.title,
+                expected_output=step.expected_output,
+                estimated_base_seconds=step.estimated_base_seconds,
+            )
+        )
     return step.model_copy(
         update={
             "buffered_work_seconds": buffered,
-            "buffer_extra_seconds": extra,
+            "buffer_extra_seconds": buffered - step.estimated_base_seconds,
+            "estimation_rationale": rationale,
         }
     )
 
@@ -178,6 +193,10 @@ def _candidate_payload(data: dict[str, Any]) -> dict[str, Any]:
                 step.pop(key)
         if legacy:
             step["order_index"] = index
+    data["steps"] = [
+        _with_step_buffer_fields(CandidateStep.model_validate(step)).model_dump(mode="json")
+        for step in steps
+    ]
     remaining = [
         p.get("unexpanded_scope") or p.get("scope_description", "")
         for p in parts
@@ -836,7 +855,7 @@ async def _create_candidate(
                     buffer_multiplier=source.preferences.buffer_multiplier,
                     estimate_source="user_confirmed",
                     status="pending",
-                    estimation_rationale="Thời lượng do bạn tự ước lượng.",
+                    estimation_rationale=_USER_ESTIMATE_RATIONALE,
                 )
             )
             for index, item in enumerate(

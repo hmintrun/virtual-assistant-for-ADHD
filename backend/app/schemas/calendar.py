@@ -234,6 +234,17 @@ class CalendarRefreshRequest(StrictSchema):
     expected_connection_revision: int | None = None
 
 
+class CalendarRefreshResponse(StrictSchema):
+    """Kết quả làm mới, backfill phiên thiếu và đối soát liên kết Google Calendar."""
+
+    status: str
+    links_enqueued: int = Field(ge=0)
+    jobs_processed: int = Field(ge=0)
+    links_checked: int = Field(ge=0)
+    links_deleted_externally: int = Field(ge=0)
+    links_diverged: int = Field(ge=0)
+
+
 class CalendarSyncJobRead(StrictSchema):
     """Thông tin trạng thái công việc đồng bộ lịch."""
 
@@ -284,3 +295,30 @@ class EventChangeConfirmRequest(StrictSchema):
 
     expected_preview_revision: int | None = 1
     source_revisions: dict[str, Any] | None = None
+
+
+class FreeSlotSuggestionItem(StrictSchema):
+    """Một khung giờ rảnh gợi ý (non-binding) trích xuất bằng Python từ Google Calendar & lịch ProPlan (Issue #98)."""
+
+    start_at: datetime
+    end_at: datetime
+    duration_minutes: int = Field(ge=1)
+    binding: Literal[False] = False
+    source: Literal["google_calendar_suggestion"] = "google_calendar_suggestion"
+
+
+class FreeSlotSuggestionsResponse(StrictSchema):
+    """Danh sách khung giờ rảnh gợi ý read-only cho UF1 (không tự ghi vào draft hay lịch chính thức)."""
+
+    connection_id: str
+    timezone: str
+    window_start: datetime
+    window_end: datetime
+    effective_window_start: datetime
+    min_slot_minutes: int = Field(ge=1)
+    active_start_local: str
+    active_end_local: str
+    calendar_ids_checked: list[str] = Field(default_factory=list)
+    binding: Literal[False] = False
+    source: Literal["google_calendar_suggestion"] = "google_calendar_suggestion"
+    slots: list[FreeSlotSuggestionItem] = Field(default_factory=list)

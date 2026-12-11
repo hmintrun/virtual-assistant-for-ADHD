@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from decimal import Decimal
 
+from app.schemas.common import ClarificationIssue
 from app.schemas.task import (
     LLMTaskExtractionPayload,
 )
@@ -28,6 +30,129 @@ _UF1_AUDIO_NO_SPEECH_SENTINEL_RE = re.compile(
 )
 _UF1_HINT_UNSAFE_RE = re.compile(r"[\x00-\x1f\x7f\r\n\t`\"'\[\]{}<>|\\#]+")
 _UF1_MAX_HINT_CHARS = 400
+
+
+def _uf1_question_key(question: str) -> str:
+    """So sánh câu hỏi qua khác biệt về kiểu chữ, khoảng trắng và dấu câu."""
+    return " ".join(re.findall(r"\w+", unicodedata.normalize("NFC", question).casefold()))
+
+
+def _uf1_abandoned_question_terms(
+    source: str, abandoned_phrases: list[str]
+) -> tuple[str, ...]:
+    """Tìm cụm đã hủy trong lượt này và loại cụm được dùng lại sau khi tự sửa."""
+    repair = re.search(
+        r"\b(?:à\s+nhầm|à\s+quên|thôi\s+đổi|sửa\s+lại|đính\s+chính|thay\s+vì)\b",
+        source,
+        re.IGNORECASE,
+    )
+    if not repair or not abandoned_phrases:
+        return ()
+    old_text = f" {_uf1_question_key(normalize_vietnamese_transcript(source[:repair.start()]))} "
+    new_text = f" {_uf1_question_key(normalize_vietnamese_transcript(source[repair.end():]))} "
+    terms: list[str] = []
+    for phrase in abandoned_phrases:
+        key = _uf1_question_key(normalize_vietnamese_transcript(phrase))
+        term = re.sub(r"^(?:mình )?(?:rảnh|hạn chót|hạn)(?: là)? ", "", key)
+        if len(term.split()) >= 2 and f" {key} " in old_text and f" {term} " not in new_text:
+            terms.append(term)
+    return tuple(terms)
+
+
+def _uf1_question_mentions_abandoned(question: str, terms: tuple[str, ...]) -> bool:
+    if not terms:
+        return False
+    key = f" {_uf1_question_key(normalize_vietnamese_transcript(question))} "
+    return any(f" {term} " in key for term in terms)
+
+
+_UF1_MISSING_POINTS = {
+    "description": {"MISSING_CONTENT", "CONTENT_MISSING", "MISSING_DESCRIPTION", "DESCRIPTION_REQUIRED"},
+    "title": {"MISSING_TITLE", "TITLE_MISSING", "TITLE_REQUIRED"},
+    "scope": {"MISSING_SCOPE", "SCOPE_MISSING", "SCOPE_REQUIRED"},
+    "availability": {
+        "MISSING_AVAILABILITY", "AVAILABILITY_REQUIRED", "EMPTY_AVAILABILITY",
+        "MISSING_FREE_TIME", "AVAILABILITY_MISSING", "MISSING_FREE_WINDOW",
+    },
+    "deadline": {"MISSING_TIME_CONSTRAINT", "TIME_CONSTRAINT_REQUIRED", "MISSING_DEADLINE", "DEADLINE_MISSING", "MISSING_END_TIME"},
+    "start": {"MISSING_START_TIME"},
+}
+_UF1_CONFLICT_POINTS = {
+    "busy": {"CONFLICTS_WITH_BUSY_EVENT", "CALENDAR_CONFLICT", "AVAILABILITY_CONFLICTS_WITH_BUSY_EVENT"},
+    "outside": {"AVAILABILITY_OUTSIDE_TIME_CONSTRAINT", "AVAILABILITY_AFTER_DEADLINE"},
+    "past": {"END_TIME_PASSED", "DEADLINE_PASSED", "PAST_DEADLINE"},
+    "order": {"INVALID_TIME_ORDER"},
+}
+
+
+def _uf1_question_point(question: str) -> str | None:
+    """Nhận diện câu hỏi chung và xung đột có quy tắc đối chiếu rõ ràng."""
+    q = _uf1_question_key(question)
+    if re.search(r"trùng.*(?:lịch|giờ bận|cuộc họp)|(?:lịch|giờ) bận.*trùng|kín lịch|bận.*khung giờ.*khác", q):
+        return "busy"
+    if re.search(
+        r"(?:rảnh|khung giờ).*sau.*(?:hạn chót|deadline)"
+        r"|(?:hạn chót|deadline).*trước.*(?:rảnh|khung giờ)"
+        r"|(?:hạn chót|deadline).*(?:giờ rảnh|thời gian rảnh|khung giờ).*mâu thuẫn"
+        r"|(?:giờ rảnh|khung giờ).*nằm ngoài.*(?:khoảng thực hiện|thời gian thực hiện)"
+        r"|đổi (?:hạn chót|hạn) (?:hay|hoặc) (?:giờ rảnh|khung giờ)"
+        r"|đổi giờ rảnh hay điều chỉnh thời gian thực hiện",
+        q,
+    ):
+        return "outside"
+    if re.search(r"(?:hạn|hoàn tất|hoàn thành).*(?:đã qua|quá khứ)", q):
+        return "past"
+    if re.search(r"bắt đầu.*(?:hay|sau|muộn hơn).*(?:hạn chót|deadline)|(?:hạn chót|deadline).*trước.*bắt đầu", q):
+        return "order"
+    if re.search(
+        r"\b(?:hay|hoặc|nào trong hai|định dạng|format|công cụ|mẫu nào|mâu thuẫn"
+        r"|xác nhận|không khớp|cụ thể từ|buổi|thứ|ngày \d+|\d+ giờ)\b", q,
+    ):
+        return None
+    if re.search(
+        r"\b(?:giờ rảnh|thời gian rảnh|rảnh (?:ngày|khi|lúc|vào|khung)|khung giờ (?:cụ thể )?nào)\b"
+        r"|\b(?:khi|lúc) nào.*\brảnh\b", q,
+    ):
+        return "availability"
+    if re.search(
+        r"\b(?:hạn chót|deadline)\b|\b(?:hoàn thành|hoàn tất).*\b(?:khi|lúc|ngày) nào\b", q
+    ):
+        return "deadline"
+    if re.search(r"\bbắt đầu.*(?:khi nào|lúc nào)\b", q):
+        return "start"
+    if re.search(r"\b(?:phạm vi|đầu ra|kết quả|sản phẩm).*\bgì\b|\b(?:bao nhiêu|mấy) (?:trang|slide|bài|chương|phần)\b", q):
+        return "scope"
+    if re.search(r"\b(?:tên|đặt tên) (?:cho )?(?:công việc|việc này)\b", q):
+        return "title"
+    if re.search(r"\b(?:công việc cụ thể nào|nội dung.*gì|muốn làm việc gì)\b", q):
+        return "description"
+    return None
+
+
+def _uf1_asks_about_availability_slot(question: str) -> bool:
+    """Nhận diện câu hỏi về một buổi hoặc các mốc giờ của khung rảnh."""
+    return bool(re.search(
+        r"\b(?:chủ nhật|thứ (?:[2-7]|hai|ba|tư|năm|sáu|bảy)|buổi (?:sáng|trưa|chiều|tối|đêm)"
+        r"|(?:khung|rảnh) (?:sáng|trưa|chiều|tối|đêm)|ngày \d+|giờ (?:bắt đầu|kết thúc)"
+        r"|từ mấy giờ|đến mấy giờ)\b",
+        _uf1_question_key(question),
+    ))
+
+
+def _uf1_issue_point(issue: ClarificationIssue) -> str | None:
+    code = issue.code.upper().removeprefix("AI_")
+    if code.endswith(("_REVIEW_REQUIRED", "_CONFIRMATION_REQUIRED")):
+        return None
+    point = _uf1_question_point(issue.question)
+    message_point = _uf1_question_point(issue.message)
+    if message_point in _UF1_CONFLICT_POINTS:
+        return message_point
+    if point in _UF1_CONFLICT_POINTS or code == "CLARIFICATION":
+        return point
+    for known_point, codes in (_UF1_MISSING_POINTS | _UF1_CONFLICT_POINTS).items():
+        if code in codes:
+            return known_point
+    return None
 
 
 def _normalize_audio_mime_type(mime_type: str) -> str:
@@ -537,6 +662,195 @@ def _content_word_tokens(text: str) -> set[str]:
     raw_tokens = _TOKEN_RE.findall(normalized)
     return {_fold_vietnamese_ascii(tok) for tok in raw_tokens if len(tok) >= 2}
 
+# UF2: dùng dữ kiện người dùng cho số lượng; title và expected_output của AI chỉ
+# được dùng để đối chiếu nội dung, vì chúng cũng có thể chứa số do AI tự đặt.
+_UF2_RATIONALE_LIMIT = 160
+_UF2_DIGITS = r"\d+(?:[.,]\d+)?"
+_UF2_NUMBER_WORDS = (
+    r"(?:một|hai|ba|bốn|năm|sáu|bảy|bẩy|tám|chín)\s+(?:trăm|nghìn|ngàn|triệu|tỷ)|"
+    rf"{_SCOPE_CARDINAL_NUM_PAT}|nửa|vài|mấy|hàng\s+(?:chục|trăm|nghìn|ngàn)"
+)
+_UF2_NUMBER_RE = re.compile(
+    rf"(?<!\w)(?:{_UF2_DIGITS}|(?:{_UF2_NUMBER_WORDS})(?!\w))", re.IGNORECASE
+)
+_UF2_NON_COUNT_RE = re.compile(
+    r"\b(?:(?:vật|đầu|tâm|riêng|công|văn|tương)\s+tư|"
+    r"tư\s+(?:vấn|duy|liệu|pháp)|cùng\s+một|ba\s+mẹ|"
+    r"năm\s+(?:tài\s+chính|nay|ngoái)|(?:hằng|hàng|cuối|đầu|mỗi)\s+năm)\b",
+    re.IGNORECASE,
+)
+_UF2_DURATION_RE = re.compile(
+    rf"(?<!\w)(?P<number>{_UF2_DIGITS}|(?:{_UF2_NUMBER_WORDS})(?=\s))\s*"
+    r"(?P<unit>giờ|tiếng|h|phút|p|giây)(?![^\W\d_])"
+    r"(?:\s*(?P<extra>\d{1,2})(?:\s*(?:phút|p)\b)?|\s+(?P<half>rưỡi)\b)?",
+    re.IGNORECASE,
+)
+_UF2_BUFFER_RE = re.compile(
+    r"\b(?:k[\s_-]*buffer|\w*buffer\w*|đệm|hệ\s+số|phần\s+trăm|"
+    r"thời\s+gian\s+(?:dự\s+phòng|nghỉ)|cộng\s+thêm|đã\s+nhân)\b|%",
+    re.IGNORECASE,
+)
+_UF2_SOURCE_FACT_RE = re.compile(
+    r"\b(?:ưu\s+đãi|khuyến\s+m[ãạ]i|chiết\s+khấu|giảm\s+giá|"
+    r"(?:chuyến\s+đi|lần|kỳ|đợt)\s+trước(?:\s+đó)?|đã\s+được\s+(?:phê\s+)?duyệt)\b",
+    re.IGNORECASE,
+)
+_UF2_UNIT_RE = re.compile(rf"\s*({_SCOPE_UNIT_PAT}|[^\W\d_]+)\b", re.IGNORECASE)
+_UF2_SENTENCE_BREAK_RE = re.compile(r"[!?;]+|(?<!\d)\.(?=\s|$)|(?<=\d)\.(?!\d)")
+_UF2_DURATION_QUALIFIER_RE = re.compile(
+    r"\b(?:ít nhất|tối thiểu|tối đa|hơn|dưới|dao động|mỗi|đến|tới)\s*$"
+    r"|^\s*(?:(?:cho |trên )?mỗi\b|/)",
+    re.IGNORECASE,
+)
+_UF2_GENERIC_WORDS = frozenset(
+    _fold_vietnamese_ascii(word)
+    for word in (
+        "dành ước lượng thời phút giờ tiếng giây gốc khoảng dùng mất đủ cần nhiều "
+        "bước việc công khó phức tạp chiếm phần chính tiếp theo thực hiện hoàn thành "
+        "hay lý do phù hợp trung bình dự kiến làm kỹ tập trung hiệu quả lượng"
+    ).split()
+)
+_UF2_WORK_FACTORS = (
+    (r"\b(?:so sánh|đối chiếu|chênh lệch|dự toán|ngân sách)\b", "đối chiếu các phương án và kiểm tra chênh lệch"),
+    (r"\b(?:sổ tay|lỗi sai)\b", "phân loại lỗi và ghi dấu hiệu nhận biết"),
+    (r"\b(?:lịch đăng|lịch nội dung)\b", "chia chủ đề theo kênh và rà thứ tự đăng"),
+    (r"\b(?:chọn ảnh|danh sách ảnh)\b", "đối chiếu ảnh với chủ đề và sắp thứ tự"),
+    (r"\b(?:luyện|tập thử|diễn tập)\b", "tập thử và chỉnh chỗ chuyển ý"),
+    (r"\b(?:kiểm thử|chạy thử|demo|chạy lại)\b", "chạy thử và rà kết quả"),
+    (r"\b(?:slide|trình chiếu|bố cục)\b", "chọn nội dung và cân đối bố cục"),
+    (r"\b(?:bảng|tệp|dữ liệu|số liệu)\b", "sắp xếp thông tin và rà tính nhất quán"),
+    (r"\b(?:bài tập|đề thi|lời giải)\b", "lập lời giải và kiểm tra cách làm"),
+    (r"\b(?:tài liệu|bản thảo|bản nháp|báo cáo|email|thư|đoạn)\b", "chọn ý, viết và đọc lại nội dung"),
+    (r"\b(?:kiến trúc|sơ đồ|thiết kế)\b", "cân nhắc phương án và ghi lại các lựa chọn"),
+    (r"\b(?:api|đăng nhập|xác thực|luồng)\b", "kết nối các thao tác và chạy thử luồng"),
+    (r"\b(?:rà soát|kiểm tra|đánh giá)\b", "soát các chi tiết cần đạt và chỉnh chỗ chưa khớp"),
+)
+
+
+def _uf2_count_key(number: str, unit: str) -> tuple[str, str]:
+    words = " ".join(number.lower().split())
+    value = _parse_scope_cardinal_value(words)
+    label = " ".join(unit.lower().split())
+    if label == "slides":
+        label = "slide"
+    return (str(value) if value is not None else words.replace(",", "."), label)
+
+
+def _uf2_quantity_matches(text: str) -> list[tuple[re.Match[str], tuple[str, str]]]:
+    non_count_spans = [match.span() for match in _UF2_NON_COUNT_RE.finditer(text)]
+    matches = []
+    for match in _UF2_NUMBER_RE.finditer(text):
+        if any(start <= match.start() < end for start, end in non_count_spans):
+            continue
+        unit = _UF2_UNIT_RE.match(text, match.end())
+        matches.append((match, _uf2_count_key(match.group(), unit[1] if unit else "")))
+    return matches
+
+
+def _uf2_rationale_numbers_match(
+    rationale: str,
+    estimated_base_seconds: int,
+    quantities: set[tuple[str, str]],
+) -> bool:
+    duration_spans = []
+    for match in _UF2_DURATION_RE.finditer(rationale):
+        number, unit, extra, half = match.groups()
+        numeric = _uf2_count_key(number, unit)[0]
+        if not re.fullmatch(r"\d+(?:\.\d+)?", numeric):
+            return False
+        is_hours = unit.lower() in {"giờ", "tiếng", "h"}
+        if (extra or half) and not is_hours:
+            return False
+        prefix = rationale[: match.start()].rstrip()
+        suffix = rationale[match.end() :].lstrip()
+        if _UF2_DURATION_QUALIFIER_RE.search(prefix) or _UF2_DURATION_QUALIFIER_RE.match(suffix):
+            return False
+        factor = 3600 if is_hours else (1 if unit.lower() == "giây" else 60)
+        seconds = Decimal(numeric) * factor + (30 if half else int(extra or 0)) * 60
+        if seconds != estimated_base_seconds:
+            return False
+        duration_spans.append(match.span())
+    if len(duration_spans) > 1:
+        return False
+    for match, quantity in _uf2_quantity_matches(rationale):
+        if any(start <= match.start() < end for start, end in duration_spans):
+            continue
+        if quantity not in quantities or not quantity[1]:
+            return False
+    return True
+
+
+def _uf2_basis_words(text: str) -> set[str]:
+    return _content_word_tokens(text) - _UF2_GENERIC_WORDS
+
+
+def _uf2_output_excerpt(
+    expected_output: str, quantities: set[tuple[str, str]], max_length: int
+) -> str:
+    excerpt = _UF2_SENTENCE_BREAK_RE.split(expected_output.strip(), maxsplit=1)[0]
+    excerpt = _UF2_DURATION_RE.sub("", excerpt)
+    for match, quantity in reversed(_uf2_quantity_matches(excerpt)):
+        if not quantity[1] or quantity not in quantities:
+            excerpt = excerpt[: match.start()] + excerpt[match.end() :]
+    excerpt = " ".join(excerpt.split()).strip(" ,:;.!?-–—")
+    if len(excerpt) > max_length:
+        excerpt = excerpt[: max_length + 1].rsplit(" ", 1)[0].strip(" ,:;.!?-–—")
+        if len(excerpt) > max_length:
+            return ""
+        excerpt += "…"
+    return excerpt if not _UF2_BUFFER_RE.search(excerpt) else ""
+
+
+def sanitize_uf2_estimation_rationale(
+    rationale: str | None,
+    *,
+    title: str,
+    expected_output: str,
+    estimated_base_seconds: int,
+    grounding: tuple[str, ...] = (),
+) -> str:
+    """Kiểm tra lý do ước lượng gốc và bổ sung cơ sở theo đầu ra khi AI thiếu dữ kiện."""
+    quantities = {
+        quantity for source in grounding for _, quantity in _uf2_quantity_matches(source)
+    }
+    known_facts = {fact for source in grounding for fact in _UF2_SOURCE_FACT_RE.findall(source.lower())}
+
+    def has_unsupported_facts(text: str) -> bool:
+        return any(fact not in known_facts for fact in _UF2_SOURCE_FACT_RE.findall(text.lower()))
+
+    cleaned = " ".join((rationale or "").split())
+    title_words = _uf2_basis_words(title)
+    output_words = _uf2_basis_words(expected_output)
+    basis_words = _uf2_basis_words(cleaned)
+    if (
+        0 < len(cleaned) <= _UF2_RATIONALE_LIMIT
+        and _is_vietnamese_input(cleaned)
+        and not _UF2_BUFFER_RE.search(cleaned)
+        and not has_unsupported_facts(cleaned)
+        and not _UF2_SENTENCE_BREAK_RE.search(cleaned.rstrip(".!?"))
+        and basis_words & (title_words | output_words)
+        and len(basis_words - title_words) >= 2
+        and _uf2_rationale_numbers_match(cleaned, estimated_base_seconds, quantities)
+    ):
+        return cleaned
+
+    # Chọn thao tác theo đầu ra trước, dùng title nếu đầu ra không cho biết loại công sức.
+    work = next(
+        (
+            factor
+            for text in (expected_output, title)
+            for pattern, factor in _UF2_WORK_FACTORS
+            if re.search(pattern, text, re.IGNORECASE)
+        ),
+        "tạo kết quả và kiểm tra các chi tiết cần đạt",
+    )
+    prefix = f"Ước lượng theo công {work} cho đầu ra “"
+    for text in (expected_output, title):
+        excerpt = _uf2_output_excerpt(text, quantities, _UF2_RATIONALE_LIMIT - len(prefix) - 3)
+        if excerpt and not has_unsupported_facts(excerpt):
+            return f"{prefix}{excerpt}”."
+    return f"Ước lượng theo công {work} ở mức đủ dùng."
+
 
 _VI_DIACRITIC_RE = re.compile(
     r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
@@ -649,6 +963,10 @@ def _is_predominantly_english(text: str) -> bool:
         if w.lower() in _EN_CLARIFICATION_WORDS
     }
     return len(matched_en) >= 2
+
+
+def _has_vietnamese_diacritics(text: str) -> bool:
+    return bool(_VI_DIACRITIC_RE.search(unicodedata.normalize("NFC", text)))
 
 
 def _is_vietnamese_input(text: str) -> bool:

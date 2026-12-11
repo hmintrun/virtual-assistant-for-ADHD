@@ -75,6 +75,7 @@ Tài liệu này được nạp tự động vào mọi phiên làm việc của
   - Đổi giọng đọc/tần suất nhắc $\rightarrow$ áp dụng ngay cho phiên kế tiếp.
   - Đổi thời lượng phiên/nghỉ ảnh hưởng lịch tương lai $\rightarrow$ dùng thuật toán Python tính lại các phiên chưa chạy và đẩy qua **UF6** để người dùng duyệt (kèm cooldown chống làm phiền).
   - **Quy tắc tính Hệ số đệm ($k_{\text{buffer}}$ — Pilot A20):**
+    - FB22 (#99) đang ở lớp nghiên cứu và helper Python. Luồng UF2/UF7 triển khai vẫn dùng A20, và hợp đồng API hiện hành chưa có `estimation_basis`.
     - Tính $k_{\text{suggested}}$ theo **A20 Median Step** (`adaptation.py` & `settings_service.py`): dùng **trung vị (Median)** tỷ số `actual_work_seconds / estimated_base_seconds` trên **tối thiểu 7 Step hoàn tất sạch** (`SUGGESTION_MIN_SAMPLES = 7`) trong cửa sổ **10 Step sạch gần nhất** (`SUGGESTION_SLIDING_WINDOW = 10`, cùng user/phạm vi, `scope_modified=False`, `actual_source` thuộc `timer_proxy`/`self_report`, `actual_work_seconds > 0`, đã loại trùng/xung đột ID), làm tròn bước **`0.05`** (`ROUND_HALF_UP`) và kẹp miền **`[1.0, 2.0]`**.
     - Ưu tiên **100%** cấu hình thủ công của người dùng ($k_{\text{user}}$); tuyệt đối không tự động ghi đè.
     - Chỉ gợi ý khi **`|k_{\text{suggested}} - k_{\text{user}}| > 0.20`** (lệch đúng `0.20` không gợi ý) và $k_{\text{suggested}} \neq k_{\text{user}}$; kèm cooldown **`7 ngày`** (`604800s`) khi từ chối thường và **`14 ngày`** (`1209600s`) khi từ chối có `annoyance_feedback`.

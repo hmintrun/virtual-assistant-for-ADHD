@@ -8,7 +8,12 @@ Tuân thủ kiến trúc phân tách trách nhiệm (Hybrid Architecture):
 
 from __future__ import annotations
 
-from app.services.planning.adaptation import evaluate_buffer_adaptation
+from app.services.planning.adaptation import (
+    COGNITIVE_GROUPS,
+    classify_cognitive_group,
+    evaluate_buffer_adaptation,
+    evaluate_pace_and_buffer,
+)
 from app.services.planning.availability import (
     compute_effective_free_intervals,
     compute_raw_free_intervals,
@@ -62,7 +67,10 @@ __all__ = [
     "ExtraSchedulingConstraints",
     "compute_task_priority_key",
     "estimate_extra_free_seconds_per_day",
+    "COGNITIVE_GROUPS",
+    "classify_cognitive_group",
     "evaluate_buffer_adaptation",
+    "evaluate_pace_and_buffer",
     "find_earliest_feasible_end_at",
     "order_steps_by_priority",
     "parse_extra_requirements",

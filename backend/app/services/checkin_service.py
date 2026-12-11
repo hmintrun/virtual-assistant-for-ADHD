@@ -17,7 +17,6 @@ from app.models.session import Session as SessionRow
 from app.models.step import Step as StepRow
 from app.models.system import CommandReceipt, Reminder
 from app.models.task import Task as TaskRow
-from app.models.user import UserPreference as PreferenceRow
 from app.repositories import run_repository
 from app.schemas.execution import (
     CheckInCreateRequest,
@@ -33,7 +32,6 @@ from app.services.calendar_service import (
 )
 from app.services.plan_service import build_calendar_event_text
 from app.services.reschedule_service import _next_session_google_event_id
-from app.services.scheduler_engine import calculate_buffered_work
 
 VALID_ANSWER_OUTCOMES = {"completed", "partial", "incomplete", "busy", "skipped"}
 TERMINAL_PARENT_STATUSES = ("completed", "skipped", "cancelled")
@@ -1188,32 +1186,21 @@ async def _apply_final_checkin_projection(
             if isinstance(restored_base, int) and restored_base > 0:
                 effective_remaining_base = restored_base
 
-        has_unscheduled_step_work = False
-        if task is not None and task.decomposition_state == "partial" and effective_remaining_base > 0:
-            scheduled_work_seconds = sum(
-                int(s.work_seconds or 0)
-                for s in step_sessions
-                if s.status not in ("cancelled", "skipped")
-            )
-            if step.buffer_multiplier and float(step.buffer_multiplier) > 0:
-                eff_buf = float(step.buffer_multiplier)
-            else:
-                pref_buf = await db.scalar(
-                    select(PreferenceRow.buffer_multiplier).where(
-                        PreferenceRow.user_id == user_uuid
-                    )
-                )
-                eff_buf = float(pref_buf) if pref_buf and float(pref_buf) > 0 else 1.2
-            expected_buffered = calculate_buffered_work(effective_remaining_base, eff_buf)
-            has_unscheduled_step_work = scheduled_work_seconds < expected_buffered
-
         this_auto_step_complete = (
-            (payload.session_outcome == "completed")
-            and (payload.step_completed is None)
-            and (payload.task_completed is not False)
+            payload.session_outcome == "completed"
+            and payload.step_completed is None
+            and payload.task_completed is not False
             and all_step_sessions_completed
-            and (not has_unscheduled_step_work)
         )
+        if (
+            this_auto_step_complete
+            and effective_remaining_base > 0
+            and task is not None
+            and task.decomposition_state == "partial"
+        ):
+            this_auto_step_complete = not await run_service.last_session_leaves_unscheduled_work(
+                db, user_uuid, step, session, effective_remaining_base
+            )
         this_explicit_step_skip = (
             payload.session_outcome == "skipped" and payload.skip_scope == "skip_step"
         )
