@@ -726,13 +726,125 @@ void main() {
       expect(timer.isRunning, isTrue);
 
       // Người dùng nhập text fallback tại chỗ
+      final signalBefore = provider.thoughtSavedSignal;
       await provider.saveTextThought('Ý tưởng fallback sau 3 lần lỗi mic');
-      expect(provider.stage, FocusStage.thoughtSaved);
+      // #87: lưu xong quay lại màn tập trung, chỉ báo bằng SnackBar.
+      expect(provider.stage, FocusStage.active);
+      expect(provider.thoughtSavedSignal, signalBefore + 1);
       expect(provider.thoughts.length, 1);
       final savedThought = provider.thoughts.first;
       expect(savedThought.textContent, 'Ý tưởng fallback sau 3 lần lỗi mic');
       expect(savedThought.inputType, 'text');
       expect(timer.isRunning, isTrue); // Timer vẫn đang chạy mượt mà!
+    });
+  });
+
+  group('#87: Cất suy nghĩ giữ nguyên màn tập trung + Hoàn tác 5 giây', () {
+    Future<FocusProvider> startActiveRun(
+      TestClock clock,
+      FocusTimerService timer, {
+      String stage = 'active',
+    }) async {
+      final runRepo = InMemoryRunRepository();
+      await runRepo.saveActiveRun({
+        'session': {
+          'session_id': 'session_issue_87',
+          'task_id': 'task_1',
+          'step_id': 'step_1',
+          'schedule_revision': 1,
+          'task_title': 'Task #87',
+          'step_title': 'Step #87',
+          'scheduled_start': clock.now().toIso8601String(),
+          'scheduled_end':
+              clock.now().add(const Duration(minutes: 25)).toIso8601String(),
+          'work_seconds': 1500,
+          'rest_seconds': 300,
+          'micro_task_text': '2-min warmup',
+          'segments': [
+            {'kind': 'work', 'duration_seconds': 1500},
+          ],
+        },
+        'stage': stage,
+        'run_ends_at':
+            clock.now().add(const Duration(minutes: 25)).toIso8601String(),
+        'timer_deadline':
+            clock.now().add(const Duration(minutes: 25)).toIso8601String(),
+        'timer_duration': 1500,
+      });
+      final provider = FocusProvider(
+        clock: clock,
+        timer: timer,
+        recorder: FailingAudioRecorderService(failuresBeforeSuccess: 0),
+        repository: runRepo,
+        thoughtRepository: InMemoryThoughtRepository(),
+        outboxRepository: InMemoryOutboxRepository(),
+      );
+      await provider.restore();
+      await provider.resumeRecoveredRun();
+      return provider;
+    }
+
+    test('Ghi âm xong vẫn ở màn active, timer chạy tiếp, phát tín hiệu SnackBar',
+        () async {
+      final clock = TestClock(DateTime.utc(2026, 12, 11, 9, 0, 0));
+      final timer = FocusTimerService(clock: clock);
+      final provider = await startActiveRun(clock, timer);
+      addTearDown(provider.dispose);
+      expect(provider.stage, FocusStage.active);
+      clock.advance(const Duration(seconds: 30));
+      final remainingBefore = timer.remainingSeconds;
+      final signalBefore = provider.thoughtSavedSignal;
+
+      await provider.beginRecording();
+      expect(provider.isRecording, isTrue);
+      await provider.stopAndSaveThought();
+
+      expect(provider.stage, FocusStage.active);
+      expect(provider.thoughtSavedSignal, signalBefore + 1);
+      expect(provider.thoughts, hasLength(1));
+      expect(provider.thoughts.first.inputType, 'audio');
+      expect(provider.canUndoThought, isTrue);
+      expect(timer.isRunning, isTrue);
+      expect(timer.remainingSeconds, remainingBefore);
+    });
+
+    test('Hoàn tác trong 5 giây xóa bản vừa cất và vẫn ở màn active', () async {
+      final clock = TestClock(DateTime.utc(2026, 12, 11, 9, 0, 0));
+      final timer = FocusTimerService(clock: clock);
+      final provider = await startActiveRun(clock, timer);
+      addTearDown(provider.dispose);
+
+      await provider.saveTextThought('Mai mua sữa');
+      expect(provider.thoughts, hasLength(1));
+      clock.advance(const Duration(seconds: 3));
+      expect(provider.canUndoThought, isTrue);
+
+      await provider.undoLastThought();
+      expect(provider.thoughts, isEmpty);
+      expect(provider.stage, FocusStage.active);
+      expect(timer.isRunning, isTrue);
+    });
+
+    test('Quá 5 giây thì không còn Hoàn tác được', () async {
+      final clock = TestClock(DateTime.utc(2026, 12, 11, 9, 0, 0));
+      final timer = FocusTimerService(clock: clock);
+      final provider = await startActiveRun(clock, timer);
+      addTearDown(provider.dispose);
+
+      await provider.saveTextThought('Gọi cho mẹ');
+      clock.advance(const Duration(seconds: 6));
+      expect(provider.canUndoThought, isFalse);
+      await provider.undoLastThought();
+      expect(provider.thoughts, hasLength(1));
+    });
+
+    test('Snapshot cũ lưu stage thoughtSaved được khôi phục về active', () async {
+      final clock = TestClock(DateTime.utc(2026, 12, 11, 9, 0, 0));
+      final timer = FocusTimerService(clock: clock);
+      final provider =
+          await startActiveRun(clock, timer, stage: 'thoughtSaved');
+      addTearDown(provider.dispose);
+      expect(provider.stage, FocusStage.active);
     });
   });
 
