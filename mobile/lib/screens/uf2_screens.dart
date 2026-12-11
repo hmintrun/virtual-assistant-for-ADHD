@@ -548,7 +548,7 @@ Future<DateTime?> showMelbelExtendDeadlineSheet(
   final now = DateTime.now();
   final base = (currentDeadline != null && currentDeadline.isAfter(now))
       ? currentDeadline.toLocal()
-      : now;
+      : roundUpToMinuteStep(now);
   final quickOptions = <(String, DateTime, IconData)>[
     if (suggestedDeadline != null &&
         suggestedDeadline.isAfter(now) &&
@@ -634,7 +634,7 @@ Future<DateTime?> showMelbelExtendDeadlineSheet(
   final latestNow = DateTime.now();
   final initial = (currentDeadline != null && currentDeadline.isAfter(latestNow))
       ? currentDeadline.toLocal()
-      : latestNow.add(const Duration(days: 1));
+      : roundUpToMinuteStep(latestNow.add(const Duration(days: 1)));
   final day = await showDatePicker(
     context: context,
     initialDate: initial,
@@ -647,6 +647,7 @@ Future<DateTime?> showMelbelExtendDeadlineSheet(
     context: context,
     helpText: 'Giờ hạn mới',
     initialTime: TimeOfDay.fromDateTime(initial),
+    minuteStep: 5,
   );
   if (time == null || !context.mounted) return null;
   final revised = DateTime(day.year, day.month, day.day, time.hour, time.minute);

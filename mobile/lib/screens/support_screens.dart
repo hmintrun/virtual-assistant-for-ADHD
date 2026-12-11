@@ -23,7 +23,6 @@ import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/shimmer_loading.dart';
 import '../widgets/streak_widgets.dart';
-import 'main_shell_screen.dart';
 
 /// Supporting Help flow attached to the global help icon.
 class HelpScreen extends StatefulWidget {
@@ -80,7 +79,7 @@ class _HelpScreenState extends State<HelpScreen> {
         'Tập trung',
         Icons.nightlight_outlined,
         false,
-        () => MainShellScreen.returnHome(context, tabIndex: 0),
+        () => _showFocusGuide(context),
       ),
       (
         'Chuỗi ngày',
@@ -291,6 +290,37 @@ class _HelpScreenState extends State<HelpScreen> {
                 ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+
+  void _showFocusGuide(BuildContext context) {
+    final palette = context.melbel;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Cách bắt đầu tập trung',
+                  style: Theme.of(sheetContext).textTheme.titleLarge),
+              const SizedBox(height: 8),
+              Text(
+                'Mở phiên đã lên lịch từ màn Hôm nay, rồi bấm bắt đầu đếm giờ. Màn hình sẽ hiển thị bước đang làm và thời gian còn lại.',
+                style: Theme.of(sheetContext).textTheme.bodyMedium?.copyWith(
+                      color: palette.onSurfaceVariant,
+                      height: 1.4,
+                    ),
+              ),
+            ],
+          ),
         ),
       ),
     );
