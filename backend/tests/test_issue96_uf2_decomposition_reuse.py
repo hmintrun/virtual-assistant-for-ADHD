@@ -3,9 +3,11 @@
 import asyncio
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 
+from app.models.planning import PlanCandidate
 from app.schemas.task import StepPromptItem, TaskDecompositionResult
 from app.services import plan_service
 from tests.test_local_planning_regressions import env as env
@@ -95,7 +97,10 @@ async def patch_first_step(env, candidate, **changes):
 
 
 @pytest.mark.asyncio
-async def test_reschedule_reuses_reviewed_steps_and_recomputes_schedule(env, payload, monkeypatch):
+@pytest.mark.parametrize("legacy_candidate", [False, True])
+async def test_reschedule_reuses_reviewed_steps_and_recomputes_schedule(
+    env, payload, monkeypatch, legacy_candidate,
+):
     decompose = AsyncMock(return_value=decomposition())
     enrich = AsyncMock(side_effect=AssertionError("preview called LLM enrichment"))
     monkeypatch.setattr(plan_service.ai_service, "decompose_task", decompose)
@@ -109,6 +114,16 @@ async def test_reschedule_reuses_reviewed_steps_and_recomputes_schedule(env, pay
     )
     before = reviewed["steps"]
     assert before[0]["estimated_base_seconds"] == 2100
+    if legacy_candidate:
+        async with env["db"]() as db:
+            row = await db.get(PlanCandidate, UUID(reviewed["candidate_id"]))
+            assert row is not None
+            row.feasibility = {
+                key: value
+                for key, value in row.feasibility.items()
+                if not key.startswith("_decomposition_")
+            }
+            await db.commit()
 
     time_constraint = payload["summary"]["time_constraint"]
     later_deadline = datetime.fromisoformat(time_constraint["deadline_at"]) + timedelta(hours=2)
@@ -184,7 +199,8 @@ async def test_fallback_retry_and_preserving_reviewed_fallback(env, payload, mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tier", ["tier_1_gemini", "tier_3_rule_based"])
-async def test_two_first_requests_share_one_decomposition(env, payload, monkeypatch, tier):
+@pytest.mark.parametrize("force", [False, True])
+async def test_two_first_requests_share_one_decomposition(env, payload, monkeypatch, tier, force):
     started = asyncio.Event()
     finish = asyncio.Event()
 
@@ -196,11 +212,30 @@ async def test_two_first_requests_share_one_decomposition(env, payload, monkeypa
     decompose = AsyncMock(side_effect=provider)
     monkeypatch.setattr(plan_service.ai_service, "decompose_task", decompose)
     draft = await ready(env, payload)
+    async def create_candidate():
+        if not force:
+            return await generate(env, draft)
+        response = await env["client"].post(
+            f"/api/v1/drafts/{draft['draft_id']}/candidates",
+            headers=headers(),
+            json={
+                "source_summary_revision": draft["summary_revision"],
+                "source_planning_input_revision": draft["planning_input_revision"],
+                "force_redecompose": True,
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["data"]
+
     async with asyncio.TaskGroup() as group:
-        first = group.create_task(generate(env, draft))
+        first = group.create_task(create_candidate())
         await asyncio.wait_for(started.wait(), timeout=2)
-        second = group.create_task(generate(env, draft))
+        second = group.create_task(create_candidate())
         await asyncio.sleep(0.03)
         finish.set()
     decompose.assert_awaited_once()
     assert second.result()["reused_from_candidate_id"] == first.result()["candidate_id"]
+    if force:
+        later = await create_candidate()
+        assert later["decomposition_reused"] is False
+        assert decompose.await_count == 2

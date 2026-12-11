@@ -43,6 +43,7 @@ from app.schemas.task import (
 )
 from app.services import draft_service
 from app.services.ai.sanitization import sanitize_uf2_estimation_rationale
+from app.services.draft.persistence import decomposition_fingerprint
 from app.services.plan._facade import (
     datetime_cls,
     get_ai_service,
@@ -82,18 +83,6 @@ from app.services.scheduler_engine import (
 )
 
 _USER_ESTIMATE_RATIONALE = "Thời lượng do bạn tự ước lượng."
-
-
-def _decomposition_fingerprint(draft: PlanningDraft) -> str:
-    semantic_fields = draft.summary.model_dump(
-        mode="json",
-        include={"title", "description", "scope", "goal", "extra_requirements"},
-    )
-    semantic_fields["extra_requirements"] = [
-        " ".join(item.split()) for item in draft.summary.extra_requirements
-    ]
-    semantic_fields["user_step_proposal"] = draft.user_step_proposal
-    return _hash("decompose_candidate", draft.draft_id, semantic_fields)
 
 
 def _has_decomposition_edits(row: CandidateRow) -> bool:
@@ -308,7 +297,9 @@ def _candidate_values(
     data = candidate.model_dump(mode="json")
     feasibility_json = dict(data["feasibility"])
     if decomposition_metadata is not None:
-        for key in ("_decomposition_fingerprint", "_decomposition_edited"):
+        for key in (
+            "_decomposition_fingerprint", "_decomposition_edited", "_decomposition_force_digest",
+        ):
             if key in decomposition_metadata:
                 feasibility_json[key] = decomposition_metadata[key]
     if candidate.reused_from_candidate_id is not None:
@@ -758,14 +749,14 @@ async def _create_candidate(
     )
     total_free_seconds = int(sum((b - a).total_seconds() for a, b in full_free_with_gaps))
     total_free_hours = round(total_free_seconds / 3600.0, 2)
-    current_fingerprint = _decomposition_fingerprint(draft)
+    current_fingerprint = decomposition_fingerprint(draft)
     fingerprint: str | None = current_fingerprint
     previous = None
     plan_reasoning: str | None = None
     explicit_user_selected: list[str] | None = None
     prior_revision: tuple[UUID, int] | None = None
     decomposition_edited = False
-    if payload.manual_steps is None and not payload.force_redecompose:
+    if payload.manual_steps is None and (not payload.force_redecompose or queued_at is not None):
         candidates = (
             select(CandidateRow)
             .where(
@@ -776,7 +767,16 @@ async def _create_candidate(
             .order_by(CandidateRow.created_at.desc(), CandidateRow.id.desc())
             .limit(1)
         )
-        if payload.selected_step_keys is not None:
+        if payload.force_redecompose and queued_at is not None:
+            # Only join a matching force request that finished while this caller waited.
+            previous = await db.scalar(candidates.where(CandidateRow.created_at >= queued_at))
+            if previous is not None and (
+                previous.feasibility.get("_decomposition_force_digest") != digest
+                or _reuse_fingerprint(previous, draft, current_fingerprint) != current_fingerprint
+                or not previous.steps
+            ):
+                previous = None
+        elif payload.selected_step_keys is not None:
             previous = await db.scalar(
                 candidates.where(
                     CandidateRow.source_summary_revision == draft.summary_revision,
@@ -1034,6 +1034,7 @@ async def _create_candidate(
                     decomposition_metadata={
                         "_decomposition_fingerprint": fingerprint,
                         "_decomposition_edited": decomposition_edited,
+                        "_decomposition_force_digest": digest if payload.force_redecompose else None,
                     },
                 ),
             )
@@ -1787,7 +1788,7 @@ async def apply_candidate_deadline(
                     user_selected_step_keys=explicit_user_selected,
                     decomposition_metadata={
                         "_decomposition_fingerprint": _reuse_fingerprint(
-                            live_cand_row, live_draft, _decomposition_fingerprint(live_draft)
+                            live_cand_row, live_draft, decomposition_fingerprint(live_draft)
                         ),
                         "_decomposition_edited": _has_decomposition_edits(live_cand_row),
                     },

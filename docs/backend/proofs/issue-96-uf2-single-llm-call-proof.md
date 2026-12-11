@@ -102,6 +102,8 @@ Giữ nguyên toàn bộ nội dung bảng ở lượt trước.
 
 ## Tương thích
 
-Metadata nằm trong JSON `plan_candidates.feasibility`. Alembic giữ head `20261124_01`. Candidate cũ vẫn đọc được. Khi thiếu fingerprint, chỉ nhận cùng ngữ nghĩa nếu revision bản tóm tắt và đề xuất chia bước vẫn khớp. Khóa chống double-tap có phạm vi tiến trình API.
+Metadata nằm trong JSON `plan_candidates.feasibility`. Alembic giữ head `20261124_01`. Khi bản nháp sắp đổi revision, backend lưu fingerprint lên candidate cũ khớp revision và đề xuất chia bước từ bản nháp trước khi sửa. Đổi deadline sau nâng cấp giữ nguyên bước 35 phút đã chỉnh tay và tổng số lần gọi phân rã là 1. Đổi phạm vi vẫn sinh lại bước.
+
+Trong một tiến trình API, hai yêu cầu `force_redecompose=true` giống nhau chạy chồng thời gian đều trả 201 và dùng chung 1 lần phân rã. Yêu cầu force gửi sau khi cả hai hoàn tất phân rã mới. Ruff, Ty, OpenAPI và 275 test hồi quy UF1/UF2/Calendar đạt sau khi ghép với backend có #124.
 
 Preview dùng Python cho hướng dẫn phiên. Với phương án nhiều phiên chưa chỉnh, lúc chốt có thể gửi tối đa một batch enrich. Kiểm thử giữ nguồn lịch và revision trước khi tạo Task, đồng thời kiểm tra phát lại cùng khóa không gọi enrich lần hai.
