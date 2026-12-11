@@ -73,6 +73,14 @@ class AudioRecorderService {
   int get failedAttempts => _failedAttempts;
   bool get shouldFallbackToText => _failedAttempts >= maxFailures;
 
+  /// Mức âm lượng hiện tại (dBFS) trong lúc thu. Chỉ đọc số liệu, không đổi
+  /// cấu hình thu (vẫn không xin audio focus theo RISK-04); phần tự dừng khi
+  /// im lặng do nơi gọi (Hộp suy nghĩ, #92) tự xử lý.
+  Stream<double> amplitudeDb({
+    Duration interval = const Duration(milliseconds: 200),
+  }) =>
+      _recorder.onAmplitudeChanged(interval).map((amp) => amp.current);
+
   /// Kiểm tra (và trên Android: hỏi) quyền micro.
   Future<bool> hasPermission() => _recorder.hasPermission();
 

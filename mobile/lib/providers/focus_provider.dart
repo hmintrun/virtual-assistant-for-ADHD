@@ -65,6 +65,9 @@ enum FocusStage {
   ended,
 }
 
+/// Trạng thái nút ghi âm trực tiếp trong Hộp suy nghĩ (#92, ngoài phiên).
+enum InboxRecordingState { idle, recording, saving }
+
 class ThoughtRecord {
   const ThoughtRecord({
     required this.clientThoughtId,
@@ -2222,6 +2225,147 @@ class FocusProvider extends ChangeNotifier {
     _notify();
   }
 
+  // ---------------------------------------------------------------------------
+  // #92: Ghi âm trực tiếp trong Hộp suy nghĩ (ngoài phiên tập trung).
+  // Bấm 1 lần để thu, tự dừng sau 3,8 giây im lặng (sau khi đã nói) hoặc
+  // [inboxMaxRecording]; bấm lại để dừng sớm. Chỉ lưu file thô trên máy +
+  // metadata qua outbox như UF4; KHÔNG gọi STT/LLM, KHÔNG tạo công việc.
+  // ---------------------------------------------------------------------------
+  static const Duration inboxMaxRecording = Duration(seconds: 45);
+  static const Duration inboxSilenceTimeout = Duration(milliseconds: 3800);
+
+  InboxRecordingState _inboxRecordingState = InboxRecordingState.idle;
+  DateTime? _inboxRecordingStartedAt;
+  Timer? _inboxMaxTimer;
+  Timer? _inboxTicker;
+  StreamSubscription<double>? _inboxAmplitudeSub;
+  final SilenceEndpointTracker _inboxSilence =
+      SilenceEndpointTracker(silenceTimeout: inboxSilenceTimeout);
+
+  /// Màn Hộp suy nghĩ đăng ký để hiện SnackBar thành công / thất bại cho cả
+  /// trường hợp tự dừng (im lặng, hết thời lượng).
+  void Function(ThoughtRecord thought)? onInboxRecordingSaved;
+  void Function(String message)? onInboxRecordingFailed;
+
+  InboxRecordingState get inboxRecordingState => _inboxRecordingState;
+  bool get isInboxRecording =>
+      _inboxRecordingState == InboxRecordingState.recording;
+  Duration get inboxRecordingElapsed {
+    final started = _inboxRecordingStartedAt;
+    if (started == null) return Duration.zero;
+    return _clock.now().difference(started);
+  }
+
+  /// Chỉ cho thu khi không có phiên đang chạy, để không tranh micro với UF4.
+  bool get canRecordInInbox =>
+      !kIsWeb &&
+      !isActiveRun &&
+      !_isRecording &&
+      _inboxRecordingState == InboxRecordingState.idle;
+
+  Future<void> beginInboxRecording() async {
+    if (_inboxRecordingState != InboxRecordingState.idle) return;
+    if (!canRecordInInbox) {
+      onInboxRecordingFailed?.call(
+          'Đang có phiên tập trung. Hãy dùng nút Cất suy nghĩ trong phiên.');
+      return;
+    }
+    try {
+      // Giới hạn của service để dư ra; giới hạn thật do [_inboxMaxTimer] giữ,
+      // tránh callback onAutoStopped của UF4 lưu nhầm thành suy nghĩ trong phiên.
+      await recorder.start(
+        maxDuration: inboxMaxRecording + const Duration(seconds: 15),
+      );
+    } catch (error) {
+      recorder.resetFailures();
+      onInboxRecordingFailed?.call(_inboxErrorMessage(error));
+      return;
+    }
+    _inboxRecordingState = InboxRecordingState.recording;
+    _inboxRecordingStartedAt = _clock.now();
+    _inboxSilence.reset();
+    _inboxMaxTimer = Timer(inboxMaxRecording, () {
+      unawaited(stopAndSaveInboxRecording());
+    });
+    _inboxTicker = Timer.periodic(const Duration(seconds: 1), (_) => _notify());
+    try {
+      _inboxAmplitudeSub = recorder.amplitudeDb().listen(
+        (db) {
+          if (_inboxSilence.onSample(db, _clock.now())) {
+            unawaited(stopAndSaveInboxRecording());
+          }
+        },
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Không đọc được âm lượng: vẫn thu, người dùng bấm dừng hoặc chạm giới hạn.
+    }
+    _notify();
+  }
+
+  Future<void> stopAndSaveInboxRecording() async {
+    if (_inboxRecordingState != InboxRecordingState.recording) return;
+    _inboxRecordingState = InboxRecordingState.saving;
+    _stopInboxTimers();
+    _notify();
+    try {
+      final recording = await recorder.stopAndFinalize();
+      final now = _clock.now();
+      final thought = ThoughtRecord(
+        clientThoughtId: now.microsecondsSinceEpoch.toString(),
+        createdAt: now,
+        undoDeadlineAt: now.add(const Duration(seconds: 5)),
+        inputType: 'audio',
+        localAudioPath: recording.path,
+        attemptCount: 1,
+        captureState: 'saved',
+        isPendingSync: true,
+      );
+      await _saveThought(thought);
+      _scheduleOutboxFlush();
+      onInboxRecordingSaved?.call(thought);
+    } catch (error) {
+      onInboxRecordingFailed?.call(_inboxErrorMessage(error));
+    } finally {
+      recorder.resetFailures();
+      _inboxRecordingState = InboxRecordingState.idle;
+      _inboxRecordingStartedAt = null;
+      _notify();
+    }
+  }
+
+  Future<void> cancelInboxRecording() async {
+    if (_inboxRecordingState != InboxRecordingState.recording) return;
+    _stopInboxTimers();
+    try {
+      await recorder.cancel();
+    } catch (_) {}
+    recorder.resetFailures();
+    _inboxRecordingState = InboxRecordingState.idle;
+    _inboxRecordingStartedAt = null;
+    _notify();
+  }
+
+  void _stopInboxTimers() {
+    _inboxMaxTimer?.cancel();
+    _inboxMaxTimer = null;
+    _inboxTicker?.cancel();
+    _inboxTicker = null;
+    unawaited(_inboxAmplitudeSub?.cancel());
+    _inboxAmplitudeSub = null;
+  }
+
+  String _inboxErrorMessage(Object error) {
+    if (error is RecorderException) {
+      if (error.errorCode == 'MIC_PERMISSION_DENIED') {
+        return 'Chưa có quyền dùng micro. Hãy cấp quyền micro cho app trong Cài đặt.';
+      }
+      if (!error.countsAsFailure) return 'Bản ghi quá ngắn, chưa lưu.';
+      return 'Chưa lưu được ghi âm: ${error.message}';
+    }
+    return 'Chưa lưu được ghi âm. Bạn thử lại nhé.';
+  }
+
   Future<void> _recordingFailed() async {
     _isRecording = false;
     _recordingAttempts++;
@@ -3360,6 +3504,9 @@ class FocusProvider extends ChangeNotifier {
     _checkInDeadline?.cancel();
     _checkInExpiryTicker?.cancel();
     _stopOfflineProbe();
+    _stopInboxTimers();
+    onInboxRecordingSaved = null;
+    onInboxRecordingFailed = null;
     _undoExpiry?.cancel();
     _deleteUndoExpiry?.cancel();
     _toastExpiry?.cancel();
