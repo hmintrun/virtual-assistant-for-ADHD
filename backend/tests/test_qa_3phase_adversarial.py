@@ -1513,7 +1513,7 @@ async def test_adv_p2_a20_boundary_6_vs_7_and_latest_10_sliding_window() -> None
                     task_id=task1,
                     order_idx=idx,
                     est_base=1000,
-                    actual_work=1800,
+                    actual_work=1000 if idx < 4 else 1800,
                     ended_at=base_t + timedelta(hours=idx),
                 )
             await db.commit()
@@ -1540,6 +1540,7 @@ async def test_adv_p2_a20_boundary_6_vs_7_and_latest_10_sliding_window() -> None
             assert s1.status_code == 200 and s2.status_code == 200
             d1, d2 = s1.json()["data"], s2.json()["data"]
             assert d1 is not None and d1["sample_count"] == 7
+            assert d1["suggested_value"] == 1.8
             assert d2 is not None and d2["suggestion_id"] == d1["suggestion_id"]
 
         async with factory() as db:
@@ -1552,7 +1553,8 @@ async def test_adv_p2_a20_boundary_6_vs_7_and_latest_10_sliding_window() -> None
             )
             assert cnt == 1
 
-        # Case 2: 2 mẫu CŨ có tỷ lệ cực đoan (2.5), 10 mẫu GẦN NHẤT có tỷ lệ 1.2 (khớp buffer hiện tại 1.2) -> null!
+        # Case 2: P75 làm tròn của 10 mẫu mới là 1.40, đúng biên 0.20.
+        # Hai mẫu cũ 2.50 sẽ đẩy phân vị lên nếu lọt vào cửa sổ.
         async with factory() as db:
             user2, _ = await _seed_user_pref_avail(db, buffer_mult=1.2)
             task2 = uuid4()
@@ -1581,7 +1583,7 @@ async def test_adv_p2_a20_boundary_6_vs_7_and_latest_10_sliding_window() -> None
                     actual_work=2500,
                     ended_at=base_t2 + timedelta(hours=idx),
                 )
-            # 10 mẫu gần nhất chuẩn 1.2
+            # 10 mẫu gần nhất gồm bảy mẫu 1.0 và ba mẫu 1.55.
             for idx in range(2, 12):
                 await _seed_completed_step(
                     db,
@@ -1589,7 +1591,7 @@ async def test_adv_p2_a20_boundary_6_vs_7_and_latest_10_sliding_window() -> None
                     task_id=task2,
                     order_idx=idx,
                     est_base=1000,
-                    actual_work=1200,
+                    actual_work=1000 if idx < 9 else 1550,
                     ended_at=base_t2 + timedelta(days=1, hours=idx),
                 )
             await db.commit()
