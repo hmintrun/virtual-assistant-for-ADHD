@@ -19,24 +19,32 @@ from app.schemas.settings import UserPreference
 def calculate_buffered_work(
     estimated_base_seconds: int,
     buffer_multiplier: float,
+    *,
+    pace_multiplier: float = 1.0,
 ) -> int:
-    """Tính thời lượng làm việc chính sau khi nhân hệ số dự phòng (A05).
+    """Tính thời lượng làm việc chính sau khi nhân hệ số tốc độ nhóm & dự phòng (A05 + FB22).
 
-    Công thức: W_buffered = int(ceil(estimated_base_seconds * k))
+    Công thức: W_buffered = int(ceil(estimated_base_seconds * c_pace(g) * k_buffer))
+    Khi `pace_multiplier=1.0`, giữ nguyên hoàn toàn phép tính cũ không sai số dấu phẩy động.
 
     Args:
         estimated_base_seconds: Ước lượng làm việc chính gốc (giây) > 0.
         buffer_multiplier: Hệ số đệm k > 0 (lấy từ cấu hình effective).
+        pace_multiplier: Hệ số tốc độ cá nhân hóa theo nhóm nhận thức c_pace(g) > 0 (mặc định 1.0).
 
     Returns:
-        Thời lượng làm việc chính sau buffer (giây).
+        Thời lượng làm việc chính sau điều chỉnh tốc độ & buffer (giây).
     """
     if estimated_base_seconds <= 0:
         raise ValueError("estimated_base_seconds phải là số nguyên dương (> 0).")
     if buffer_multiplier <= 0:
         raise ValueError("buffer_multiplier phải là số dương (> 0).")
+    if pace_multiplier <= 0:
+        raise ValueError("pace_multiplier phải là số dương (> 0).")
 
-    return int(math.ceil(estimated_base_seconds * buffer_multiplier))
+    if pace_multiplier == 1.0:
+        return int(math.ceil(estimated_base_seconds * buffer_multiplier))
+    return int(math.ceil(estimated_base_seconds * pace_multiplier * buffer_multiplier))
 
 
 def build_session_segments(
@@ -104,14 +112,17 @@ def build_session_segments(
 def prepare_step_durations(
     step: CandidateStep,
     pref: UserPreference,
+    *,
+    pace_multiplier: float = 1.0,
 ) -> tuple[int, list[SessionSegment], int, int, int]:
-    """Tính toán toàn bộ thông số thời lượng cho một Step (A05 + A08).
+    """Tính toán toàn bộ thông số thời lượng cho một Step (A05 + A08 + FB22).
 
-    Bảo toàn Step.estimated_base_seconds gốc và nhân k_buffer đúng 1 lần.
+    Bảo toàn Step.estimated_base_seconds gốc và nhân c_pace(g) * k_buffer đúng 1 lần.
 
     Args:
         step: CandidateStep cần tính.
         pref: UserPreference chứa cấu hình effective.
+        pace_multiplier: Hệ số tốc độ nhóm nhận thức c_pace(g) > 0 (mặc định 1.0).
 
     Returns:
         tuple (buffered_work_seconds, segments, total_work, total_rest, duration_seconds)
@@ -121,6 +132,7 @@ def prepare_step_durations(
     buffered_work = calculate_buffered_work(
         step.remaining_base_seconds,
         step.buffer_multiplier if step.buffer_multiplier > 0 else pref.buffer_multiplier,
+        pace_multiplier=pace_multiplier,
     )
     segments, total_work, total_rest, duration = build_session_segments(
         buffered_work_seconds=buffered_work,
