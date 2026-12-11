@@ -2239,8 +2239,7 @@ class FocusProvider extends ChangeNotifier {
   Timer? _inboxMaxTimer;
   Timer? _inboxTicker;
   StreamSubscription<double>? _inboxAmplitudeSub;
-  final SilenceEndpointTracker _inboxSilence =
-      SilenceEndpointTracker(silenceTimeout: inboxSilenceTimeout);
+  final _InboxSilenceDetector _inboxSilence = _InboxSilenceDetector();
 
   /// Màn Hộp suy nghĩ đăng ký để hiện SnackBar thành công / thất bại cho cả
   /// trường hợp tự dừng (im lặng, hết thời lượng).
@@ -2273,9 +2272,14 @@ class FocusProvider extends ChangeNotifier {
     try {
       // Giới hạn của service để dư ra; giới hạn thật do [_inboxMaxTimer] giữ,
       // tránh callback onAutoStopped của UF4 lưu nhầm thành suy nghĩ trong phiên.
-      await recorder.start(
-        maxDuration: inboxMaxRecording + const Duration(seconds: 15),
-      );
+      recorder.voiceEnhancement = true;
+      try {
+        await recorder.start(
+          maxDuration: inboxMaxRecording + const Duration(seconds: 15),
+        );
+      } finally {
+        recorder.voiceEnhancement = false;
+      }
     } catch (error) {
       recorder.resetFailures();
       onInboxRecordingFailed?.call(_inboxErrorMessage(error));
@@ -3523,5 +3527,46 @@ class FocusProvider extends ChangeNotifier {
     timer.dispose();
     microTaskTimer.dispose();
     super.dispose();
+  }
+}
+
+/// Nhận ra lúc người dùng ngừng nói khi thu trong Hộp suy nghĩ (#92).
+///
+/// Ngưỡng im lặng tuyệt đối (-45 dB) như UF1 không đủ ở phòng có tiếng ồn nền:
+/// micro điện thoại thường đo nền khoảng -40…-35 dB nên không bao giờ "im".
+/// Vì vậy ngưỡng im lặng nâng theo giọng to nhất đã nghe (thấp hơn 15 dB),
+/// nằm trong khoảng -45…-30 dB.
+class _InboxSilenceDetector {
+  static const double speechThresholdDb = -40;
+  static const double minSilenceDb = -45;
+  static const double maxSilenceDb = -30;
+  static const double dropFromPeakDb = 15;
+
+  bool _heardSpeech = false;
+  double _peakDb = -160;
+  DateTime? _silenceStartedAt;
+
+  void reset() {
+    _heardSpeech = false;
+    _peakDb = -160;
+    _silenceStartedAt = null;
+  }
+
+  bool onSample(double db, DateTime timestamp) {
+    if (db.isNaN || !db.isFinite) return false;
+    if (db >= speechThresholdDb) {
+      _heardSpeech = true;
+      if (db > _peakDb) _peakDb = db;
+    }
+    if (!_heardSpeech) return false;
+    final silenceDb =
+        (_peakDb - dropFromPeakDb).clamp(minSilenceDb, maxSilenceDb);
+    if (db <= silenceDb) {
+      _silenceStartedAt ??= timestamp;
+      return timestamp.difference(_silenceStartedAt!) >=
+          FocusProvider.inboxSilenceTimeout;
+    }
+    _silenceStartedAt = null;
+    return false;
   }
 }

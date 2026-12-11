@@ -29,6 +29,7 @@ class _FakeRecorder extends AudioRecorderService {
   int startCalls = 0;
   int cancelCalls = 0;
   Duration? lastMaxDuration;
+  bool? enhancementAtStart;
   bool _recording = false;
 
   @override
@@ -40,6 +41,7 @@ class _FakeRecorder extends AudioRecorderService {
   }) async {
     startCalls++;
     lastMaxDuration = maxDuration;
+    enhancementAtStart = voiceEnhancement;
     if (startError != null) throw startError!;
     _recording = true;
   }
@@ -162,6 +164,47 @@ void main() {
     expect(provider.isInboxRecording, isFalse);
     expect(saved, hasLength(1));
     expect(provider.thoughts, hasLength(1));
+  });
+
+  test('Phòng có tiếng ồn nền: vẫn tự lưu khi ngừng nói, bật lọc ồn khi thu',
+      () async {
+    final clock = _TestClock(DateTime.utc(2026, 12, 11, 10));
+    final recorder = _FakeRecorder();
+    final provider = await buildProvider(recorder, clock);
+    addTearDown(provider.dispose);
+    final saved = <ThoughtRecord>[];
+    provider.onInboxRecordingSaved = saved.add;
+
+    await provider.beginInboxRecording();
+    expect(recorder.enhancementAtStart, isTrue);
+    expect(recorder.voiceEnhancement, isFalse,
+        reason: 'Cất suy nghĩ trong phiên giữ cấu hình thu cũ');
+    Future<void> sample(double db) async {
+      recorder.amplitude.add(db);
+      await pumpEventQueue();
+    }
+
+    // Nền ồn -38 dB (trên ngưỡng -45 dB cũ) trước khi nói: không tự dừng.
+    await sample(-38);
+    clock.advance(const Duration(seconds: 5));
+    await sample(-38);
+    expect(provider.isInboxRecording, isTrue);
+
+    await sample(-18); // đang nói
+    clock.advance(const Duration(milliseconds: 500));
+    await sample(-26); // vẫn đang nói, nhỏ hơn đỉnh nhưng chưa phải im lặng
+    clock.advance(const Duration(seconds: 3));
+    await sample(-24);
+    expect(provider.isInboxRecording, isTrue);
+
+    await sample(-38); // ngừng nói, chỉ còn tiếng ồn nền
+    clock.advance(const Duration(seconds: 2));
+    await sample(-37);
+    expect(provider.isInboxRecording, isTrue);
+    clock.advance(const Duration(seconds: 2));
+    await sample(-38);
+    expect(provider.isInboxRecording, isFalse);
+    expect(saved, hasLength(1));
   });
 
   test('Thiếu quyền micro: báo lỗi rõ, không tạo bản ghi', () async {

@@ -81,6 +81,11 @@ class AudioRecorderService {
   }) =>
       _recorder.onAmplitudeChanged(interval).map((amp) => amp.current);
 
+  /// Bật lọc ồn + tự cân âm lượng cho lần thu kế tiếp. Hộp suy nghĩ (#92) bật
+  /// để nhận ra lúc người dùng ngừng nói; nút "Cất suy nghĩ" trong phiên giữ
+  /// nguyên cấu hình cũ. Không đụng audio focus (vẫn [AudioInterruptionMode.none]).
+  bool voiceEnhancement = false;
+
   /// Kiểm tra (và trên Android: hỏi) quyền micro.
   Future<bool> hasPermission() => _recorder.hasPermission();
 
@@ -102,11 +107,14 @@ class AudioRecorderService {
       } catch (_) {}
       path = await _newRecordingPath();
       await _recorder.start(
-        const RecordConfig(
+        RecordConfig(
           encoder: AudioEncoder.aacLc,
           sampleRate: 16000,
           numChannels: 1,
           bitRate: 32000,
+          autoGain: voiceEnhancement,
+          echoCancel: voiceEnhancement,
+          noiseSuppress: voiceEnhancement,
           // Không xin audio focus, không tự pause khi có âm thanh khác (chuông
           // hết phiên) → không mất nửa sau của suy nghĩ, chuông vẫn kêu đúng giờ.
           audioInterruption: AudioInterruptionMode.none,

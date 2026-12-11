@@ -3108,8 +3108,7 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
     final saving = focus.inboxRecordingState == InboxRecordingState.saving;
     final label = saving
         ? 'Đang lưu ghi âm…'
-        : 'Đang ghi âm ${_formatRecordingElapsed(focus.inboxRecordingElapsed)}'
-            ' · Ngừng nói để tự lưu';
+        : 'Đang ghi âm ${_formatRecordingElapsed(focus.inboxRecordingElapsed)}';
     return Row(
       key: const ValueKey('thought-inbox-recording-row'),
       children: [
