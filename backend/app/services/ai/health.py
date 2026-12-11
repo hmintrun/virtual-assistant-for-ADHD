@@ -11,7 +11,12 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from app.services.ai._facade import datetime_cls
-from app.services.ai.errors import CircuitState, ErrorCategory, _classify_provider_error
+from app.services.ai.errors import (
+    CircuitState,
+    ErrorCategory,
+    _classify_provider_error,
+    _extract_error_http_status,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +135,17 @@ class ProviderHealthTracker:
         """Ghi nhận lỗi provider; bỏ qua `CancelledError` vì đó là hủy tác vụ sau khi có winner."""
         category, retryable, explicit_cooldown = _classify_provider_error(exc)
         rec = self._get_or_create(provider, model)
+        if category == "client":
+            rec.probe_in_flight = False
+            logger.warning(
+                "AI %s (%s) từ chối yêu cầu LLM với HTTP %s (%s).",
+                provider,
+                model,
+                _extract_error_http_status(exc),
+                type(exc).__name__,
+            )
+            return category, retryable
+
         was_half_open = rec.state == "half_open"
         rec.consecutive_failures += 1
         rec.probe_in_flight = False

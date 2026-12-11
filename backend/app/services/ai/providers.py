@@ -16,6 +16,7 @@ from google.oauth2 import service_account
 from groq import AsyncGroq
 
 from app.core.config import Settings, settings
+from app.schemas.task import LLMSessionEnrichmentPayload
 from app.services.ai._facade import datetime_cls
 from app.services.ai.errors import (
     _CLOUD_PLATFORM_SCOPES,
@@ -27,6 +28,31 @@ from app.services.ai.errors import (
 from app.services.ai.health import ProviderHealthTracker, _ProbePingSchema
 
 logger = logging.getLogger(__name__)
+
+
+def _gemini_response_schema(schema_cls: type[SchemaT]) -> dict[str, Any]:
+    schema = schema_cls.model_json_schema()
+    if schema_cls is not LLMSessionEnrichmentPayload:
+        return schema
+
+    # Gemini compiles its response schema into a grammar. Python still validates
+    # the returned JSON against the full model, including length and extra fields.
+    nodes = [schema]
+    while nodes:
+        node = nodes.pop()
+        for keyword in (
+            "title", "description", "default", "maxItems", "minLength",
+            "maxLength", "additionalProperties",
+        ):
+            node.pop(keyword, None)
+        for name_map in ("properties", "$defs"):
+            nodes.extend(node.get(name_map, {}).values())
+        items = node.get("items")
+        if isinstance(items, dict):
+            nodes.append(items)
+    schema["required"] = ["sessions"]
+    return schema
+
 
 class AIProviderBase:
     """Lớp nền quản lý chứng thực, client LLM và trạng thái sức khỏe provider."""
@@ -145,7 +171,7 @@ class AIProviderBase:
             config=types.GenerateContentConfig(
                 system_instruction=system_prompt,
                 response_mime_type="application/json",
-                response_json_schema=schema_cls.model_json_schema(),
+                response_json_schema=_gemini_response_schema(schema_cls),
                 thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
             ),
         )
