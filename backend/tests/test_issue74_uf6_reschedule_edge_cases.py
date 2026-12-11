@@ -496,7 +496,7 @@ async def test_user_reschedule_request_text_honors_clock_cascades_without_spurio
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["natural", "no-op", "manual", "manual_conflict"])
+@pytest.mark.parametrize("mode", ["natural", "no-op", "manual", "manual_conflict", "manual_cancel_only"])
 async def test_explicit_clock_respects_daily_cap_and_omits_noop(mode):
     engine = make_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
@@ -532,6 +532,8 @@ async def test_explicit_clock_respects_daily_cap_and_omits_noop(mode):
                         ManualSessionMoveRequest(session_id=str(second), target_start=next_afternoon)
                     )
                 manual = ManualRescheduleEdits(session_moves=moves)
+            elif mode == "manual_cancel_only":
+                manual = ManualRescheduleEdits(cancel_session_ids=[str(second)])
             if mode == "no-op":
                 with pytest.raises(AppError) as exc:
                     await reschedule_planner._build_normal_proposal_plan(
@@ -573,9 +575,13 @@ async def test_explicit_clock_respects_daily_cap_and_omits_noop(mode):
             _, _, changes, feasibility, _ = await reschedule_planner._build_normal_proposal_plan(
                 db, env["user_id"], calc_now=now, trigger_reason="user_reschedule",
                 target_task_id=target, allowed_task_ids=[target], manual_edits=manual,
-                request_text="Đổi sang 10:00 ngày mai",
+                request_text="Đổi sang 10:00 ngày mai" if mode == "natural" else None,
             )
-            if mode == "manual_conflict":
+            if mode == "manual_cancel_only":
+                assert feasibility.confirmable
+                assert not changes.sessions_to_move
+                assert [item.session_id for item in changes.sessions_to_cancel] == [str(second)]
+            elif mode == "manual_conflict":
                 assert not feasibility.confirmable
                 assert any(r.code == "MAX_DAILY_WORK_EXCEEDED" for r in feasibility.blocking_reasons)
             else:

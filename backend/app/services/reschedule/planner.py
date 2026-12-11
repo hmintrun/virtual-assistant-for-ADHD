@@ -1399,6 +1399,7 @@ async def _build_normal_proposal_plan(
 
         # 3. Xử lý và kiểm tra 5 ràng buộc cứng + manual_busy_intervals cho session_moves
         explicit_moves: dict[UUID, tuple[SessionRow, datetime, datetime]] = {}
+        cascaded_same_task_session_ids: set[UUID] = set()
         if manual_edits.session_moves:
             move_uuids = [
                 _uuid_or_404(req.session_id, "Không tìm thấy phiên cần dời.")
@@ -1497,7 +1498,6 @@ async def _build_normal_proposal_plan(
             explicit_list = list(explicit_moves.items())
             unmoved_remaining_by_task: dict[UUID | None, list[SessionRow]] = {}
             unmoved_movable_ids: set[UUID] = set()
-            cascaded_same_task_session_ids: set[UUID] = set()
             for s_rem in remaining_movable:
                 if s_rem.id not in explicit_moves:
                     unmoved_movable_ids.add(s_rem.id)
