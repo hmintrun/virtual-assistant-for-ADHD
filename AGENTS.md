@@ -43,6 +43,7 @@ Tài liệu này được nạp tự động vào mọi phiên làm việc của
   - Tự động lưu nháp (`status = 'draft'`) nếu người dùng thoát app hoặc chưa muốn bổ sung ngay. Chỉ chuyển sang UF2 khi đủ thông tin và người dùng xác nhận 1 lần.
 - **UF2 (Bẻ nhỏ việc & Chốt kế hoạch):**
   - **Trải nghiệm phân rã chủ động:** Để tránh hội chứng **Tê liệt khởi động (ADHD Paralysis / Blank Canvas)**, AI (Gemini Flash) **chủ động sinh sẵn một phương án chia bước chuẩn (Default Decomposition Proposal)** gồm danh sách bước, thời lượng dự kiến và Micro-task khởi động 2 phút, kèm nút `"Tùy chỉnh theo ý tôi"` để người dùng nhanh chóng điều chỉnh nếu muốn.
+  - **Giữ nguyên bản phân rã khi đổi nguồn xếp lịch:** Khóa Steps và thời lượng gốc theo fingerprint ngữ nghĩa. Chỉ đổi giờ rảnh, deadline, CalendarContext, horizon hoặc thiết lập sẽ chạy lại thuật toán Python. Có thể phân rã mới khi đổi ngữ nghĩa, yêu cầu `force_redecompose` hoặc thử lại fallback chưa chỉnh. Dùng Python để điền tiêu đề/micro-task các phiên ở preview và edit. Tối đa một batch LLM làm giàu các phiên khi chốt, giữ nội dung đã chỉnh tay.
   - **Áp dụng Rolling Horizon:** Giữ tổng quan cả dự án nhưng chỉ xếp lịch chi tiết các phiên cho **2–3 tuần gần nhất**.
   - **Công thức kiểm tra khả thi trước Deadline:**
     $$T_{\text{req}} = \sum_{i=1}^{N} \left( \text{PlannedDuration}_i \times k_{\text{buffer}} + \text{BreakDuration}_i \right)$$

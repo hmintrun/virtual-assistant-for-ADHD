@@ -12,11 +12,16 @@ from __future__ import annotations
 
 import re
 import zoneinfo
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime, time, timedelta
 
-from app.schemas.availability import Availability, DraftAvailability
-from app.schemas.calendar import CalendarContext, ManualBusyInterval
+from app.schemas.availability import Availability, DraftAvailability, WeeklyRule
+from app.schemas.calendar import (
+    CalendarContext,
+    CalendarEvent,
+    FreeSlotSuggestionItem,
+    ManualBusyInterval,
+)
 from app.schemas.common import TimeInterval
 from app.schemas.task import Session
 
@@ -324,3 +329,81 @@ def compute_effective_free_intervals(
     effective_raw = _subtract_intervals(clipped_free, merged_busy)
 
     return [TimeInterval(start_at=start_dt, end_at=end_dt) for start_dt, end_dt in effective_raw]
+
+
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def compute_free_slot_suggestions(
+    *,
+    window_start: datetime,
+    window_end: datetime,
+    now: datetime,
+    calendar_events: Sequence[CalendarEvent],
+    proplan_busy_intervals: Sequence[tuple[datetime, datetime]],
+    timezone_name: str = "Asia/Ho_Chi_Minh",
+    active_start_local: str = "07:00",
+    active_end_local: str = "23:00",
+    min_slot_minutes: int = 30,
+) -> list[FreeSlotSuggestionItem]:
+    """Tính khung giờ rảnh gợi ý (non-binding) thuần Python sau khi trừ Google Calendar, phiên ProPlan và giờ ngủ."""
+    w_start_utc = _as_utc(window_start)
+    w_end_utc = _as_utc(window_end)
+    now_utc = _as_utc(now)
+    effective_start = max(w_start_utc, now_utc)
+    if effective_start >= w_end_utc:
+        return []
+
+    s_h, s_m = _parse_time_str(active_start_local)
+    e_h, e_m = _parse_time_str(active_end_local)
+    rule_start = time(s_h, s_m)
+    rule_end = time(23, 59) if (e_h == 24 and e_m == 0) else time(e_h, e_m)
+
+    waking_availability = DraftAvailability(
+        timezone=timezone_name,
+        weekly_rules=[
+            WeeklyRule(weekday=wd, start_local=rule_start, end_local=rule_end)
+            for wd in range(1, 8)
+        ],
+        date_overrides=[],
+    )
+    raw_free = compute_raw_free_intervals(
+        waking_availability,
+        effective_start,
+        w_end_utc,
+    )
+    if not raw_free:
+        return []
+
+    busy_list: list[tuple[datetime, datetime]] = []
+    for ev in calendar_events:
+        b_s = max(_as_utc(ev.start_at), effective_start)
+        b_e = min(_as_utc(ev.end_at), w_end_utc)
+        if b_e > b_s:
+            busy_list.append((b_s, b_e))
+
+    for p_start, p_end in proplan_busy_intervals:
+        b_s = max(_as_utc(p_start), effective_start)
+        b_e = min(_as_utc(p_end), w_end_utc)
+        if b_e > b_s:
+            busy_list.append((b_s, b_e))
+
+    merged_busy = _merge_intervals(busy_list)
+    free_intervals = _subtract_intervals(raw_free, merged_busy)
+
+    min_seconds = min_slot_minutes * 60
+    suggestions: list[FreeSlotSuggestionItem] = []
+    for s_dt, e_dt in free_intervals:
+        span_seconds = (e_dt - s_dt).total_seconds()
+        if span_seconds >= min_seconds:
+            suggestions.append(
+                FreeSlotSuggestionItem(
+                    start_at=s_dt,
+                    end_at=e_dt,
+                    duration_minutes=int(span_seconds // 60),
+                    binding=False,
+                    source="google_calendar_suggestion",
+                )
+            )
+    return suggestions

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError
 from app.core.security import dev_seed_enabled
 from app.models.base import Base
+from app.models.planning import PlanCandidate as PlanCandidateModel
 from app.models.planning import PlanningDraft as PlanningDraftModel
 from app.models.settings import Availability as AvailabilityModel
 from app.models.user import User as UserModel
@@ -34,6 +35,7 @@ from app.services.ai_service import (
     UF1_FALLBACK_NOTICE,
     UF1_FALLBACK_QUESTIONS,
 )
+from app.services.command_service import command_hash
 from app.services.draft._facade import get_lock_owner
 
 
@@ -307,6 +309,41 @@ async def _validate_source_thought(
     return thought.id
 
 
+def decomposition_fingerprint(draft: PlanningDraft) -> str:
+    semantic_fields = draft.summary.model_dump(
+        mode="json",
+        include={"title", "description", "scope", "goal", "extra_requirements"},
+    )
+    semantic_fields["extra_requirements"] = [
+        " ".join(item.split()) for item in draft.summary.extra_requirements
+    ]
+    semantic_fields["user_step_proposal"] = draft.user_step_proposal
+    return command_hash("decompose_candidate", draft.draft_id, semantic_fields)
+
+
+async def _preserve_legacy_candidate_fingerprint(
+    db: AsyncSession, owner: UUID, draft_id: UUID, source: PlanningDraft
+) -> None:
+    ref = source.candidate_ref
+    if ref is None:
+        return
+    candidate = await db.scalar(
+        select(PlanCandidateModel).where(
+            PlanCandidateModel.id == UUID(ref.candidate_id),
+            PlanCandidateModel.user_id == owner,
+            PlanCandidateModel.draft_id == draft_id,
+            PlanCandidateModel.schema_version == 2,
+            PlanCandidateModel.source_summary_revision == source.summary_revision,
+            PlanCandidateModel.user_step_proposal == source.user_step_proposal,
+        )
+    )
+    if candidate is not None and "_decomposition_fingerprint" not in candidate.feasibility:
+        candidate.feasibility = {
+            **candidate.feasibility,
+            "_decomposition_fingerprint": decomposition_fingerprint(source),
+        }
+
+
 async def _persist_draft_to_db(
     db: AsyncSession | None,
     user_id: str,
@@ -319,7 +356,17 @@ async def _persist_draft_to_db(
         await ensure_dev_seed_in_db(db)
         did = resolve_draft_uuid(draft.draft_id)
         uid = resolve_user_uuid(user_id)
-        if draft.source_thought_id is not None:
+        previous_candidate_source = (
+            expected
+            if expected is not None
+            and expected.candidate_ref is not None
+            and (
+                expected.summary_revision != draft.summary_revision
+                or expected.user_step_proposal != draft.user_step_proposal
+            )
+            else None
+        )
+        if draft.source_thought_id is not None or previous_candidate_source is not None:
             await get_lock_owner()(db, user_id)
         source_thought_id = await _validate_source_thought(
             db, user_id, draft.draft_id, draft.source_thought_id
@@ -400,6 +447,8 @@ async def _persist_draft_to_db(
                     message="Bản nháp đã thay đổi. Hãy tải lại trước khi thực hiện tiếp.",
                     next_action="reload_and_review",
                 )
+            if previous_candidate_source is not None:
+                await _preserve_legacy_candidate_fingerprint(db, uid, did, previous_candidate_source)
         else:
             row = await db.get(PlanningDraftModel, did)
             if row is None:

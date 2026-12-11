@@ -618,7 +618,6 @@ def test_bp04_uf2_decomposition_prompt_contains_c2_paper_rules_without_citation_
     assert len(UF2_DECOMPOSITION_SYSTEM_PROMPT) <= 3400
     assert not re.search(r"\[(?:P|S)\d+\]", UF2_DECOMPOSITION_SYSTEM_PROMPT)
     for token in (
-        "total_free_hours",
         "extra_requirements",
         "expected_output",
         "order_index",

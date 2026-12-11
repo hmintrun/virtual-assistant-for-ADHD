@@ -228,12 +228,12 @@ async def test_u2_be_01_decompose_task_uses_strict_schema_and_degrades_on_blank_
 
     assert captured["schema_cls"] is LLMStrictTaskDecompositionPayload
     prompt_data = json.loads(str(captured["user_prompt"]))
-    assert prompt_data["total_free_hours"] == 6.5
+    assert "total_free_hours" not in prompt_data
     assert prompt_data["extra_requirements"] == ["Tối đa 90 phút/ngày", "Ưu tiên làm bài tập mẫu"]
     assert result.generation_tier == "tier_1_gemini"
     assert result.steps[0].expected_output == "Trang ghi chú 10 ý chính"
 
-    assert "total_free_hours" in UF2_DECOMPOSITION_SYSTEM_PROMPT
+    assert "total_free_hours" not in UF2_DECOMPOSITION_SYSTEM_PROMPT
     assert "extra_requirements" in UF2_DECOMPOSITION_SYSTEM_PROMPT
     assert "expected_output" in UF2_DECOMPOSITION_SYSTEM_PROMPT
     assert "order_index" in UF2_DECOMPOSITION_SYSTEM_PROMPT

@@ -20,10 +20,12 @@ from app.models.session import Session as SessionRow
 from app.models.step import Step as StepRow
 from app.models.system import Reminder
 from app.models.task import Task as TaskRow
+from app.schemas.draft import PlanningDraft
 from app.schemas.planning import (
     ConfirmCandidateRequest,
     ConfirmCandidateResult,
     KeyMapping,
+    PlanCandidate,
     ScheduleVersion,
 )
 from app.services import draft_service
@@ -35,8 +37,10 @@ from app.services.plan._facade import (
     get_task_by_id_fn,
 )
 from app.services.plan.candidates import _read_candidate
-from app.services.plan.enrichment import build_calendar_event_text
+from app.services.plan.enrichment import _enrich_candidate_sessions, build_calendar_event_text
 from app.services.plan.helpers import (
+    PlanningSources,
+    _candidate_lock,
     _error,
     _hash,
     _lock_user,
@@ -45,6 +49,7 @@ from app.services.plan.helpers import (
     _record,
     _require_draft,
     _update_draft,
+    _uuid,
 )
 
 # BUG-01: Allowlist cột SQLAlchemy cố định để không bao giờ truyền field DTO mới (estimation_rationale, slot_rationale...) vào ORM constructor.
@@ -187,7 +192,88 @@ def _confirmed_payload(saved: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+async def _confirmable_candidate(
+    db: AsyncSession, user_id: str, candidate_id: str, payload: ConfirmCandidateRequest
+) -> tuple[PlanningDraft, PlanCandidate, PlanningSources]:
+    _, draft, candidate = await _read_candidate(db, user_id, candidate_id)
+    if candidate.stale:
+        raise _error("SOURCE_CHANGED", "Phương án cũ cần tạo lại theo hợp đồng mới.")
+    _require_draft(
+        draft, payload.expected_summary_revision, payload.expected_planning_input_revision
+    )
+    if candidate.review_revision != payload.expected_review_revision:
+        raise _error("REVISION_CONFLICT", "Phương án đã đổi phiên bản.")
+    if (
+        candidate.source_summary_revision != draft.summary_revision
+        or candidate.source_planning_input_revision != draft.planning_input_revision
+    ):
+        raise _error("SOURCE_CHANGED", "Phương án không còn khớp bản nháp nguồn.")
+    source = await get_sources_fn()(
+        db,
+        user_id,
+        draft,
+        candidate.planning_horizon,
+        context_ref=candidate.source_revisions.calendar_context,
+    )
+    if (
+        candidate.source_revisions != source.revisions
+        or payload.expected_source_revisions != source.revisions
+    ):
+        raise _error(
+            "SOURCE_CHANGED",
+            "Nguồn lịch, giờ rảnh hoặc cấu hình đã đổi; cần tạo phương án mới.",
+        )
+    issues = get_concrete_issues_fn()(candidate, source)
+    if any(issue.code == "PAST_SESSION" for issue in issues):
+        raise _error(
+            "CANDIDATE_EXPIRED",
+            "Giờ bắt đầu đã qua. Hãy tạo lại phương án và xem lịch mới trước khi xác nhận.",
+            action="regenerate_candidate",
+        )
+    if payload.allow_partial:
+        blocking_issues = [
+            issue for issue in issues if issue.code != "UNSCHEDULED_WORK"
+        ]
+        if not candidate.sessions or blocking_issues:
+            raise _error(
+                "PLAN_NOT_CONFIRMABLE",
+                "Chưa có lịch cụ thể thỏa giờ rảnh, thứ tự bước, thời hạn và khoảng nghỉ 15 phút.",
+                action="review_feasibility",
+            )
+    elif (
+        candidate.feasibility.status != "feasible"
+        or not candidate.feasibility.fully_scheduled
+        or issues
+    ):
+        raise _error(
+            "PLAN_NOT_CONFIRMABLE",
+            "Chưa có lịch cụ thể thỏa giờ rảnh, thứ tự bước, thời hạn và khoảng nghỉ 15 phút.",
+            action="review_feasibility",
+        )
+    return draft, candidate, source
+
+
 async def confirm_candidate(
+    *,
+    user_id: str,
+    candidate_id: str,
+    idempotency_key: str,
+    payload: ConfirmCandidateRequest,
+    db: AsyncSession,
+) -> ConfirmCandidateResult:
+    if db.in_transaction():
+        await db.rollback()
+    async with _candidate_lock(user_id, _uuid(candidate_id)):
+        return await _confirm_candidate(
+            user_id=user_id,
+            candidate_id=candidate_id,
+            idempotency_key=idempotency_key,
+            payload=payload,
+            db=db,
+        )
+
+
+async def _confirm_candidate(
     *,
     user_id: str,
     candidate_id: str,
@@ -211,7 +297,25 @@ async def confirm_candidate(
     else:
         digest = canonical_digest
         accepted_digests = (canonical_digest,)
-    await db.rollback()
+    try:
+        saved = await _receipt(
+            db, user_id, idempotency_key, digest, accepted_digests=accepted_digests
+        )
+        if saved is not None:
+            return ConfirmCandidateResult.model_validate(_confirmed_payload(saved))
+        draft, preview, _ = await _confirmable_candidate(db, user_id, candidate_id, payload)
+    finally:
+        await db.rollback()
+
+    enriched = None
+    # Phiên đã sửa có thể chứa nội dung người dùng nhập, cần giữ nguyên khi chốt.
+    if preview.review_revision == 1 and len(preview.sessions) > len(
+        {item.client_step_key for item in preview.sessions}
+    ):
+        enriched = await _enrich_candidate_sessions(
+            preview, draft.summary.title or draft.summary.description or "", allow_llm=True
+        )
+
     async with db.begin():
         await _lock_user(db, user_id)
         saved = await _receipt(
@@ -219,61 +323,9 @@ async def confirm_candidate(
         )
         if saved is not None:
             return ConfirmCandidateResult.model_validate(_confirmed_payload(saved))
-        _, draft, candidate = await _read_candidate(db, user_id, candidate_id)
-        if candidate.stale:
-            raise _error("SOURCE_CHANGED", "Phương án cũ cần tạo lại theo hợp đồng mới.")
-        _require_draft(
-            draft, payload.expected_summary_revision, payload.expected_planning_input_revision
-        )
-        if candidate.review_revision != payload.expected_review_revision:
-            raise _error("REVISION_CONFLICT", "Phương án đã đổi phiên bản.")
-        if (
-            candidate.source_summary_revision != draft.summary_revision
-            or candidate.source_planning_input_revision != draft.planning_input_revision
-        ):
-            raise _error("SOURCE_CHANGED", "Phương án không còn khớp bản nháp nguồn.")
-        source = await get_sources_fn()(
-            db,
-            user_id,
-            draft,
-            candidate.planning_horizon,
-            context_ref=candidate.source_revisions.calendar_context,
-        )
-        if (
-            candidate.source_revisions != source.revisions
-            or payload.expected_source_revisions != source.revisions
-        ):
-            raise _error(
-                "SOURCE_CHANGED",
-                "Nguồn lịch, giờ rảnh hoặc cấu hình đã đổi; cần tạo phương án mới.",
-            )
-        issues = get_concrete_issues_fn()(candidate, source)
-        if any(issue.code == "PAST_SESSION" for issue in issues):
-            raise _error(
-                "CANDIDATE_EXPIRED",
-                "Giờ bắt đầu đã qua. Hãy tạo lại phương án và xem lịch mới trước khi xác nhận.",
-                action="regenerate_candidate",
-            )
-        if payload.allow_partial:
-            blocking_issues = [
-                issue for issue in issues if issue.code != "UNSCHEDULED_WORK"
-            ]
-            if not candidate.sessions or blocking_issues:
-                raise _error(
-                    "PLAN_NOT_CONFIRMABLE",
-                    "Chưa có lịch cụ thể thỏa giờ rảnh, thứ tự bước, thời hạn và khoảng nghỉ 15 phút.",
-                    action="review_feasibility",
-                )
-        elif (
-            candidate.feasibility.status != "feasible"
-            or not candidate.feasibility.fully_scheduled
-            or issues
-        ):
-            raise _error(
-                "PLAN_NOT_CONFIRMABLE",
-                "Chưa có lịch cụ thể thỏa giờ rảnh, thứ tự bước, thời hạn và khoảng nghỉ 15 phút.",
-                action="review_feasibility",
-            )
+        draft, candidate, source = await _confirmable_candidate(db, user_id, candidate_id, payload)
+        if enriched is not None:
+            candidate = candidate.model_copy(update={"sessions": enriched.sessions})
         existing = await db.scalar(
             select(TaskRow.id).where(
                 TaskRow.source_draft_id == draft_service.resolve_draft_uuid(draft.draft_id)
