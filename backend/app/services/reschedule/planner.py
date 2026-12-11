@@ -61,7 +61,8 @@ from app.services.planning.scheduling import (
 )
 from app.services.planning.work_progress import (
     buffered_historical_work,
-    latest_closed_run_snapshot,
+    latest_closed_run_id,
+    manual_budget_reset_times,
     unscheduled_step_work,
 )
 from app.services.reschedule._facade import get_ai_service
@@ -453,13 +454,20 @@ async def _get_unscheduled_pending_steps_with_work(
         st.id: float(st.buffer_multiplier) if st.buffer_multiplier > 0 else eff_default_buf
         for st in steps
     }
+    reset_times = await manual_budget_reset_times(
+        db, owner, {st.id for st in steps if st.remaining_base_seconds < st.estimated_base_seconds},
+    )
     scheduled_rows = await db.execute(
         select(
             SessionRow.step_id,
             SessionRow.status,
             SessionRow.work_seconds,
-            latest_closed_run_snapshot(owner),
-        ).where(
+            SessionRun.settings_snapshot,
+            SessionRun.ended_at,
+            SessionRow.scheduled_end,
+        )
+        .outerjoin(SessionRun, SessionRun.id == latest_closed_run_id(owner))
+        .where(
             SessionRow.user_id == owner,
             SessionRow.step_id.in_(buffers),
             SessionRow.status.notin_(("cancelled", "skipped")),
@@ -467,10 +475,10 @@ async def _get_unscheduled_pending_steps_with_work(
     )
     scheduled_by_step: dict[UUID, int] = {}
     historical_by_step: dict[UUID, Decimal] = {}
-    for sid, status, work, snapshot in scheduled_rows:
+    for sid, status, work, snapshot, ended_at, scheduled_end in scheduled_rows:
         if status in ("scheduled", "in_progress"):
             scheduled_by_step[sid] = scheduled_by_step.get(sid, 0) + work
-        else:
+        elif sid not in reset_times or (ended_at or scheduled_end) > reset_times[sid]:
             historical_by_step[sid] = historical_by_step.get(sid, Decimal(0)) + buffered_historical_work(
                 work, snapshot, buffers[sid]
             )
@@ -479,6 +487,7 @@ async def _get_unscheduled_pending_steps_with_work(
         unscheduled_work = unscheduled_step_work(
             st.estimated_base_seconds, st.remaining_base_seconds, buffers[st.id],
             scheduled_by_step.get(st.id, 0), historical_by_step.get(st.id, Decimal(0)),
+            manual_budget_reset=st.id in reset_times,
         )
         if unscheduled_work > 0:
             result.append((st, unscheduled_work))

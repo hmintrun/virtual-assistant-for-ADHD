@@ -49,7 +49,8 @@ from app.services import command_service
 from app.services.planning.availability import compute_effective_free_intervals
 from app.services.planning.work_progress import (
     buffered_historical_work,
-    latest_closed_run_snapshot,
+    latest_closed_run_id,
+    manual_budget_reset_times,
     unscheduled_step_work,
 )
 
@@ -223,8 +224,14 @@ async def last_session_leaves_unscheduled_work(
     """Kiểm tra phần việc chưa xếp khi không còn phiên dự kiến khác của Step."""
     eff_buf = buffer if buffer is not None else await _step_buffer_multiplier(db, owner_uuid, step_row)
     current_work = session.work_seconds if session.status not in ("cancelled", "skipped") else 0
+    resets = await manual_budget_reset_times(
+        db, owner_uuid, {step_row.id} if remaining_base < step_row.estimated_base_seconds else set(),
+    )
+    reset_at = resets.get(step_row.id)
     history = await db.execute(
-        select(SessionRow.work_seconds, latest_closed_run_snapshot(owner_uuid)).where(
+        select(SessionRow.work_seconds, SessionRun.settings_snapshot, SessionRun.ended_at, SessionRow.scheduled_end)
+        .outerjoin(SessionRun, SessionRun.id == latest_closed_run_id(owner_uuid))
+        .where(
             SessionRow.user_id == owner_uuid,
             SessionRow.step_id == step_row.id,
             SessionRow.id != session.id,
@@ -232,11 +239,16 @@ async def last_session_leaves_unscheduled_work(
         )
     )
     historical_work = sum(
-        (buffered_historical_work(work, snapshot, eff_buf) for work, snapshot in history),
+        (
+            buffered_historical_work(work, snapshot, eff_buf)
+            for work, snapshot, ended_at, scheduled_end in history
+            if reset_at is None or (ended_at or scheduled_end) > reset_at
+        ),
         start=Decimal(0),
     )
     return unscheduled_step_work(
-        step_row.estimated_base_seconds, remaining_base, eff_buf, current_work, historical_work
+        step_row.estimated_base_seconds, remaining_base, eff_buf, current_work, historical_work,
+        manual_budget_reset=reset_at is not None,
     ) > 0
 
 

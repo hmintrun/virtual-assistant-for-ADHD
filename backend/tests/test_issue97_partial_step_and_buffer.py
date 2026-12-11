@@ -25,6 +25,7 @@ from app.schemas.reschedule import (
     ApproveProposalRequest,
     ContinuationRequest,
     CreateProposalRequest,
+    ManualRescheduleEdits,
     ProposalSourceRevisions,
 )
 from app.services import checkin_service, reschedule_service, run_service
@@ -409,6 +410,61 @@ async def test_final_checkin_keeps_step_open_with_unscheduled_remaining_work(sql
                 db, env["user_id"], env["task_id"],
             )
             assert [(item.id, seconds) for item, seconds in work_after_checkin] == [(step.id, 1500)]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_manual_cancel_budget_stays_covered_after_remaining_session_ends(sqlite_migration):
+    url, alembic = sqlite_migration
+    alembic("upgrade", "head")
+    engine = make_engine(url)
+    try:
+        async with session_factory(engine)() as db:
+            env = await _seed_partial_step_env(
+                db, remaining_base_seconds=3750, step_buffer=1.2,
+                scheduled_sessions=[(1500, "scheduled")] * 3,
+            )
+            first, last, cancelled = env["session_ids"]
+            uid = str(env["user_id"])
+            tid = str(env["task_id"])
+            now = env["now_ref"]
+            revisions = ProposalSourceRevisions(task=1, schedule=1, availability=1, settings=1, calendar=1)
+            proposal = await reschedule_service.create_proposal(
+                db, user_id=uid, idempotency_key="manual-cancel-one-session", now=now,
+                payload=CreateProposalRequest(
+                    trigger_reason="user_reschedule", target_task_id=tid, allowed_task_ids=[tid],
+                    expected_base_schedule_revision=1, expected_source_revisions=revisions,
+                    manual_edits=ManualRescheduleEdits(cancel_session_ids=[str(cancelled)]),
+                ),
+            )
+            await reschedule_service.approve_proposal(
+                db, user_id=uid, proposal_id=proposal.proposal_id,
+                idempotency_key="approve-cancel-one-session", now=now,
+                payload=ApproveProposalRequest(
+                    expected_proposal_revision=proposal.proposal_revision,
+                    expected_base_schedule_revision=proposal.base_schedule_revision,
+                    expected_source_revisions=proposal.source_revisions,
+                ),
+            )
+            step = await db.get(StepRow, env["step_id"])
+            assert step is not None and step.remaining_base_seconds == 2500
+            assert not await reschedule_planner._get_unscheduled_pending_steps_with_work(
+                db, env["user_id"], env["task_id"],
+            )
+
+            past = await db.get(SessionRow, first)
+            last_session = await db.get(SessionRow, last)
+            assert past is not None and last_session is not None
+            past.status = "completed"
+            await db.flush()
+            assert not await reschedule_planner._get_unscheduled_pending_steps_with_work(
+                db, env["user_id"], env["task_id"],
+            )
+            _, _, is_last = await run_service.resolve_session_snapshot_context(
+                db, env["user_id"], last_session,
+            )
+            assert is_last is True
     finally:
         await engine.dispose()
 
