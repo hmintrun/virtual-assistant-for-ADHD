@@ -15,6 +15,7 @@ from app.models.schedule_proposal import RescheduleProposal
 from app.models.session import Session as SessionRow
 from app.models.step import Step as StepRow
 from app.models.task import Task as TaskRow
+from app.schemas.common import BlockingReason
 from app.schemas.reschedule import (
     ProposalData,
     ProposalStatus,
@@ -697,6 +698,16 @@ async def _proposal_row_to_schema(
         proposal.proposed_changes
     )
     stale, _, _ = await _evaluate_proposal_staleness(db, owner, proposal, now)
+    explanation = proposal.explanation
+    if stale:
+        explanation = "Phương án cần tính lại theo giờ rảnh và lịch hiện tại. Lịch cũ vẫn được giữ."
+        feasibility = FeasibilityData(
+            status="conflict",
+            confirmable=False,
+            blocking_reasons=[BlockingReason(code="SOURCE_CHANGED", message=explanation)],
+        )
+    else:
+        feasibility = FeasibilityData.model_validate(proposal.feasibility)
     notif_state = (
         proposal.pending_notification_state
         if proposal.pending_notification_state
@@ -727,8 +738,8 @@ async def _proposal_row_to_schema(
         gap_exceptions=gap_ex,
         start_window=start_win,
         approval_envelope=app_env,
-        feasibility=FeasibilityData.model_validate(proposal.feasibility),
-        explanation=proposal.explanation,
+        feasibility=feasibility,
+        explanation=explanation,
         generation_tier=cast(GenerationTier, proposal.generation_tier),
         stale=stale,
         pending_notification_state=notif_state,
