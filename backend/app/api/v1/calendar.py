@@ -13,6 +13,8 @@ Hỗ trợ:
 
 from __future__ import annotations
 
+import re
+import zoneinfo
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunparse
@@ -32,6 +34,7 @@ from app.models.calendar import (
     CalendarPreview,
     CalendarSyncJob,
 )
+from app.models.session import Session as SessionRow
 from app.schemas.calendar import (
     CalendarAuthorizationRequest,
     CalendarAuthorizationResponse,
@@ -49,6 +52,7 @@ from app.schemas.calendar import (
     EventChangeConfirmRequest,
     EventChangePreviewRequest,
     EventChangePreviewResponse,
+    FreeSlotSuggestionsResponse,
     OAuthAuthUrlResponse,
 )
 from app.schemas.common import FieldError, SuccessEnvelope, build_response_meta
@@ -64,6 +68,7 @@ from app.services.calendar_sync_worker import (
     process_calendar_sync_jobs,
 )
 from app.services.google_calendar_client import CalendarAuthError, CalendarClientError
+from app.services.planning.availability import compute_free_slot_suggestions
 from app.services.planning.calendar_ingestion import normalize_google_event
 
 router = APIRouter(prefix="/calendar", tags=["calendar"])
@@ -485,6 +490,215 @@ async def get_connection_events(
         if norm:
             events.append(norm)
     return SuccessEnvelope(data=events, meta=build_response_meta())
+
+
+_HHMM_RE = re.compile(r"^(\d{2}):(\d{2})$")
+_MAX_FREE_SLOT_WINDOW_DAYS = 31
+
+
+def _current_utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _validation_error(field_path: str, message: str) -> AppError:
+    return AppError(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        code="VALIDATION_ERROR",
+        message=message,
+        next_action="fix_fields",
+        field_errors=[FieldError(field_path=field_path, message=message)],
+    )
+
+
+def _parse_active_hhmm(value: str, field_path: str) -> tuple[int, int]:
+    match = _HHMM_RE.match(value.strip())
+    if not match:
+        raise _validation_error(field_path, "Định dạng giờ sinh hoạt phải là HH:MM (ví dụ: 07:00).")
+    hour = int(match.group(1))
+    minute = int(match.group(2))
+    if hour == 24 and minute == 0:
+        return hour, minute
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise _validation_error(field_path, "Giờ sinh hoạt nằm ngoài khoảng hợp lệ 00:00–24:00.")
+    return hour, minute
+
+
+# Issue #98 | GET /api/v1/calendar/connections/{connection_id}/free-slot-suggestions
+@router.get(
+    "/connections/{connection_id}/free-slot-suggestions",
+    response_model=SuccessEnvelope[FreeSlotSuggestionsResponse],
+    summary="Gợi ý khung giờ rảnh (non-binding) từ Google Calendar và lịch ProPlan cho UF1",
+)
+async def get_free_slot_suggestions(
+    connection_id: UUID,
+    current_user: CurrentUserDep,
+    db: DbSessionDep,
+    window_start: Annotated[
+        datetime,
+        Query(description="Thời điểm bắt đầu cửa sổ tìm kiếm (ISO-8601)"),
+    ],
+    window_end: Annotated[
+        datetime,
+        Query(description="Thời điểm kết thúc cửa sổ tìm kiếm (ISO-8601)"),
+    ],
+    min_slot_minutes: Annotated[
+        int,
+        Query(ge=5, le=720, description="Thời lượng tối thiểu (phút) của mỗi khung giờ rảnh gợi ý"),
+    ] = 30,
+    timezone: Annotated[
+        str,
+        Query(min_length=1, description="Múi giờ IANA dùng để lọc khung giờ sinh hoạt và chuẩn hóa all-day"),
+    ] = "Asia/Ho_Chi_Minh",
+    active_start_local: Annotated[
+        str,
+        Query(description="Giờ bắt đầu khung sinh hoạt trong ngày (HH:MM, mặc định 07:00)"),
+    ] = "07:00",
+    active_end_local: Annotated[
+        str,
+        Query(description="Giờ kết thúc khung sinh hoạt trong ngày (HH:MM, mặc định 23:00)"),
+    ] = "23:00",
+    google_calendar_ids: Annotated[
+        list[str] | None,
+        Query(description="Danh sách ID lịch Google cần trừ bận (mặc định dùng read_calendar_ids của connection)"),
+    ] = None,
+) -> SuccessEnvelope[FreeSlotSuggestionsResponse]:
+    """Read-only endpoint thuần Python tính khung giờ rảnh gợi ý (binding=False), không ghi vào draft/lịch."""
+    try:
+        local_tz = zoneinfo.ZoneInfo(timezone)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError) as exc:
+        raise _validation_error("timezone", "Múi giờ IANA không hợp lệ.") from exc
+
+    start_hm = _parse_active_hhmm(active_start_local, "active_start_local")
+    end_hm = _parse_active_hhmm(active_end_local, "active_end_local")
+    if start_hm >= end_hm:
+        raise _validation_error(
+            "active_end_local",
+            "Giờ kết thúc khung sinh hoạt phải lớn hơn giờ bắt đầu.",
+        )
+
+    w_start_utc = (
+        window_start.replace(tzinfo=local_tz).astimezone(UTC)
+        if window_start.tzinfo is None
+        else window_start.astimezone(UTC)
+    )
+    w_end_utc = (
+        window_end.replace(tzinfo=local_tz).astimezone(UTC)
+        if window_end.tzinfo is None
+        else window_end.astimezone(UTC)
+    )
+    if w_end_utc <= w_start_utc:
+        raise _validation_error("window_end", "Thời điểm kết thúc phải lớn hơn thời điểm bắt đầu.")
+    if (w_end_utc - w_start_utc) > timedelta(days=_MAX_FREE_SLOT_WINDOW_DAYS):
+        raise _validation_error(
+            "window_end",
+            f"Cửa sổ gợi ý tối đa {_MAX_FREE_SLOT_WINDOW_DAYS} ngày.",
+        )
+
+    service = CalendarService(db)
+    conn = await service.get_connection_by_id(current_user.user_id, connection_id)
+    if not conn:
+        raise _not_found("Không tìm thấy kết nối lịch.")
+    if conn.connection_state in ("disconnected", "needs_reconnect"):
+        raise _calendar_auth_error(
+            CalendarAuthError("Kết nối Google Calendar đã ngắt hoặc cần xác thực lại.")
+        )
+
+    conn_id = conn.id
+    owner_uuid = _resolve_uuid(current_user.user_id)
+    if google_calendar_ids is not None:
+        calendar_ids = [cid.strip() for cid in google_calendar_ids if cid and cid.strip()]
+    else:
+        calendar_ids = [
+            cid.strip()
+            for cid in (conn.read_calendar_ids or [])
+            if isinstance(cid, str) and cid.strip()
+        ]
+    if not calendar_ids:
+        calendar_ids = ["primary"]
+
+    now_utc = _current_utc_now()
+    effective_start = max(w_start_utc, now_utc)
+
+    try:
+        access_token = await service.get_valid_access_token(conn)
+    except CalendarAuthError as exc:
+        raise _calendar_auth_error(exc) from exc
+    except CalendarClientError as exc:
+        raise _calendar_client_error(exc) from exc
+
+    proplan_busy: list[tuple[datetime, datetime]] = []
+    if effective_start < w_end_utc:
+        session_rows = (
+            await db.scalars(
+                select(SessionRow).where(
+                    SessionRow.user_id == owner_uuid,
+                    SessionRow.status.in_(("scheduled", "in_progress")),
+                    SessionRow.scheduled_end > effective_start,
+                    SessionRow.scheduled_start < w_end_utc,
+                )
+            )
+        ).all()
+        proplan_busy = [
+            (_ensure_utc(item.scheduled_start), _ensure_utc(item.scheduled_end))
+            for item in session_rows
+        ]
+
+    # Đóng read transaction trước khi gọi HTTP sang Google Calendar (DEVELOPER.md §2.6).
+    if db.in_transaction():
+        await db.rollback()
+
+    normalized_events: list[CalendarEvent] = []
+    if effective_start < w_end_utc:
+        try:
+            for cal_id in calendar_ids:
+                try:
+                    raw_events = await service.client.list_events(
+                        access_token, cal_id, effective_start, w_end_utc
+                    )
+                except CalendarAuthError:
+                    await service.mark_connection_needs_reconnect(conn_id)
+                    raise
+                for raw in raw_events:
+                    norm = normalize_google_event(
+                        raw,
+                        str(conn_id),
+                        cal_id,
+                        user_tz_name=timezone,
+                    )
+                    if norm is not None:
+                        normalized_events.append(norm)
+        except CalendarAuthError as exc:
+            raise _calendar_auth_error(exc) from exc
+        except CalendarClientError as exc:
+            raise _calendar_client_error(exc) from exc
+
+    slots = compute_free_slot_suggestions(
+        window_start=w_start_utc,
+        window_end=w_end_utc,
+        now=now_utc,
+        calendar_events=normalized_events,
+        proplan_busy_intervals=proplan_busy,
+        timezone_name=timezone,
+        active_start_local=active_start_local.strip(),
+        active_end_local=active_end_local.strip(),
+        min_slot_minutes=min_slot_minutes,
+    )
+
+    data = FreeSlotSuggestionsResponse(
+        connection_id=str(conn_id),
+        timezone=timezone,
+        window_start=w_start_utc,
+        window_end=w_end_utc,
+        effective_window_start=effective_start,
+        min_slot_minutes=min_slot_minutes,
+        active_start_local=active_start_local.strip(),
+        active_end_local=active_end_local.strip(),
+        calendar_ids_checked=calendar_ids,
+        binding=False,
+        source="google_calendar_suggestion",
+        slots=slots,
+    )
+    return SuccessEnvelope(data=data, meta=build_response_meta())
 
 
 # 54 | GET /api/v1/calendar/connections/{connection_id}/events/{event_id}
