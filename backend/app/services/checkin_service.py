@@ -1195,10 +1195,8 @@ async def _apply_final_checkin_projection(
         if (
             this_auto_step_complete
             and effective_remaining_base > 0
-            and (
-                (task is not None and task.decomposition_state == "partial")
-                or effective_remaining_base < step.estimated_base_seconds
-            )
+            and task is not None
+            and task.decomposition_state == "partial"
         ):
             this_auto_step_complete = not await run_service.last_session_leaves_unscheduled_work(
                 db, user_uuid, step, session, effective_remaining_base
