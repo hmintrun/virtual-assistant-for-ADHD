@@ -387,6 +387,38 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('focus guide remains readable at 320dp and 2x text',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MaterialApp(
+      theme: MelbelTheme.themeFor(isDark: false),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          textScaler: const TextScaler.linear(2),
+        ),
+        child: child!,
+      ),
+      home: const HelpScreen(),
+    ));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Tập trung'));
+    await tester.tap(find.text('Tập trung'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cách bắt đầu tập trung'), findsOneWidget);
+    final guide = find.textContaining('Mở phiên đã lên lịch');
+    expect(guide, findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(BottomSheet), matching: find.byType(SingleChildScrollView)),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(guide);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('HelpScreen introduces Streak feature and opens guide sheet',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
