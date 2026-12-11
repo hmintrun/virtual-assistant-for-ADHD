@@ -231,7 +231,7 @@ def test_alembic_uf2_upgrade_downgrade_roundtrip(sqlite_migration) -> None:
     finally:
         eng.dispose()
 
-    alembic("downgrade", "-1")
+    alembic("downgrade", "20261118_01")
     eng = create_engine(sync_url)
     try:
         insp = inspect(eng)
@@ -1519,7 +1519,7 @@ async def test_alembic_uf2_populated_db_downgrade_roundtrip(sqlite_migration) ->
     finally:
         await eng.dispose()
 
-    alembic("downgrade", "-1")
+    alembic("downgrade", "20261118_01")
     sync_eng = create_engine(sync_url)
     try:
         insp = inspect(sync_eng)

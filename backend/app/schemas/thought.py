@@ -48,8 +48,29 @@ class ThoughtData(ThoughtBase):
     thought_revision: int = Field(ge=1)
     linked_draft_id: str | None = None
     converted_task_id: str | None = None
+    has_audio: bool = False
+    audio_byte_size: int | None = Field(default=None, ge=1)
+    audio_storage_ref: str | None = None
     retention_expires_at: AwareDatetime | None = None
     created_at: AwareDatetime | None = None
+
+
+class ThoughtAudioUploadResult(ApiModel):
+    thought_id: str = Field(min_length=1)
+    thought_revision: int = Field(ge=1)
+    audio_storage_ref: str = Field(min_length=1)
+    content_type: str = Field(min_length=1)
+    byte_size: int = Field(ge=1)
+    sha256: str = Field(min_length=64, max_length=64)
+    retention_expires_at: AwareDatetime
+    idempotent_replay: bool = False
+
+
+class ThoughtTranscribeResult(ApiModel):
+    thought_id: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    input_source: Literal["thought"] = "thought"
+    low_confidence: bool = False
 
 
 class ThoughtListResult(ApiModel):
