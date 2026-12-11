@@ -495,6 +495,62 @@ class _StubSttProvider:
 
 
 @pytest.mark.asyncio
+async def test_thought_deepgram_budget_covers_slow_third_tier(monkeypatch) -> None:
+    cfg = Settings(
+        _env_file=None,
+        VOICE_STT_PROVIDER="auto",
+        GEMINI_API_KEY="gem-key",
+        ELEVENLABS_API_KEY="el-test-key",
+        DEEPGRAM_API_KEY="dg-test-key",
+    )
+    monkeypatch.setattr(voice_service_module, "settings", cfg)
+    first = _StubSttProvider("gemini", error=SttError(SttErrorCode.PROVIDER_UNAVAILABLE))
+    second = _StubSttProvider("elevenlabs", error=SttError(SttErrorCode.PROVIDER_ERROR))
+    monkeypatch.setattr(voice_service_module, "_build_gemini_stt_provider", lambda _: first)
+    monkeypatch.setattr(voice_service_module, "_build_elevenlabs_stt_provider", lambda _: second)
+    attempted_read_limits = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        read_limit = req.extensions["timeout"]["read"]
+        attempted_read_limits.append(read_limit)
+        if read_limit < 7.0:
+            raise httpx.ReadTimeout("7-second response exceeds the read budget", request=req)
+        return httpx.Response(200, json=_deepgram_ok_json("Mở tài liệu và ôn chương ba"))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        original_builder = voice_service_module._build_deepgram_stt_provider
+
+        def build_deepgram(provider_cfg: Settings) -> DeepgramSttProvider:
+            provider = original_builder(provider_cfg)
+            provider._http_client = client
+            return provider
+
+        monkeypatch.setattr(voice_service_module, "_build_deepgram_stt_provider", build_deepgram)
+        standard_voice = build_voice_service(cfg)
+        with pytest.raises(SttError) as exc:
+            await standard_voice.transcribe(
+                _build_synthetic_adts_aac(), content_type="audio/aac", filename="note.aac",
+                purpose="uf1_extract",
+            )
+        assert exc.value.code == SttErrorCode.TIMEOUT
+
+        voice_service_module.get_thought_voice_service.cache_clear()
+        try:
+            thought_voice = voice_service_module.get_thought_voice_service()
+            result = await thought_voice.transcribe(
+                _build_synthetic_adts_aac(), content_type="audio/aac", filename="note.aac",
+                purpose="thought_to_draft",
+            )
+            assert thought_voice._timeout_seconds == standard_voice._timeout_seconds == 12.0
+        finally:
+            voice_service_module.get_thought_voice_service.cache_clear()
+
+    assert attempted_read_limits == [5.0, 10.0]
+    assert result.provider == "deepgram"
+    assert result.text == "Mở tài liệu và ôn chương ba"
+
+
+@pytest.mark.asyncio
 async def test_three_tier_fallback_t1_to_t2_to_t3_and_timeout_headroom() -> None:
     # 1) T1 fails (429) -> T2 fails (503) -> T3 succeeds
     t1 = _StubSttProvider("gemini", error=SttError(SttErrorCode.RATE_LIMITED, "http_429"))

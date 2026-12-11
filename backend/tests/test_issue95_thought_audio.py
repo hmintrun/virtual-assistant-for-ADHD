@@ -157,7 +157,7 @@ async def test_transcribe_from_storage_and_convert_to_draft_including_no_source_
     w05_env, w05_client, monkeypatch
 ):
     stt = _RecordingSttService()
-    monkeypatch.setattr(thought_service, "get_voice_service", lambda: stt)
+    monkeypatch.setattr(thought_service, "get_thought_voice_service", lambda: stt)
 
     # #92: source_run_id = None
     thought = await _create_thought(w05_client, source_run_id=None)
@@ -204,7 +204,7 @@ async def test_transcribe_blocked_by_zero_ai_guard_while_session_running(
     w05_env, w05_client, monkeypatch
 ):
     stt = _RecordingSttService()
-    monkeypatch.setattr(thought_service, "get_voice_service", lambda: stt)
+    monkeypatch.setattr(thought_service, "get_thought_voice_service", lambda: stt)
 
     thought = await _create_thought(w05_client, source_run_id=None)
     tid = thought["thought_id"]
@@ -241,7 +241,7 @@ async def test_transcribe_blocked_by_zero_ai_guard_while_session_running(
 @pytest.mark.asyncio
 async def test_other_user_cannot_upload_download_or_transcribe_audio(w05_env, w05_client, monkeypatch):
     stt = _RecordingSttService()
-    monkeypatch.setattr(thought_service, "get_voice_service", lambda: stt)
+    monkeypatch.setattr(thought_service, "get_thought_voice_service", lambda: stt)
 
     thought = await _create_thought(w05_client)
     tid = thought["thought_id"]
@@ -418,7 +418,7 @@ async def test_ttl_cleanup_keeps_converted_thought_and_deletes_expired_blob(
     w05_env, w05_client, monkeypatch
 ):
     stt = _RecordingSttService("Việc đã chuyển hóa sang draft")
-    monkeypatch.setattr(thought_service, "get_voice_service", lambda: stt)
+    monkeypatch.setattr(thought_service, "get_thought_voice_service", lambda: stt)
 
     thought = await _create_thought(w05_client)
     tid = thought["thought_id"]

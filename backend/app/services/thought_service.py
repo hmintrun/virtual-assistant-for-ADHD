@@ -34,7 +34,7 @@ from app.services.thought_audio_storage import (
     get_thought_audio_storage,
 )
 from app.services.user_vocabulary_service import get_user_vocabulary_service
-from app.services.voice_service import SttError, SttErrorCode, get_voice_service
+from app.services.voice_service import SttError, SttErrorCode, get_thought_voice_service
 
 _STT_ERROR_MAP: dict[SttErrorCode, tuple[int, str, str, str]] = {
     SttErrorCode.NO_SPEECH: (
@@ -463,7 +463,7 @@ async def transcribe_thought_audio(
     if db.in_transaction():
         await db.rollback()
 
-    voice_service: Any = get_voice_service()
+    voice_service: Any = get_thought_voice_service()
     try:
         stt_result = await voice_service.transcribe(
             blob.data,

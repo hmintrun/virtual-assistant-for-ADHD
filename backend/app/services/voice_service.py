@@ -2349,6 +2349,15 @@ def get_voice_service() -> VoiceService:
     return build_voice_service()
 
 
+@lru_cache(maxsize=1)
+def get_thought_voice_service() -> VoiceService:
+    """Dùng ngân sách Deepgram của phiên âm Thought bên trong giới hạn toàn chuỗi."""
+    thought_settings = settings.model_copy(
+        update={"DEEPGRAM_STT_TIMEOUT_SECONDS": settings.VOICE_STT_THOUGHT_DEEPGRAM_TIMEOUT_SECONDS}
+    )
+    return build_voice_service(thought_settings)
+
+
 # ==============================================================================
 # TTS PIPELINE (W3-09): EDGE-TTS + CACHE + ON-DEVICE FALLBACK SIGNALS
 # ==============================================================================
