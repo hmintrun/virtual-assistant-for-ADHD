@@ -77,7 +77,7 @@ API liên quan: [dòng 39](https://docs.google.com/spreadsheets/d/1RTI0Hv0DydDX5
 | `reminder_offsets` | array<integer> | 1–3 integer giây không âm giảm dần nghiêm ngặt (ví dụ `[900, 600, 300]`); giữ cấu hình user đã lưu. Micro-task hiển thị cùng lời nhắc, không tự start Run. |
 | `requested_revision` | integer \| null | Phiên bản cài đặt mới được yêu cầu, có thể đang chờ đổi lịch. |
 | `effective_revision` | integer | Phiên bản đã có hiệu lực; dùng tạo lịch hoặc snapshot thực thi. |
-| `buffer_multiplier` | number | Hệ số dự phòng đang có hiệu lực (`1.0..2.0`); áp một lần lên làm chính (hoặc nhân kết hợp cùng `c_pace(g)` mặc định `1.0` trong `evaluate_pace_and_buffer` theo FB22 / `ISSUE_99_PACE_VS_BUFFER_RESEARCH_20261210.md`) và đồng bộ về `Step.buffer_multiplier` của các bước chưa hoàn thành khi áp dụng cài đặt. |
+| `buffer_multiplier` | number | Hệ số dự phòng đang có hiệu lực (`1.0..2.0`); áp một lần lên làm chính và đồng bộ về `Step.buffer_multiplier` của các bước chưa hoàn thành khi áp dụng cài đặt. |
 | `reminder_style` | string | Giọng, cách diễn đạt và hình thức nhắc người dùng đã chọn (`gentle`, `upbeat`, `encouraging`; vẫn nhận legacy `firm`, `minimal`, `gentle_sound`, `balanced`, `default`); không tự thay thời lượng phiên. |
 | `requested_changes` | PreferenceChanges \| null | Các giá trị mới được yêu cầu; chưa dùng thay bản hiệu lực khi còn chờ phương án lịch. |
 | `pending_proposal_id` | string \| null | Phương án UF6 liên quan nếu thay cài đặt làm ảnh hưởng lịch; null khi không cần đổi lịch. |

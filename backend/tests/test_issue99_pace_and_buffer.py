@@ -222,6 +222,10 @@ def test_cognitive_group_classification() -> None:
     assert classify_cognitive_group(None, step_title="Thiết kế wireframe") == "creative_open"
     assert classify_cognitive_group("low", step_title="Dọn inbox") == "routine"
     assert classify_cognitive_group(None, step_title="Công việc tổng quát") == "general"
+    assert classify_cognitive_group(step_title="Contest registration") == "general"
+    assert classify_cognitive_group(step_title="Gọi doctor") == "general"
+    assert classify_cognitive_group(step_title="Viết báo cáo kiểm thử (test)") == "writing_synthesis"
+    assert classify_cognitive_group(step_title="Viết báo cáo", step_type="analysis") == "analytical"
 
 
 def test_cold_start_shrinkage_progresses_smoothly_0_3_7_15_and_filters_dirty() -> None:
@@ -259,6 +263,31 @@ def test_cold_start_shrinkage_progresses_smoothly_0_3_7_15_and_filters_dirty() -
     res15 = evaluate_pace_and_buffer(s15, 1.2, target_cognitive_group="analytical")
     assert res15["estimation_basis"]["sample_count"] == 10
     assert res15["pace_multiplier"] >= res7["pace_multiplier"]
+
+
+def test_group_without_samples_keeps_neutral_pace_despite_global_history() -> None:
+    samples = [
+        _make_sample(i, base_secs=1000, actual_secs=1500, group="analytical")
+        for i in range(5)
+    ]
+    result = evaluate_pace_and_buffer(samples, 1.35, target_cognitive_group="routine")
+    assert result["pace_multiplier"] == 1.0
+    assert result["pace_by_group"]["analytical"] > 1.0
+    assert result["estimation_basis"]["sample_count"] == 0
+    assert result["estimation_basis"]["prior_pace"] == 1.0
+
+
+def test_residual_buffer_accounts_for_slow_tail_without_overriding_user_value() -> None:
+    durations = [1000] * 6 + [1400, 1500, 1600, 1700]
+    samples = [
+        _make_sample(i, base_secs=1000, actual_secs=actual, group="analytical")
+        for i, actual in enumerate(durations)
+    ]
+    result = evaluate_pace_and_buffer(samples, 1.20, target_cognitive_group="analytical")
+    assert result["pace_multiplier"] == 1.0
+    assert result["recommended_buffer_multiplier"] == 1.5
+    assert result["buffer_suggestion"]["suggested_value"] == 1.5
+    assert result["estimation_basis"]["buffer_multiplier"] == 1.2
 
 
 def test_forgotten_timer_and_llm_outlier_winsorizing_and_no_double_counting() -> None:

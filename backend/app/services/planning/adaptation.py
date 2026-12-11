@@ -6,6 +6,7 @@ cũ đến mới. Không tự áp cài đặt làm mất quyền chủ động c
 
 from __future__ import annotations
 
+import re
 import statistics
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -126,6 +127,14 @@ _GROUP_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+_GROUP_BY_KEYWORD = {keyword: group for group, keywords in _GROUP_KEYWORDS for keyword in keywords}
+_GROUP_KEYWORD_PATTERN = re.compile(
+    r"(?<!\w)(?:" + "|".join(
+        re.escape(keyword) for keyword in sorted(_GROUP_BY_KEYWORD, key=len, reverse=True)
+    ) + r")(?!\w)"
+)
+
+
 @dataclass(frozen=True)
 class _CleanStepSample:
     step_id: str
@@ -155,11 +164,8 @@ def classify_cognitive_group(
         for part in (step_type, cognitive_load, step_title)
         if isinstance(part, str) and part.strip()
     )
-    if combined_text:
-        for group, keywords in _GROUP_KEYWORDS:
-            if any(kw in combined_text for kw in keywords):
-                return group
-    return "general"
+    match = _GROUP_KEYWORD_PATTERN.search(combined_text)
+    return _GROUP_BY_KEYWORD[match.group()] if match else "general"
 
 
 def _finite_number(value: Any, name: str) -> Decimal:
@@ -368,7 +374,7 @@ def _compute_eb_group_pace(
     """Tính c_pace(g) theo Empirical Bayes shrinkage + Winsorized median."""
     n_g = Decimal(len(group_samples))
     if n_g == 0:
-        return min(pace_max, max(pace_min, prior_pace)), 0.0, []
+        return min(pace_max, max(pace_min, Decimal("1.0"))), 0.0, []
     winsor_ratios: list[Decimal] = []
     winsorized_refs: list[str] = []
     for sample in group_samples:
@@ -411,7 +417,7 @@ def evaluate_pace_and_buffer(
 
     Chống 4 rủi ro thiết kế:
     1) Không nhân đôi (double-counting): k_buffer chỉ đánh giá trên phần dư sau khi đã chia c_pace(g).
-    2) Khởi đầu lạnh (cold-start): co cụm Empirical Bayes n / (n + shrinkage_k) về prior 1.0/toàn cục.
+    2) Nhóm chưa có mẫu dùng 1.0; nhóm có mẫu co về prior trung tính hoặc toàn cục.
     3) Nhiễu ước lượng AI & quên tắt timer: loại ngoại lai > outlier_ratio_cutoff / forgotten_timer=True và Winsorize.
     4) Minh bạch nhận thức W3C COGA: giữ 100% quyền k_user, trả estimation_basis giải thích rõ ràng, không đổ lỗi.
     """
@@ -518,12 +524,16 @@ def evaluate_pace_and_buffer(
         for s in global_window
     ]
     if len(global_window) >= min_sample_count:
-        median_residual = statistics.median(residual_ratios)
+        # P75 giữ biên cho các lượt chậm sau khi trung vị đã được dùng để ước lượng pace.
+        residual_p75 = (
+            statistics.quantiles(residual_ratios, n=4, method="inclusive")[2]
+            if len(residual_ratios) > 1 else residual_ratios[0]
+        )
         recommended_buf = _round_and_clamp_decimal(
-            median_residual, increment=increment, lower=buf_min, upper=buf_max
+            residual_p75, increment=increment, lower=buf_min, upper=buf_max
         )
     else:
-        median_residual = Decimal("1.0")
+        residual_p75 = Decimal("1.0")
         recommended_buf = current_buf
 
     buffer_suggestion: dict[str, Any] | None = None
@@ -542,7 +552,7 @@ def evaluate_pace_and_buffer(
             "sample_refs": [s.step_id for s in global_window],
             "reason": (
                 f"Sau khi đã tách hệ số tốc độ nhóm c_pace, phần dư trên {len(global_window)} "
-                f"Step sạch có trung vị {median_residual:.3f}. Gợi ý {direction} hệ số đệm dự phòng "
+                f"Step sạch có phân vị 75% là {residual_p75:.3f}. Gợi ý {direction} hệ số đệm dự phòng "
                 f"từ {current_buf:.3f} thành {recommended_buf:.3f}; cài đặt hiện tại vẫn được giữ nguyên nếu bạn chưa duyệt."
             ),
             "policy_revision": policy_revision.strip(),
@@ -560,7 +570,7 @@ def evaluate_pace_and_buffer(
         "sample_count": len(target_grp_samples),
         "global_sample_count": len(non_outlier_samples),
         "shrinkage_weight": group_weights[target_group],
-        "prior_pace": float(prior_for_groups),
+        "prior_pace": float(prior_for_groups) if target_grp_samples else 1.0,
         "winsorized_count": len(all_winsorized_refs),
         "outlier_excluded_count": len(excluded_outlier_refs),
         "formula": "ceil(estimated_base_seconds * c_pace(g) * k_buffer)",
