@@ -6644,12 +6644,17 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
               20,
               MediaQuery.viewInsetsOf(context).bottom + 14,
             ),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
                     title,
                     style: textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w800,
@@ -7065,49 +7070,83 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
                       ),
                     )
                   else
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        for (final preset in const [
-                          ('Sáng 09:00–11:00', 9, 0, 11, 0),
-                          ('Chiều 14:00–16:00', 14, 0, 16, 0),
-                          ('Tối 19:30–21:30', 19, 30, 21, 30),
-                        ])
-                          ActionChip(
-                            label: Text(preset.$1),
-                            onPressed: () => setSheetState(() {
-                              startTime =
-                                  TimeOfDay(hour: preset.$2, minute: preset.$3);
-                              endTime =
-                                  TimeOfDay(hour: preset.$4, minute: preset.$5);
-                            }),
-                          ),
-                      ],
-                    ),
-                  const SizedBox(height: 10),
-                  PrimaryCta(
-                    label: effectiveConfirmLabel,
-                    icon: Icons.check_rounded,
-                    onPressed: invalidReason != null
-                        ? null
-                        : () => Navigator.pop(
-                              sheetContext,
-                              repeatDaily
-                                  ? expandedSlots
-                                  : [
-                                      (
-                                        start: fromLocal.toUtc(),
-                                        end: toLocal.toUtc(),
-                                      ),
-                                    ],
+                    Container(
+                      key: const ValueKey('availability-quick-presets-box'),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: MelbelCalmSurface.warmCard(isDark),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: highContrast
+                              ? palette.controlOutline
+                              : palette.hairline,
+                          width: highContrast ? 1.5 : 1,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            'Gợi ý nhanh',
+                            style: textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: palette.onSurfaceVariant,
                             ),
-                  ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            children: [
+                              for (final preset in const [
+                                ('Sáng 09:00–11:00', 9, 0, 11, 0),
+                                ('Chiều 14:00–16:00', 14, 0, 16, 0),
+                                ('Tối 19:30–21:30', 19, 30, 21, 30),
+                              ])
+                                ActionChip(
+                                  label: Text(preset.$1),
+                                  onPressed: () => setSheetState(() {
+                                    startTime = TimeOfDay(
+                                      hour: preset.$2,
+                                      minute: preset.$3,
+                                    );
+                                    endTime = TimeOfDay(
+                                      hour: preset.$4,
+                                      minute: preset.$5,
+                                    );
+                                  }),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
           ),
-        );
+          const SizedBox(height: 10),
+          PrimaryCta(
+            label: effectiveConfirmLabel,
+            icon: Icons.check_rounded,
+            onPressed: invalidReason != null
+                ? null
+                : () => Navigator.pop(
+                      sheetContext,
+                      repeatDaily
+                          ? expandedSlots
+                          : [
+                              (
+                                start: fromLocal.toUtc(),
+                                end: toLocal.toUtc(),
+                              ),
+                            ],
+                    ),
+          ),
+        ],
+      ),
+    ),
+  );
       },
     ),
   );
