@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from itertools import groupby
 from typing import Any, cast
 from uuid import UUID
@@ -144,6 +145,7 @@ async def resolve_session_snapshot_context(
     session: SessionRow,
     *,
     exclude_remaining_session_ids: tuple[UUID, ...] = (),
+    snapshot_metadata: dict[str, Any] | None = None,
 ) -> tuple[str | None, str | None, bool]:
     """Nạp task_id, task_title và cờ is_last_session_of_step cho SessionSnapshot."""
     step_row = await db.scalar(
@@ -170,15 +172,17 @@ async def resolve_session_snapshot_context(
         )
         .limit(1)
     )
-    if other_remaining_id is not None:
+    if other_remaining_id is not None and snapshot_metadata is None:
         return task_id_str, task_title_str, False
 
-    if (
+    has_work_left = (
         step_row is not None
         and step_row.status not in ("completed", "skipped")
-        and int(step_row.remaining_base_seconds or 0) > 0
-    ):
-        if step_row.buffer_multiplier and float(step_row.buffer_multiplier) > 0:
+        and step_row.remaining_base_seconds > 0
+    )
+    eff_buf = 1.2
+    if snapshot_metadata is not None or has_work_left:
+        if step_row is not None and step_row.buffer_multiplier > 0:
             eff_buf = float(step_row.buffer_multiplier)
         else:
             pref_buf = await db.scalar(
@@ -186,16 +190,52 @@ async def resolve_session_snapshot_context(
                     UserPreferenceRow.user_id == owner_uuid
                 )
             )
-            eff_buf = float(pref_buf) if pref_buf and float(pref_buf) > 0 else 1.2
-        expected_buffered = calculate_buffered_work(int(step_row.remaining_base_seconds), eff_buf)
-        scheduled_work = await db.scalar(
-            select(func.coalesce(func.sum(SessionRow.work_seconds), 0)).where(
-                SessionRow.user_id == owner_uuid,
-                SessionRow.step_id == step_row.id,
-                SessionRow.status.notin_(("cancelled", "skipped")),
+            if pref_buf is not None and pref_buf > 0:
+                eff_buf = float(pref_buf)
+        if snapshot_metadata is not None:
+            snapshot_metadata["_step_buffer_multiplier"] = eff_buf
+
+    if other_remaining_id is not None:
+        return task_id_str, task_title_str, False
+
+    if step_row is not None and has_work_left:
+        remaining_base = step_row.remaining_base_seconds
+        covered_work = Decimal(session.work_seconds if session.status not in ("cancelled", "skipped") else 0)
+        # Các bước chưa cập nhật phần còn lại vẫn giữ ngân sách gốc.
+        # Với ngân sách đã giảm, không ghi công các phiên cũ lần nữa.
+        if remaining_base == step_row.estimated_base_seconds:
+            historical_snapshot = (
+                select(SessionRun.settings_snapshot)
+                .where(
+                    SessionRun.user_id == owner_uuid,
+                    SessionRun.session_id == SessionRow.id,
+                    SessionRun.run_state.in_(("closed", "ended")),
+                )
+                .order_by(SessionRun.started_at.desc(), SessionRun.id.desc())
+                .limit(1)
+                .correlate(SessionRow)
+                .scalar_subquery()
             )
-        )
-        if int(scheduled_work or 0) < expected_buffered:
+            history = await db.execute(
+                select(SessionRow.work_seconds, historical_snapshot).where(
+                    SessionRow.user_id == owner_uuid,
+                    SessionRow.step_id == step_row.id,
+                    SessionRow.id != session.id,
+                    SessionRow.status.notin_(("scheduled", "in_progress", "cancelled", "skipped")),
+                )
+            )
+            current_buffer = Decimal(str(eff_buf))
+            for work_seconds, saved in history:
+                old_buffer = saved.get("_step_buffer_multiplier") if isinstance(saved, dict) else None
+                if (
+                    isinstance(old_buffer, (int, float))
+                    and not isinstance(old_buffer, bool)
+                    and 1 <= old_buffer <= 2
+                ):
+                    covered_work += Decimal(work_seconds) * current_buffer / Decimal(str(old_buffer))
+                else:
+                    covered_work += Decimal(work_seconds)
+        if covered_work < calculate_buffered_work(remaining_base, eff_buf):
             return task_id_str, task_title_str, False
 
     return task_id_str, task_title_str, True
@@ -1155,8 +1195,9 @@ async def start_session_run(
         )
     )
     segments = [SessionSegment.model_validate(seg) for seg in session.segments]
+    snapshot_metadata: dict[str, Any] = {}
     task_id_str, task_title_str, is_last_of_step = await resolve_session_snapshot_context(
-        db, user_uuid, session
+        db, user_uuid, session, snapshot_metadata=snapshot_metadata
     )
 
     session_snapshot = SessionSnapshot(
@@ -1202,7 +1243,7 @@ async def start_session_run(
         actual_source=None,
         outcome="unknown",
         checkin_timeout_at=None,
-        settings_snapshot=settings_snapshot.model_dump(mode="json"),
+        settings_snapshot={**settings_snapshot.model_dump(mode="json"), **snapshot_metadata},
         dnd_release_at=None,
     )
     db.add(run)

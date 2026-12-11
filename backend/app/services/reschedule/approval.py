@@ -1761,12 +1761,14 @@ async def approve_proposal(
                 CalendarEventLink.is_current.is_(True),
             )
         )
+        snapshot_metadata: dict[str, Any] = {}
         cont_task_id, cont_task_title, cont_is_last = (
             await run_service.resolve_session_snapshot_context(
                 db,
                 owner,
                 continuation_session_row,
                 exclude_remaining_session_ids=(source_run.session_id,),
+                snapshot_metadata=snapshot_metadata,
             )
         )
         snap_model = SettingsSnapshot(
@@ -1804,7 +1806,7 @@ async def approve_proposal(
                 ),
             ),
         )
-        raw_snap = snap_model.model_dump(mode="json")
+        raw_snap = {**snap_model.model_dump(mode="json"), **snapshot_metadata}
         raw_snap["_continuation_of_run_id"] = str(source_run.id)
 
         cont_run_row = SessionRun(

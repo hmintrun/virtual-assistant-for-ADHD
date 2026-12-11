@@ -310,6 +310,53 @@ async def test_resolve_snapshot_context_partial_vs_full_and_mixed_statuses(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("estimated", "remaining", "current_buffer", "current_work", "old_buffer", "expected"),
+    [
+        (3750, 2500, 1.2, 1500, 1.2, False),
+        (3750, 2500, 1.2, 3000, 1.2, True),
+        (2250, 2250, 1.5, 1500, 1.2, True),
+        (2250, 2250, 1.0, 900, 1.2, False),
+    ],
+)
+async def test_snapshot_uses_remaining_budget_and_historical_buffer(
+    sqlite_migration, estimated, remaining, current_buffer, current_work, old_buffer, expected,
+):
+    url, alembic = sqlite_migration
+    alembic("upgrade", "head")
+    engine = make_engine(url)
+    try:
+        async with session_factory(engine)() as db:
+            env = await _seed_partial_step_env(
+                db, remaining_base_seconds=remaining, step_buffer=current_buffer,
+                scheduled_sessions=[(1500, "completed"), (current_work, "in_progress")],
+            )
+            step = await db.get(StepRow, env["step_id"])
+            assert step is not None
+            step.estimated_base_seconds = estimated
+            past = await db.get(SessionRow, env["session_ids"][0])
+            current = await db.get(SessionRow, env["session_ids"][1])
+            assert past is not None and current is not None
+            db.add(SessionRun(
+                user_id=env["user_id"], session_id=past.id, device_id="pixel_test",
+                started_at=past.scheduled_start, ended_at=past.scheduled_end,
+                run_state="closed", active_phase="ended", segment_index=0,
+                work_elapsed_seconds=1500, rest_elapsed_seconds=0,
+                actual_work_seconds=1500, actual_source="timer_proxy", outcome="completed",
+                settings_snapshot={"_step_buffer_multiplier": old_buffer},
+            ))
+            await db.commit()
+            snapshot_metadata = {}
+            _, _, is_last = await run_service.resolve_session_snapshot_context(
+                db, env["user_id"], current, snapshot_metadata=snapshot_metadata,
+            )
+            assert is_last is expected
+            assert snapshot_metadata["_step_buffer_multiplier"] == current_buffer
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_approval_continuation_snapshot_respects_unscheduled_step_work(
     sqlite_migration: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
