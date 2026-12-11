@@ -364,6 +364,9 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, send_wrapper)
 
 
+_THOUGHT_AUDIO_PATH_RE = re.compile(r"^/api/v1/thoughts/[^/]+/audio/?$")
+
+
 class BodySizeLimitMiddleware:
     """Pure ASGI middleware giới hạn kích thước request body và trả 413 ErrorEnvelope."""
 
@@ -377,7 +380,9 @@ class BodySizeLimitMiddleware:
 
         method = str(scope.get("method", "GET")).upper()
         path = str(scope.get("path", ""))
-        if method == "POST" and path.rstrip("/") == "/api/v1/voice/transcriptions":
+        if (method == "POST" and path.rstrip("/") == "/api/v1/voice/transcriptions") or (
+            method == "PUT" and _THOUGHT_AUDIO_PATH_RE.match(path) is not None
+        ):
             max_bytes = int(settings.VOICE_MAX_AUDIO_BYTES) + int(
                 settings.VOICE_MULTIPART_OVERHEAD_BYTES
             )

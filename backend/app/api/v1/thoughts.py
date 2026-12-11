@@ -2,7 +2,8 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Path, Query, Request, Response
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from app.api.deps import CurrentUserDep, DbSessionDep
 from app.api.v1.service_dispatch import IdempotencyKey, service_handler, success
@@ -99,7 +100,7 @@ async def _read_limited_upload(
     if is_multipart:
         form = await request.form()
         uploaded = form.get("file")
-        if not isinstance(uploaded, UploadFile):
+        if not isinstance(uploaded, StarletteUploadFile):
             raise AppError(
                 status_code=422,
                 code="VALIDATION_ERROR",

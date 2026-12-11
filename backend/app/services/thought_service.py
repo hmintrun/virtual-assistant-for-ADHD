@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.models.planning import PlanningDraft as DraftRow
-from app.models.thought import Thought
+from app.models.thought import Thought, ThoughtAudioBlob
 from app.repositories import run_repository, thought_repository
 from app.schemas.draft import PlanningDraft
 from app.schemas.thought import (
@@ -221,7 +221,22 @@ async def list_thoughts(
     if not 1 <= limit <= 100:
         raise _error("VALIDATION_ERROR", "Kích thước trang phải từ 1 đến 100.")
     owner = command_service.owner_uuid(user_id)
-    stmt = select(Thought).where(Thought.user_id == owner, Thought.capture_state != "failed")
+    stmt = (
+        select(
+            Thought,
+            ThoughtAudioBlob.content_type,
+            ThoughtAudioBlob.byte_size,
+            ThoughtAudioBlob.sha256,
+        )
+        .outerjoin(
+            ThoughtAudioBlob,
+            and_(
+                ThoughtAudioBlob.thought_id == Thought.id,
+                ThoughtAudioBlob.user_id == Thought.user_id,
+            ),
+        )
+        .where(Thought.user_id == owner, Thought.capture_state != "failed")
+    )
     if cursor is not None:
         try:
             anchor = await thought_repository.get_thought(db, owner, UUID(cursor))
@@ -235,24 +250,32 @@ async def list_thoughts(
                 and_(Thought.created_at == anchor.created_at, Thought.id < anchor.id),
             )
         )
-    rows = list(
-        await db.scalars(
-            stmt.order_by(Thought.created_at.desc(), Thought.id.desc()).limit(limit + 1)
-        )
+    joined_rows = list(
+        (
+            await db.execute(
+                stmt.order_by(Thought.created_at.desc(), Thought.id.desc()).limit(limit + 1)
+            )
+        ).all()
     )
-    page = rows[:limit]
-    page_ids = [r.id for r in page]
+    page = joined_rows[:limit]
+    page_ids = [r[0].id for r in page]
     links = await thought_repository.get_links(db, owner, page_ids) if page else {}
-    audio_map = (
-        await get_thought_audio_storage().get_audio_metadata_map(
-            db, user_id=owner, thought_ids=page_ids
+    items = []
+    for row, content_type, byte_size, sha256 in page:
+        audio_meta = (
+            ThoughtAudioMetadata(
+                thought_id=row.id,
+                content_type=content_type,
+                byte_size=int(byte_size),
+                sha256=sha256,
+            )
+            if content_type is not None and byte_size is not None and sha256 is not None
+            else None
         )
-        if page
-        else {}
-    )
+        items.append(_data(row, links.get(row.id), audio_meta))
     return ThoughtListResult(
-        items=[_data(row, links.get(row.id), audio_map.get(row.id)) for row in page],
-        next_cursor=str(page[-1].id) if len(rows) > limit else None,
+        items=items,
+        next_cursor=str(page[-1][0].id) if len(joined_rows) > limit else None,
     )
 
 
@@ -413,6 +436,7 @@ async def transcribe_thought_audio(
 
     owner = command_service.owner_uuid(user_id)
     row = await ensure_thought_eligible_for_draft_conversion(db, owner, _uuid(thought_id))
+    row_id = row.id
     if row.input_type != "audio":
         raise _error(
             "VALIDATION_ERROR",
@@ -420,7 +444,7 @@ async def transcribe_thought_audio(
         )
 
     blob = await get_thought_audio_storage().get_audio(
-        db, user_id=owner, thought_id=row.id
+        db, user_id=owner, thought_id=row_id
     )
     if blob is None:
         raise _error(
@@ -458,7 +482,7 @@ async def transcribe_thought_audio(
         raise _stt_error_to_app_error(exc) from exc
 
     result = ThoughtTranscribeResult(
-        thought_id=str(row.id),
+        thought_id=str(row_id),
         text=stt_result.text,
         input_source="thought",
         low_confidence=bool(getattr(stt_result, "low_confidence", False)),
@@ -466,7 +490,7 @@ async def transcribe_thought_audio(
 
     try:
         await command_service.lock_owner(db, user_id)
-        await ensure_thought_eligible_for_draft_conversion(db, owner, row.id)
+        await ensure_thought_eligible_for_draft_conversion(db, owner, row_id)
         saved = await command_service.replay(db, user_id, idempotency_key, digest)
         if saved is not None:
             await db.rollback()
