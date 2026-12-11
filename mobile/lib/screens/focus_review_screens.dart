@@ -1866,6 +1866,56 @@ class AvailabilityAdjustmentScreen extends StatefulWidget {
 
   final String taskId;
 
+  static (int, int)? _parseClock(String? raw) {
+    final m = RegExp(r'^(\d{1,2}):(\d{2})').firstMatch((raw ?? '').trim());
+    if (m == null) return null;
+    final h = int.tryParse(m[1]!);
+    final min = int.tryParse(m[2]!);
+    if (h == null || min == null || h < 0 || h > 23 || min < 0 || min > 59) {
+      return null;
+    }
+    return (h, min);
+  }
+
+  /// Chuẩn hóa và gộp các khung giờ chồng lấn hoặc liền kề trong cùng một ngày
+  /// trước khi gửi `changes.availability` lên UF6 (`/settings/change-requests`).
+  @visibleForTesting
+  static List<Map<String, String>> mergeDayIntervals(
+    List<Map<String, dynamic>> rawIntervals,
+  ) {
+    final parsed = <({int startMin, int endMin})>[];
+    for (final item in rawIntervals) {
+      final s = _parseClock(item['start_local'] as String?);
+      final e = _parseClock(item['end_local'] as String?);
+      if (s == null || e == null) continue;
+      final startMin = s.$1 * 60 + s.$2;
+      final endMin = e.$1 * 60 + e.$2;
+      if (endMin > startMin) {
+        parsed.add((startMin: startMin, endMin: endMin));
+      }
+    }
+    parsed.sort((a, b) => a.startMin != b.startMin
+        ? a.startMin.compareTo(b.startMin)
+        : a.endMin.compareTo(b.endMin));
+    final merged = <({int startMin, int endMin})>[];
+    for (final item in parsed) {
+      if (merged.isEmpty || item.startMin > merged.last.endMin) {
+        merged.add(item);
+      } else if (item.endMin > merged.last.endMin) {
+        merged[merged.length - 1] = (
+          startMin: merged.last.startMin,
+          endMin: item.endMin,
+        );
+      }
+    }
+    String fmt(int m) =>
+        '${(m ~/ 60).toString().padLeft(2, '0')}:${(m % 60).toString().padLeft(2, '0')}';
+    return [
+      for (final item in merged)
+        {'start_local': fmt(item.startMin), 'end_local': fmt(item.endMin)},
+    ];
+  }
+
   @override
   State<AvailabilityAdjustmentScreen> createState() =>
       _AvailabilityAdjustmentScreenState();
@@ -1936,8 +1986,10 @@ class _AvailabilityAdjustmentScreenState
           item['end_local'] == addedInterval['end_local'])) {
         throw const ApiException('Khung giờ này đã có trong lịch rảnh.');
       }
-      final mergedIntervals = [...baseIntervals, addedInterval]..sort((a, b) =>
-          (a['start_local'] as String).compareTo(b['start_local'] as String));
+      final mergedIntervals = AvailabilityAdjustmentScreen.mergeDayIntervals([
+        ...baseIntervals,
+        addedInterval,
+      ]);
       final override = {'date': dateKey, 'intervals': mergedIntervals};
       if (existingIndex >= 0) {
         overrides[existingIndex] = override;

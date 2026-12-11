@@ -83,6 +83,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   String? _clarificationError;
 
   DateTime? _initialDeadline;
+  int? _initialSummaryRevision;
+  String? _suppressedInitialRecapKey;
 
   // Giọng Melbel: đọc lại thông tin + nghe lệnh "Chỉnh sửa".
   PlanSpeaker? _speakerInstance;
@@ -150,6 +152,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final draft = task.draft;
     if (draft == null || task.isApiBusy || _isSubmitting || _voiceBusy) return;
     final key = '${draft.draftId}:${draft.summaryRevision}';
+    if (_suppressedInitialRecapKey == key) return;
     if (TaskSummaryScreen._lastRecapKey == key) return;
     TaskSummaryScreen._lastRecapKey = key;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -293,6 +296,11 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final task = context.read<TaskProvider>();
     _taskProvider = task;
     _initialDeadline = task.deadline;
+    _initialSummaryRevision = task.draft?.summaryRevision;
+    if (widget.returnToReview && task.draft != null) {
+      _suppressedInitialRecapKey =
+          '${task.draft!.draftId}:${task.draft!.summaryRevision}';
+    }
     _scopeController = TextEditingController(text: task.scope);
     _clarificationController = TextEditingController(
       text: TaskSummaryScreen
@@ -961,6 +969,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final editableSlots = task.editableAvailabilitySlots;
     final canUseQuickDefaults = !task.canPlan &&
         (scopeText.isEmpty || task.deadline == null || !task.hasAvailability);
+    final isFeasibilityAdjustment = widget.returnToReview ||
+        task.needsFeasibilityRecheck ||
+        (task.candidate != null && !task.candidate!.isFeasible);
+    final hasAdjustmentChanges = hasLocalFormChanges ||
+        task.needsFeasibilityRecheck ||
+        (draft != null &&
+            _initialSummaryRevision != null &&
+            draft.summaryRevision != _initialSummaryRevision);
     _recapIfFresh(
       task,
       PlanVoiceSummary.draftRecap(
@@ -972,6 +988,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         ],
         hasAvailability: task.hasAvailability,
         reviewQuestions: clarificationPlan.spokenQuestions,
+        isFeasibilityAdjustment: isFeasibilityAdjustment,
+        hasPendingChanges: hasAdjustmentChanges,
       ),
     );
 
