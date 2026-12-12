@@ -30,7 +30,7 @@ class _RecordingSpeaker implements PlanSpeaker {
   Future<void> stop() async {}
 }
 
-class _StubListener implements PlanCommandListener {
+class _StubListener extends PlanCommandListener {
   @override
   Future<void> dispose() async {}
 

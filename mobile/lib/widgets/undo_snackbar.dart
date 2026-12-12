@@ -185,11 +185,77 @@ void showMelbelUndoSnackBar(
   controller.closed.whenComplete(() => MelbelSnackBarGuard.clearUndo(token));
 }
 
+/// Báo khi route mất vị trí trên cùng, kể cả khi push và pop cùng khung hình.
+class MelbelRouteCoverSubscription {
+  MelbelRouteCoverSubscription(this._onCovered);
+
+  final VoidCallback _onCovered;
+  ModalRoute<dynamic>? _route;
+  bool _covered = false;
+
+  void bind(ModalRoute<dynamic>? route) {
+    if (route != _route) {
+      dispose();
+      _route = route;
+      if (route != null) {
+        MelbelSnackBarDismissObserver._addRouteListener(route, _sync);
+        route.secondaryAnimation
+          ?..addListener(_sync)
+          ..addStatusListener(_onAnimationStatus);
+      }
+    }
+    _sync();
+  }
+
+  void _onAnimationStatus(AnimationStatus _) => _sync();
+
+  void _sync() {
+    // Animation phát tín hiệu đồng bộ cho PageRoute. Khi pop, animation
+    // vẫn có thể chạy ngược dù màn này đã lấy lại vị trí trên cùng.
+    final covered = !(_route?.isCurrent ?? true);
+    if (_covered == covered) return;
+    _covered = covered;
+    if (covered) _onCovered();
+  }
+
+  void dispose() {
+    final route = _route;
+    if (route == null) return;
+    MelbelSnackBarDismissObserver._removeRouteListener(route, _sync);
+    route.secondaryAnimation
+      ?..removeListener(_sync)
+      ..removeStatusListener(_onAnimationStatus);
+    _route = null;
+    _covered = false;
+  }
+}
+
 /// Tự động ẩn thông báo SnackBar cũ ngay khi người dùng chuyển sang màn khác.
 class MelbelSnackBarDismissObserver extends NavigatorObserver {
   MelbelSnackBarDismissObserver({this.scaffoldMessengerKey});
 
   final GlobalKey<ScaffoldMessengerState>? scaffoldMessengerKey;
+
+  static final _routeListeners = <Route<dynamic>, Set<VoidCallback>>{};
+
+  static void _addRouteListener(Route<dynamic> route, VoidCallback listener) {
+    (_routeListeners[route] ??= {}).add(listener);
+  }
+
+  static void _removeRouteListener(Route<dynamic> route, VoidCallback listener) {
+    final listeners = _routeListeners[route];
+    if (listeners == null) return;
+    listeners.remove(listener);
+    if (listeners.isEmpty) _routeListeners.remove(route);
+  }
+
+  static void _notifyRouteListeners(Route<dynamic>? route) {
+    final listeners = _routeListeners[route];
+    if (listeners == null) return;
+    for (final listener in listeners.toList()) {
+      listener();
+    }
+  }
 
   void _clear(Route<dynamic>? route) {
     if (MelbelSnackBarGuard.hasActiveUndo) return;
@@ -211,18 +277,21 @@ class MelbelSnackBarDismissObserver extends NavigatorObserver {
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didPush(route, previousRoute);
+    _notifyRouteListeners(previousRoute);
     _clear(route);
   }
 
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didPop(route, previousRoute);
+    _notifyRouteListeners(previousRoute);
     _clear(previousRoute ?? route);
   }
 
   @override
   void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
     super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+    _notifyRouteListeners(oldRoute);
     _clear(newRoute ?? oldRoute);
   }
 }

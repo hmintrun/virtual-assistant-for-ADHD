@@ -35,7 +35,7 @@ class _SilentPlanSpeaker implements PlanSpeaker {
   Future<void> prefetch(String text) async {}
 }
 
-class _SilentPlanCommandListener implements PlanCommandListener {
+class _SilentPlanCommandListener extends PlanCommandListener {
   @override
   Future<bool> start({
     required void Function(String words, bool isFinal) onWords,
