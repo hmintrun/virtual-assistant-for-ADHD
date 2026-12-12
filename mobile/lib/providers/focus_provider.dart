@@ -1304,7 +1304,24 @@ class FocusProvider extends ChangeNotifier {
   }
 
   void showLockPreview() => _setStage(FocusStage.lockPreview);
-  void showMicroTask() => _setStage(FocusStage.microTask);
+  static const warmupLeadTime = Duration(minutes: 15);
+
+  bool get canStartMicroTask {
+    final current = session;
+    return current != null &&
+        !runCommandBusy &&
+        (stage == FocusStage.ready ||
+            stage == FocusStage.reminder ||
+            stage == FocusStage.microTask) &&
+        runErrorCode != 'START_REQUIRES_REPLAN' &&
+        !_clock.now().isBefore(current.scheduledStart.subtract(warmupLeadTime));
+  }
+
+  void showMicroTask() {
+    if (!canStartMicroTask) return;
+    _setStage(FocusStage.microTask);
+  }
+
   void skipMicroTask() {
     microTaskTimer.stop();
     _setStage(FocusStage.ready);
@@ -1313,7 +1330,11 @@ class FocusProvider extends ChangeNotifier {
   void returnToActive() => _setStage(FocusStage.active);
 
   void continueFromMicroTask() {
-    if (isMicroTaskRunning) return;
+    if (stage != FocusStage.microTask ||
+        isMicroTaskRunning ||
+        !canStartMicroTask) {
+      return;
+    }
     microTaskTimer.start(2 * 60);
     _notify();
   }
