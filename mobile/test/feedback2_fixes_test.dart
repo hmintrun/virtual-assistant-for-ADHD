@@ -643,7 +643,7 @@ void main() {
       expect(find.byIcon(Icons.bolt_rounded), findsNothing);
       expect(find.byIcon(Icons.lightbulb_outline_rounded), findsNothing);
       expect(find.byIcon(Icons.inbox_outlined), findsOneWidget);
-      expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+      expect(find.text('Kho lưu trữ'), findsOneWidget);
 
       await tester.ensureVisible(find.byTooltip('Tùy chọn').first);
       await tester.pumpAndSettle();

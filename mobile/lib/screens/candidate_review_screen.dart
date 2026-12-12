@@ -10,6 +10,7 @@ import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../models/planning_models.dart';
 import '../providers/task_provider.dart';
+import '../services/voice_endpointing.dart';
 import '../services/auth_service.dart';
 import '../services/plan_voice_intent.dart';
 import '../services/plan_voice_summary.dart';
@@ -64,6 +65,10 @@ class VoicePlaybackPlanSpeaker implements PlanSpeaker {
   Future<void> stop() => _voice.stop();
 }
 
+/// Báo khi không bật được mic ở màn Tóm tắt / Kế hoạch đề xuất (#142).
+const String planVoiceMicUnavailableMessage =
+    'Chưa bật được mic. Bấm Chỉnh sửa để thử lại hoặc sửa trực tiếp trên màn hình.';
+
 /// Nghe lệnh giọng nói ngắn ở màn duyệt ("chốt", "dời bước 2 sang tối mai").
 /// Tách interface để test giả lập câu nói, không cần mic thật.
 abstract class PlanCommandListener {
@@ -77,7 +82,7 @@ abstract class PlanCommandListener {
   Future<void> dispose();
 }
 
-/// Nhận diện trên máy (`speech_to_text`): hiện chữ ngay khi nói, im ~2s tự
+/// Nhận diện trên máy (`speech_to_text`): hiện chữ ngay khi nói, im 4s tự
 /// dừng, không tốn lượt STT của Backend (lệnh chỉ dài vài từ).
 class OnDevicePlanCommandListener implements PlanCommandListener {
   final OnDeviceSpeechService _speech = OnDeviceSpeechService();
@@ -470,7 +475,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     _finishListening = finish;
     bool started;
     try {
-      started = await _listener.start(
+      final starting = _listener.start(
         onWords: (words, isFinal) {
           if (finished || stale()) return;
           if (!_isCurrentRoute) {
@@ -488,13 +493,22 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         },
         onDone: finish,
       );
+      // #142: bật mic không trả lời thì tự thoát "Đang nghe…". Chờ lâu hơn
+      // mức hộp thoại xin quyền micro lần đầu để không cắt ngang người dùng.
+      started = await starting.timeout(
+        kVoicePermissionPromptTimeout + const Duration(seconds: 2),
+        onTimeout: () {
+          unawaited(_listener.stop().catchError((_) {}));
+          return false;
+        },
+      );
     } catch (_) {
       started = false;
     }
     if (!started && !finished && !stale()) {
       finish(process: false);
       if (mounted) {
-        showMelbelSnackBar(context, 'Chưa bật được mic trên máy này.');
+        showMelbelSnackBar(context, planVoiceMicUnavailableMessage);
       }
     }
   }

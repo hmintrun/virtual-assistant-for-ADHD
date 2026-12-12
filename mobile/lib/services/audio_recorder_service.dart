@@ -2,9 +2,11 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
+
+import 'voice_endpointing.dart';
 
 /// Kết quả một lần "Cất suy nghĩ" đã lưu thành công.
 class ThoughtRecording {
@@ -46,8 +48,10 @@ class RecorderException implements Exception {
 /// - Không đụng tới timer UF3 (service này không biết gì về timer).
 /// - Lỗi thu/lưu: tối đa 3 lần → UI mở ô nhập chữ ([shouldFallbackToText]).
 class AudioRecorderService {
-  AudioRecorderService._();
-  AudioRecorderService.taskEntry();
+  AudioRecorderService._() : _recorder = AudioRecorder();
+  AudioRecorderService.taskEntry() : _recorder = AudioRecorder();
+  @visibleForTesting
+  AudioRecorderService.withRecorder(this._recorder);
   static final AudioRecorderService instance = AudioRecorderService._();
 
   static const int maxFailures = 3;
@@ -58,7 +62,10 @@ class AudioRecorderService {
   /// Giới hạn mặc định; sẽ thay bằng giá trị capabilities từ Backend.
   static const Duration defaultMaxDuration = Duration(minutes: 2);
 
-  final AudioRecorder _recorder = AudioRecorder();
+  /// Bộ thu native không khởi động xong trong mức này thì coi là lỗi bật mic.
+  static const Duration startTimeout = kVoiceStartTimeout;
+
+  final AudioRecorder _recorder;
 
   String? _currentPath;
   DateTime? _startedAt;
@@ -73,13 +80,26 @@ class AudioRecorderService {
   int get failedAttempts => _failedAttempts;
   bool get shouldFallbackToText => _failedAttempts >= maxFailures;
 
+  Stream<double>? _amplitudeDb;
+
   /// Mức âm lượng hiện tại (dBFS) trong lúc thu. Chỉ đọc số liệu, không đổi
   /// cấu hình thu (vẫn không xin audio focus theo RISK-04); phần tự dừng khi
-  /// im lặng do nơi gọi (Hộp suy nghĩ, #92) tự xử lý.
+  /// im lặng do nơi gọi (Hộp suy nghĩ, Cất suy nghĩ) tự xử lý.
+  ///
+  /// Gọi lại mỗi lần thu: `record` 5.x trả về CÙNG một stream một-người-nghe
+  /// cho mọi lần gọi và chỉ bật lại bộ đếm đo âm khi được gọi. Lần thu thứ hai
+  /// mà `listen` lại stream gốc sẽ lỗi "already been listened to" và mất tự
+  /// dừng, nên chỉ bọc broadcast một lần rồi dùng lại.
   Stream<double> amplitudeDb({
     Duration interval = const Duration(milliseconds: 200),
-  }) =>
-      _recorder.onAmplitudeChanged(interval).map((amp) => amp.current);
+  }) {
+    final raw = _recorder.onAmplitudeChanged(interval);
+    if (raw.isBroadcast) return raw.map((amp) => amp.current);
+    // Không pause nguồn khi không ai nghe: mẫu giữa hai lần thu bị bỏ, không
+    // dồn lại thành mẫu cũ cho lần thu sau.
+    return _amplitudeDb ??=
+        raw.map((amp) => amp.current).asBroadcastStream();
+  }
 
   /// Bật lọc ồn + tự cân âm lượng cho lần thu kế tiếp. Hộp suy nghĩ (#92) bật
   /// để nhận ra lúc người dùng ngừng nói; nút "Cất suy nghĩ" trong phiên giữ
@@ -89,10 +109,11 @@ class AudioRecorderService {
   /// Kiểm tra (và trên Android: hỏi) quyền micro.
   Future<bool> hasPermission() => _recorder.hasPermission();
 
-  /// Bắt đầu thu (khi user BẤM GIỮ nút "Cất suy nghĩ").
+  /// Bắt đầu thu (khi user bấm nút "Cất suy nghĩ").
   Future<void> start({Duration maxDuration = defaultMaxDuration}) async {
     if (isRecording) return;
     String? path;
+    var started = false;
     try {
       if (!await _recorder.hasPermission()) {
         throw const RecorderException(
@@ -106,6 +127,7 @@ class AudioRecorderService {
         }
       } catch (_) {}
       path = await _newRecordingPath();
+      started = true;
       await _recorder.start(
         RecordConfig(
           encoder: AudioEncoder.aacLc,
@@ -120,11 +142,17 @@ class AudioRecorderService {
           audioInterruption: AudioInterruptionMode.none,
         ),
         path: path,
-      );
+      ).timeout(startTimeout);
       _currentPath = path;
       _startedAt = DateTime.now();
       _maxDurationTimer = Timer(maxDuration, _autoStop);
     } catch (error) {
+      if (started) {
+        // Bộ thu native treo quá [startTimeout]: hủy để micro không chạy ngầm.
+        try {
+          await _recorder.cancel();
+        } catch (_) {}
+      }
       if (path != null) await _deleteIfExists(path);
       throw _recordFailure(
         error,
@@ -155,7 +183,7 @@ class AudioRecorderService {
       if (duration < minDuration) {
         await _deleteIfExists(path);
         throw const RecorderException(
-          'Giữ nút lâu hơn một chút để cất suy nghĩ nhé.',
+          'Bản ghi quá ngắn. Nói lâu hơn một chút nhé.',
           countsAsFailure: false,
         );
       }

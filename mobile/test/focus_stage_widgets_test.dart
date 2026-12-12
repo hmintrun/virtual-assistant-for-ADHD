@@ -26,8 +26,68 @@ void main() {
     }
   });
 
-  testWidgets(
-      'releasing capture while the microphone starts still saves the audio',
+  Widget toggleButton(List<String> calls, {bool minimal = false}) {
+    var recording = false;
+    return MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(
+          builder: (context, setState) => FocusHoldToRecord(
+            isRecording: recording,
+            minimal: minimal,
+            onStart: () async {
+              calls.add('start');
+              setState(() => recording = true);
+            },
+            onStop: () async {
+              calls.add('save');
+              setState(() => recording = false);
+            },
+            onCancel: () async {
+              calls.add('cancel');
+              setState(() => recording = false);
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  for (final minimal in [false, true]) {
+    testWidgets('#142 bấm 1 lần là thu, bấm lần nữa là lưu (minimal=$minimal)',
+        (tester) async {
+      final calls = <String>[];
+      await tester.pumpWidget(toggleButton(calls, minimal: minimal));
+
+      await tester.tap(find.byIcon(Icons.mic_none_rounded));
+      await tester.pumpAndSettle();
+      expect(calls, ['start']);
+      expect(find.byIcon(Icons.graphic_eq_rounded), findsOneWidget);
+      expect(
+        find.textContaining(RegExp('im 4 giây tự lưu', caseSensitive: false)),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byIcon(Icons.graphic_eq_rounded));
+      await tester.pumpAndSettle();
+      expect(calls, ['start', 'save']);
+      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
+    });
+  }
+
+  testWidgets('#142 nhấn giữ rồi thả không tự lưu: vẫn đang thu chờ 4 giây im',
+      (tester) async {
+    final calls = <String>[];
+    await tester.pumpWidget(toggleButton(calls, minimal: true));
+    final gesture = await tester
+        .startGesture(tester.getCenter(find.byIcon(Icons.mic_none_rounded)));
+    await tester.pump(const Duration(milliseconds: 800));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(calls, isNot(contains('save')));
+    expect(calls, isNot(contains('cancel')));
+  });
+
+  testWidgets('#142 bấm lần hai khi micro đang bật: bỏ qua, không bật/tắt chồng',
       (tester) async {
     final started = Completer<void>();
     final calls = <String>[];
@@ -39,21 +99,17 @@ void main() {
         calls.add('start');
         return started.future;
       },
-      onStop: () async {
-        calls.add('save');
-      },
-      onCancel: () async {
-        calls.add('cancel');
-      },
+      onStop: () async => calls.add('save'),
+      onCancel: () async => calls.add('cancel'),
     ))));
-    final gesture = await tester
-        .startGesture(tester.getCenter(find.byIcon(Icons.mic_none_rounded)));
-    await tester.pump(const Duration(milliseconds: 600));
-    await gesture.up();
+    await tester.tap(find.byIcon(Icons.mic_none_rounded));
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.mic_none_rounded));
+    await tester.pump();
     expect(calls, ['start']);
     started.complete();
     await tester.pump();
-    expect(calls, ['start', 'save']);
+    expect(calls, ['start']);
   });
 
   testWidgets('keyboard capture can start and save without a held gesture',
@@ -88,9 +144,9 @@ void main() {
     expect(calls, ['start', 'save']);
   });
 
-  testWidgets(
-      'minimal mode long-press triggers onStart and onStop without Tooltip stealing gesture',
+  testWidgets('bật mic lỗi không làm kẹt nút: bấm lại vẫn thu được',
       (tester) async {
+    var attempts = 0;
     var recording = false;
     final calls = <String>[];
     await tester.pumpWidget(MaterialApp(
@@ -100,93 +156,28 @@ void main() {
             isRecording: recording,
             minimal: true,
             onStart: () async {
-              calls.add('start');
+              attempts++;
+              calls.add('start:$attempts');
+              if (attempts == 1) throw Exception('mic busy');
               setState(() => recording = true);
             },
             onStop: () async {
-              calls.add('save');
+              calls.add('stop:$attempts');
               setState(() => recording = false);
             },
-            onCancel: () async {
-              calls.add('cancel');
-              setState(() => recording = false);
-            },
+            onCancel: () async => calls.add('cancel:$attempts'),
           ),
         ),
       ),
     ));
 
-    final gesture = await tester
-        .startGesture(tester.getCenter(find.byIcon(Icons.mic_none_rounded)));
-    await tester.pump(const Duration(milliseconds: 650));
-    expect(calls, ['start']);
-    expect(find.text('Đang thu · thả tay để lưu'), findsOneWidget);
-
-    await gesture.up();
-    await tester.pumpAndSettle();
-    expect(calls, ['start', 'save']);
-  });
-
-  testWidgets('quick tap in minimal mode shows hold hint without stuck state',
-      (tester) async {
-    var startCalls = 0;
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: FocusHoldToRecord(
-          isRecording: false,
-          minimal: true,
-          onStart: () async => startCalls++,
-          onStop: () async {},
-          onCancel: () async {},
-        ),
-      ),
-    ));
-
     await tester.tap(find.byIcon(Icons.mic_none_rounded));
-    await tester.pump();
-    expect(startCalls, 0);
-    expect(find.byKey(const ValueKey('focus-record-tap-hint')), findsOneWidget);
-    expect(find.text('Nhấn giữ nút mic để cất suy nghĩ'), findsOneWidget);
-
-    await tester.pump(const Duration(seconds: 3));
-    expect(find.byKey(const ValueKey('focus-record-tap-hint')), findsNothing);
-  });
-
-  testWidgets('errored onStart does not wedge subsequent hold attempts',
-      (tester) async {
-    var attempts = 0;
-    final calls = <String>[];
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: FocusHoldToRecord(
-          isRecording: false,
-          minimal: true,
-          onStart: () async {
-            attempts++;
-            calls.add('start:$attempts');
-            if (attempts == 1) {
-              throw Exception('mic busy');
-            }
-          },
-          onStop: () async => calls.add('stop:$attempts'),
-          onCancel: () async => calls.add('cancel:$attempts'),
-        ),
-      ),
-    ));
-
-    final g1 = await tester
-        .startGesture(tester.getCenter(find.byIcon(Icons.mic_none_rounded)));
-    await tester.pump(const Duration(milliseconds: 650));
-    await g1.up();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.mic_none_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.graphic_eq_rounded));
     await tester.pumpAndSettle();
 
-    final g2 = await tester
-        .startGesture(tester.getCenter(find.byIcon(Icons.mic_none_rounded)));
-    await tester.pump(const Duration(milliseconds: 650));
-    await g2.up();
-    await tester.pumpAndSettle();
-
-    expect(attempts, 2);
-    expect(calls, containsAllInOrder(['start:1', 'start:2', 'stop:2']));
+    expect(calls, ['start:1', 'start:2', 'stop:2']);
   });
 }

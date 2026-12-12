@@ -500,7 +500,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+      expect(find.text('Kho lưu trữ'), findsOneWidget);
       expect(find.text('Chuỗi ngày'), findsOneWidget);
       expect(find.text('Câu hỏi thường gặp'), findsOneWidget);
       expect(find.byTooltip('Quay lại'), findsOneWidget);
@@ -642,7 +642,7 @@ void main() {
       home: const Scaffold(
         body: Column(
           children: [
-            ReviewHeader('Hộp suy nghĩ', null),
+            ReviewHeader('Kho lưu trữ', null),
             SizedBox(height: 12),
             FocusInfoCard(
               icon: Icons.schedule_outlined,
@@ -654,7 +654,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+    expect(find.text('Kho lưu trữ'), findsOneWidget);
     expect(find.text('Nhắc chuẩn bị lúc 20:45'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -681,7 +681,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+      expect(find.text('Kho lưu trữ'), findsOneWidget);
       await tester.enterText(
         find.byWidgetPredicate(
           (w) =>
@@ -961,7 +961,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('HomeScreen shows Hỏi lịch and Hộp suy nghĩ quick links and removes redundant Lịch tuần and Sổ nhịp',
+  testWidgets('HomeScreen shows Hỏi lịch and Kho lưu trữ quick links and removes redundant Lịch tuần and Sổ nhịp',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -998,7 +998,7 @@ void main() {
 
       expect(find.byTooltip('Hỏi lịch'), findsOneWidget);
       expect(find.text('Hỏi lịch'), findsOneWidget);
-      expect(find.byTooltip('Hộp suy nghĩ'), findsOneWidget);
+      expect(find.byTooltip('Kho lưu trữ'), findsOneWidget);
       expect(find.byTooltip('Lịch tuần'), findsNothing);
       expect(find.text('Lịch tuần'), findsNothing);
       expect(find.byTooltip('Sổ nhịp'), findsNothing);

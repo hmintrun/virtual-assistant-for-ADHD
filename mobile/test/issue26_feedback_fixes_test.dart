@@ -715,7 +715,7 @@ void main() {
         // Issue #65: đang tập trung chỉ còn nút giữ để kết thúc.
         expect(find.byTooltip('Về trang chủ'), findsNothing);
         expect(find.byTooltip('Khóa màn hình tập trung'), findsNothing);
-        expect(find.byTooltip('Mở hộp suy nghĩ'), findsNothing);
+        expect(find.byTooltip('Mở Kho lưu trữ'), findsNothing);
         expect(find.byKey(const ValueKey('focus-hold-to-end')), findsOneWidget);
         expect(find.byKey(const ValueKey('focus-quick-type-thought')),
             findsOneWidget);
@@ -747,9 +747,9 @@ void main() {
         await tester.pump();
 
         expect(find.text('Trang chủ'), findsNothing);
-        expect(find.text('Hộp suy nghĩ'), findsNothing);
+        expect(find.text('Kho lưu trữ'), findsNothing);
         expect(find.byTooltip('Về trang chủ'), findsOneWidget);
-        expect(find.byTooltip('Hộp suy nghĩ'), findsOneWidget);
+        expect(find.byTooltip('Kho lưu trữ'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
         await tester.pumpWidget(const SizedBox.shrink());
@@ -836,7 +836,7 @@ void main() {
         // Open Tài khoản tab and confirm streamlined view without repeated items.
         await tester.tap(find.byTooltip('Tài khoản'));
         await tester.pumpAndSettle();
-        expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+        expect(find.text('Kho lưu trữ'), findsOneWidget);
         expect(find.text('Trợ giúp & Hướng dẫn'), findsOneWidget);
         expect(find.text('Thiết lập ban đầu'), findsNothing);
         expect(find.text('Giao diện'), findsNothing);
@@ -890,7 +890,7 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+          expect(find.text('Kho lưu trữ'), findsOneWidget);
           expect(find.text('Google Calendar'), findsOneWidget);
           expect(find.text('Cài đặt trợ lý'), findsOneWidget);
           expect(find.text('Trợ giúp & Hướng dẫn'), findsOneWidget);

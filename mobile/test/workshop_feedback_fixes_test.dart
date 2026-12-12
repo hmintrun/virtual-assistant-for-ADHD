@@ -706,7 +706,7 @@ void main() {
       expect(find.text('Kết thúc'), findsNothing);
       expect(find.text('Suy nghĩ'), findsNothing);
       expect(find.byKey(const ValueKey('focus-hold-to-end')), findsOneWidget);
-      expect(find.byTooltip('Mở hộp suy nghĩ'), findsNothing);
+      expect(find.byTooltip('Mở Kho lưu trữ'), findsNothing);
       expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(
@@ -725,7 +725,7 @@ void main() {
 
       expect(find.text('Đã khôi phục phiên'), findsOneWidget);
       expect(find.text('Quay lại phiên đang làm'), findsOneWidget);
-      expect(find.text('Mở hộp suy nghĩ đã cất'), findsNothing);
+      expect(find.text('Mở Kho lưu trữ đã cất'), findsNothing);
       expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(
@@ -1159,7 +1159,7 @@ void main() {
       expect(find.byKey(const ValueKey('personal-reminder')), findsNothing);
       expect(find.byKey(const ValueKey('account-card')), findsOneWidget);
       expect(find.byType(MelbelAvatarFrame), findsOneWidget);
-      expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+      expect(find.text('Kho lưu trữ'), findsOneWidget);
       expect(find.text('Google Calendar'), findsOneWidget);
       expect(find.text('Cài đặt trợ lý'), findsOneWidget);
       expect(find.text('Thiết lập ban đầu'), findsNothing);
@@ -1817,7 +1817,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+        expect(find.text('Kho lưu trữ'), findsOneWidget);
         expect(find.text('Chuỗi ngày'), findsOneWidget);
         await tester.enterText(
           find.byWidgetPredicate(
@@ -2457,7 +2457,7 @@ void main() {
             wrapThemed(const ThoughtInboxScreen(), isDark: isDark),
           );
           await tester.pumpAndSettle();
-          expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+          expect(find.text('Kho lưu trữ'), findsOneWidget);
           expect(find.text('Cất ý tưởng'), findsOneWidget);
           expect(find.byTooltip('Cất suy nghĩ'), findsOneWidget);
           expect(assetImageFinder(MelbelAssets.catInBox), findsOneWidget);
@@ -2750,7 +2750,7 @@ void main() {
             expect(find.byType(MelbelFocusTimerRing), findsOneWidget);
             if (stage == FocusStage.recovery) {
               expect(find.text('Quay lại phiên đang làm'), findsOneWidget);
-              expect(find.text('Mở hộp suy nghĩ đã cất'), findsNothing);
+              expect(find.text('Mở Kho lưu trữ đã cất'), findsNothing);
             }
             expect(tester.takeException(), isNull);
             await tester.pumpWidget(const SizedBox.shrink());
