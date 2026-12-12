@@ -662,8 +662,7 @@ def _content_word_tokens(text: str) -> set[str]:
     raw_tokens = _TOKEN_RE.findall(normalized)
     return {_fold_vietnamese_ascii(tok) for tok in raw_tokens if len(tok) >= 2}
 
-# UF2: dùng dữ kiện người dùng cho số lượng; title và expected_output của AI chỉ
-# được dùng để đối chiếu nội dung, vì chúng cũng có thể chứa số do AI tự đặt.
+# UF2: giới hạn lượng phần con trong phạm vi đã xác nhận của người dùng.
 _UF2_RATIONALE_LIMIT = 160
 _UF2_DIGITS = r"\d+(?:[.,]\d+)?"
 _UF2_NUMBER_WORDS = (
@@ -671,6 +670,8 @@ _UF2_NUMBER_WORDS = (
     rf"{_SCOPE_CARDINAL_NUM_PAT}|nửa|vài|mấy|hàng\s+(?:chục|trăm|nghìn|ngàn)"
 )
 _UF2_NUMBER_RE = re.compile(
+    r"\btrang\s+(?P<first>\d+)\s*(?:đến|tới|[-–—])\s*(?:hết\s+)?(?:trang\s+)?"
+    r"(?P<last>\d+)\b(?![.,]\d)|"
     rf"(?<!\w)(?:{_UF2_DIGITS}|(?:{_UF2_NUMBER_WORDS})(?!\w))", re.IGNORECASE
 )
 _UF2_NON_COUNT_RE = re.compile(
@@ -703,12 +704,13 @@ _UF2_DURATION_QUALIFIER_RE = re.compile(
     re.IGNORECASE,
 )
 _UF2_GENERIC_WORDS = frozenset(
-    _fold_vietnamese_ascii(word)
+    token
     for word in (
         "dành ước lượng thời phút giờ tiếng giây gốc khoảng dùng mất đủ cần nhiều "
         "bước việc công khó phức tạp chiếm phần chính tiếp theo thực hiện hoàn thành "
         "hay lý do phù hợp trung bình dự kiến làm kỹ tập trung hiệu quả lượng"
     ).split()
+    for token in (word, _fold_vietnamese_ascii(word))
 )
 _UF2_WORK_FACTORS = (
     (r"\b(?:so sánh|đối chiếu|chênh lệch|dự toán|ngân sách)\b", "đối chiếu các phương án và kiểm tra chênh lệch"),
@@ -720,6 +722,9 @@ _UF2_WORK_FACTORS = (
     (r"\b(?:slide|trình chiếu|bố cục)\b", "chọn nội dung và cân đối bố cục"),
     (r"\b(?:bảng|tệp|dữ liệu|số liệu)\b", "sắp xếp thông tin và rà tính nhất quán"),
     (r"\b(?:bài tập|đề thi|lời giải)\b", "lập lời giải và kiểm tra cách làm"),
+    (r"\btóm tắt\b", "chọn ý chính và diễn đạt ngắn gọn theo mạch nội dung"),
+    (r"\b(?:ghi chú|gạch chân)\b", "xác định và đánh dấu các ý quan trọng"),
+    (r"\bđọc\b", "đọc hiểu và kết nối các ý trong đoạn văn"),
     (r"\b(?:tài liệu|bản thảo|bản nháp|báo cáo|email|thư|đoạn)\b", "chọn ý, viết và đọc lại nội dung"),
     (r"\b(?:kiến trúc|sơ đồ|thiết kế)\b", "cân nhắc phương án và ghi lại các lựa chọn"),
     (r"\b(?:api|đăng nhập|xác thực|luồng)\b", "kết nối các thao tác và chạy thử luồng"),
@@ -742,9 +747,59 @@ def _uf2_quantity_matches(text: str) -> list[tuple[re.Match[str], tuple[str, str
     for match in _UF2_NUMBER_RE.finditer(text):
         if any(start <= match.start() < end for start, end in non_count_spans):
             continue
+        if match["first"]:
+            # Giữ cả khoảng như một đơn vị, không hiểu số cuối là số trang cần đọc.
+            matches.append((match, (f"{match['first']}–{match['last']}", "trang")))
+            continue
         unit = _UF2_UNIT_RE.match(text, match.end())
         matches.append((match, _uf2_count_key(match.group(), unit[1] if unit else "")))
     return matches
+
+
+def _uf2_step_quantities(
+    grounding: tuple[str, ...], title: str, expected_output: str
+) -> set[tuple[str, str]]:
+    """Chỉ mở rộng số lượng đã xác nhận bằng phần con kiểm chứng được của bước."""
+    allowed: set[tuple[str, str]] = set()
+    limits: dict[str, int] = {}
+    bounds: set[tuple[int, int]] = set()
+    for source in grounding:
+        for match, key in _uf2_quantity_matches(source):
+            number, unit = key
+            if match["first"]:
+                start, end = int(match["first"]), int(match["last"])
+                if 0 < start <= end:
+                    bounds.add((start, end))
+                    allowed.add((str(end - start + 1), "trang"))
+                else:
+                    continue
+            elif number.isdigit() and re.fullmatch(_SCOPE_UNIT_PAT, unit):
+                limits[unit] = max(limits.get(unit, 0), int(number))
+            allowed.add(key)
+
+    # Khoảng gốc có thể bắt đầu ở trang khác 1. Không suy ra trang 1..N từ độ dài.
+    if not bounds and "trang" in limits:
+        bounds.add((1, limits["trang"]))
+    if bounds:
+        limits["trang"] = max(end - start + 1 for start, end in bounds)
+
+    step = _uf2_quantity_matches(title) + _uf2_quantity_matches(expected_output)
+    spans = {(int(m["first"]), int(m["last"]), key) for m, key in step if m["first"]}
+    if spans:
+        # Khoảng trang cụ thể quyết định độ dài, không tin số khác trong đầu ra AI.
+        limits.pop("trang", None)
+        if len(spans) == 1:
+            start, end, key = spans.pop()
+            if any(lo <= start <= end <= hi for lo, hi in bounds):
+                allowed.update({key, (str(end - start + 1), "trang")})
+
+    # Tiêu đề được xét trước đầu ra. Không mở rộng số phút, mã số hay đơn vị tự do.
+    for _, key in step:
+        number, unit = key
+        if number.isdigit() and 0 < int(number) < limits.get(unit, 0):
+            allowed.add(key)
+            limits.pop(unit)
+    return allowed
 
 
 def _uf2_rationale_numbers_match(
@@ -781,7 +836,13 @@ def _uf2_rationale_numbers_match(
 
 
 def _uf2_basis_words(text: str) -> set[str]:
-    return _content_word_tokens(text) - _UF2_GENERIC_WORDS
+    # Lọc trước khi bỏ dấu để không nhầm “hiểu” với “hiệu”, “cận” với “cần”.
+    words = _ALPHA_WORD_RE.findall(unicodedata.normalize("NFC", text).lower())
+    return {
+        _fold_vietnamese_ascii(word)
+        for word in words
+        if len(word) >= 2 and word not in _VI_FUNCTION_STOPWORDS and word not in _UF2_GENERIC_WORDS
+    }
 
 
 def _uf2_output_excerpt(
@@ -791,6 +852,8 @@ def _uf2_output_excerpt(
     excerpt = _UF2_DURATION_RE.sub("", excerpt)
     for match, quantity in reversed(_uf2_quantity_matches(excerpt)):
         if not quantity[1] or quantity not in quantities:
+            if quantity[1] == "trang":
+                return ""  # Dùng tiêu đề thay vì để lại cụm cụt nghĩa như “đọc trang đầu”.
             excerpt = excerpt[: match.start()] + excerpt[match.end() :]
     excerpt = " ".join(excerpt.split()).strip(" ,:;.!?-–—")
     if len(excerpt) > max_length:
@@ -810,9 +873,7 @@ def sanitize_uf2_estimation_rationale(
     grounding: tuple[str, ...] = (),
 ) -> str:
     """Kiểm tra lý do ước lượng gốc và bổ sung cơ sở theo đầu ra khi AI thiếu dữ kiện."""
-    quantities = {
-        quantity for source in grounding for _, quantity in _uf2_quantity_matches(source)
-    }
+    quantities = _uf2_step_quantities(grounding, title, expected_output)
     known_facts = {fact for source in grounding for fact in _UF2_SOURCE_FACT_RE.findall(source.lower())}
 
     def has_unsupported_facts(text: str) -> bool:

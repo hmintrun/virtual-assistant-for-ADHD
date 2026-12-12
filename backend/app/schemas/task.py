@@ -1020,7 +1020,8 @@ class StepPromptItem(BaseModel):
         default=None,
         description=(
             "Một câu tiếng Việt tối đa 160 ký tự nêu công sức để đạt đầu ra của bước, "
-            "chỉ dùng số lượng có trong đầu vào và không nhắc thời gian đệm."
+            "chỉ dùng số lượng đã cho hoặc phần con cùng đơn vị khớp với bước, "
+            "không nhắc thời gian đệm."
         ),
     )
     complexity_tier: Literal["easy", "medium", "hard"] | None = Field(
