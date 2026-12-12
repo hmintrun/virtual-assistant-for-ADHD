@@ -214,7 +214,9 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       started = await starting.timeout(
         kVoicePermissionPromptTimeout + const Duration(seconds: 2),
         onTimeout: () {
-          unawaited(_listener.stop().catchError((_) {}));
+          if (!finished && !stale()) {
+            unawaited(_listener.stop().catchError((_) {}));
+          }
           return false;
         },
       );

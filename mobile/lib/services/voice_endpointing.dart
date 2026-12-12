@@ -95,7 +95,11 @@ class SilenceEndpointTracker {
       }
       _loudAt.removeWhere((t) => timestamp.difference(t) > speechWindow);
       if (_loudAt.isEmpty) _candidatePeakDb = -160;
-      if (db >= _speechGateDb) {
+      // If speech begins before the first sample, that sample overestimates
+      // ambient noise. Require repeated strong, varying samples to distinguish
+      // immediate speech from a steady loud background or a single click.
+      final strongVariation = db >= maxSilenceDb && (db - _noiseDb!).abs() >= 2;
+      if (db >= _speechGateDb || strongVariation) {
         _loudAt.add(timestamp);
         if (db > _candidatePeakDb) _candidatePeakDb = db;
         if (_loudAt.length >= 2) {

@@ -53,8 +53,7 @@ class Uf1VoiceRecorderService {
           silenceTimeout: silenceTimeout,
           noSpeechTimeout: noSpeechTimeout,
         ),
-        _tempDirectoryProvider =
-            tempDirectoryProvider ?? getTemporaryDirectory;
+        _tempDirectoryProvider = tempDirectoryProvider ?? getTemporaryDirectory;
 
   static const Duration minDuration = Duration(milliseconds: 600);
   static const Duration defaultMaxDuration = Duration(seconds: 45);
@@ -64,7 +63,7 @@ class Uf1VoiceRecorderService {
   /// Bộ thu native không khởi động xong trong mức này thì coi là lỗi bật mic.
   final Duration startTimeout;
 
-  final AudioRecorder _recorder;
+  AudioRecorder _recorder;
   final SilenceEndpointTracker _silenceTracker;
   final Future<Directory> Function() _tempDirectoryProvider;
 
@@ -147,9 +146,12 @@ class Uf1VoiceRecorderService {
         (amp) {
           if (!isRecording || _finalizing) return;
           final now = DateTime.now();
-          final shouldStopForSilence = _silenceTracker.onSample(amp.current, now);
-          onAmplitudeLevel?.call(amp.current, _silenceTracker.hasDetectedSpeech);
-          final elapsed = _startedAt == null ? Duration.zero : now.difference(_startedAt!);
+          final shouldStopForSilence =
+              _silenceTracker.onSample(amp.current, now);
+          onAmplitudeLevel?.call(
+              amp.current, _silenceTracker.hasDetectedSpeech);
+          final elapsed =
+              _startedAt == null ? Duration.zero : now.difference(_startedAt!);
           if (shouldStopForSilence || elapsed >= maxDuration) {
             unawaited(_autoStop());
           }
@@ -166,10 +168,11 @@ class Uf1VoiceRecorderService {
       _currentPath = null;
       _startedAt = null;
       _silenceTracker.reset();
-      if (nativeStarted) {
-        try {
-          await _recorder.cancel();
-        } catch (_) {}
+      if (nativeStarted && !await cancelFailedRecording(_recorder)) {
+        _recorder = AudioRecorder();
+        unawaited(_rawAmplitudeSub?.cancel().catchError((_) {}));
+        _rawAmplitudeSub = null;
+        _broadcastAmplitudeStream = null;
       }
       if (path != null) await _deleteIfExists(path);
       throw error is RecorderException
@@ -403,6 +406,10 @@ class OnDeviceSpeechService {
   /// được bật lại mic.
   int _generation = 0;
 
+  // SpeechToText can be shared by two screens. A late callback from an old
+  // listen must only clean up its own capture, never the next one.
+  static final _listenOwner = Expando<Object>();
+
   bool get isListening => _speech.isListening;
   @visibleForTesting
   bool get hasRecognizedSpeech => _hasRecognizedSpeech;
@@ -425,10 +432,12 @@ class OnDeviceSpeechService {
   }
 
   Future<void> _stopNative() async {
+    final owner = _listenOwner[_speech];
     try {
       await _speech.stop().timeout(const Duration(seconds: 1));
     } catch (_) {
       try {
+        if (_listenOwner[_speech] != owner) return;
         await _speech.cancel().timeout(const Duration(milliseconds: 500));
       } catch (_) {}
     }
@@ -436,12 +445,13 @@ class OnDeviceSpeechService {
 
   Future<void> _autoStop() async {
     if (!_sessionActive) return;
+    final generation = _generation;
     _sessionActive = false;
     _clearTimers();
     try {
       await _stopNative();
     } finally {
-      _notifyDoneOnce();
+      if (_generation == generation) _notifyDoneOnce();
     }
   }
 
@@ -490,19 +500,25 @@ class OnDeviceSpeechService {
     }
   }
 
-  Future<bool> _initialize() => _initializing ??= _speech
-      .initialize(
-        onError: (error) {
-          _clearTimers();
-          _sessionActive = false;
-          _doneFired = true;
-          _onError?.call(error.errorMsg);
-        },
-        onStatus: (status) {
-          if (status == SpeechToText.doneStatus) _notifyDoneOnce();
-        },
-      )
-      .whenComplete(() => _initializing = null);
+  Future<bool> _initialize() {
+    final current = _initializing;
+    if (current != null) return current;
+    final pending = _speech.initialize(
+      onError: (error) {
+        _clearTimers();
+        _sessionActive = false;
+        _doneFired = true;
+        _onError?.call(error.errorMsg);
+      },
+      onStatus: (status) {
+        if (status == SpeechToText.doneStatus) _notifyDoneOnce();
+      },
+    );
+    _initializing = pending;
+    return pending.whenComplete(() {
+      if (identical(_initializing, pending)) _initializing = null;
+    });
+  }
 
   Future<bool> start({
     required void Function(String words, bool isFinal) onWords,
@@ -524,6 +540,7 @@ class OnDeviceSpeechService {
     // dùng đủ thời gian bấm thay vì coi là treo.
     final granted = await hasMicPermission()
         .timeout(const Duration(seconds: 2), onTimeout: () => false);
+    if (generation != _generation) return false;
     final limit = granted ? startTimeout : permissionPromptTimeout;
     final String? localeId;
     try {
@@ -534,11 +551,13 @@ class OnDeviceSpeechService {
       ).timeout(limit);
     } on TimeoutException {
       // Bật mic bị treo: bỏ lượt này, lần bấm sau khởi tạo lại từ đầu.
-      if (generation == _generation) _generation++;
+      if (generation != _generation) return false;
+      _generation++;
       _initializing = null;
       unawaited(_stopNative());
       return false;
     } catch (_) {
+      if (generation != _generation) return false;
       onError('Chưa bật được nhận diện giọng nói trên máy.');
       return false;
     }
@@ -575,6 +594,8 @@ class OnDeviceSpeechService {
       }
     }
 
+    final owner = Object();
+    _listenOwner[_speech] = owner;
     await _speech.listen(
       listenOptions: SpeechListenOptions(
         listenMode: ListenMode.dictation,
@@ -584,16 +605,18 @@ class OnDeviceSpeechService {
         listenFor: maxListen,
         pauseFor: silenceTimeout,
       ),
-      onSoundLevelChange: onSoundLevel,
+      onSoundLevelChange: onSoundLevel == null
+          ? null
+          : (level) {
+              if (generation == _generation) onSoundLevel(level);
+            },
       onResult: (result) {
         if (generation != _generation) return;
         _handleSpeechResult(result.recognizedWords, result.finalResult);
       },
     );
     if (generation != _generation) {
-      // Lượt này đã bị bỏ (treo quá lâu / đã dừng) mà native mới bật xong:
-      // tắt ngay, không để micro nghe ngầm.
-      unawaited(_stopNative());
+      if (_listenOwner[_speech] == owner) unawaited(_stopNative());
       return null;
     }
     return localeId;

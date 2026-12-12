@@ -1,6 +1,7 @@
 // #142: mic không được kẹt ở "Đang nghe…" — bật mic treo, từ chối mic, lỗi
 // nhận diện, đi nền khi đang nghe, và nói xong rồi im (xử lý đúng một lần).
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,7 +11,9 @@ import 'package:proplan_va/models/planning_models.dart';
 import 'package:proplan_va/providers/task_provider.dart';
 import 'package:proplan_va/screens/candidate_review_screen.dart';
 import 'package:proplan_va/screens/task_summary_screen.dart';
+import 'package:proplan_va/services/audio_recorder_service.dart';
 import 'package:proplan_va/services/voice_service.dart';
+import 'package:record/record.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
@@ -70,7 +73,7 @@ class _FakeSpeech extends Fake implements SpeechToText {
   }) async {
     listenCalls++;
     this.onResult = onResult;
-    if (listenGate != null) await listenGate!.future;
+    if (listenCalls == 1 && listenGate != null) await listenGate!.future;
     listening = true;
   }
 
@@ -124,7 +127,7 @@ class _ScriptedListener implements PlanCommandListener {
     _onWords = onWords;
     _onError = onError;
     _onDone = onDone;
-    if (hangOnStart) return _hang.future;
+    if (hangOnStart && starts == 1) return _hang.future;
     return Future.value(startResult);
   }
 
@@ -303,9 +306,148 @@ Future<void> _tapMic(WidgetTester tester, String key) async {
   await tester.pump();
 }
 
+class _PendingPlatform extends Fake implements RecordPlatform {
+  final gate = Completer<void>();
+  final startCalled = Completer<void>();
+
+  @override
+  Future<void> create(String recorderId) async {}
+  @override
+  Stream<RecordState> onStateChanged(String recorderId) => const Stream.empty();
+  @override
+  Future<bool> hasPermission(String recorderId, {bool request = true}) async =>
+      true;
+  @override
+  Future<void> start(String recorderId, RecordConfig config,
+      {required String path}) async {
+    if (!startCalled.isCompleted) {
+      firstId = recorderId;
+      startCalled.complete();
+      await gate.future;
+    } else {
+      retryId = recorderId;
+    }
+  }
+
+  String? firstId;
+  String? retryId;
+  final canceled = <String>[];
+  @override
+  Future<void> dispose(String recorderId) async {}
+  @override
+  Future<void> cancel(String recorderId) async {
+    canceled.add(recorderId);
+  }
+}
+
 void main() {
+  test('immediate speech should not be discarded as silence', () {
+    final initial = DateTime.utc(2026, 12, 12);
+    final samples = <double>[-21, -22, -20, -25, -19, -28, -24, -27, -20, -23];
+    for (final withQuietSample in [true, false]) {
+      final tracker =
+          SilenceEndpointTracker(noSpeechTimeout: kVoiceNoSpeechTimeout);
+      int? endpoint;
+      final data = <double>[
+        if (withQuietSample) -60,
+        ...samples,
+        ...List.filled(40, -65.0)
+      ];
+      for (int k = 0; k < data.length; k++) {
+        if (tracker.onSample(
+            data[k], initial.add(Duration(milliseconds: k * 200)))) {
+          endpoint = k * 200;
+          break;
+        }
+      }
+      expect(tracker.hasDetectedSpeech, isTrue);
+      expect(endpoint, isNotNull);
+    }
+  });
+
+  test('late listen A must not stop active retry B', () async {
+    final gate = Completer<void>();
+    final speech = _FakeSpeech(listenGate: gate);
+    final svc = OnDeviceSpeechService(
+        speech: speech, startTimeout: const Duration(milliseconds: 100));
+    Future<bool> begin() =>
+        svc.start(onWords: (_, __) {}, onDone: () {}, onError: (_) {});
+    expect(await begin(), isFalse);
+    expect(await begin(), isTrue);
+    final stops = speech.stopCalls;
+    expect(speech.listening, isTrue);
+    gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final stillListening = speech.listening;
+    await svc.dispose();
+    expect(stillListening, isTrue);
+    expect(speech.stopCalls, stops);
+  });
+  for (final s in _screens) {
+    testWidgets('stale 32s timer must not stop active retry B: ${s.name}',
+        (tester) async {
+      final l = _ScriptedListener(hangOnStart: true);
+      await s.open(tester, l);
+      await _tapMic(tester, s.buttonKey);
+      await tester.pump(const Duration(seconds: 30));
+      await _tapMic(tester, s.buttonKey);
+      await tester.pumpAndSettle();
+      await _tapMic(tester, s.buttonKey);
+      expect(l.starts, 2);
+      final stops = l.stops;
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+      expect(l.stops, stops);
+    });
+  }
+
+  test('steady high background without speech is not a voice', () {
+    final tracker =
+        SilenceEndpointTracker(noSpeechTimeout: kVoiceNoSpeechTimeout);
+    for (var n = 0; n < 40; n++) {
+      tracker.onSample(
+          -22, DateTime.utc(2026).add(Duration(milliseconds: n * 200)));
+    }
+    expect(tracker.hasDetectedSpeech, isFalse);
+  });
+
+  test(
+      'record 5.x: stalled native start releases UI and retry before the original call returns',
+      () async {
+    final old = RecordPlatform.instance;
+    final platform = _PendingPlatform();
+    RecordPlatform.instance = platform;
+    addTearDown(() {
+      RecordPlatform.instance = old;
+    });
+    final dir = await Directory.systemTemp.createTemp('uf1_142_');
+    addTearDown(() => dir.delete(recursive: true));
+    final svc = Uf1VoiceRecorderService(
+        startTimeout: const Duration(milliseconds: 100),
+        tempDirectoryProvider: () async => dir);
+    addTearDown(svc.dispose);
+    addTearDown(() {
+      if (!platform.gate.isCompleted) platform.gate.complete();
+    });
+    await expectLater(
+        svc.start().timeout(const Duration(seconds: 2)),
+        throwsA(isA<RecorderException>()
+            .having((e) => e.errorCode, 'code', 'MIC_START_FAILED')));
+    expect(svc.isRecording, isFalse);
+    expect(platform.startCalled.isCompleted, isTrue);
+    await svc.start().timeout(const Duration(seconds: 2));
+    expect(svc.isRecording, isTrue);
+    expect(platform.retryId, isNotNull);
+    expect(platform.retryId, isNot(platform.firstId));
+    platform.gate.complete();
+    await pumpEventQueue();
+    expect(platform.canceled, [platform.firstId]);
+    expect(svc.isRecording, isTrue);
+  });
+
   group('OnDeviceSpeechService (#142)', () {
-    test('khởi tạo nhận diện treo → start trả false sau startTimeout', () async {
+    test('khởi tạo nhận diện treo → start trả false sau startTimeout',
+        () async {
       final gate = Completer<void>();
       final speech = _FakeSpeech(initGate: gate);
       final service = OnDeviceSpeechService(
