@@ -9,6 +9,8 @@ import '../core/api_session.dart';
 import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../models/focus_session_model.dart';
+import '../models/proposal_blockers.dart';
+import '../models/reschedule_day.dart';
 import '../providers/focus_provider.dart';
 import '../providers/streak_provider.dart';
 import '../services/adaptation_api.dart';
@@ -739,6 +741,34 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
     with WidgetsBindingObserver {
   late final _api = widget.api ?? AdaptationApi(ApiClient());
   late String? _activeRequestText = widget.requestText;
+  late RescheduleDay _requestedDay = RescheduleDay.parse(
+    widget.trigger == 'user_reschedule' ? widget.requestText : null,
+    deadline: widget.session?.deadline,
+  );
+
+  // A task-level response can contain other sessions. Check the selected one.
+  String? _requestProblem(Map? proposal) {
+    if (proposal == null || _activeManualEdits != null) return null;
+    final task = widget.taskId ?? widget.session?.taskId;
+    final target = proposal['target_task_id'];
+    if (task != null && target != null && task != target) {
+      return 'Phương án này thuộc công việc khác. Lịch hiện tại vẫn được giữ nguyên.';
+    }
+    final day = _requestedDay.day;
+    if (day == null) return null;
+    final changes = proposal['proposed_changes'] as Map?;
+    final moves = (changes?['sessions_to_move'] as List? ?? const []).whereType<Map>();
+    for (final move in moves) {
+      final id = move['session_id'];
+      if (id != null && widget.session != null && id != widget.session!.sessionId) continue;
+      if ((widget.session == null || id == null) && moves.length != 1) continue;
+      final start = _parseLocal((move['after'] as Map?)?['start'] ?? move['to_start']);
+      if (start != null && !_requestedDay.accepts(start)) {
+        return 'Bạn chọn ${RescheduleDay.label(day)} nhưng giờ đề xuất thuộc ngày ${RescheduleDay.label(start)}. Hãy chọn lại ngày hoặc giờ rảnh.';
+      }
+    }
+    return null;
+  }
   late Map<String, dynamic>? _activeManualEdits = widget.manualEdits;
   Map<String, dynamic>? _proposal;
   String? _error;
@@ -871,12 +901,17 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
         }
         return;
       }
-      final cached = error.statusCode == null && _proposal == null
+      final cached = error.statusCode == null && _proposal == null &&
+              widget.taskId == null && widget.runId == null
           ? await _api.cachedProposal()
           : null;
       if (mounted)
         setState(() {
-          _error = error.message;
+          final requested = _requestedDay.day;
+          _error = error.code == 'INVALID_STATE_TRANSITION' &&
+                  requested != null && error.message.contains('Lịch đã ở đúng thời gian')
+              ? 'Chưa có thay đổi cho ngày ${RescheduleDay.label(requested)}. Kiểm tra giờ rảnh hoặc chọn ngày khác.'
+              : error.message;
           if (cached != null &&
               widget.runId == null &&
               (widget.proposalId == null ||
@@ -891,6 +926,10 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
   }
 
   Future<void> _load({bool forceCurrent = false}) => _perform(() async {
+        if (!forceCurrent && _requestedDay.error != null) {
+          setState(() => _error = _requestedDay.error);
+          return;
+        }
         final id = forceCurrent
             ? null
             : (_proposal?['proposal_id'] as String? ?? widget.proposalId);
@@ -1045,22 +1084,15 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
 
   String _extractBlockingReasonText(Map<String, dynamic>? proposal) {
     final feasibility = proposal?['feasibility'] as Map?;
-    final rawReasons = feasibility?['blocking_reasons'];
-    if (rawReasons is List) {
-      final messages = rawReasons
-          .whereType<Map>()
-          .map((item) => (item['message'] as String?)?.trim() ?? '')
-          .where((msg) => msg.isNotEmpty)
-          .toList();
-      if (messages.isNotEmpty) return messages.join(' ');
+    final blockers = ProposalBlockers(feasibility);
+    if (blockers.messages.isNotEmpty) return blockers.messages.join(' ');
+    if (blockers.hasConstraint || blockers.shortage > 0) {
+      return '${blockers.headline}. ${blockers.hint}';
     }
     final explanation = (proposal?['explanation'] as String?)?.trim();
-    if (explanation != null && explanation.isNotEmpty) return explanation;
-    final deficit = (feasibility?['deficit_seconds'] as num?)?.toInt() ?? 0;
-    if (deficit > 0) {
-      return 'còn thiếu ${(deficit / 60).ceil()} phút giờ rảnh phù hợp.';
-    }
-    return 'phiên vẫn đang vướng ràng buộc lịch hiện tại.';
+    return explanation != null && explanation.isNotEmpty
+        ? explanation
+        : 'phiên vẫn đang vướng ràng buộc lịch hiện tại.';
   }
 
   ({DateTime date, TimeOfDay start, TimeOfDay end})? _initialEditorSlotFromIntent() {
@@ -1150,7 +1182,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
         final availProposal = await _api.proposal(availProposalId);
         final availPending = availProposal['status'] == 'pending';
         final availConfirmable =
-            (availProposal['feasibility'] as Map?)?['confirmable'] == true;
+            ProposalBlockers(availProposal['feasibility'] as Map?).canConfirm;
         final availHasMoves = _hasSessionMutations(availProposal);
         final slotLabel = savedOutcome?.addedSlotLabel;
 
@@ -1162,7 +1194,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
           }
           await _api.cacheProposal(replayed);
           final replayedConfirmable =
-              (replayed['feasibility'] as Map?)?['confirmable'] == true;
+              ProposalBlockers(replayed['feasibility'] as Map?).canConfirm;
           final replayedHasMoves = _hasSessionMutations(replayed);
           if (!mounted) return;
           if (replayedConfirmable && replayedHasMoves) {
@@ -1269,9 +1301,8 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
 
   Future<void> _continueRescheduleForSameSession() async {
     final session = widget.session;
-    final taskId = (_proposal?['target_task_id'] as String?) ??
-        widget.taskId ??
-        session?.taskId;
+    final taskId = widget.taskId ?? session?.taskId ??
+        (_proposal?['target_task_id'] as String?);
     if (session == null || taskId == null || taskId.isEmpty) return;
 
     if (_activeManualEdits != null) {
@@ -1303,11 +1334,14 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
       return;
     }
 
-    final note = await _askReschedulePreference(context);
+    final note = await _askReschedulePreference(context, deadline: session.deadline, initial: _activeRequestText);
     if (!mounted || note == null) return;
     final trimmed = note.trim();
     _activeRequestText = trimmed.isEmpty ? null : trimmed;
+    _requestedDay = RescheduleDay.parse(trimmed, deadline: session.deadline);
     final trigger = _resolveReplayTrigger() ?? 'user_reschedule';
+    // Never present or retry the previous proposal as a newly edited request.
+    _proposal = null;
     await _perform(() async {
       final nextProposal = widget.runId != null
           ? await _api.createFreshProposal(
@@ -1557,10 +1591,11 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
     final proposal = _proposal;
     final changes = proposal?['proposed_changes'] as Map?;
     final feasibility = proposal?['feasibility'] as Map?;
-    final deficit = feasibility?['deficit_seconds'] as int?;
+    final blockers = ProposalBlockers(feasibility);
     final pending = !_cached && proposal?['status'] == 'pending';
     final isStale = proposal?['stale'] == true;
-    final confirmable = feasibility?['confirmable'] == true;
+    final requestProblem = _requestProblem(proposal);
+    final confirmable = blockers.canConfirm && requestProblem == null;
     final blockedAfterAvailability =
         _savedAvailabilityStillBlockedReason != null &&
             !_hasSessionMutations(proposal);
@@ -1569,18 +1604,26 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
         confirmable &&
         !blockedAfterAvailability &&
         _error == null;
-    final needsAdjustment = pending &&
-        !isStale &&
-        ((deficit ?? 0) > 0 || !confirmable || blockedAfterAvailability);
+    final needsAdjustment =
+        pending && !isStale && (!confirmable || blockedAfterAvailability);
 
     final sharedDay = _detectSharedDay(changes);
     final diffEntries = _buildDiffEntries(changes, sharedDay: sharedDay);
     final visibleCount =
         _showAllChanges ? diffEntries.length : math.min(diffEntries.length, 3);
-    final explanation = (proposal?['explanation'] as String?)?.trim();
+    final contextLines = needsAdjustment
+        ? blockers.describe(
+            formatTime: (date) => '${RescheduleDay.label(date)} lúc ${_clockOnly(date)}',
+            session: widget.session,
+          )
+        : '';
+    final explanation = requestProblem ?? (contextLines.isNotEmpty
+        ? contextLines
+        : (proposal?['explanation'] as String?)?.trim());
     final hasExplanation = explanation != null && explanation.isNotEmpty;
-    final explanationExpanded =
-        _explanationExpanded ?? (hasExplanation && explanation.length <= 80);
+    final explanationExpanded = _explanationExpanded ??
+        (contextLines.isNotEmpty ||
+            (hasExplanation && explanation.length <= 80));
 
     final fallbackReason =
         widget.reason == 'Đề xuất chờ duyệt' || widget.reason.trim().isEmpty
@@ -1594,13 +1637,9 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
       statusHeadline = fallbackReason;
       statusHint = null;
       statusTone = MelbelCardTone.sage;
-    } else if ((deficit ?? 0) > 0) {
-      statusHeadline = 'Thiếu ${(deficit! / 60).ceil()} phút';
-      statusHint = 'Mở thêm giờ rảnh hoặc lùi hạn chót.';
-      statusTone = MelbelCardTone.amber;
     } else if (needsAdjustment) {
-      statusHeadline = 'Cần mở thêm giờ rảnh';
-      statusHint = 'Mở thêm giờ rảnh hoặc lùi hạn chót.';
+      statusHeadline = requestProblem != null ? 'Phương án chưa khớp yêu cầu' : blockers.headline;
+      statusHint = requestProblem == null ? blockers.hint : null;
       statusTone = MelbelCardTone.amber;
     } else if (canApply) {
       statusHeadline = diffEntries.isNotEmpty
@@ -1637,7 +1676,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                 PrimaryCta(
                   label: 'Thử lại',
                   icon: Icons.refresh_rounded,
-                  onPressed: _busy ? null : () => _load(forceCurrent: true),
+                  onPressed: _busy ? null : () => _load(),
                 ),
                 const SizedBox(height: 8),
                 SecondaryCta(
@@ -1648,6 +1687,18 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                       : pending
                           ? () => _act('reject')
                           : () => Navigator.pop(context),
+                ),
+              ] else if (requestProblem != null) ...[
+                if (widget.session != null)
+                  PrimaryCta(
+                    label: 'Sửa yêu cầu đổi lịch',
+                    icon: Icons.edit_calendar_outlined,
+                    onPressed: _busy ? null : _continueRescheduleForSameSession,
+                  ),
+                SecondaryCta(
+                  label: 'Giữ lịch hiện tại',
+                  height: 48,
+                  onPressed: _busy ? null : () => Navigator.maybePop(context),
                 ),
               ] else if (canApply) ...[
                 PrimaryCta(
@@ -1827,7 +1878,15 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
             tone: MelbelCardTone.amber,
             elevated: false,
             flatSpecShadow: false,
-            child: Text(_error!, textAlign: TextAlign.start),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(_error!, textAlign: TextAlign.start),
+              if (widget.session != null && widget.trigger == 'user_reschedule')
+                TextButton.icon(
+                  onPressed: _busy ? null : _continueRescheduleForSameSession,
+                  icon: const Icon(Icons.edit_calendar_outlined),
+                  label: const Text('Sửa yêu cầu đổi lịch'),
+                ),
+            ]),
           ),
         if (_notice != null && _error == null)
           MelbelCard(
@@ -1873,6 +1932,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               tone: MelbelCardTone.muted,
             ),
           ),
+        if (_error == null || diffEntries.isNotEmpty)
         Row(
           children: [
             const Expanded(child: Eyebrow('Lịch đề xuất')),
@@ -1888,7 +1948,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                   ),
                 ),
               ),
-            if (pending && needsAdjustment && _error == null)
+            if (pending && needsAdjustment && _error == null && requestProblem == null)
               IconButton(
                 tooltip: 'Tính lại phương án',
                 constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -2062,8 +2122,6 @@ class _ScheduleStatusBanner extends StatelessWidget {
                       Text(
                         hint!,
                         textAlign: TextAlign.start,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                         style: textTheme.bodySmall?.copyWith(
                           color: subColor,
                           height: 1.4,
@@ -3085,7 +3143,7 @@ Future<bool> showMelbelSessionManageSheet(
   }
 
   if (choice == 'ai') {
-    final note = await _askReschedulePreference(context);
+    final note = await _askReschedulePreference(context, deadline: session.deadline);
     if (!context.mounted || note == null) return false;
     final trimmed = note.trim();
     final applied = await Navigator.of(context).push<bool>(
@@ -3106,16 +3164,18 @@ Future<bool> showMelbelSessionManageSheet(
   return false;
 }
 
-Future<String?> _askReschedulePreference(BuildContext context) async =>
+Future<String?> _askReschedulePreference(BuildContext context, {DateTime? deadline, String? initial}) async =>
     showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (_) => const _ReschedulePreferenceSheet(),
+      builder: (_) => _ReschedulePreferenceSheet(deadline: deadline, initial: initial),
     );
 
 class _ReschedulePreferenceSheet extends StatefulWidget {
-  const _ReschedulePreferenceSheet();
+  const _ReschedulePreferenceSheet({this.deadline, this.initial});
+  final DateTime? deadline;
+  final String? initial;
 
   @override
   State<_ReschedulePreferenceSheet> createState() =>
@@ -3124,7 +3184,7 @@ class _ReschedulePreferenceSheet extends StatefulWidget {
 
 class _ReschedulePreferenceSheetState
     extends State<_ReschedulePreferenceSheet> {
-  final TextEditingController _controller = TextEditingController();
+  late final _controller = TextEditingController(text: widget.initial);
   final OnDeviceSpeechService _speech = OnDeviceSpeechService();
   bool _listening = false;
   bool _starting = false;
@@ -3192,6 +3252,7 @@ class _ReschedulePreferenceSheetState
 
   @override
   Widget build(BuildContext context) {
+    final requested = RescheduleDay.parse(_controller.text, deadline: widget.deadline);
     return SafeArea(
       child: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
@@ -3221,7 +3282,12 @@ class _ReschedulePreferenceSheetState
                   child: TextField(
                     controller: _controller,
                     textCapitalization: TextCapitalization.sentences,
-                    decoration: const InputDecoration(
+                    maxLines: 3,
+                    minLines: 1,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      errorText: requested.error,
+                      errorMaxLines: 4,
                       labelText: 'Yêu cầu dời lịch (tùy chọn)',
                       hintText: 'Ví dụ: Dời sang ngày mai',
                     ),
@@ -3269,7 +3335,8 @@ class _ReschedulePreferenceSheetState
             const SizedBox(height: 16),
             PrimaryCta(
               label: 'Tìm phương án mới',
-              onPressed: () => Navigator.pop(context, _controller.text),
+              onPressed: requested.error != null || _listening || _starting
+                  ? null : () => Navigator.pop(context, _controller.text),
             ),
           ],
         ),
