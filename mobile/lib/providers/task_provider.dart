@@ -424,12 +424,17 @@ class TaskProvider extends ChangeNotifier {
                 ),
           ]
         : const <Map<String, dynamic>>[];
-    if (existingWeeklyRules.isNotEmpty) {
-      final existingOverrideDates = {
-        for (final item
-            in (existingRaw?['date_overrides'] as List? ?? const []))
-          if (item is Map && item['date'] is String) item['date'] as String,
-      };
+    if (canReuseExisting) {
+      final existingOverrideDates = <String>{};
+      for (final item in existingRaw['date_overrides'] as List? ?? const []) {
+        if (item is! Map || item['date'] is! String) continue;
+        final date = item['date'] as String;
+        existingOverrideDates.add(date);
+        final intervals = item['intervals'];
+        if (intervals is List && intervals.isEmpty) {
+          grouped.putIfAbsent(date, () => []);
+        }
+      }
       for (final key in grouped.keys.toList()) {
         if (existingOverrideDates.contains(key)) continue;
         final day = DateTime.tryParse(key);
@@ -1111,14 +1116,20 @@ class TaskProvider extends ChangeNotifier {
     final previousDeadline = _deadline;
     final previousCandidate = _candidate;
     final previousConfirmed = _confirmed;
+    final previousDraftSaved = _draftSaved;
     setDeadline(deadline);
+    final revision = _editRevision;
     try {
       await updateDraftOnBackend();
     } catch (_) {
-      _deadline = previousDeadline;
-      _candidate = previousCandidate;
-      _confirmed = previousConfirmed;
-      notifyListeners();
+      if (!_disposed && revision == _editRevision) {
+        _deadline = previousDeadline;
+        _candidate = previousCandidate;
+        _confirmed = previousConfirmed;
+        _draftSaved = previousDraftSaved;
+        await _persist();
+        if (!_disposed) notifyListeners();
+      }
       rethrow;
     }
     if (!canPlan) {

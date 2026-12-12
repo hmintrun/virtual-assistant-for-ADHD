@@ -2504,19 +2504,19 @@ class _ManualTaskTimeRescheduleScreenState
   late final _api = widget.api ?? ApiClient();
   late DateTime _date;
   late TimeOfDay _start;
-  late TimeOfDay _end;
   bool _busy = false;
   String? _error;
 
-  int _windowDurationMinutes() {
-    final diffSec = widget.session.scheduledEnd
-        .difference(widget.session.scheduledStart)
-        .inSeconds;
-    final rawSec = diffSec > 0
-        ? diffSec
-        : (widget.session.workSeconds + widget.session.restSeconds);
-    return math.max(30, (rawSec / 60).ceil() + 15);
-  }
+  DateTime get _chosenStart => DateTime(
+        _date.year,
+        _date.month,
+        _date.day,
+        _start.hour,
+        _start.minute,
+      );
+
+  Duration get _sessionDuration => widget.session.scheduledEnd
+      .difference(widget.session.scheduledStart);
 
   @override
   void initState() {
@@ -2525,29 +2525,17 @@ class _ManualTaskTimeRescheduleScreenState
     final baseStart = widget.session.scheduledStart.toLocal();
     final initialStart =
         baseStart.isAfter(now) ? baseStart : now.add(const Duration(minutes: 30));
-    final durMin = _windowDurationMinutes();
-    final initialEnd = initialStart.add(Duration(minutes: durMin));
     _date = DateUtils.dateOnly(initialStart);
     _start = TimeOfDay.fromDateTime(initialStart);
-    if (initialEnd.day != initialStart.day) {
-      _end = const TimeOfDay(hour: 23, minute: 45);
-    } else {
-      _end = TimeOfDay.fromDateTime(initialEnd);
-    }
   }
 
   String _clock(TimeOfDay time) =>
       '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
 
   void _applyPreset(DateTime targetStart) {
-    final durMin = _windowDurationMinutes();
-    final targetEnd = targetStart.add(Duration(minutes: durMin));
     setState(() {
       _date = DateUtils.dateOnly(targetStart);
       _start = TimeOfDay.fromDateTime(targetStart);
-      _end = targetEnd.day != targetStart.day
-          ? const TimeOfDay(hour: 23, minute: 45)
-          : TimeOfDay.fromDateTime(targetEnd);
       _error = null;
     });
   }
@@ -2559,21 +2547,13 @@ class _ManualTaskTimeRescheduleScreenState
       setState(() => _error = 'Phiên chưa gắn công việc để đổi giờ.');
       return;
     }
-    final startMin = _start.hour * 60 + _start.minute;
-    final endMin = _end.hour * 60 + _end.minute;
-    if (endMin <= startMin) {
-      setState(() => _error = 'Giờ kết thúc phải sau giờ bắt đầu.');
+    final chosenStart = _chosenStart;
+    if (chosenStart.isBefore(DateTime.now().add(const Duration(minutes: 2)))) {
+      setState(() => _error = 'Hãy chọn giờ bắt đầu cách hiện tại ít nhất 2 phút.');
       return;
     }
-    final chosenStart = DateTime(
-      _date.year,
-      _date.month,
-      _date.day,
-      _start.hour,
-      _start.minute,
-    );
-    if (!chosenStart.isAfter(DateTime.now())) {
-      setState(() => _error = 'Hãy chọn thời điểm bắt đầu trong tương lai.');
+    if (chosenStart.isAtSameMomentAs(widget.session.scheduledStart)) {
+      setState(() => _error = 'Giờ bắt đầu trùng với lịch hiện tại.');
       return;
     }
 
@@ -2582,55 +2562,19 @@ class _ManualTaskTimeRescheduleScreenState
       _error = null;
     });
     try {
-      final task = await _api.getData(
-        '/tasks/${Uri.encodeComponent(taskId)}',
+      final result = await AdaptationApi(_api).createProposalForTask(
+        taskId: taskId,
+        reason: 'user_reschedule',
+        manualEdits: {
+          'session_moves': [
+            {
+              'session_id': widget.session.sessionId,
+              'target_start': chosenStart.toUtc().toIso8601String(),
+            },
+          ],
+        },
       );
-      final availability = await _loadTaskAvailabilityForEdit(_api, task);
-      String formatDate(DateTime d) =>
-          '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-      final chosenDateKey = formatDate(_date);
-      final origDate = DateUtils.dateOnly(widget.session.scheduledStart.toLocal());
-      final origDateKey = formatDate(origDate);
-
-      final overrides = (availability['date_overrides'] as List? ?? const [])
-          .whereType<Map>()
-          .map((item) => Map<String, dynamic>.from(item))
-          .where((item) => item['date'] != chosenDateKey)
-          .toList();
-
-      if (origDateKey != chosenDateKey &&
-          !overrides.any((item) => item['date'] == origDateKey)) {
-        overrides.add({'date': origDateKey, 'intervals': const <Map<String, String>>[]});
-      }
-      overrides.add({
-        'date': chosenDateKey,
-        'intervals': [
-          {
-            'start_local': _clock(_start),
-            'end_local': _clock(_end),
-          },
-        ],
-      });
-
-      final updatedAvailability = {
-        'timezone': availability['timezone'],
-        'weekly_rules': availability['weekly_rules'],
-        'date_overrides': overrides,
-      };
-      final payload = {
-        'target_task_id': taskId,
-        'expected_task_revision': task['revision'],
-        'changes': {'availability': updatedAvailability},
-      };
-      final result = await _api.postData(
-        '/settings/change-requests',
-        data: payload,
-        idempotencyKey: ApiClient.stableIdempotencyKey(
-          'manual_session_reschedule_$taskId',
-          payload.toString(),
-        ),
-      );
-      final proposalId = result['pending_proposal_id'] as String?;
+      final proposalId = result['proposal_id'] as String?;
       if (proposalId == null || proposalId.isEmpty) {
         throw const ApiException('Chưa nhận được đề xuất đổi giờ để xem lại.');
       }
@@ -2656,32 +2600,25 @@ class _ManualTaskTimeRescheduleScreenState
     if (value != null && mounted) setState(() => _date = value);
   }
 
-  Future<void> _pickTime({required bool start}) async {
+  Future<void> _pickTime() async {
     final value = await showMelbelTimePicker(
       context: context,
-      helpText: start ? 'Giờ bắt đầu mới' : 'Giờ kết thúc khung rảnh',
-      initialTime: start ? _start : _end,
+      helpText: 'Giờ bắt đầu mới',
+      initialTime: _start,
     );
     if (value == null || !mounted) return;
     setState(() {
-      if (start) {
-        _start = value;
-        final startMin = value.hour * 60 + value.minute;
-        final endMin = _end.hour * 60 + _end.minute;
-        if (startMin >= endMin) {
-          final durMin = _windowDurationMinutes();
-          final bumped = (startMin + durMin).clamp(0, 23 * 60 + 55).toInt();
-          _end = TimeOfDay(hour: bumped ~/ 60, minute: bumped % 60);
-        }
-      } else {
-        _end = value;
-      }
+      _start = value;
       _error = null;
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final end = _chosenStart.add(_sessionDuration);
+    final endTime = _clock(TimeOfDay.fromDateTime(end));
+    final endDate = MaterialLocalizations.of(context).formatMediumDate(end);
+    final endLabel = DateUtils.isSameDay(_date, end) ? endTime : '$endTime ($endDate)';
     final now = DateTime.now();
     final today = DateUtils.dateOnly(now);
     final tomorrow = today.add(const Duration(days: 1));
@@ -2734,16 +2671,12 @@ class _ManualTaskTimeRescheduleScreenState
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             OutlinedButton.icon(
-              onPressed: _busy ? null : () => _pickTime(start: true),
+              onPressed: _busy ? null : _pickTime,
               icon: const Icon(Icons.play_arrow_rounded, size: 18),
               label: Text('Từ: ${_clock(_start)}'),
             ),
             const Icon(Icons.arrow_forward_rounded, size: 18),
-            OutlinedButton.icon(
-              onPressed: _busy ? null : () => _pickTime(start: false),
-              icon: const Icon(Icons.stop_rounded, size: 18),
-              label: Text('Đến: ${_clock(_end)}'),
-            ),
+            Text('Đến: $endLabel'),
           ],
         ),
         if (_error != null) Text(_error!),

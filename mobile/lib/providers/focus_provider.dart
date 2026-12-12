@@ -977,6 +977,26 @@ class FocusProvider extends ChangeNotifier {
     final json = await _repository.loadActiveRun();
     if (_disposed || generation != _restoreGeneration) return;
     if (json == null) {
+      final nativeRunId = nativeRecovery?.runId;
+      final nativeCheckInPending =
+          nativeRecovery?.state == FocusRecoveryState.awaitingCheckIn ||
+          nativeRecovery?.state == FocusRecoveryState.checkInExpired;
+      if (recoverRemoteActiveRun && nativeRunId != null && nativeCheckInPending) {
+        Map<String, dynamic>? checkIn;
+        try {
+          checkIn = await _fetchFinalCheckIn(nativeRunId);
+        } on ApiException {
+          // The native status still supports offline recovery.
+        }
+        if (_disposed || generation != _restoreGeneration) return;
+        if (checkIn?['response_state'] == 'answered') {
+          _awaitingCheckIn = false;
+          _checkInExpired = false;
+          _notify();
+          await _recoverActiveRunFromServerOnRestore(generation);
+          return;
+        }
+      }
       if (nativeRecovery?.state == FocusRecoveryState.checkInExpired) {
         _stage = FocusStage.ended;
         _checkInExpired = true;
@@ -1024,7 +1044,13 @@ class FocusProvider extends ChangeNotifier {
         _stage = FocusStage.ended;
         final runEndsAt = DateTime.tryParse(json['run_ends_at'] as String? ?? '');
         _lastRunEndsAt = runEndsAt;
-        final isNativeExpired = nativeRecovery?.state == FocusRecoveryState.checkInExpired;
+        if (recoverRemoteActiveRun && (_checkIn == null || canAnswerCheckIn)) {
+          await refreshRunCheckIn();
+          if (_disposed || generation != _restoreGeneration) return;
+        }
+        if (_checkIn?['response_state'] == 'answered') return;
+        final isNativeExpired = (nativeRecovery?.runId == null || nativeRecovery?.runId == _focusOwnerId) &&
+            nativeRecovery?.state == FocusRecoveryState.checkInExpired;
         final secondsSinceEnd = runEndsAt != null
             ? nowUtc.difference(runEndsAt.toUtc()).inSeconds
             : null;
@@ -1815,6 +1841,16 @@ class FocusProvider extends ChangeNotifier {
     return true;
   }
 
+  Future<Map<String, dynamic>?> _fetchFinalCheckIn(String runId) async {
+    final result = await _api.getData(
+      '/runs/${Uri.encodeComponent(runId)}/check-ins',
+      queryParameters: const {'kind': 'final'},
+    );
+    return (result['items'] as List?)
+        ?.whereType<Map<String, dynamic>>()
+        .lastOrNull;
+  }
+
   Future<void> refreshRunCheckIn() async {
     final run = _serverRun;
     final id = run?['run_id'] as String?;
@@ -1823,14 +1859,8 @@ class FocusProvider extends ChangeNotifier {
         needsEndSync ||
         _runCommandBusy) return;
     try {
-      final result = await _api.getData(
-        '/runs/${Uri.encodeComponent(id)}/check-ins',
-        queryParameters: const {'kind': 'final'},
-      );
+      final checkIn = await _fetchFinalCheckIn(id);
       if (_disposed || !identical(_serverRun, run) || _runCommandBusy) return;
-      final checkIn = (result['items'] as List?)
-          ?.whereType<Map<String, dynamic>>()
-          .lastOrNull;
       if (checkIn == null) return;
       final fetchedId = checkIn['checkin_id'] as String?;
       final fetchedState = checkIn['response_state'] as String?;
@@ -1844,6 +1874,8 @@ class FocusProvider extends ChangeNotifier {
       if (canAnswerCheckIn) {
         await _persistRun();
       } else {
+        _awaitingCheckIn = false;
+        _checkInExpired = false;
         _pendingResponse = null;
         await _restoreFocusMode();
         await _repository.clearActiveRun();

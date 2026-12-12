@@ -58,6 +58,7 @@ class AdaptationApi {
     Map<String, int>? sourceRevisions,
     List<String>? allowedTaskIds,
     String? requestText,
+    Map<String, dynamic>? manualEdits,
   }) async {
     Future<Map<String, dynamic>> send(Map<String, dynamic> revisions) =>
         _command('/proposals', {
@@ -66,6 +67,7 @@ class AdaptationApi {
           'allowed_task_ids': allowedTaskIds ?? [taskId],
           'expected_base_schedule_revision': revisions['schedule'] ?? 0,
           'expected_source_revisions': revisions,
+          if (manualEdits != null) 'manual_edits': manualEdits,
           if (requestText != null && requestText.isNotEmpty)
             'request_text': requestText,
         });

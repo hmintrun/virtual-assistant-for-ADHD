@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -382,6 +383,9 @@ void main() {
                     },
                     'availability': {
                       'timezone': 'Asia/Ho_Chi_Minh',
+                      'date_overrides': [
+                        {'date': '2026-12-20', 'intervals': []},
+                      ],
                       'weekly_rules': [
                         {
                           'weekday': 7, // Sunday (2026-12-13)
@@ -419,6 +423,9 @@ void main() {
                     },
                     'availability': {
                       'timezone': 'Asia/Ho_Chi_Minh',
+                      'date_overrides': [
+                        {'date': '2026-12-20', 'intervals': []},
+                      ],
                       'weekly_rules': [
                         {
                           'weekday': 7,
@@ -502,6 +509,7 @@ void main() {
           {'start_local': '18:00', 'end_local': '20:00'},
         ],
       },
+      {'date': '2026-12-20', 'intervals': []},
     ]);
   });
 
@@ -731,6 +739,11 @@ void main() {
     );
     expect(task.deadline!.isAtSameMomentAs(initialSavedDeadline), isTrue);
     expect(task.candidate?.candidateId, 'cand-1');
+
+    final saved = await const FlutterSecureStorage().read(key: 'proplan.uf1.current_draft.v1');
+    final snapshot = jsonDecode(saved!) as Map<String, dynamic>;
+    expect(snapshot['deadline'], initialSavedDeadline.toIso8601String());
+    expect(snapshot['backend_candidate_id'], 'cand-1');
 
     // When PATCH succeeds, confirm-summary + candidates run on the new revision.
     failNextPatch = false;

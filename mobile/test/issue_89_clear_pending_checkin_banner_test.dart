@@ -19,6 +19,7 @@ import 'package:proplan_va/repositories/local_outbox_repository.dart';
 import 'package:proplan_va/repositories/local_run_repository.dart';
 import 'package:proplan_va/screens/home_screen.dart';
 import 'package:proplan_va/services/calendar_api.dart';
+import 'package:proplan_va/services/focus_native_controller.dart';
 import 'package:proplan_va/services/planning_api.dart';
 import 'package:proplan_va/services/voice_playback_service.dart';
 import 'package:proplan_va/widgets/melbel_ui.dart';
@@ -306,6 +307,63 @@ void main() {
       ),
     );
     return dio;
+  }
+
+  for (final nativeOnly in [false, true]) {
+    for (final answered in [false, true]) {
+      test('Cold start revalidates final check-in (nativeOnly=$nativeOnly, answered=$answered)',
+          () async {
+        const runId = 'run-89-restart';
+        const checkInId = 'ck-89-restart';
+        final repo = nativeOnly
+            ? InMemoryRunRepository()
+            : buildRepo(buildSession(), runId: runId, checkInId: checkInId);
+        final dio = buildMockDio(
+          scenarioLabel: 'CASE_89_COLD_START',
+          checkInId: checkInId,
+          runId: runId,
+          refreshState: answered ? 'answered' : 'open',
+        );
+        final requestedRuns = <String>[];
+        dio.interceptors.insert(
+          0,
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              if (options.path.endsWith('/check-ins')) {
+                requestedRuns.add(options.path);
+                expect(options.queryParameters['kind'], 'final');
+              }
+              handler.next(options);
+            },
+          ),
+        );
+        final focus = FocusProvider(
+          api: ApiClient(dio: dio, bindSession: false),
+          repository: repo,
+          nativeRecoveryChecker: NativeRecoveryChecker.fromCallback(
+            () async => const FocusRecovery(
+              FocusRecoveryState.awaitingCheckIn,
+              runId: runId,
+            ),
+          ),
+          outboxRepository: _InMemoryOutboxRepo(),
+          voicePlayback: _SilentVoicePlaybackService(),
+          ownerId: 'user-89',
+        );
+        addTearDown(focus.dispose);
+        final visibleStates = <bool>[];
+        focus.addListener(() => visibleStates.add(focus.awaitingCheckIn));
+
+        await focus.restore(recoverRemoteActiveRun: true);
+
+        expect(requestedRuns, ['/runs/$runId/check-ins']);
+        expect(focus.awaitingCheckIn, !answered);
+        if (answered) {
+          expect(visibleStates, isNot(contains(true)));
+          expect(await repo.loadActiveRun(), isNull);
+        }
+      });
+    }
   }
 
   group('Issue #89 — Clear Home pending check-in banner after submission', () {

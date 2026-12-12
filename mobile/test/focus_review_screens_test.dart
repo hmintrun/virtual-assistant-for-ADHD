@@ -1,7 +1,9 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:proplan_va/core/api_client.dart';
 import 'package:proplan_va/core/theme.dart';
+import 'package:proplan_va/models/focus_session_model.dart';
 import 'package:proplan_va/screens/focus_review_screens.dart';
 import 'package:proplan_va/services/adaptation_api.dart';
 import 'package:proplan_va/widgets/melbel_ui.dart';
@@ -96,6 +98,125 @@ class _DeficitProposalApi extends AdaptationApi {
 }
 
 void main() {
+  testWidgets('UF6 sends the selected session move and shows old/new schedule',
+      (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final upcoming = DateTime.now().add(const Duration(days: 1));
+    final originalStart = DateTime(upcoming.year, upcoming.month, upcoming.day, 10);
+    final targetStart = DateTime(upcoming.year, upcoming.month, upcoming.day, 14);
+    const duration = Duration(minutes: 25);
+    final session = FocusSessionInfo(
+      sessionId: 'session-74',
+      taskId: 'task-74',
+      taskTitle: 'Ôn tập',
+      scheduleRevision: 7,
+      scheduledStart: originalStart,
+      scheduledEnd: originalStart.add(duration),
+      stepTitle: 'Đọc tài liệu',
+      workSeconds: duration.inSeconds,
+      restSeconds: 0,
+      microTaskText: '',
+      segments: const [],
+    );
+    final requests = <String>[];
+    final dio = Dio();
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      requests.add('${options.method} ${options.path}');
+      final data = switch (options.path) {
+        '/tasks/task-74' => {'source_revisions': {'schedule': 7}},
+        '/proposals' => {'proposal_id': 'proposal-74'},
+        '/proposals/proposal-74' => {
+            'proposal_id': 'proposal-74',
+            'status': 'pending',
+            'feasibility': {'confirmable': true},
+            'proposed_changes': {
+              'sessions_to_move': [
+                {
+                  'before': {
+                    'start': originalStart.toUtc().toIso8601String(),
+                    'end': originalStart.add(duration).toUtc().toIso8601String(),
+                  },
+                  'after': {
+                    'start': targetStart.toUtc().toIso8601String(),
+                    'end': targetStart.add(duration).toUtc().toIso8601String(),
+                  },
+                },
+              ],
+            },
+          },
+        _ => throw StateError('Unexpected request: ${options.path}'),
+      };
+      if (options.path == '/proposals') {
+        expect(options.data, {
+          'trigger_reason': 'user_reschedule',
+          'target_task_id': 'task-74',
+          'allowed_task_ids': ['task-74'],
+          'expected_base_schedule_revision': 7,
+          'expected_source_revisions': {'schedule': 7},
+          'manual_edits': {
+            'session_moves': [
+              {
+                'session_id': 'session-74',
+                'target_start': targetStart.toUtc().toIso8601String(),
+              },
+            ],
+          },
+        });
+      }
+      handler.resolve(Response(requestOptions: options, data: {'data': data}));
+    }));
+    final api = ApiClient(dio: dio, bindSession: false);
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () async {
+              final id = await Navigator.of(context).push<String>(
+                MaterialPageRoute(
+                  builder: (_) => ManualTaskTimeRescheduleScreen(
+                    session: session,
+                    api: api,
+                  ),
+                ),
+              );
+              if (!context.mounted || id == null) return;
+              await Navigator.of(context).push<bool>(
+                MaterialPageRoute(
+                  builder: (_) => ScheduleComparisonScreen(
+                    reason: 'Đổi giờ thủ công',
+                    proposalId: id,
+                    api: AdaptationApi(api),
+                  ),
+                ),
+              );
+            },
+            child: const Text('Mở đổi giờ'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('Mở đổi giờ'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Chiều mai 14:00'));
+    await tester.pumpAndSettle();
+    expect(find.text('Đến: 14:25'), findsOneWidget);
+    await tester.ensureVisible(find.text('Xem lịch sau khi đổi'));
+    await tester.tap(find.text('Xem lịch sau khi đổi'));
+    await tester.pumpAndSettle();
+
+    expect(requests, [
+      'GET /tasks/task-74',
+      'POST /proposals',
+      'GET /proposals/proposal-74',
+    ]);
+    expect(find.textContaining('10:00'), findsWidgets);
+    expect(find.textContaining('14:00'), findsWidgets);
+    expect(find.text('Áp dụng lịch mới'), findsOneWidget);
+  });
+
   testWidgets('UF6 rechecks a pending proposal after app resume',
       (tester) async {
     final api = _ResumeProposalApi();
