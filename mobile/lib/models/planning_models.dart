@@ -1,5 +1,43 @@
 typedef JsonMap = Map<String, dynamic>;
 
+/// Identity of one explicitly adopted Calendar suggestion. Dates are UTC so
+/// that a +07:00 suggestion matches the same interval read back with Z.
+typedef CalendarSelection = ({
+  String connectionId,
+  String sourceKey,
+  DateTime start,
+  DateTime end,
+});
+
+CalendarSelection? parseCalendarSelection(Object? raw) {
+  if (raw is! JsonMap) return null;
+  final id = raw['connection_id'];
+  final key = raw['read_source_key'];
+  final start = DateTime.tryParse(raw['start_at'].toString());
+  final end = DateTime.tryParse(raw['end_at'].toString());
+  if (id is! String ||
+      id.isEmpty ||
+      key is! String ||
+      !RegExp(r'^[0-9a-f]{64}$').hasMatch(key) ||
+      start == null ||
+      !start.isUtc ||
+      end == null ||
+      !end.isUtc ||
+      !end.isAfter(start)) {
+    return null;
+  }
+  return (connectionId: id, sourceKey: key, start: start, end: end);
+}
+
+extension CalendarSelectionJson on CalendarSelection {
+  JsonMap toJson() => {
+        'connection_id': connectionId,
+        'read_source_key': sourceKey,
+        'start_at': start.toUtc().toIso8601String(),
+        'end_at': end.toUtc().toIso8601String(),
+      };
+}
+
 class PlanningDraftModel {
   const PlanningDraftModel({
     required this.draftId,
@@ -15,10 +53,14 @@ class PlanningDraftModel {
     this.sourceThoughtId,
     this.confirmedTaskId,
     this.clientDraftId = '',
+    this.calendarSelections = const [],
+    this.availabilityReviews = const {},
   });
 
   final String draftId;
   final String clientDraftId;
+  final List<CalendarSelection> calendarSelections;
+  final Map<CalendarSelection, String> availabilityReviews;
   final String stage;
   final JsonMap summary;
   final int summaryRevision;
@@ -42,6 +84,18 @@ class PlanningDraftModel {
   factory PlanningDraftModel.fromJson(JsonMap json) => PlanningDraftModel(
         draftId: json['draft_id'] as String,
         clientDraftId: json['client_draft_id'] as String? ?? '',
+        calendarSelections: [
+          for (final entry in json['calendar_selections'] as List? ?? const [])
+            if (parseCalendarSelection(entry) case final selection?) selection,
+        ],
+        availabilityReviews: {
+          for (final review
+              in (json['availability_reviews'] as List? ?? const [])
+                  .whereType<JsonMap>())
+            if (parseCalendarSelection(review['selection'])
+                case final selection?)
+              selection: review['status'].toString(),
+        },
         stage: json['stage'] as String,
         summary: Map<String, dynamic>.from(
           json['summary'] as Map<String, dynamic>? ?? const {},

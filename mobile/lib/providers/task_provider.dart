@@ -19,12 +19,12 @@ bool isAvailabilityClarificationIssue(JsonMap issue) {
   final rawCode = (issue['code'] as String?)?.trim() ?? '';
   final rawPath = (issue['field_path'] as String?)?.trim().toLowerCase() ?? '';
   final isAvailFieldPath = const {
-    'availability',
-    'availability_ref',
-    'summary.availability',
-    'structured_free_windows',
-    'free_time_slots',
-  }.contains(rawPath) ||
+        'availability',
+        'availability_ref',
+        'summary.availability',
+        'structured_free_windows',
+        'free_time_slots',
+      }.contains(rawPath) ||
       rawPath.startsWith('availability.') ||
       rawPath.startsWith('availability[') ||
       rawPath.startsWith('summary.availability.') ||
@@ -93,7 +93,9 @@ bool isKeepCurrentAvailabilityAnswer(String text) {
 }
 
 class AvailabilitySlot {
-  const AvailabilitySlot({required this.start, required this.end});
+  const AvailabilitySlot(
+      {required this.start, required this.end, this.selection});
+  final CalendarSelection? selection;
 
   final DateTime start;
   final DateTime end;
@@ -198,8 +200,16 @@ class TaskProvider extends ChangeNotifier {
     if (_availabilitySlots.isNotEmpty) {
       return List.unmodifiable(_availabilitySlots);
     }
-    final summary = _draft?.summary;
-    final availability = summary?['availability'] as JsonMap?;
+    return _readAvailability(
+      _draft?.summary['availability'] as JsonMap?,
+      _draft?.calendarSelections ?? const [],
+    );
+  }
+
+  static List<AvailabilitySlot> _readAvailability(
+    JsonMap? availability,
+    List<CalendarSelection> selections,
+  ) {
     if (availability == null) return const [];
     final timezone = availability['timezone'];
     if (timezone != null && timezone != PlanningApi.defaultTimezone) {
@@ -215,17 +225,26 @@ class TaskProvider extends ChangeNotifier {
       final vnDay = DateTime.utc(date.year, date.month, date.day);
       final intervals = day['intervals'] as List? ?? const [];
       for (final interval in intervals.whereType<JsonMap>()) {
-        final s = _parseHm(interval['start_local'] as String?);
-        final e = _parseHm(interval['end_local'] as String?);
-        if (s == null || e == null) continue;
-        final start = vnDay.add(Duration(hours: s.$1 - 7, minutes: s.$2));
-        final end = vnDay.add(Duration(hours: e.$1 - 7, minutes: e.$2));
-        if (end.isAfter(start)) {
-          parsed.add(AvailabilitySlot(start: start, end: end));
+        final start = _localInstant(vnDay, interval['start_local'] as String?);
+        final end = _localInstant(vnDay, interval['end_local'] as String?);
+        if (start != null && end != null && end.isAfter(start)) {
+          final source = selections
+              .where((s) => s.start == start && s.end == end)
+              .firstOrNull;
+          parsed
+              .add(AvailabilitySlot(start: start, end: end, selection: source));
         }
       }
     }
     return List.unmodifiable(normalizeAvailabilitySlots(parsed));
+  }
+
+  static DateTime? _localInstant(DateTime day, String? value) {
+    final hm = _parseHm(value);
+    if (hm == null) return null;
+    final date = day.toIso8601String().split('T').first;
+    final time = value!.trim().replaceFirst(RegExp(r'^(\d):'), '0${hm.$1}:');
+    return DateTime.tryParse('${date}T$time+07:00');
   }
 
   static (int, int)? _parseHm(String? value) {
@@ -315,6 +334,7 @@ class TaskProvider extends ChangeNotifier {
     _unannouncedCandidateKey =
         candidate == null ? null : candidateAnnouncementKey(candidate);
   }
+
   TaskModel? get confirmedTask => _confirmedTask;
   bool get isApiBusy => _isApiBusy;
   String? get apiError => _apiError;
@@ -368,17 +388,113 @@ class TaskProvider extends ChangeNotifier {
     return day == null ? date : AvailabilitySlot._dayLabel(day);
   }
 
+  // Send only exact intervals that survived normalization and weekly overrides.
+  // [] explicitly removes provenance when editing the last adopted suggestion.
+  List<JsonMap>? _pendingSelections(JsonMap? availability) {
+    final selected =
+        _availabilitySlots.map((s) => s.selection).nonNulls.toList();
+    final hadSelections = _draft?.calendarSelections.isNotEmpty ?? false;
+    if (selected.isEmpty && !hadSelections) return null;
+    if (availability == null && !_availabilityCleared) return null;
+    return [
+      for (final slot in _readAvailability(availability, selected))
+        if (slot.selection case final source?) source.toJson(),
+    ];
+  }
+
+  String? _reviewDraftId;
+  Map<CalendarSelection, String> _reviewStatuses = const {};
+  int _reviewRequest = 0;
+  // An older detail response may omit reviews even after a read-source change.
+  // Only remember exact imported slots overlapped by the freshly read events.
+  final Set<CalendarSelection> _busyOnChangedSource = {};
+
+  void reviewChangedCalendar(
+      String connectionId, List<CalendarBusyEvent> events) {
+    _busyOnChangedSource.removeWhere((s) => s.connectionId == connectionId);
+    for (final slot in editableAvailabilitySlots) {
+      final source = slot.selection;
+      if (source != null &&
+          source.connectionId == connectionId &&
+          events.any((e) =>
+              e.startAt.isBefore(slot.end) && e.endAt.isAfter(slot.start))) {
+        _busyOnChangedSource.add(source);
+      }
+    }
+    notifyListeners();
+  }
+
+  // Khi mở lại cùng một bản nháp, kết quả cũ đang tải cũng phải bị bỏ qua.
+  void _resetCalendarReviews() {
+    _reviewRequest++;
+    _reviewDraftId = null;
+    _reviewStatuses = const {};
+    _busyOnChangedSource.clear();
+  }
+
+  Future<void> refreshCalendarReviews() async {
+    final current = _draft;
+    if (current == null || current.calendarSelections.isEmpty) return;
+    final request = ++_reviewRequest;
+    Map<CalendarSelection, String> statuses;
+    try {
+      final detail = await _planningApi.getDraft(current.draftId);
+      if (detail.draftId != current.draftId ||
+          detail.summaryRevision < current.summaryRevision ||
+          detail.planningInputRevision < current.planningInputRevision) {
+        return;
+      }
+      statuses = detail.availabilityReviews;
+    } on ApiException {
+      statuses = {for (final s in current.calendarSelections) s: 'unverified'};
+    }
+    // Chỉ cập nhật cảnh báo, giữ nguyên mọi chỉnh sửa cục bộ.
+    if (_disposed || request != _reviewRequest || !identical(current, _draft)) {
+      return;
+    }
+    _reviewDraftId = current.draftId;
+    _busyOnChangedSource.removeWhere((s) => statuses[s] == 'valid');
+    _reviewStatuses = statuses;
+    notifyListeners();
+  }
+
+  String? _calendarStatus(AvailabilitySlot slot) {
+    final source = slot.selection;
+    if (source == null) return null;
+    final reviews = _draft?.draftId == _reviewDraftId
+        ? _reviewStatuses
+        : _draft?.availabilityReviews;
+    if (_busyOnChangedSource.contains(source)) return 'conflict';
+    return reviews?[source];
+  }
+
+  bool hasCalendarConflict(AvailabilitySlot slot) =>
+      _calendarStatus(slot) == 'conflict';
+
+  String? calendarWarningFor(AvailabilitySlot slot) {
+    return switch (_calendarStatus(slot)) {
+      'conflict' => '${slot.label} trùng lịch Google. Chạm để chọn lại.',
+      'unverified' =>
+        'Chưa kiểm tra được ${slot.label} trên Google Calendar. Chạm để xem lại.',
+      _ => null,
+    };
+  }
+
   JsonMap? get _pendingAvailability {
     if (_availabilitySlots.isEmpty) return null;
     String two(int value) => value.toString().padLeft(2, '0');
-    String dateKey(DateTime vn) =>
-        '${vn.year}-${two(vn.month)}-${two(vn.day)}';
-    final grouped = <String, List<({int startMin, int endMin})>>{};
-    void addInterval(DateTime vnDate, int startMin, int endMin) {
-      if (endMin <= startMin) return;
+    String dateKey(DateTime vn) => '${vn.year}-${two(vn.month)}-${two(vn.day)}';
+    // A suggestion starting "now" can have fractional seconds. The backend
+    // validates source and override as exact instants, not the displayed HH:mm.
+    const minute = Duration.microsecondsPerMinute;
+    const lastMinute = (23 * 60 + 59) * minute;
+    final grouped = <String, List<({int startUs, int endUs})>>{};
+    final sourceBoundaries = <String, Set<int>>{};
+    void addInterval(DateTime vnDate, int startUs, int endUs) {
+      if (endUs <= startUs) return;
       grouped.putIfAbsent(dateKey(vnDate), () => []).add((
-        startMin: startMin,
-        endMin: endMin,
+        startUs: startUs,
+        endUs: endUs,
       ));
     }
 
@@ -389,19 +505,23 @@ class TaskProvider extends ChangeNotifier {
       final startDay = DateTime.utc(start.year, start.month, start.day);
       final endDay = DateTime.utc(end.year, end.month, end.day);
       if (startDay == endDay) {
-        addInterval(
-          start,
-          start.hour * 60 + start.minute,
-          end.hour * 60 + end.minute,
-        );
+        final startUs = start.difference(startDay).inMicroseconds;
+        final endUs = end.difference(endDay).inMicroseconds;
+        if (slot.selection != null) {
+          sourceBoundaries
+              .putIfAbsent(dateKey(start), () => <int>{})
+              .addAll([startUs, endUs]);
+        }
+        addInterval(start, startUs, endUs);
       } else {
-        addInterval(start, start.hour * 60 + start.minute, 23 * 60 + 59);
+        addInterval(
+            start, start.difference(startDay).inMicroseconds, lastMinute);
         var cursor = startDay.add(const Duration(days: 1));
         while (cursor.isBefore(endDay)) {
-          addInterval(cursor, 0, 23 * 60 + 59);
+          addInterval(cursor, 0, lastMinute);
           cursor = cursor.add(const Duration(days: 1));
         }
-        addInterval(end, 0, end.hour * 60 + end.minute);
+        addInterval(end, 0, end.difference(endDay).inMicroseconds);
       }
     }
     if (grouped.isEmpty) return null;
@@ -444,17 +564,26 @@ class TaskProvider extends ChangeNotifier {
           final s = _parseHm(rule['start_local'] as String?);
           final e = _parseHm(rule['end_local'] as String?);
           if (s == null || e == null) continue;
-          final startMin = s.$1 * 60 + s.$2;
-          final endMin = e.$1 * 60 + e.$2;
-          if (endMin > startMin) {
-            grouped[key]!.add((startMin: startMin, endMin: endMin));
+          final startUs = (s.$1 * 60 + s.$2) * minute;
+          final endUs = (e.$1 * 60 + e.$2) * minute;
+          if (endUs > startUs) {
+            grouped[key]!.add((startUs: startUs, endUs: endUs));
           }
         }
       }
     }
 
     final sortedDates = grouped.keys.toList()..sort();
-    String fmtMin(int mins) => '${two(mins ~/ 60)}:${two(mins % 60)}';
+    String localTime(int us) {
+      final mins = us ~/ minute;
+      final hm = '${two(mins ~/ 60)}:${two(mins % 60)}';
+      if (us % minute == 0) return hm;
+      final seconds = two(us ~/ Duration.microsecondsPerSecond % 60);
+      final fraction = us % Duration.microsecondsPerSecond;
+      if (fraction == 0) return '$hm:$seconds';
+      return '$hm:$seconds.${fraction.toString().padLeft(6, '0')}';
+    }
+
     return {
       'timezone': PlanningApi.defaultTimezone,
       if (existingWeeklyRules.isNotEmpty) 'weekly_rules': existingWeeklyRules,
@@ -463,10 +592,11 @@ class TaskProvider extends ChangeNotifier {
           {
             'date': key,
             'intervals': [
-              for (final iv in _mergeMinuteIntervals(grouped[key]!))
+              for (final iv
+                  in _mergeDayIntervals(grouped[key]!, sourceBoundaries[key]))
                 {
-                  'start_local': fmtMin(iv.startMin),
-                  'end_local': fmtMin(iv.endMin),
+                  'start_local': localTime(iv.startUs),
+                  'end_local': localTime(iv.endUs),
                 },
             ],
           },
@@ -474,21 +604,25 @@ class TaskProvider extends ChangeNotifier {
     };
   }
 
-  static List<({int startMin, int endMin})> _mergeMinuteIntervals(
-    List<({int startMin, int endMin})> raw,
+  static List<({int startUs, int endUs})> _mergeDayIntervals(
+    List<({int startUs, int endUs})> raw,
+    Set<int>? sourceBoundaries,
   ) {
-    final sorted = List<({int startMin, int endMin})>.of(raw)
-      ..sort((a, b) => a.startMin != b.startMin
-          ? a.startMin.compareTo(b.startMin)
-          : a.endMin.compareTo(b.endMin));
-    final merged = <({int startMin, int endMin})>[];
+    final sorted = List<({int startUs, int endUs})>.of(raw)
+      ..sort((a, b) => a.startUs != b.startUs
+          ? a.startUs.compareTo(b.startUs)
+          : a.endUs.compareTo(b.endUs));
+    final merged = <({int startUs, int endUs})>[];
     for (final item in sorted) {
-      if (merged.isEmpty || item.startMin > merged.last.endMin) {
+      if (merged.isEmpty ||
+          item.startUs > merged.last.endUs ||
+          (item.startUs == merged.last.endUs &&
+              (sourceBoundaries?.contains(item.startUs) ?? false))) {
         merged.add(item);
-      } else if (item.endMin > merged.last.endMin) {
+      } else if (item.endUs > merged.last.endUs) {
         merged[merged.length - 1] = (
-          startMin: merged.last.startMin,
-          endMin: item.endMin,
+          startUs: merged.last.startUs,
+          endUs: item.endUs,
         );
       }
     }
@@ -518,6 +652,7 @@ class TaskProvider extends ChangeNotifier {
       final candidateId = data['backend_candidate_id'] as String?;
       if (draftId == null) return;
       _draft = await _accept(_planningApi.getDraft(draftId), revision);
+      _resetCalendarReviews();
       _applyDraftSummary();
       // Local storage is only a cache. Re-read any confirmed Task from the API
       // so a backend restart cannot leave a stale "confirmed" screen behind.
@@ -688,6 +823,7 @@ class TaskProvider extends ChangeNotifier {
           scope: scope,
           deadline: deadline,
           availability: availability,
+          calendarSelections: _pendingSelections(availability),
         ),
         revision,
       );
@@ -699,6 +835,7 @@ class TaskProvider extends ChangeNotifier {
           scope: scope,
           deadline: deadline,
           availability: availability,
+          calendarSelections: _pendingSelections(availability),
           clearAvailability: _availabilityCleared,
         ),
         revision,
@@ -742,6 +879,7 @@ class TaskProvider extends ChangeNotifier {
           scope: _scope.trim(),
           deadline: _deadline,
           availability: availability,
+          calendarSelections: _pendingSelections(availability),
           clearAvailability: clearAvailability,
           extraRequirements: extraRequirements,
         ),
@@ -817,6 +955,8 @@ class TaskProvider extends ChangeNotifier {
       candidateRef: draft.candidateRef,
       sourceThoughtId: draft.sourceThoughtId,
       confirmedTaskId: draft.confirmedTaskId,
+      calendarSelections: draft.calendarSelections,
+      availabilityReviews: draft.availabilityReviews,
     );
     _draft = confirmed;
     await _persist();
@@ -872,8 +1012,9 @@ class TaskProvider extends ChangeNotifier {
           current.summaryConfirmedRevision != current.summaryRevision) {
         current = await _confirmDraftSummaryInApi(current, revision);
       }
-      final carried =
-          stepProposal == null ? _takeCarriedStepProposal(current.draftId) : null;
+      final carried = stepProposal == null
+          ? _takeCarriedStepProposal(current.draftId)
+          : null;
       final proposal = (stepProposal ?? carried)?.trim();
       if (proposal != null && proposal.isNotEmpty) {
         current = await _accept(
@@ -975,7 +1116,9 @@ class TaskProvider extends ChangeNotifier {
     final current = _candidate;
     if (current == null) throw const ApiException('Chưa có phương án để sửa.');
     final cleaned = instruction.trim();
-    if (cleaned.isEmpty) throw const ApiException('Cần nội dung yêu cầu điều chỉnh.');
+    if (cleaned.isEmpty) {
+      throw const ApiException('Cần nội dung yêu cầu điều chỉnh.');
+    }
     await _runApi((revision) async {
       _candidate = await _accept(
         _planningApi.updateCandidateByInstruction(
@@ -1059,7 +1202,8 @@ class TaskProvider extends ChangeNotifier {
     for (final step in candidate.steps) {
       final title = (step['title'] as String? ?? '').trim();
       if (title.isEmpty) continue;
-      final baseSeconds = (step['estimated_base_seconds'] as num?)?.toInt() ?? 0;
+      final baseSeconds =
+          (step['estimated_base_seconds'] as num?)?.toInt() ?? 0;
       final minutes = (baseSeconds / 60).round();
       final output = (step['expected_output'] as String? ?? '').trim();
       lines.add('Bước ${lines.length + 1}: $title'
@@ -1199,11 +1343,13 @@ class TaskProvider extends ChangeNotifier {
   }
 
   void _ensureClientDraftId() {
+    final availability = _pendingAvailability;
     final fingerprint = jsonEncode([
       _title.trim(),
       _scope.trim(),
       _deadline?.toIso8601String(),
-      _pendingAvailability,
+      availability,
+      _pendingSelections(availability),
     ]);
     if (_clientDraftId == null || _clientDraftFingerprint != fingerprint) {
       _clientDraftId = ApiClient.newIdempotencyKey('draft');
@@ -1615,8 +1761,7 @@ class TaskProvider extends ChangeNotifier {
             'Chọn khung giờ còn hiệu lực, kết thúc sau giờ bắt đầu.');
       }
       if (_deadline case final deadline? when slot.end.isAfter(deadline)) {
-        throw const ApiException(
-            'Giờ kết thúc phải trước hoặc bằng hạn chót.');
+        throw const ApiException('Giờ kết thúc phải trước hoặc bằng hạn chót.');
       }
     }
     setAvailabilitySlots(parsed);
@@ -1637,15 +1782,15 @@ class TaskProvider extends ChangeNotifier {
     final vnToday = DateTime.utc(vn.year, vn.month, vn.day);
     final deadlineUtc = deadline?.toUtc();
 
-    final tonightStart = vnToday.add(const Duration(hours: 19 - 7, minutes: 30));
+    final tonightStart =
+        vnToday.add(const Duration(hours: 19 - 7, minutes: 30));
     final tonightEnd = tonightStart.add(const Duration(hours: 2));
     if (tonightStart.isAfter(ref) &&
         (deadlineUtc == null || !tonightEnd.isAfter(deadlineUtc))) {
       return AvailabilitySlot(start: tonightStart, end: tonightEnd);
     }
 
-    final tomorrowStart =
-        vnToday.add(const Duration(days: 1, hours: 9 - 7));
+    final tomorrowStart = vnToday.add(const Duration(days: 1, hours: 9 - 7));
     final tomorrowEnd = tomorrowStart.add(const Duration(hours: 2));
     if (tomorrowEnd.isAfter(ref) &&
         (deadlineUtc == null || !tomorrowEnd.isAfter(deadlineUtc))) {
@@ -1820,7 +1965,8 @@ class TaskProvider extends ChangeNotifier {
     DateTime? parsedDeadline;
     final parsedSlots = <AvailabilitySlot>[];
     for (final clause in clauses) {
-      if (needAvailability && !_availabilityDisqualifyPattern.hasMatch(clause)) {
+      if (needAvailability &&
+          !_availabilityDisqualifyPattern.hasMatch(clause)) {
         final slot = _parseExplicitAvailabilityClause(clause, refNow);
         if (slot != null &&
             slot.end.isAfter(slot.start) &&
@@ -2039,7 +2185,8 @@ class TaskProvider extends ChangeNotifier {
     return va.year == vb.year && va.month == vb.month && va.day == vb.day;
   }
 
-  /// Sorts and merges overlapping or contiguous availability slots on the same VN day.
+  /// Merge overlaps and adjacent manual slots. Preserve a Calendar boundary
+  /// so a neighboring manual slot is never attributed to that calendar.
   static List<AvailabilitySlot> normalizeAvailabilitySlots(
     Iterable<AvailabilitySlot> raw,
   ) {
@@ -2049,6 +2196,10 @@ class TaskProvider extends ChangeNotifier {
           AvailabilitySlot(
             start: slot.start.toUtc(),
             end: slot.end.toUtc(),
+            selection: slot.selection?.start == slot.start.toUtc() &&
+                    slot.selection?.end == slot.end.toUtc()
+                ? slot.selection
+                : null,
           ),
     ]..sort((a, b) {
         final byStart = a.start.compareTo(b.start);
@@ -2065,10 +2216,19 @@ class TaskProvider extends ChangeNotifier {
       final sameDay = _sameVnDay(last.start, slot.start) &&
           _sameVnDay(last.start, last.end) &&
           _sameVnDay(slot.start, slot.end);
-      if (sameDay && !slot.start.isAfter(last.end)) {
+      final adjacentManual = slot.start == last.end &&
+          last.selection == null &&
+          slot.selection == null;
+      if (sameDay && (slot.start.isBefore(last.end) || adjacentManual)) {
         final newEnd = slot.end.isAfter(last.end) ? slot.end : last.end;
-        merged[merged.length - 1] =
-            AvailabilitySlot(start: last.start, end: newEnd);
+        merged[merged.length - 1] = AvailabilitySlot(
+          start: last.start,
+          end: newEnd,
+          selection: (newEnd == last.end ? last.selection : null) ??
+              (last.start == slot.start && newEnd == slot.end
+                  ? slot.selection
+                  : null),
+        );
       } else {
         merged.add(slot);
       }
@@ -2088,6 +2248,11 @@ class TaskProvider extends ChangeNotifier {
     if (!updated.end.isAfter(updated.start)) return;
     final existing = List<AvailabilitySlot>.of(editableAvailabilitySlots);
     if (index < 0 || index >= existing.length) return;
+    final original = existing[index];
+    if (updated.start.isAtSameMomentAs(original.start) &&
+        updated.end.isAtSameMomentAs(original.end)) {
+      return;
+    }
     existing[index] = updated;
     final deduped = <AvailabilitySlot>[];
     for (final slot in existing) {
@@ -2214,6 +2379,7 @@ class TaskProvider extends ChangeNotifier {
                 AvailabilitySlot(
                   start: DateTime.parse(item['start'] as String),
                   end: DateTime.parse(item['end'] as String),
+                  selection: parseCalendarSelection(item['selection']),
                 ),
           ]),
         );
@@ -2340,6 +2506,7 @@ class TaskProvider extends ChangeNotifier {
     _isApiBusy = false;
     _apiError = null;
     _draft = draft;
+    _resetCalendarReviews();
     _clientDraftId =
         draft.clientDraftId.isNotEmpty ? draft.clientDraftId : null;
     _clientDraftFingerprint = null;
@@ -2425,6 +2592,7 @@ class TaskProvider extends ChangeNotifier {
     _draftSaved = false;
     _confirmed = false;
     _draft = null;
+    _resetCalendarReviews();
     _candidate = null;
     _confirmedTask = null;
     _calendarSyncState = null;
@@ -2462,6 +2630,7 @@ class TaskProvider extends ChangeNotifier {
           {
             'start': slot.start.toIso8601String(),
             'end': slot.end.toIso8601String(),
+            if (slot.selection case final source?) 'selection': source.toJson(),
           },
       ],
       'availability_cleared': _availabilityCleared,

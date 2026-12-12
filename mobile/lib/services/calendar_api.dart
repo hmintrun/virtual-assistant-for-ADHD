@@ -5,6 +5,8 @@ import 'dart:math' as math;
 import 'package:dio/dio.dart';
 
 import '../core/api_client.dart';
+import '../models/planning_models.dart'
+    show CalendarSelection, parseCalendarSelection;
 import 'google_calendar_api.dart';
 
 export 'google_calendar_api.dart'
@@ -214,6 +216,7 @@ class CalendarFreeSlotSuggestion {
   const CalendarFreeSlotSuggestion({
     required this.start,
     required this.end,
+    this.selection,
     this.source = 'google_calendar_suggestion',
     this.binding = false,
   });
@@ -222,6 +225,7 @@ class CalendarFreeSlotSuggestion {
   final DateTime end;
   final String source;
   final bool binding;
+  final CalendarSelection? selection;
 
   factory CalendarFreeSlotSuggestion.fromJson(Map<String, dynamic> json) {
     final rawStart = (json['start_at'] ?? json['start']) as String;
@@ -229,6 +233,7 @@ class CalendarFreeSlotSuggestion {
     return CalendarFreeSlotSuggestion(
       start: DateTime.parse(rawStart).toUtc(),
       end: DateTime.parse(rawEnd).toUtc(),
+      selection: parseCalendarSelection(json['selection']),
       source: json['source'] as String? ?? 'google_calendar_suggestion',
       binding: json['binding'] as bool? ?? false,
     );
