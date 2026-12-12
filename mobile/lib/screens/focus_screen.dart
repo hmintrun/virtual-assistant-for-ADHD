@@ -869,6 +869,23 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         ),
       );
 
+  void _tryWarmup(FocusProvider focus, {bool startTimer = false}) {
+    if (!focus.canStartMicroTask) {
+      showMelbelSnackBar(
+        context,
+        focus.startRequiresReplan
+            ? 'Hãy xem đề xuất xếp lại lịch trước khi khởi động.'
+            : 'Bạn có thể khởi động từ 15 phút trước giờ hẹn.',
+      );
+      return;
+    }
+    if (startTimer) {
+      focus.continueFromMicroTask();
+    } else {
+      focus.showMicroTask();
+    }
+  }
+
   Widget _reminder(
     BuildContext context,
     FocusProvider focus,
@@ -877,7 +894,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     final palette = context.melbel;
     final text = Theme.of(context).textTheme;
     final reminderAt =
-        session.scheduledStart.subtract(const Duration(minutes: 15));
+        session.scheduledStart.subtract(FocusProvider.warmupLeadTime);
 
     return MelbelEntrance(
       child: Column(
@@ -964,7 +981,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                   label: 'Khởi động',
                   tooltip: 'Xem việc khởi động 2 phút',
                   tone: MelbelCardTone.sage,
-                  onPressed: focus.showMicroTask,
+                  onPressed:
+                      focus.runCommandBusy ? null : () => _tryWarmup(focus),
                 ),
               ),
               const SizedBox(width: 10),
@@ -1316,8 +1334,9 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             icon: focus.isMicroTaskRunning
                 ? Icons.hourglass_top_rounded
                 : Icons.play_arrow_rounded,
-            onPressed:
-                focus.isMicroTaskRunning ? null : focus.continueFromMicroTask,
+            onPressed: focus.isMicroTaskRunning || focus.runCommandBusy
+                ? null
+                : () => _tryWarmup(focus, startTimer: true),
           ),
           const SizedBox(height: 8),
           SecondaryCta(
@@ -1370,7 +1389,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           SecondaryCta(
             label: 'Khởi động 2 phút',
             icon: Icons.spa_outlined,
-            onPressed: focus.runCommandBusy ? null : focus.showMicroTask,
+            onPressed: focus.runCommandBusy ? null : () => _tryWarmup(focus),
           ),
           if (session.taskId != null && session.taskId!.isNotEmpty) ...[
             const SizedBox(height: 6),

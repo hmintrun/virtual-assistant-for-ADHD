@@ -568,7 +568,7 @@ void main() {
     testWidgets(
       'FocusScreen renders Khởi động 2 phút on ready and Về trang chủ on post-skip ended',
       (tester) async {
-        final start = DateTime(2027, 4, 1, 9, 0);
+        final start = DateTime.now().add(const Duration(minutes: 5));
         final session = FocusSessionInfo(
           sessionId: 'sess-ux',
           taskTitle: 'Viết báo cáo',
