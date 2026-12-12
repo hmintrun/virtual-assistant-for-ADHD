@@ -2760,6 +2760,9 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
               "status": "deficit",
               "confirmable": false,
               "deficit_seconds": 3600,
+              "required_seconds": null,
+              "suggestion_day_count": null,
+              "blocking_details": [],
               "blocking_reasons": [
                 {
                   "code": "INSUFFICIENT_FREE_TIME",

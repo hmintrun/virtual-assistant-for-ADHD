@@ -47,6 +47,7 @@ from app.schemas.calendar import (
     CalendarRefreshRequest,
     CalendarRefreshResponse,
     CalendarSelectionUpdateRequest,
+    CalendarSlotSelection,
     CalendarSyncJobRead,
     CalendarSyncJobRetryRequest,
     EventChangeConfirmRequest,
@@ -67,6 +68,7 @@ from app.services.calendar_sync_worker import (
     get_connection_sync_lock,
     process_calendar_sync_jobs,
 )
+from app.services.draft.calendar_review import read_source_key
 from app.services.google_calendar_client import CalendarAuthError, CalendarClientError
 from app.services.planning.availability import compute_free_slot_suggestions
 from app.services.planning.calendar_ingestion import normalize_google_event
@@ -604,6 +606,7 @@ async def get_free_slot_suggestions(
         )
 
     conn_id = conn.id
+    account_ref = conn.account_ref
     owner_uuid = _resolve_uuid(current_user.user_id)
     if google_calendar_ids is not None:
         calendar_ids = [cid.strip() for cid in google_calendar_ids if cid and cid.strip()]
@@ -683,6 +686,13 @@ async def get_free_slot_suggestions(
         active_end_local=active_end_local.strip(),
         min_slot_minutes=min_slot_minutes,
     )
+
+    source_key = read_source_key(conn_id, account_ref, calendar_ids)
+    for slot in slots:
+        slot.selection = CalendarSlotSelection(
+            connection_id=conn_id, read_source_key=source_key,
+            start_at=slot.start_at, end_at=slot.end_at,
+        )
 
     data = FreeSlotSuggestionsResponse(
         connection_id=str(conn_id),

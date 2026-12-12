@@ -30,6 +30,7 @@ from app.schemas.draft import (
 )
 from app.services.command_service import durable_command
 from app.services.draft._facade import get_lock_owner
+from app.services.draft.calendar_review import validate_selections
 from app.services.draft.evaluation import (
     _assert_draft_not_confirmed,
     _build_initial_summary,
@@ -81,7 +82,10 @@ async def create_draft(
     issues, can_plan = await _evaluate_summary_for_user(summary, user_id, db)
     summary = summary.model_copy(update={"clarification_issues": issues, "can_plan": can_plan})
     stage = "summary_review" if summary.can_plan else "collecting"
+    if payload.calendar_selections:
+        await validate_selections(db, uid, summary.availability, payload.calendar_selections)
     new_draft = PlanningDraft(
+        calendar_selections=payload.calendar_selections,
         draft_id=new_draft_id,
         client_draft_id=payload.client_draft_id,
         stage=stage,
@@ -455,6 +459,14 @@ async def patch_draft(
                 }
             )
 
+    selections = draft.calendar_selections
+    if "calendar_selections" in changes_fields:
+        selections = payload.changes.calendar_selections
+        if selections:
+            assert db is not None
+            await validate_selections(db, resolve_user_uuid(user_id), new_summary.availability, selections)
+        summary_changed = summary_changed or selections != draft.calendar_selections
+
     # Quy tắc tăng revision đúng một lần cho mỗi lần ghi thực sự thay đổi đầu vào
     any_input_changed = raw_input_changed or summary_changed or proposal_changed
     new_planning_input_revision = (
@@ -496,6 +508,7 @@ async def patch_draft(
                 next_context.pop("field_proposals", None)
     updated_draft = draft.model_copy(
         update={
+            "calendar_selections": selections,
             "raw_input": new_raw_input,
             "ai_context": next_context,
             "summary": new_summary,

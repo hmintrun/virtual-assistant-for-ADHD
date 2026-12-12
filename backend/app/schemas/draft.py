@@ -5,6 +5,7 @@ from typing import Any, Literal, Self
 from pydantic import Field, model_validator
 
 from app.schemas.availability import DraftAvailability
+from app.schemas.calendar import CalendarSlotReview, CalendarSlotSelection
 from app.schemas.common import (
     ApiModel,
     AvailabilityRef,
@@ -31,6 +32,8 @@ class TaskSummary(ApiModel):
 
 
 class PlanningDraft(ApiModel):
+    calendar_selections: list[CalendarSlotSelection] = Field(default_factory=list)
+    availability_reviews: list[CalendarSlotReview] = Field(default_factory=list)
     ai_context: dict[str, Any] = Field(default_factory=dict, exclude=True)
     draft_id: str = Field(min_length=1)
     client_draft_id: str = Field(min_length=1)
@@ -77,6 +80,7 @@ class SummaryInput(ApiModel):
 
 
 class CreateDraftRequest(ApiModel):
+    calendar_selections: list[CalendarSlotSelection] = Field(default_factory=list, max_length=100)
     client_draft_id: str = Field(min_length=1)
     input_source: Literal["text", "voice", "thought"]
     raw_input: str | None = Field(default=None, min_length=1)
@@ -111,6 +115,7 @@ class SummaryChanges(ApiModel):
 
 
 class DraftChanges(ApiModel):
+    calendar_selections: list[CalendarSlotSelection] = Field(default_factory=list, max_length=100)
     summary: SummaryChanges | None = None
     raw_input: str | None = Field(default=None, min_length=1)
     user_step_proposal: str | None = None
@@ -121,6 +126,10 @@ class DraftChanges(ApiModel):
             raise ValueError(
                 "changes phải chứa ít nhất một trường (raw_input, summary, hoặc user_step_proposal)."
             )
+        if "calendar_selections" in self.model_fields_set and (
+            self.summary is None or "availability" not in self.summary.model_fields_set
+        ):
+            raise ValueError("Cần gửi giờ rảnh cùng danh sách khung đã chọn từ lịch.")
         if "raw_input" in self.model_fields_set and self.raw_input is None:
             raise ValueError("raw_input không được xóa thành null.")
         if "summary" in self.model_fields_set and self.summary is None:

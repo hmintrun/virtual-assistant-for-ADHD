@@ -7414,6 +7414,74 @@
         "title": "CalendarRefreshResponse",
         "description": "Kết quả làm mới, backfill phiên thiếu và đối soát liên kết Google Calendar."
       },
+      "CalendarSlotReview": {
+        "properties": {
+          "selection": {
+            "$ref": "#/components/schemas/CalendarSlotSelection"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "valid",
+              "conflict",
+              "unverified"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "AVAILABLE",
+              "CALENDAR_BUSY",
+              "CALENDAR_UNAVAILABLE",
+              "SOURCE_CHANGED"
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selection",
+          "status",
+          "reason"
+        ],
+        "title": "CalendarSlotReview"
+      },
+      "CalendarSlotSelection": {
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Connection Id"
+          },
+          "read_source_key": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Read Source Key"
+          },
+          "start_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start At"
+          },
+          "end_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "End At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "connection_id",
+          "read_source_key",
+          "start_at",
+          "end_at"
+        ],
+        "title": "CalendarSlotSelection",
+        "description": "Dấu nguồn đọc của một gợi ý cụ thể, chỉ dùng để cảnh báo."
+      },
       "CalendarSource": {
         "properties": {
           "connection_id": {
@@ -9132,6 +9200,14 @@
       },
       "CreateDraftRequest": {
         "properties": {
+          "calendar_selections": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarSlotSelection"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Calendar Selections"
+          },
           "client_draft_id": {
             "type": "string",
             "minLength": 1,
@@ -9845,6 +9921,14 @@
       },
       "DraftChanges": {
         "properties": {
+          "calendar_selections": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarSlotSelection"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Calendar Selections"
+          },
           "summary": {
             "anyOf": [
               {
@@ -10495,6 +10579,16 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Duration Minutes"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalendarSlotSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "binding": {
             "type": "boolean",
@@ -11332,6 +11426,20 @@
       },
       "PlanningDraft": {
         "properties": {
+          "calendar_selections": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarSlotSelection"
+            },
+            "type": "array",
+            "title": "Calendar Selections"
+          },
+          "availability_reviews": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarSlotReview"
+            },
+            "type": "array",
+            "title": "Availability Reviews"
+          },
           "draft_id": {
             "type": "string",
             "minLength": 1,
@@ -11521,6 +11629,90 @@
         "type": "object",
         "title": "PreferenceChanges",
         "description": "Các thay đổi cài đặt đang chờ duyệt (nếu ảnh hưởng lịch tương lai)."
+      },
+      "ProposalBlockingDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "step_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "earliest_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Earliest Start"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "required_slot_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Slot Seconds"
+          },
+          "longest_slot_seconds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Longest Slot Seconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code",
+          "earliest_start",
+          "longest_slot_seconds"
+        ],
+        "title": "ProposalBlockingDetail",
+        "description": "Ràng buộc tại thời điểm tìm khe, trước khi duyệt phương án."
       },
       "ProposalData": {
         "properties": {
@@ -11752,6 +11944,39 @@
               }
             ],
             "title": "Deficit Seconds"
+          },
+          "required_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Seconds",
+            "description": "Tổng giây làm việc đã gồm đệm, chưa cộng nghỉ và gap."
+          },
+          "suggestion_day_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion Day Count",
+            "description": "Số ngày địa phương có khung rảnh dùng để chia gợi ý."
+          },
+          "blocking_details": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalBlockingDetail"
+            },
+            "type": "array",
+            "title": "Blocking Details"
           },
           "blocking_reasons": {
             "items": {

@@ -1,8 +1,9 @@
 # Schema/DTO cho bản chụp ngữ cảnh lập lịch và nguồn lịch bận Google/Manual (CalendarContext - Dòng 61, 62)
 from datetime import datetime
 from typing import Any, Literal
+from uuid import UUID
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 
 from app.schemas.availability import DraftAvailability
 from app.schemas.common import AvailabilityRef, StrictSchema, TimeInterval
@@ -297,12 +298,28 @@ class EventChangeConfirmRequest(StrictSchema):
     source_revisions: dict[str, Any] | None = None
 
 
+class CalendarSlotSelection(StrictSchema):
+    """Dấu nguồn đọc của một gợi ý cụ thể, chỉ dùng để cảnh báo."""
+
+    connection_id: UUID
+    read_source_key: str = Field(pattern=r"^[0-9a-f]{64}$")
+    start_at: AwareDatetime
+    end_at: AwareDatetime
+
+
+class CalendarSlotReview(StrictSchema):
+    selection: CalendarSlotSelection
+    status: Literal["valid", "conflict", "unverified"]
+    reason: Literal["AVAILABLE", "CALENDAR_BUSY", "CALENDAR_UNAVAILABLE", "SOURCE_CHANGED"]
+
+
 class FreeSlotSuggestionItem(StrictSchema):
     """Một khung giờ rảnh gợi ý (non-binding) trích xuất bằng Python từ Google Calendar & lịch ProPlan (Issue #98)."""
 
     start_at: datetime
     end_at: datetime
     duration_minutes: int = Field(ge=1)
+    selection: CalendarSlotSelection | None = None
     binding: Literal[False] = False
     source: Literal["google_calendar_suggestion"] = "google_calendar_suggestion"
 
