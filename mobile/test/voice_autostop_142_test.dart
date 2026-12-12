@@ -100,7 +100,7 @@ class _FakeSpeech extends Fake implements SpeechToText {
 // ---------------------------------------------------------------------------
 
 /// Mic giả điều khiển được: treo khi bật, trả false, báo lỗi, gửi chữ, xong.
-class _ScriptedListener implements PlanCommandListener {
+class _ScriptedListener extends PlanCommandListener {
   _ScriptedListener({this.hangOnStart = false, this.startResult = true});
 
   final bool hangOnStart;

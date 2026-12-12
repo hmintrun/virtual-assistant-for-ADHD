@@ -391,6 +391,9 @@ class OnDeviceSpeechService {
   final Duration maxListen;
 
   Future<bool>? _initializing;
+  Future<void>? _flushingStoppedFinal;
+  bool _awaitingSpeechFinal = false;
+  bool _pendingStoppedFinal = false;
   void Function(String words, bool isFinal)? _onWords;
   void Function(String)? _onError;
   void Function()? _onDone;
@@ -433,12 +436,15 @@ class OnDeviceSpeechService {
 
   Future<void> _stopNative() async {
     final owner = _listenOwner[_speech];
+    _pendingStoppedFinal = _pendingStoppedFinal || _awaitingSpeechFinal;
+    _awaitingSpeechFinal = false;
     try {
       await _speech.stop().timeout(const Duration(seconds: 1));
     } catch (_) {
       try {
         if (_listenOwner[_speech] != owner) return;
         await _speech.cancel().timeout(const Duration(milliseconds: 500));
+        if (_listenOwner[_speech] == owner) _pendingStoppedFinal = false;
       } catch (_) {}
     }
   }
@@ -456,7 +462,13 @@ class OnDeviceSpeechService {
   }
 
   void _handleSpeechResult(String words, bool isFinal) {
+    final generation = _generation;
+    if (isFinal) {
+      _awaitingSpeechFinal = false;
+      _pendingStoppedFinal = false;
+    }
     _onWords?.call(words, isFinal);
+    if (generation != _generation) return;
     final text = words.trim();
     if (text.isNotEmpty) {
       _hasRecognizedSpeech = true;
@@ -505,13 +517,19 @@ class OnDeviceSpeechService {
     if (current != null) return current;
     final pending = _speech.initialize(
       onError: (error) {
+        if (!_awaitingSpeechFinal || _doneFired) return;
+        _awaitingSpeechFinal = false;
         _clearTimers();
         _sessionActive = false;
         _doneFired = true;
         _onError?.call(error.errorMsg);
       },
       onStatus: (status) {
-        if (status == SpeechToText.doneStatus) _notifyDoneOnce();
+        if (status != SpeechToText.doneStatus) return;
+        final active = _awaitingSpeechFinal;
+        _awaitingSpeechFinal = false;
+        _pendingStoppedFinal = false;
+        if (active) _notifyDoneOnce();
       },
     );
     _initializing = pending;
@@ -558,12 +576,18 @@ class OnDeviceSpeechService {
       return false;
     } catch (_) {
       if (generation != _generation) return false;
+      _awaitingSpeechFinal = false;
       onError('Chưa bật được nhận diện giọng nói trên máy.');
       return false;
     }
     if (localeId == null || generation != _generation) return false;
+    if (_doneFired) return true;
     _sessionActive = true;
-    _noSpeechTimer = Timer(noSpeechTimeout, () => unawaited(_autoStop()));
+    if (_hasRecognizedSpeech) {
+      _silenceTimer = Timer(silenceTimeout, () => unawaited(_autoStop()));
+    } else {
+      _noSpeechTimer = Timer(noSpeechTimeout, () => unawaited(_autoStop()));
+    }
     _maxListenTimer = Timer(maxListen, () => unawaited(_autoStop()));
     return true;
   }
@@ -576,6 +600,22 @@ class OnDeviceSpeechService {
   }) async {
     if (!await _initialize()) return null;
     if (generation != _generation) return null;
+
+    // speech_to_text replaces the native listener on listen(). Drain the
+    // previous final result before installing a listener for this turn.
+    if (_pendingStoppedFinal || _flushingStoppedFinal != null) {
+      final flushing = _flushingStoppedFinal ??=
+          _speech.cancel().timeout(const Duration(seconds: 1));
+      try {
+        await flushing;
+      } finally {
+        if (identical(_flushingStoppedFinal, flushing)) {
+          _flushingStoppedFinal = null;
+        }
+      }
+      if (generation != _generation) return null;
+      _pendingStoppedFinal = false;
+    }
 
     // On web, locales() returns the current recognizer language, which may be unset.
     var localeId = 'vi-VN';
@@ -596,6 +636,7 @@ class OnDeviceSpeechService {
 
     final owner = Object();
     _listenOwner[_speech] = owner;
+    _awaitingSpeechFinal = true;
     await _speech.listen(
       listenOptions: SpeechListenOptions(
         listenMode: ListenMode.dictation,
@@ -635,16 +676,12 @@ class OnDeviceSpeechService {
     _clearTimers();
     _sessionActive = false;
     _doneFired = true;
-    return _speech.cancel();
+    _awaitingSpeechFinal = false;
+    _pendingStoppedFinal = false;
+    return _flushingStoppedFinal ?? _speech.cancel();
   }
 
-  Future<void> dispose() {
-    _generation++;
-    _clearTimers();
-    _sessionActive = false;
-    _doneFired = true;
-    return _speech.cancel();
-  }
+  Future<void> dispose() => cancel();
 }
 
 class VoiceTranscriptionService {

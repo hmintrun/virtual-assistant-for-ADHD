@@ -107,7 +107,7 @@ class _FakeSpeaker implements PlanSpeaker {
   Future<void> stop() async {}
 }
 
-class _FakeListener implements PlanCommandListener {
+class _FakeListener extends PlanCommandListener {
   @override
   Future<bool> start({
     required void Function(String words, bool isFinal) onWords,
