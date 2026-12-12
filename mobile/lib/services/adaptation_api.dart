@@ -7,6 +7,7 @@ import '../core/api_client.dart';
 class AdaptationApi {
   AdaptationApi(this._api);
   final ApiClient _api;
+  ApiClient get client => _api;
   static const _storage = FlutterSecureStorage();
 
   Future<void> cacheProposal(Map<String, dynamic>? proposal) async {
@@ -50,6 +51,31 @@ class AdaptationApi {
     }
   }
 
+  /// Replay variant of [createProposal] that forces a fresh `Idempotency-Key`
+  /// when regenerating a proposal after expanding availability.
+  Future<Map<String, dynamic>> createFreshProposal(
+    String runId,
+    String reason, {
+    String? requestText,
+  }) async {
+    try {
+      return await _createProposal(
+        runId,
+        reason,
+        requestText,
+        freshIdempotencyKey: true,
+      );
+    } on ApiException catch (error) {
+      if (error.statusCode != 409 || error.code != 'REVISION_CONFLICT') rethrow;
+      return _createProposal(
+        runId,
+        reason,
+        requestText,
+        freshIdempotencyKey: true,
+      );
+    }
+  }
+
   /// Creates a UF6 proposal directly from a confirmed task's `source_revisions`
   /// (e.g. `expand_next_horizon`, `missed_start`, or `early_completion_pull_forward`).
   Future<Map<String, dynamic>> createProposalForTask({
@@ -59,18 +85,60 @@ class AdaptationApi {
     List<String>? allowedTaskIds,
     String? requestText,
     Map<String, dynamic>? manualEdits,
+  }) =>
+      _createProposalForTaskInternal(
+        taskId: taskId,
+        reason: reason,
+        sourceRevisions: sourceRevisions,
+        allowedTaskIds: allowedTaskIds,
+        requestText: requestText,
+        manualEdits: manualEdits,
+        freshIdempotencyKey: false,
+      );
+
+  /// Replay variant of [createProposalForTask] using a fresh `Idempotency-Key`.
+  Future<Map<String, dynamic>> createFreshProposalForTask({
+    required String taskId,
+    required String reason,
+    Map<String, int>? sourceRevisions,
+    List<String>? allowedTaskIds,
+    String? requestText,
+    Map<String, dynamic>? manualEdits,
+  }) =>
+      _createProposalForTaskInternal(
+        taskId: taskId,
+        reason: reason,
+        sourceRevisions: sourceRevisions,
+        allowedTaskIds: allowedTaskIds,
+        requestText: requestText,
+        manualEdits: manualEdits,
+        freshIdempotencyKey: true,
+      );
+
+  Future<Map<String, dynamic>> _createProposalForTaskInternal({
+    required String taskId,
+    required String reason,
+    Map<String, int>? sourceRevisions,
+    List<String>? allowedTaskIds,
+    String? requestText,
+    Map<String, dynamic>? manualEdits,
+    required bool freshIdempotencyKey,
   }) async {
     Future<Map<String, dynamic>> send(Map<String, dynamic> revisions) =>
-        _command('/proposals', {
-          'trigger_reason': reason,
-          'target_task_id': taskId,
-          'allowed_task_ids': allowedTaskIds ?? [taskId],
-          'expected_base_schedule_revision': revisions['schedule'] ?? 0,
-          'expected_source_revisions': revisions,
-          if (manualEdits != null) 'manual_edits': manualEdits,
-          if (requestText != null && requestText.isNotEmpty)
-            'request_text': requestText,
-        });
+        _command(
+          '/proposals',
+          {
+            'trigger_reason': reason,
+            'target_task_id': taskId,
+            'allowed_task_ids': allowedTaskIds ?? [taskId],
+            'expected_base_schedule_revision': revisions['schedule'] ?? 0,
+            'expected_source_revisions': revisions,
+            if (manualEdits != null) 'manual_edits': manualEdits,
+            if (requestText != null && requestText.isNotEmpty)
+              'request_text': requestText,
+          },
+          freshIdempotencyKey: freshIdempotencyKey,
+        );
 
     Future<Map<String, dynamic>> loadRevisionsAndSend() async {
       final task = await _api.getData('/tasks/${Uri.encodeComponent(taskId)}');
@@ -138,20 +206,28 @@ class AdaptationApi {
   }
 
   Future<Map<String, dynamic>> _createProposal(
-      String runId, String reason, String? requestText) async {
+    String runId,
+    String reason,
+    String? requestText, {
+    bool freshIdempotencyKey = false,
+  }) async {
     final context = await _api.getData(
         '/runs/${Uri.encodeComponent(runId)}/upcoming-schedule-context');
     final taskId = context['task_id'] as String;
     final revisions = context['source_revisions'] as Map;
-    return _command('/proposals', {
-      'trigger_reason': reason,
-      'target_task_id': taskId,
-      'allowed_task_ids': [taskId],
-      'expected_base_schedule_revision': revisions['schedule'],
-      'expected_source_revisions': revisions,
-      if (requestText != null && requestText.isNotEmpty)
-        'request_text': requestText,
-    });
+    return _command(
+      '/proposals',
+      {
+        'trigger_reason': reason,
+        'target_task_id': taskId,
+        'allowed_task_ids': [taskId],
+        'expected_base_schedule_revision': revisions['schedule'],
+        'expected_source_revisions': revisions,
+        if (requestText != null && requestText.isNotEmpty)
+          'request_text': requestText,
+      },
+      freshIdempotencyKey: freshIdempotencyKey,
+    );
   }
 
   Future<Map<String, dynamic>> updateProposal(
@@ -223,10 +299,14 @@ class AdaptationApi {
 
   Future<Map<String, dynamic>> _command(
     String path,
-    Map<String, dynamic> body,
-  ) =>
-      _api.postData(path,
-          data: body,
-          idempotencyKey:
-              ApiClient.stableIdempotencyKey(path, body.toString()));
+    Map<String, dynamic> body, {
+    bool freshIdempotencyKey = false,
+  }) =>
+      _api.postData(
+        path,
+        data: body,
+        idempotencyKey: freshIdempotencyKey
+            ? ApiClient.newIdempotencyKey('proposal_replay')
+            : ApiClient.stableIdempotencyKey(path, body.toString()),
+      );
 }
