@@ -266,4 +266,73 @@ void main() {
       '[api] PATCH /drafts/draft-81 date_overrides=${sentAvail['date_overrides']} == 2 merged UI slots PASS',
     );
   });
+
+  testWidgets(
+      'TaskSummaryScreen merges slots and shows snackbar when editing an existing slot to overlap',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final task = TaskProvider();
+    addTearDown(task.dispose);
+    final now = DateTime.now();
+    final tomorrow =
+        DateTime(now.year, now.month, now.day).add(const Duration(days: 1));
+    await task.openServerDraft(
+      const PlanningDraftModel(
+        draftId: 'draft-81-edit-merge',
+        stage: 'collecting',
+        summary: {'title': 'Tổng hợp tài liệu', 'scope': '5 phần'},
+        summaryRevision: 1,
+        planningInputRevision: 1,
+        inputSource: 'text',
+        rawInput: 'Tổng hợp tài liệu',
+      ),
+    );
+    task.setDeadline(tomorrow.add(const Duration(days: 4)));
+    task.setAvailabilitySlots([
+      AvailabilitySlot(
+        start:
+            DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 9, 0).toUtc(),
+        end: DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 11, 0)
+            .toUtc(),
+      ),
+      AvailabilitySlot(
+        start: DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 12, 0)
+            .toUtc(),
+        end: DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 14, 0)
+            .toUtc(),
+      ),
+    ]);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<TaskProvider>.value(
+        value: task,
+        child: MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: const TaskSummaryScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final chip0Finder = find.byKey(const ValueKey('availability-slot-chip-0'));
+    await tester.ensureVisible(chip0Finder);
+    await tester.tap(chip0Finder);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('+1 giờ'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(PrimaryCta, 'Lưu thay đổi'));
+    await tester.pumpAndSettle();
+
+    expect(task.editableAvailabilitySlots, hasLength(1));
+    expect(task.editableAvailabilitySlots.first.start.toLocal().hour, 9);
+    expect(task.editableAvailabilitySlots.first.end.toLocal().hour, 14);
+    expect(find.byType(InputChip), findsOneWidget);
+    expect(find.text('Đã gộp khung giờ trùng lặp.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

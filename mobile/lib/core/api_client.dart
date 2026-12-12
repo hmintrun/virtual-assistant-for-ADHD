@@ -254,7 +254,7 @@ class ApiClient {
         data: data,
         queryParameters: queryParameters,
         options: Options(
-          headers: idempotent
+          headers: (idempotent || idempotencyKey != null)
               ? {
                   'Idempotency-Key':
                       idempotencyKey ?? newIdempotencyKey('mobile_delete'),

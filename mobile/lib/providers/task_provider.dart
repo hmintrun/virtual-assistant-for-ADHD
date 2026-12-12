@@ -538,18 +538,33 @@ class TaskProvider extends ChangeNotifier {
       }
       final savedTask = data['confirmed_task'] as Map<String, dynamic>?;
       final savedTaskId = savedTask?['task_id'] as String?;
-      if (savedTaskId != null) {
+      final resolvedTaskId = savedTaskId ?? _draft?.confirmedTaskId;
+      var confirmedTaskMissingOnServer = false;
+      if (resolvedTaskId != null && resolvedTaskId.isNotEmpty) {
         try {
           _confirmedTask = await _accept(
-            _planningApi.getTask(savedTaskId),
+            _planningApi.getTask(resolvedTaskId),
             revision,
           );
           _confirmed = true;
           _planLocked = true;
         } on ApiException catch (error) {
           if (error.code == 'REQUEST_SUPERSEDED') rethrow;
+          if (error.statusCode == 404) {
+            confirmedTaskMissingOnServer = true;
+          }
           // Do not show a cached task as confirmed if the server no longer has it.
         }
+      }
+      if (_isConfirmedDraft(_draft) &&
+          (confirmedTaskMissingOnServer ||
+              resolvedTaskId == null ||
+              resolvedTaskId.isEmpty)) {
+        clearDraft();
+        return;
+      }
+      if (_isConfirmedDraft(_draft)) {
+        _planLocked = true;
       }
       await _persist();
       notifyListeners();
@@ -583,8 +598,15 @@ class TaskProvider extends ChangeNotifier {
     });
   }
 
+  bool _isConfirmedDraft(PlanningDraftModel? d) =>
+      d != null &&
+      (d.stage == 'confirmed' ||
+          (d.confirmedTaskId != null && d.confirmedTaskId!.isNotEmpty));
+
   bool get hasUnconfirmedDraft =>
-      !_planLocked && (_draft != null || _title.trim().isNotEmpty);
+      !_planLocked &&
+      !_isConfirmedDraft(_draft) &&
+      (_draft != null || _title.trim().isNotEmpty);
 
   Future<void> analyzeThoughtDraft(PlanningDraftModel draft) async {
     if (draft.stage == 'confirmed') {
@@ -2264,7 +2286,7 @@ class TaskProvider extends ChangeNotifier {
   Future<void> deleteCurrentDraft() async {
     if (_isApiBusy) return;
     final draft = _draft;
-    if (draft != null && draft.confirmedTaskId == null) {
+    if (draft != null && !_isConfirmedDraft(draft)) {
       _isApiBusy = true;
       _apiError = null;
       notifyListeners();
@@ -2272,9 +2294,8 @@ class TaskProvider extends ChangeNotifier {
         await _planningApi.deleteDraft(draft.draftId);
       } on ApiException catch (error) {
         if (error.isConfirmedDraftTransition) {
-          _apiError = 'Bản nháp này đã được chốt thành công việc.';
-          notifyListeners();
-          unawaited(restoreBackendState());
+          _isApiBusy = false;
+          clearDraft();
           return;
         }
         if (error.statusCode != 404) {
@@ -2297,15 +2318,10 @@ class TaskProvider extends ChangeNotifier {
   }
 
   void clearConfirmedTaskIfMatches(String taskId) {
-    if (_confirmedTask?.taskId != taskId) return;
-    _confirmedTask = null;
-    _calendarSyncState = null;
-    _confirmedScheduleRevision = null;
-    _needsFeasibilityRecheck = false;
-    _planLocked = false;
-    _confirmed = false;
-    unawaited(_persist());
-    notifyListeners();
+    final matchesConfirmed = _confirmedTask?.taskId == taskId;
+    final matchesDraft = _draft?.confirmedTaskId == taskId;
+    if (!matchesConfirmed && !matchesDraft) return;
+    clearDraft();
   }
 
   Future<List<PlanningDraftModel>> fetchOpenDrafts() async {

@@ -1474,196 +1474,32 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       sessions: sessions,
     );
     final rationale = CandidateReviewScreen.formatStepRationale(step);
-    var title = step['title'] as String? ?? '';
-    var output = step['expected_output'] as String? ?? '';
-    var minutes = ((step['estimated_base_seconds'] as int? ?? 1500) / 60)
-        .round()
-        .toString();
-    final minutesController = TextEditingController(text: minutes);
-    final form = GlobalKey<FormState>();
-    bool? save;
-    try {
-      save = await showModalBottomSheet<bool>(
-        context: context,
-        isScrollControlled: true,
-        showDragHandle: true,
-        builder: (sheetContext) => SafeArea(
-          child: StatefulBuilder(
-            builder: (sheetContext, setSheetState) {
-              final selectedMin = int.tryParse(minutes.trim());
-              return SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  8,
-                  20,
-                  MediaQuery.viewInsetsOf(sheetContext).bottom + 20,
-                ),
-                child: Form(
-                  key: form,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Chỉnh bước kế hoạch',
-                          style: Theme.of(sheetContext).textTheme.titleLarge),
-                      if (durationBreakdown != null || rationale != null) ...[
-                        const SizedBox(height: 10),
-                        MelbelCard(
-                          key: const ValueKey('step-editor-rationale-card'),
-                          elevated: false,
-                          borderRadius: MelbelMetrics.miniCardRadius,
-                          tone: MelbelCardTone.muted,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Icon(
-                                Icons.schedule_rounded,
-                                size: 18,
-                                color: sheetContext.melbel.accentInk,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    if (durationBreakdown != null)
-                                      Text(
-                                        'Cách tính: $durationBreakdown',
-                                        style: Theme.of(sheetContext)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(
-                                              color:
-                                                  sheetContext.melbel.onSurface,
-                                              fontWeight: FontWeight.w600,
-                                              fontFeatures: const [
-                                                FontFeature.tabularFigures(),
-                                              ],
-                                            ),
-                                      ),
-                                    if (rationale != null) ...[
-                                      if (durationBreakdown != null)
-                                        const SizedBox(height: 4),
-                                      Text(
-                                        durationBreakdown == null
-                                            ? 'Cách tính: $rationale'
-                                            : rationale,
-                                        style: Theme.of(sheetContext)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(
-                                              color: sheetContext
-                                                  .melbel.onSurfaceVariant,
-                                              height: 1.35,
-                                            ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 14),
-                      TextFormField(
-                        initialValue: title,
-                        minLines: 1,
-                        maxLines: 3,
-                        decoration: const InputDecoration(
-                          labelText: 'Tên bước',
-                        ),
-                        onChanged: (value) => title = value,
-                        validator: (value) => (value ?? '').trim().isEmpty
-                            ? 'Nhập tên bước.'
-                            : null,
-                      ),
-                      const SizedBox(height: 12),
-                      TextFormField(
-                        initialValue: output,
-                        minLines: 1,
-                        maxLines: null,
-                        decoration: const InputDecoration(
-                          labelText: 'Kết quả mong muốn',
-                        ),
-                        onChanged: (value) => output = value,
-                        validator: (value) => (value ?? '').trim().isEmpty
-                            ? 'Nhập kết quả bạn muốn đạt.'
-                            : null,
-                      ),
-                      const SizedBox(height: 12),
-                      const MelbelFieldLabel('Thời lượng ước tính (phút)'),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          for (final preset in const [15, 25, 30, 45, 60])
-                            ChoiceChip(
-                              label: Text('${preset}p'),
-                              selected: selectedMin == preset,
-                              onSelected: (_) {
-                                minutes = '$preset';
-                                minutesController.text = minutes;
-                                minutesController.selection =
-                                    TextSelection.collapsed(
-                                        offset: minutes.length);
-                                setSheetState(() {});
-                              },
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      TextFormField(
-                        controller: minutesController,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          hintText: 'Thời lượng ước tính (phút)',
-                          floatingLabelBehavior: FloatingLabelBehavior.never,
-                        ),
-                        onChanged: (value) {
-                          minutes = value;
-                          setSheetState(() {});
-                        },
-                        validator: (value) =>
-                            (int.tryParse(value?.trim() ?? '') ?? 0) < 1
-                                ? 'Nhập số phút từ 1 trở lên.'
-                                : null,
-                      ),
-                      const SizedBox(height: 16),
-                      PrimaryCta(
-                        label: 'Gửi thay đổi',
-                        onPressed: () {
-                          if (form.currentState!.validate())
-                            Navigator.pop(sheetContext, true);
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      SecondaryCta(
-                        label: 'Để sau',
-                        onPressed: () => Navigator.pop(sheetContext, false),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      );
-    } finally {
-      minutesController.dispose();
-    }
-    if (save != true || !context.mounted) return;
+    final initialTitle = step['title'] as String? ?? '';
+    final initialOutput = step['expected_output'] as String? ?? '';
+    final initialMinutes =
+        ((step['estimated_base_seconds'] as int? ?? 1500) / 60)
+            .round()
+            .toString();
+    final result = await showModalBottomSheet<
+        ({String title, String output, int minutes})>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _CandidateStepEditSheet(
+        initialTitle: initialTitle,
+        initialOutput: initialOutput,
+        initialMinutes: initialMinutes,
+        durationBreakdown: durationBreakdown,
+        rationale: rationale,
+      ),
+    );
+    if (result == null || !context.mounted) return;
     try {
       await task.editCandidateStep(
         clientStepKey: step['client_step_key'] as String,
-        title: title.trim(),
-        expectedOutput: output.trim(),
-        estimatedBaseSeconds: int.parse(minutes.trim()) * 60,
+        title: result.title,
+        expectedOutput: result.output,
+        estimatedBaseSeconds: result.minutes * 60,
       );
     } catch (error) {
       if (context.mounted) {
@@ -1904,5 +1740,212 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         showMelbelSnackBar(context, 'Chưa tạo được phương án: $error');
       }
     }
+  }
+}
+
+class _CandidateStepEditSheet extends StatefulWidget {
+  const _CandidateStepEditSheet({
+    required this.initialTitle,
+    required this.initialOutput,
+    required this.initialMinutes,
+    this.durationBreakdown,
+    this.rationale,
+  });
+
+  final String initialTitle;
+  final String initialOutput;
+  final String initialMinutes;
+  final String? durationBreakdown;
+  final String? rationale;
+
+  @override
+  State<_CandidateStepEditSheet> createState() =>
+      _CandidateStepEditSheetState();
+}
+
+class _CandidateStepEditSheetState extends State<_CandidateStepEditSheet> {
+  final _form = GlobalKey<FormState>();
+  late String _title = widget.initialTitle;
+  late String _output = widget.initialOutput;
+  late String _minutes = widget.initialMinutes;
+  late final TextEditingController _minutesController =
+      TextEditingController(text: widget.initialMinutes);
+
+  @override
+  void dispose() {
+    _minutesController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selectedMin = int.tryParse(_minutes.trim());
+    final durationBreakdown = widget.durationBreakdown;
+    final rationale = widget.rationale;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          8,
+          20,
+          MediaQuery.viewInsetsOf(context).bottom + 20,
+        ),
+        child: Form(
+          key: _form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Chỉnh bước kế hoạch',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              if (durationBreakdown != null || rationale != null) ...[
+                const SizedBox(height: 10),
+                MelbelCard(
+                  key: const ValueKey('step-editor-rationale-card'),
+                  elevated: false,
+                  borderRadius: MelbelMetrics.miniCardRadius,
+                  tone: MelbelCardTone.muted,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.schedule_rounded,
+                        size: 18,
+                        color: context.melbel.accentInk,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (durationBreakdown != null)
+                              Text(
+                                'Cách tính: $durationBreakdown',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      color: context.melbel.onSurface,
+                                      fontWeight: FontWeight.w600,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                              ),
+                            if (rationale != null) ...[
+                              if (durationBreakdown != null)
+                                const SizedBox(height: 4),
+                              Text(
+                                durationBreakdown == null
+                                    ? 'Cách tính: $rationale'
+                                    : rationale,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      color: context.melbel.onSurfaceVariant,
+                                      height: 1.35,
+                                    ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 14),
+              TextFormField(
+                initialValue: _title,
+                minLines: 1,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Tên bước',
+                ),
+                onChanged: (value) => _title = value,
+                validator: (value) =>
+                    (value ?? '').trim().isEmpty ? 'Nhập tên bước.' : null,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                initialValue: _output,
+                minLines: 1,
+                maxLines: null,
+                decoration: const InputDecoration(
+                  labelText: 'Kết quả mong muốn',
+                ),
+                onChanged: (value) => _output = value,
+                validator: (value) => (value ?? '').trim().isEmpty
+                    ? 'Nhập kết quả bạn muốn đạt.'
+                    : null,
+              ),
+              const SizedBox(height: 12),
+              const MelbelFieldLabel('Thời lượng ước tính (phút)'),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final preset in const [15, 25, 30, 45, 60])
+                    ChoiceChip(
+                      label: Text('${preset}p'),
+                      selected: selectedMin == preset,
+                      onSelected: (_) {
+                        setState(() {
+                          _minutes = '$preset';
+                          _minutesController.text = _minutes;
+                          _minutesController.selection =
+                              TextSelection.collapsed(offset: _minutes.length);
+                        });
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: _minutesController,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  hintText: 'Thời lượng ước tính (phút)',
+                  floatingLabelBehavior: FloatingLabelBehavior.never,
+                ),
+                onChanged: (value) => setState(() => _minutes = value),
+                validator: (value) =>
+                    (int.tryParse(value?.trim() ?? '') ?? 0) < 1
+                        ? 'Nhập số phút từ 1 trở lên.'
+                        : null,
+              ),
+              const SizedBox(height: 16),
+              PrimaryCta(
+                label: 'Gửi thay đổi',
+                onPressed: () {
+                  if (_form.currentState!.validate()) {
+                    Navigator.pop(
+                      context,
+                      (
+                        title: _title.trim(),
+                        output: _output.trim(),
+                        minutes: int.parse(_minutes.trim()),
+                      ),
+                    );
+                  }
+                },
+              ),
+              const SizedBox(height: 8),
+              SecondaryCta(
+                label: 'Để sau',
+                onPressed: () => Navigator.pop(context),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
