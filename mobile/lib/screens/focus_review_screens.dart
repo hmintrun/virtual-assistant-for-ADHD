@@ -84,6 +84,22 @@ class ReviewHeader extends StatelessWidget {
   }
 }
 
+String formatFocusDuration(int seconds) {
+  final safe = seconds < 0 ? 0 : seconds;
+  if (safe == 0) {
+    return '0 phút';
+  }
+  final mins = safe ~/ 60;
+  final secs = safe % 60;
+  if (mins == 0) {
+    return '$secs giây';
+  }
+  if (secs == 0) {
+    return '$mins phút';
+  }
+  return '$mins phút $secs giây';
+}
+
 class ReviewSessionCard extends StatelessWidget {
   const ReviewSessionCard({
     required this.session,
@@ -146,7 +162,8 @@ class ReviewSessionCard extends StatelessWidget {
           if (actualSeconds case final actual?) ...[
             const SizedBox(height: 12),
             Text(
-              'Kế hoạch: ${(session.workSeconds / 60).ceil()} phút · Thực tế: ${actual ~/ 60} phút',
+              'Kế hoạch: ${formatFocusDuration(session.workSeconds)} · '
+              'Thực tế: ${formatFocusDuration(actual)}',
               style: textTheme.bodySmall?.copyWith(
                 color: palette.onSurfaceVariant,
               ),

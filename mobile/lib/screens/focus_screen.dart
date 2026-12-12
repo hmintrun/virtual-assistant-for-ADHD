@@ -2702,6 +2702,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       isScrollControlled: true,
       builder: (_) => _ActualTimeCorrectionSheet(
         initialMinutes: initialMinutes,
+        currentActualSeconds: focus.actualWorkSeconds,
       ),
     );
     if (result == null || !mounted) return;
@@ -4042,9 +4043,13 @@ class _QuickTypeThoughtSheetState extends State<_QuickTypeThoughtSheet> {
 }
 
 class _ActualTimeCorrectionSheet extends StatefulWidget {
-  const _ActualTimeCorrectionSheet({required this.initialMinutes});
+  const _ActualTimeCorrectionSheet({
+    required this.initialMinutes,
+    this.currentActualSeconds,
+  });
 
   final int initialMinutes;
+  final int? currentActualSeconds;
 
   @override
   State<_ActualTimeCorrectionSheet> createState() =>
@@ -4110,7 +4115,10 @@ class _ActualTimeCorrectionSheetState
             ),
             const SizedBox(height: 4),
             Text(
-              'Chọn nhanh hoặc nhập số phút bạn đã làm thực tế.',
+              widget.currentActualSeconds != null
+                  ? 'Đã ghi nhận: ${formatFocusDuration(widget.currentActualSeconds!)}. '
+                      'Chọn nhanh hoặc nhập số phút bạn đã làm thực tế.'
+                  : 'Chọn nhanh hoặc nhập số phút bạn đã làm thực tế.',
               style: textTheme.bodySmall?.copyWith(
                 color: palette.onSurfaceVariant,
               ),
