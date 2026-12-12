@@ -1841,11 +1841,30 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     final task = context.read<TaskProvider>();
     try {
       await task.reviseDeadlineAndRegenerate(revised);
+      final effectiveDeadline = task.deadline ?? revised;
+      _deadlineBefore = effectiveDeadline;
+      final updated = task.candidate;
+      final deficitSec =
+          (updated?.feasibility['deficit_seconds'] as num?)?.toInt() ?? 0;
+      final deficitMin = deficitSec > 0 ? (deficitSec / 60).ceil() : 0;
+      final hasPast = updated != null &&
+          CandidateReviewScreen.hasPastSession(updated, DateTime.now());
+      final deadlineLabel = task.formatDeadline(effectiveDeadline);
+      final String message;
+      if (updated == null) {
+        message =
+            'Đã cập nhật hạn chót đến $deadlineLabel, nhưng chưa nhận được phương án mới.';
+      } else if (updated.isFeasible && !hasPast) {
+        message = 'Đã nới hạn chót đến $deadlineLabel — lịch đã đủ giờ.';
+      } else if (deficitMin > 0) {
+        message =
+            'Đã đổi hạn chót đến $deadlineLabel, nhưng vẫn thiếu ${deficitMin}p trước hạn.';
+      } else {
+        message =
+            'Đã đổi hạn chót đến $deadlineLabel, lịch vẫn chưa đủ giờ trước hạn.';
+      }
       if (context.mounted) {
-        showMelbelSnackBar(
-          context,
-          'Đã nới hạn chót đến ${task.formatDeadline(revised)}',
-        );
+        showMelbelSnackBar(context, message);
       }
     } on ApiException catch (error) {
       if (!context.mounted) return;

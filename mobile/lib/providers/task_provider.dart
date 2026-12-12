@@ -164,6 +164,7 @@ class TaskProvider extends ChangeNotifier {
   PlanningDraftModel? _draft;
   PlanCandidateModel? _candidate;
   TaskModel? _confirmedTask;
+  bool _needsFeasibilityRecheck = false;
   String? _calendarSyncState;
   int? _confirmedScheduleRevision;
   bool get canRefreshCalendarSync =>
@@ -290,6 +291,7 @@ class TaskProvider extends ChangeNotifier {
   String? get decompositionChoice => _decompositionChoice;
   bool get planLocked => _planLocked;
   bool get planSavedForLater => _planSavedForLater;
+  bool get needsFeasibilityRecheck => _needsFeasibilityRecheck;
   PlanningDraftModel? get draft => _draft;
   PlanCandidateModel? get candidate => _candidate;
 
@@ -403,10 +405,59 @@ class TaskProvider extends ChangeNotifier {
       }
     }
     if (grouped.isEmpty) return null;
+
+    // Bảo toàn `weekly_rules` hiện có và gộp thêm khung giờ cùng thứ cho các ngày
+    // chưa có `date_overrides`, tránh nới giờ trên 1 ngày làm mất lịch rảnh gốc.
+    final existingRaw = _availabilityCleared
+        ? null
+        : _draft?.summary['availability'] as JsonMap?;
+    final existingTz = existingRaw?['timezone'];
+    final canReuseExisting = existingRaw != null &&
+        (existingTz == null || existingTz == PlanningApi.defaultTimezone);
+    final existingWeeklyRules = canReuseExisting
+        ? [
+            for (final rule
+                in (existingRaw['weekly_rules'] as List? ?? const []))
+              if (rule is Map)
+                Map<String, dynamic>.from(
+                  jsonDecode(jsonEncode(rule)) as Map,
+                ),
+          ]
+        : const <Map<String, dynamic>>[];
+    if (canReuseExisting) {
+      final existingOverrideDates = <String>{};
+      for (final item in existingRaw['date_overrides'] as List? ?? const []) {
+        if (item is! Map || item['date'] is! String) continue;
+        final date = item['date'] as String;
+        existingOverrideDates.add(date);
+        final intervals = item['intervals'];
+        if (intervals is List && intervals.isEmpty) {
+          grouped.putIfAbsent(date, () => []);
+        }
+      }
+      for (final key in grouped.keys.toList()) {
+        if (existingOverrideDates.contains(key)) continue;
+        final day = DateTime.tryParse(key);
+        if (day == null) continue;
+        for (final rule in existingWeeklyRules) {
+          if (rule['weekday'] != day.weekday) continue;
+          final s = _parseHm(rule['start_local'] as String?);
+          final e = _parseHm(rule['end_local'] as String?);
+          if (s == null || e == null) continue;
+          final startMin = s.$1 * 60 + s.$2;
+          final endMin = e.$1 * 60 + e.$2;
+          if (endMin > startMin) {
+            grouped[key]!.add((startMin: startMin, endMin: endMin));
+          }
+        }
+      }
+    }
+
     final sortedDates = grouped.keys.toList()..sort();
     String fmtMin(int mins) => '${two(mins ~/ 60)}:${two(mins % 60)}';
     return {
       'timezone': PlanningApi.defaultTimezone,
+      if (existingWeeklyRules.isNotEmpty) 'weekly_rules': existingWeeklyRules,
       'date_overrides': [
         for (final key in sortedDates)
           {
@@ -828,6 +879,7 @@ class TaskProvider extends ChangeNotifier {
         revision,
       );
       _candidate = generated;
+      _needsFeasibilityRecheck = false;
       // Chỉ bỏ bản bước mang theo khi đã tạo phương án thành công (lỗi/thử lại
       // vẫn giữ được các bước người dùng đã duyệt).
       if (carried != null) _carriedStepProposal = null;
@@ -953,6 +1005,7 @@ class TaskProvider extends ChangeNotifier {
       _restoreCandidate(previous);
       return (changed: false, question: question);
     }
+    _needsFeasibilityRecheck = true;
     // Giữ các bước (kèm thời lượng) người dùng đã duyệt cho lần tạo phương án
     // kế tiếp từ màn Tóm tắt, để sửa hạn không làm mất chỉnh sửa bước.
     final proposal = stepProposalFrom(previous);
@@ -1060,8 +1113,25 @@ class TaskProvider extends ChangeNotifier {
     if (!deadline.isAfter(DateTime.now())) {
       throw const ApiException('Hãy chọn hạn chót trong tương lai.');
     }
+    final previousDeadline = _deadline;
+    final previousCandidate = _candidate;
+    final previousConfirmed = _confirmed;
+    final previousDraftSaved = _draftSaved;
     setDeadline(deadline);
-    await updateDraftOnBackend();
+    final revision = _editRevision;
+    try {
+      await updateDraftOnBackend();
+    } catch (_) {
+      if (!_disposed && revision == _editRevision) {
+        _deadline = previousDeadline;
+        _candidate = previousCandidate;
+        _confirmed = previousConfirmed;
+        _draftSaved = previousDraftSaved;
+        await _persist();
+        if (!_disposed) notifyListeners();
+      }
+      rethrow;
+    }
     if (!canPlan) {
       throw const ApiException(
         'Đã cập nhật hạn chót mới. Kiểm tra lại giờ rảnh trước khi xếp lịch.',
@@ -2231,6 +2301,7 @@ class TaskProvider extends ChangeNotifier {
     _confirmedTask = null;
     _calendarSyncState = null;
     _confirmedScheduleRevision = null;
+    _needsFeasibilityRecheck = false;
     _planLocked = false;
     _confirmed = false;
     unawaited(_persist());
@@ -2269,6 +2340,7 @@ class TaskProvider extends ChangeNotifier {
     _confirmedTask = null;
     _calendarSyncState = null;
     _confirmedScheduleRevision = null;
+    _needsFeasibilityRecheck = false;
     _planLocked = false;
     _planSavedForLater = false;
     _confirmed = false;
@@ -2341,6 +2413,7 @@ class TaskProvider extends ChangeNotifier {
     _confirmedTask = null;
     _calendarSyncState = null;
     _confirmedScheduleRevision = null;
+    _needsFeasibilityRecheck = false;
     _planLocked = false;
     _planSavedForLater = false;
     unawaited(_deleteDraft());

@@ -121,6 +121,8 @@ class PlanVoiceSummary {
     bool hasAvailability = false,
     String? reviewQuestion,
     List<String> reviewQuestions = const [],
+    bool isFeasibilityAdjustment = false,
+    bool hasPendingChanges = false,
     DateTime? now,
   }) {
     final clock = now ?? DateTime.now();
@@ -167,8 +169,13 @@ class PlanVoiceSummary {
       missingFields: missingFields,
     );
     parts.addAll(questions);
+    final readyPrompt = isFeasibilityAdjustment
+        ? (hasPendingChanges
+            ? 'Mình đã cập nhật thông tin mới. Bạn bấm Tạo phương án để kiểm tra lại xem lịch đã đủ giờ chưa nhé.'
+            : 'Bạn thêm giờ rảnh hoặc chỉnh phạm vi rồi bấm Tạo phương án để kiểm tra lại lịch nhé.')
+        : 'Đủ rồi nè. Bạn bấm Tạo phương án, hoặc chạm Chỉnh sửa rồi nói thêm với mình nhé.';
     parts.add(missing.isEmpty && questions.isEmpty
-        ? 'Đủ rồi nè. Bạn bấm Tạo phương án, hoặc chạm Chỉnh sửa rồi nói thêm với mình nhé.'
+        ? readyPrompt
         : 'Bạn sửa tay ở trên, hoặc chạm Chỉnh sửa rồi nói với mình nhé.');
     return parts.join(' ');
   }
@@ -354,7 +361,11 @@ class PlanVoiceSummary {
     if (changed.isEmpty && removed == 0 && !deadlineMoved) {
       return 'Mình chưa thấy kế hoạch thay đổi. $needsDetailPrompt';
     }
-    final parts = <String>['Mình sửa xong rồi nè.'];
+    final parts = <String>[
+      feasible
+          ? 'Mình sửa xong rồi nè.'
+          : 'Mình đã cập nhật lại, nhưng lịch vẫn chưa đủ giờ.',
+    ];
     if (deadlineMoved) {
       parts.add('Hạn mới là ${spokenMoment(deadline, clock)}.');
     }
