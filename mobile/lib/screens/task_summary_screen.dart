@@ -9,6 +9,7 @@ import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../models/planning_models.dart';
 import '../providers/task_provider.dart';
+import '../services/voice_endpointing.dart';
 import '../services/calendar_api.dart';
 import '../services/plan_voice_intent.dart';
 import '../services/plan_voice_summary.dart';
@@ -191,7 +192,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     _finishListening = finish;
     bool started;
     try {
-      started = await _listener.start(
+      final starting = _listener.start(
         onWords: (words, isFinal) {
           if (finished || stale()) return;
           if (!_isCurrentRoute) {
@@ -208,12 +209,21 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         },
         onDone: finish,
       );
+      // #142: bật mic không trả lời thì tự thoát "Đang nghe…". Chờ lâu hơn
+      // mức hộp thoại xin quyền micro lần đầu để không cắt ngang người dùng.
+      started = await starting.timeout(
+        kVoicePermissionPromptTimeout + const Duration(seconds: 2),
+        onTimeout: () {
+          unawaited(_listener.stop().catchError((_) {}));
+          return false;
+        },
+      );
     } catch (_) {
       started = false;
     }
     if (!started && !finished && !stale()) {
       finish(process: false);
-      if (mounted) showMelbelSnackBar(context, 'Chưa bật được mic trên máy này.');
+      if (mounted) showMelbelSnackBar(context, planVoiceMicUnavailableMessage);
     }
   }
 

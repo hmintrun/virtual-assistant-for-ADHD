@@ -1620,6 +1620,7 @@ class FocusProvider extends ChangeNotifier {
     timer.stop();
     _stopOfflineProbe();
     if (awaitCheckIn && _usesNativeFocus && _isRecording) {
+      _stopFocusSilenceWatch();
       try {
         final saved = await recorder.stopAndFinalize();
         _isRecording = false;
@@ -2189,12 +2190,54 @@ class FocusProvider extends ChangeNotifier {
     }
   }
 
+  // Cất suy nghĩ trong phiên cũng tự dừng khi im (#142): đã nói rồi im
+  // [kVoiceSilenceTimeout] thì lưu; bấm mà chưa nói gì thì bỏ bản thu.
+  StreamSubscription<double>? _focusAmplitudeSub;
+  final SilenceEndpointTracker _focusSilence =
+      SilenceEndpointTracker(noSpeechTimeout: kVoiceNoSpeechTimeout);
+
+  void _stopFocusSilenceWatch() {
+    unawaited(_focusAmplitudeSub?.cancel());
+    _focusAmplitudeSub = null;
+  }
+
+  void _startFocusSilenceWatch() {
+    _stopFocusSilenceWatch();
+    _focusSilence.reset();
+    try {
+      _focusAmplitudeSub = recorder.amplitudeDb().listen(
+        (db) {
+          if (!_isRecording || !_focusSilence.onSample(db, _clock.now())) {
+            return;
+          }
+          _stopFocusSilenceWatch();
+          if (_focusSilence.hasDetectedSpeech) {
+            unawaited(stopAndSaveThought());
+          } else {
+            unawaited(_discardSilentRecording());
+          }
+        },
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Không đọc được âm lượng: vẫn thu, người dùng tự dừng hoặc chạm giới hạn.
+    }
+  }
+
+  Future<void> _discardSilentRecording() async {
+    if (!_isRecording) return;
+    await cancelRecording();
+    _lastError = 'Chưa nghe thấy bạn nói. Giữ nút và nói lại nhé.';
+    _notify();
+  }
+
   Future<void> beginRecording() async {
     if (_isRecording || !isActiveRun || _stage == FocusStage.breakTime) return;
     _lastError = null;
     try {
       await recorder.start();
       _isRecording = true;
+      _startFocusSilenceWatch();
       _notify();
     } catch (error) {
       _lastError = error.toString();
@@ -2206,6 +2249,7 @@ class FocusProvider extends ChangeNotifier {
 
   Future<void> stopAndSaveThought() async {
     if (!_isRecording) return;
+    _stopFocusSilenceWatch();
     try {
       final recording = await recorder.stopAndFinalize();
       _isRecording = false;
@@ -2265,6 +2309,7 @@ class FocusProvider extends ChangeNotifier {
   }
 
   Future<void> _onAutoRecordingSaved(ThoughtRecording recording) async {
+    _stopFocusSilenceWatch();
     _isRecording = false;
     await _saveAudioThought(recording);
     await _persistRun();
@@ -2272,6 +2317,7 @@ class FocusProvider extends ChangeNotifier {
   }
 
   Future<void> cancelRecording() async {
+    _stopFocusSilenceWatch();
     await recorder.cancel();
     _isRecording = false;
     _notify();
@@ -2279,19 +2325,21 @@ class FocusProvider extends ChangeNotifier {
 
   // ---------------------------------------------------------------------------
   // #92: Ghi âm trực tiếp trong Hộp suy nghĩ (ngoài phiên tập trung).
-  // Bấm 1 lần để thu, tự dừng sau 3,8 giây im lặng (sau khi đã nói) hoặc
+  // Bấm 1 lần để thu, tự lưu sau [kVoiceSilenceTimeout] im lặng (sau khi đã
+  // nói), bỏ bản thu nếu chưa nói gì sau [kVoiceNoSpeechTimeout], hoặc dừng ở
   // [inboxMaxRecording]; bấm lại để dừng sớm. Chỉ lưu file thô trên máy +
   // metadata qua outbox như UF4; KHÔNG gọi STT/LLM, KHÔNG tạo công việc.
   // ---------------------------------------------------------------------------
   static const Duration inboxMaxRecording = Duration(seconds: 45);
-  static const Duration inboxSilenceTimeout = Duration(milliseconds: 3800);
+  static const Duration inboxSilenceTimeout = kVoiceSilenceTimeout;
 
   InboxRecordingState _inboxRecordingState = InboxRecordingState.idle;
   DateTime? _inboxRecordingStartedAt;
   Timer? _inboxMaxTimer;
   Timer? _inboxTicker;
   StreamSubscription<double>? _inboxAmplitudeSub;
-  final _InboxSilenceDetector _inboxSilence = _InboxSilenceDetector();
+  final SilenceEndpointTracker _inboxSilence =
+      SilenceEndpointTracker(noSpeechTimeout: kVoiceNoSpeechTimeout);
   bool _inboxCancelRequested = false;
 
   /// Màn Hộp suy nghĩ đăng ký để hiện SnackBar thành công / thất bại cho cả
@@ -2369,8 +2417,11 @@ class FocusProvider extends ChangeNotifier {
     try {
       _inboxAmplitudeSub = recorder.amplitudeDb().listen(
         (db) {
-          if (_inboxSilence.onSample(db, _clock.now())) {
+          if (!_inboxSilence.onSample(db, _clock.now())) return;
+          if (_inboxSilence.hasDetectedSpeech) {
             unawaited(stopAndSaveInboxRecording());
+          } else {
+            unawaited(_discardSilentInboxRecording());
           }
         },
         onError: (_) {},
@@ -2409,6 +2460,15 @@ class FocusProvider extends ChangeNotifier {
       _inboxRecordingState = InboxRecordingState.idle;
       _inboxRecordingStartedAt = null;
       _notify();
+    }
+  }
+
+  Future<void> _discardSilentInboxRecording() async {
+    if (_inboxRecordingState != InboxRecordingState.recording) return;
+    await cancelInboxRecording();
+    if (!_disposed) {
+      onInboxRecordingFailed
+          ?.call('Chưa nghe thấy bạn nói, chưa lưu. Bấm mic để thử lại.');
     }
   }
 
@@ -2453,6 +2513,7 @@ class FocusProvider extends ChangeNotifier {
   }
 
   Future<void> _recordingFailed() async {
+    _stopFocusSilenceWatch();
     _isRecording = false;
     _recordingAttempts++;
     final fallbackNow = recorder.shouldFallbackToText || _recordingAttempts >= 3;
@@ -3504,6 +3565,7 @@ class FocusProvider extends ChangeNotifier {
         }
         final saved = result.savedRecording;
         if (saved != null) {
+          _stopFocusSilenceWatch();
           _isRecording = false;
           await _saveFinalizedRecording(saved);
         }
@@ -3582,6 +3644,7 @@ class FocusProvider extends ChangeNotifier {
     _checkInExpiryTicker?.cancel();
     _stopOfflineProbe();
     _stopInboxTimers();
+    _stopFocusSilenceWatch();
     if (_inboxRecordingState == InboxRecordingState.starting) {
       _inboxCancelRequested = true;
     } else if (_inboxRecordingState == InboxRecordingState.recording) {
@@ -3607,91 +3670,5 @@ class FocusProvider extends ChangeNotifier {
     timer.dispose();
     microTaskTimer.dispose();
     super.dispose();
-  }
-}
-
-/// Nhận ra lúc người dùng ngừng nói khi thu trong Hộp suy nghĩ (#92).
-///
-/// Ngưỡng im lặng tuyệt đối (-45 dB) như UF1 không đủ ở phòng có tiếng ồn nền:
-/// micro điện thoại thường đo nền khoảng -40…-35 dB nên không bao giờ "im".
-/// Vì vậy ngưỡng im lặng nâng theo giọng to nhất đã nghe (thấp hơn 15 dB),
-/// nằm trong khoảng -45…-30 dB.
-class _InboxSilenceDetector {
-  static const double speechThresholdDb = -40;
-  static const double minSilenceDb = -45;
-  static const double maxSilenceDb = -30;
-  static const double dropFromPeakDb = 15;
-
-  /// Giọng nói phải to hơn tiếng nền ít nhất chừng này…
-  static const double aboveNoiseDb = 10;
-
-  /// …và có ít nhất 2 mẫu như vậy trong cửa sổ này (mẫu cách nhau ~200ms),
-  /// để một tiếng động lẻ (cộc, gõ bàn) chỉ 1 mẫu không bị tính là đã nói.
-  /// Không đòi liên tục: lọc ồn làm khoảng giữa các từ tụt xuống -60…-80 dB.
-  static const Duration speechWindow = Duration(seconds: 1);
-
-  bool _heardSpeech = false;
-  double _peakDb = -160;
-  double? _noiseDb;
-  final List<DateTime> _loudAt = [];
-  double _candidatePeakDb = -160;
-  DateTime? _silenceStartedAt;
-
-  void reset() {
-    _heardSpeech = false;
-    _peakDb = -160;
-    _noiseDb = null;
-    _loudAt.clear();
-    _candidatePeakDb = -160;
-    _silenceStartedAt = null;
-  }
-
-  double get _speechGateDb {
-    final noise = _noiseDb;
-    if (noise == null) return speechThresholdDb;
-    final gate = noise + aboveNoiseDb;
-    return gate > speechThresholdDb ? gate : speechThresholdDb;
-  }
-
-  bool onSample(double db, DateTime timestamp) {
-    if (db.isNaN || db == double.infinity) return false;
-    // Lọc ồn làm khoảng lặng thành im tuyệt đối: micro báo -Infinity. Đó là
-    // im lặng thật, phải được đếm, nếu không phòng yên tĩnh sẽ không tự lưu.
-    if (db == double.negativeInfinity) db = -160;
-
-    if (!_heardSpeech) {
-      if (_noiseDb == null) {
-        // Mẫu đầu tiên (~0,2 giây sau khi bấm) lấy làm tiếng nền ban đầu: phòng
-        // ồn -38 dB vượt ngưỡng cố định -40 dB nên không thể coi là giọng nói.
-        _noiseDb = db;
-        return false;
-      }
-      _loudAt.removeWhere((t) => timestamp.difference(t) > speechWindow);
-      if (_loudAt.isEmpty) _candidatePeakDb = -160;
-      if (db >= _speechGateDb) {
-        _loudAt.add(timestamp);
-        if (db > _candidatePeakDb) _candidatePeakDb = db;
-        if (_loudAt.length >= 2) {
-          _heardSpeech = true;
-          _peakDb = _candidatePeakDb;
-        }
-      } else {
-        // Ước lượng tiếng nền từ các mẫu không phải giọng nói.
-        final noise = _noiseDb;
-        _noiseDb = noise == null ? db : noise * 0.8 + db * 0.2;
-      }
-      return false;
-    }
-
-    if (db > _peakDb) _peakDb = db;
-    final silenceDb =
-        (_peakDb - dropFromPeakDb).clamp(minSilenceDb, maxSilenceDb);
-    if (db <= silenceDb) {
-      _silenceStartedAt ??= timestamp;
-      return timestamp.difference(_silenceStartedAt!) >=
-          FocusProvider.inboxSilenceTimeout;
-    }
-    _silenceStartedAt = null;
-    return false;
   }
 }

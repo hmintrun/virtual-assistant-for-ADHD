@@ -20,7 +20,11 @@ class _FakeAudioRecorder extends Fake implements AudioRecorder {
   _FakeAudioRecorder({
     this.stopCompleter,
     this.stopCalledCompleter,
+    this.startCompleter,
   });
+
+  /// Có giá trị: `start()` treo tới khi completer hoàn tất (giả lập mic treo).
+  final Completer<void>? startCompleter;
 
   final Completer<String?>? stopCompleter;
   final Completer<void>? stopCalledCompleter;
@@ -42,6 +46,7 @@ class _FakeAudioRecorder extends Fake implements AudioRecorder {
     startCount++;
     lastConfig = config;
     lastPath = path;
+    if (startCompleter != null) await startCompleter!.future;
     final file = File(path);
     file.parent.createSync(recursive: true);
     file.writeAsBytesSync(const [1, 2, 3, 4]);
@@ -367,186 +372,110 @@ void main() {
     );
   });
 
-  group('SilenceEndpointTracker (T1.2 ADHD-I Endpointing)', () {
+  group('SilenceEndpointTracker (#142: 4s im lặng dùng chung)', () {
     final baseTime = DateTime(2026, 11, 20, 10, 0, 0);
+    DateTime at(int ms) => baseTime.add(Duration(milliseconds: ms));
 
-    test('never cuts off before user starts speaking even after 10+s silence',
-        () {
-      final tracker = SilenceEndpointTracker();
-
-      for (var sec = 0; sec <= 12; sec++) {
-        final shouldStop = tracker.onSample(
-          -55.0,
-          baseTime.add(Duration(seconds: sec)),
-        );
-        expect(shouldStop, isFalse);
-      }
-      expect(tracker.onSample(-45.0, baseTime.add(const Duration(seconds: 15))),
-          isFalse);
-      expect(tracker.hasDetectedSpeech, isFalse);
-    });
-
-    test('preserves 2.0s and 3.0s ADHD-I pauses when followed by renewed speech',
-        () {
-      final tracker = SilenceEndpointTracker();
-
-      // Initial speech.
-      expect(tracker.onSample(-28.0, baseTime), isFalse);
+    /// Mẫu đầu là tiếng nền, rồi 2 mẫu giọng nói trong 1 giây.
+    void speak(SilenceEndpointTracker tracker, {double noise = -55}) {
+      expect(tracker.onSample(noise, at(0)), isFalse);
+      expect(tracker.onSample(-20, at(200)), isFalse);
+      expect(tracker.onSample(-22, at(400)), isFalse);
       expect(tracker.hasDetectedSpeech, isTrue);
+    }
 
-      // 2.0s pause.
-      expect(
-        tracker.onSample(-50.0, baseTime.add(const Duration(milliseconds: 200))),
-        isFalse,
-      );
-      expect(
-        tracker.onSample(
-            -50.0, baseTime.add(const Duration(milliseconds: 2200))),
-        isFalse,
-      );
-
-      // Renewed speech resets timer.
-      expect(
-        tracker.onSample(
-            -25.0, baseTime.add(const Duration(milliseconds: 2400))),
-        isFalse,
-      );
-
-      // 3.0s pause.
-      expect(
-        tracker.onSample(
-            -48.0, baseTime.add(const Duration(milliseconds: 2600))),
-        isFalse,
-      );
-      expect(
-        tracker.onSample(
-            -48.0, baseTime.add(const Duration(milliseconds: 5600))),
-        isFalse,
-      );
-
-      // Renewed speech again resets timer.
-      expect(
-        tracker.onSample(
-            -25.0, baseTime.add(const Duration(milliseconds: 5800))),
-        isFalse,
-      );
-
-      // Still under 3800ms after renewed speech -> false.
-      expect(
-        tracker.onSample(
-            -50.0, baseTime.add(const Duration(milliseconds: 6000))),
-        isFalse,
-      );
-      expect(
-        tracker.onSample(
-            -50.0, baseTime.add(const Duration(milliseconds: 9799))),
-        isFalse,
-      );
+    test('mặc định dùng mức 4 giây chung', () {
+      expect(SilenceEndpointTracker().silenceTimeout,
+          const Duration(seconds: 4));
+      expect(kVoiceSilenceTimeout, const Duration(seconds: 4));
     });
 
-    test('returns true after >= 3800ms continuous silence following speech', () {
+    test('không có noSpeechTimeout thì không bao giờ cắt khi chưa nói', () {
       final tracker = SilenceEndpointTracker();
-
-      expect(tracker.onSample(-40.0, baseTime), isFalse);
-      expect(
-        tracker.onSample(
-            -45.0, baseTime.add(const Duration(milliseconds: 500))),
-        isFalse,
-      );
-      expect(
-        tracker.onSample(
-            -52.0, baseTime.add(const Duration(milliseconds: 4299))),
-        isFalse,
-      );
-      expect(
-        tracker.onSample(
-            -45.0, baseTime.add(const Duration(milliseconds: 4300))),
-        isTrue,
-      );
-      expect(
-        tracker.onSample(
-            -55.0, baseTime.add(const Duration(milliseconds: 4800))),
-        isTrue,
-      );
-    });
-
-    test('soft breath between -45 and -40 dBFS resets silence accumulation', () {
-      final tracker = SilenceEndpointTracker();
-
-      expect(tracker.onSample(-22.0, baseTime), isFalse);
-      expect(
-        tracker.onSample(
-            -50.0, baseTime.add(const Duration(milliseconds: 200))),
-        isFalse,
-      );
-      // 3.0s of silence so far.
-      expect(
-        tracker.onSample(
-            -50.0, baseTime.add(const Duration(milliseconds: 3200))),
-        isFalse,
-      );
-      // Soft breath (-42 dBFS) resets silence accumulation.
-      expect(
-        tracker.onSample(
-            -42.0, baseTime.add(const Duration(milliseconds: 3400))),
-        isFalse,
-      );
-      // New silence starts at 3600ms -> at 4500ms (would be 4.3s from 200ms) it must still be false.
-      expect(
-        tracker.onSample(
-            -50.0, baseTime.add(const Duration(milliseconds: 3600))),
-        isFalse,
-      );
-      expect(
-        tracker.onSample(
-            -50.0, baseTime.add(const Duration(milliseconds: 4500))),
-        isFalse,
-      );
-      // Triggers only once 3800ms elapses from 3600ms (i.e. 7400ms).
-      expect(
-        tracker.onSample(
-            -50.0, baseTime.add(const Duration(milliseconds: 7400))),
-        isTrue,
-      );
-    });
-
-    test('safely ignores double.nan and infinities', () {
-      final tracker = SilenceEndpointTracker();
-
-      expect(tracker.onSample(double.nan, baseTime), isFalse);
-      expect(tracker.onSample(double.infinity, baseTime), isFalse);
-      expect(tracker.onSample(double.negativeInfinity, baseTime), isFalse);
+      for (var sec = 0; sec <= 12; sec++) {
+        expect(tracker.onSample(-55.0, baseTime.add(Duration(seconds: sec))),
+            isFalse);
+      }
       expect(tracker.hasDetectedSpeech, isFalse);
+    });
 
-      // NaN / Infinity during silence neither crashes nor resets existing silence start.
-      expect(tracker.onSample(-20.0, baseTime), isFalse);
-      expect(
-        tracker.onSample(
-            -50.0, baseTime.add(const Duration(milliseconds: 100))),
-        isFalse,
-      );
-      expect(
-        tracker.onSample(
-            double.nan, baseTime.add(const Duration(milliseconds: 2000))),
-        isFalse,
-      );
-      expect(
-        tracker.onSample(
-            double.infinity, baseTime.add(const Duration(milliseconds: 2500))),
-        isFalse,
-      );
-      expect(
-        tracker.onSample(
-            -50.0, baseTime.add(const Duration(milliseconds: 3900))),
-        isTrue,
-      );
+    test('một tiếng động lẻ không tính là đã nói, hai mẫu trong 1 giây thì có',
+        () {
+      final tracker = SilenceEndpointTracker();
+      tracker.onSample(-55, at(0));
+      tracker.onSample(-15, at(200)); // cộc bàn
+      tracker.onSample(-55, at(400));
+      tracker.onSample(-55, at(1400));
+      expect(tracker.hasDetectedSpeech, isFalse);
+      tracker.onSample(-20, at(1600));
+      tracker.onSample(-21, at(1800));
+      expect(tracker.hasDetectedSpeech, isTrue);
+    });
+
+    test('giữ khoảng ngừng 2–3 giây, chỉ dừng khi im đủ 4 giây', () {
+      final tracker = SilenceEndpointTracker();
+      speak(tracker);
+      // Ngừng 3 giây rồi nói tiếp: không dừng.
+      expect(tracker.onSample(-60, at(600)), isFalse);
+      expect(tracker.onSample(-60, at(3600)), isFalse);
+      expect(tracker.onSample(-20, at(3800)), isFalse);
+      // Im lại từ 4000ms: 3999ms chưa dừng, đủ 4000ms thì dừng.
+      expect(tracker.onSample(-60, at(4000)), isFalse);
+      expect(tracker.onSample(-60, at(7999)), isFalse);
+      expect(tracker.onSample(-60, at(8000)), isTrue);
+    });
+
+    test('phòng ồn nền -38 dB vẫn nhận ra im lặng (ngưỡng thích nghi)', () {
+      final tracker = SilenceEndpointTracker();
+      speak(tracker, noise: -38);
+      expect(tracker.onSample(-38, at(600)), isFalse);
+      expect(tracker.onSample(-37, at(4599)), isFalse);
+      expect(tracker.onSample(-38, at(4600)), isTrue);
+    });
+
+    test('bấm mic mà không nói gì thì dừng sau noSpeechTimeout', () {
+      final tracker =
+          SilenceEndpointTracker(noSpeechTimeout: kVoiceNoSpeechTimeout);
+      expect(tracker.hasSamples, isFalse);
+      expect(tracker.onSample(-55, at(0)), isFalse);
+      expect(tracker.hasSamples, isTrue);
+      expect(tracker.onSample(-55, at(6999)), isFalse);
+      expect(tracker.onSample(-55, at(7000)), isTrue);
+      expect(tracker.hasDetectedSpeech, isFalse);
+    });
+
+    test('đã nói thì noSpeechTimeout không cắt ngang', () {
+      final tracker = SilenceEndpointTracker(
+          noSpeechTimeout: const Duration(seconds: 1));
+      speak(tracker);
+      expect(tracker.onSample(-20, at(3000)), isFalse);
+      expect(tracker.onSample(-60, at(3200)), isFalse);
+    });
+
+    test('bỏ qua NaN / +Infinity, -Infinity tính là im lặng', () {
+      final tracker = SilenceEndpointTracker();
+      expect(tracker.onSample(double.nan, at(0)), isFalse);
+      expect(tracker.onSample(double.infinity, at(0)), isFalse);
+      expect(tracker.hasSamples, isFalse);
+      speak(tracker);
+      expect(tracker.onSample(double.negativeInfinity, at(600)), isFalse);
+      expect(tracker.onSample(double.nan, at(2000)), isFalse);
+      expect(tracker.onSample(double.negativeInfinity, at(4600)), isTrue);
+    });
+
+    test('reset() đưa về trạng thái chưa nói', () {
+      final tracker = SilenceEndpointTracker();
+      speak(tracker);
+      tracker.reset();
+      expect(tracker.hasDetectedSpeech, isFalse);
+      expect(tracker.hasSamples, isFalse);
     });
   });
 
   group('Uf1VoiceRecorderService & RISK-04 separation (T1.1, T1.2, RISK-04)',
       () {
     test(
-      'start() passes speech-processing RecordConfig with pauseResume and auto-stops cleanly after 3.8s+ silence without duplicate stop race',
+      'start() passes speech-processing RecordConfig with pauseResume and auto-stops cleanly after 4s+ silence without duplicate stop race',
       () async {
         final tempDir = await Directory.systemTemp.createTemp('uf1_rec_');
         addTearDown(() => tempDir.delete(recursive: true));
@@ -579,11 +508,13 @@ void main() {
         expect(config.audioInterruption, AudioInterruptionMode.pauseResume);
         expect(config.audioInterruption, isNot(AudioInterruptionMode.none));
 
-        // Emit speech, then start silence and exceed default 3.8s timeout.
+        // Tiếng nền, 2 mẫu giọng nói, rồi im quá mức 4 giây mặc định.
+        fakeRecorder.emitAmplitude(-55.0);
         fakeRecorder.emitAmplitude(-20.0);
         await Future<void>.delayed(const Duration(milliseconds: 50));
+        fakeRecorder.emitAmplitude(-21.0);
         fakeRecorder.emitAmplitude(-50.0);
-        await Future<void>.delayed(const Duration(milliseconds: 3900));
+        await Future<void>.delayed(const Duration(milliseconds: 4100));
 
         // Burst multiple silence samples simultaneously to ensure no duplicate stop race.
         fakeRecorder.emitAmplitude(-52.0);
@@ -639,7 +570,9 @@ void main() {
         expect(service.isFinalizing, isFalse);
 
         // Wait past minDuration (600ms) and trigger silence auto-stop.
+        fakeRecorder.emitAmplitude(-55.0);
         fakeRecorder.emitAmplitude(-20.0);
+        fakeRecorder.emitAmplitude(-21.0);
         await Future<void>.delayed(const Duration(milliseconds: 650));
         fakeRecorder.emitAmplitude(-50.0);
         await Future<void>.delayed(const Duration(milliseconds: 250));
@@ -655,6 +588,67 @@ void main() {
         expect(service.isFinalizing, isFalse);
         expect(autoStopped, hasLength(1));
         expect(fakeRecorder.stopCount, 1);
+      },
+    );
+
+    test(
+      '#142: bấm mic mà không nói gì thì bỏ bản thu và báo MIC_NO_SPEECH',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('uf1_nosp_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        final fakeRecorder = _FakeAudioRecorder();
+        final service = Uf1VoiceRecorderService(
+          recorder: fakeRecorder,
+          noSpeechTimeout: const Duration(milliseconds: 200),
+          tempDirectoryProvider: () async => tempDir,
+        );
+        addTearDown(service.dispose);
+        final stopped = <ThoughtRecording>[];
+        final failed = Completer<RecorderException>();
+        service.onAutoStopped = stopped.add;
+        service.onAutoStopFailed = failed.complete;
+
+        await service.start();
+        fakeRecorder.emitAmplitude(-55.0);
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        fakeRecorder.emitAmplitude(-56.0);
+
+        final error = await failed.future.timeout(const Duration(seconds: 2));
+        expect(error.errorCode, 'MIC_NO_SPEECH');
+        expect(error.countsAsFailure, isFalse);
+        expect(Uf1VoiceRecorderService.shouldKeepServerVoice(error), isTrue);
+        expect(stopped, isEmpty);
+        expect(fakeRecorder.stopCount, 0);
+        expect(fakeRecorder.cancelCount, 1);
+        expect(service.isRecording, isFalse);
+        expect(File(fakeRecorder.lastPath!).existsSync(), isFalse);
+      },
+    );
+
+    test(
+      '#142: bộ thu native treo khi bật thì báo MIC_START_FAILED và hủy micro',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('uf1_hang_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        final hang = Completer<void>();
+        addTearDown(() {
+          if (!hang.isCompleted) hang.complete();
+        });
+        final fakeRecorder = _FakeAudioRecorder(startCompleter: hang);
+        final service = Uf1VoiceRecorderService(
+          recorder: fakeRecorder,
+          startTimeout: const Duration(milliseconds: 100),
+          tempDirectoryProvider: () async => tempDir,
+        );
+        addTearDown(service.dispose);
+
+        await expectLater(
+          service.start(),
+          throwsA(isA<RecorderException>()
+              .having((e) => e.errorCode, 'errorCode', 'MIC_START_FAILED')),
+        );
+        expect(service.isRecording, isFalse);
+        expect(fakeRecorder.cancelCount, 1);
       },
     );
 

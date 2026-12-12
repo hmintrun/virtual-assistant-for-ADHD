@@ -508,7 +508,11 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(events.last.$2, isFalse);
 
+        // #142: cần 2 mẫu giọng nói trong 1 giây (1 tiếng động lẻ không tính).
         audioRec.amplitudeController.add(Amplitude(current: -18.0, max: -12.0));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(events.last.$2, isFalse);
+        audioRec.amplitudeController.add(Amplitude(current: -17.0, max: -12.0));
         await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(events.last.$2, isTrue);
         expect(service.hasDetectedSpeech, isTrue);
@@ -536,7 +540,9 @@ void main() {
 
         // Cycle 1: start -> speech amplitude -> stopAndFinalize
         await service.start();
+        audioRec.controller.add(Amplitude(current: -55.0, max: -50.0));
         audioRec.controller.add(Amplitude(current: -14.0, max: -10.0));
+        audioRec.controller.add(Amplitude(current: -13.0, max: -10.0));
         await Future<void>.delayed(const Duration(milliseconds: 650));
         final rec1 = await service.stopAndFinalize();
         expect(rec1.sizeBytes, greaterThan(0));
@@ -552,7 +558,9 @@ void main() {
 
         // Cycle 3: start -> speech amplitude -> stopAndFinalize
         await service.start();
+        audioRec.controller.add(Amplitude(current: -55.0, max: -50.0));
         audioRec.controller.add(Amplitude(current: -16.0, max: -12.0));
+        audioRec.controller.add(Amplitude(current: -15.0, max: -12.0));
         await Future<void>.delayed(const Duration(milliseconds: 650));
         final rec3 = await service.stopAndFinalize();
         expect(rec3.sizeBytes, greaterThan(0));
