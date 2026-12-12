@@ -1812,21 +1812,70 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
             (feasibility?['breakdown'] is Map ||
                 feasibility?['earliest_feasible_end_at'] is String ||
                 feasibility?['suggested_extra_free_seconds_per_day'] is num ||
-                (feasibility?['required_seconds'] is num &&
-                    feasibility?['available_seconds'] is num))) ...[
+                feasibility?['required_seconds'] is num ||
+                feasibility?['summary_lines'] is List ||
+                (feasibility?['available_seconds'] is num &&
+                    ((feasibility?['deficit_seconds'] as num?) ?? 0) > 1))) ...[
           () {
             final rawBreakdown = feasibility?['breakdown'];
             final breakdownMap = rawBreakdown is Map
                 ? Map<String, dynamic>.from(rawBreakdown)
                 : null;
-            final summaryLines = (breakdownMap?['summary_lines'] as List? ??
-                    const [])
+            final summaryLines = [
+              ...?breakdownMap?['summary_lines'] as List?,
+              ...?feasibility?['summary_lines'] as List?,
+            ]
                 .whereType<String>()
                 .map((e) => e.trim())
                 .where((e) => e.isNotEmpty)
+                .toSet()
                 .toList();
-            final reqSec = (feasibility?['required_seconds'] as num?)?.toInt();
-            final availSec = (feasibility?['available_seconds'] as num?)?.toInt();
+            final availSec = (breakdownMap?['net_available_seconds'] as num? ??
+                    feasibility?['available_seconds'] as num?)
+                ?.toInt();
+            // Dữ liệu cũ có thể chỉ nêu tổng thời lượng trong phần tóm tắt.
+            // Thiếu chỗ cho một phiên không đồng nghĩa thiếu tổng thời gian.
+            final missing = (feasibility?['deficit_seconds'] as num?)?.toInt();
+            final hasWorkload = summaryLines
+                .any((line) => line.toLowerCase().contains('cần xếp'));
+            final details =
+                (feasibility?['blocking_details'] as List? ?? const []).whereType<Map>();
+            final hasDetails = details.isNotEmpty;
+            // net_available_seconds spans the original plan. Only the blocker
+            // describes the requested window. It gives a maximum, not a sum.
+            final timedDetails = details.where((d) =>
+                d['earliest_start'] != null && d['deadline'] != null);
+            final scoped = timedDetails.length == 1 ? timedDetails.single : null;
+            final longest = (scoped?['longest_slot_seconds'] as num?)?.toInt();
+            if (timedDetails.isNotEmpty) {
+              summaryLines.removeWhere((line) =>
+                  line.startsWith('Quỹ giờ rảnh thực tế khả dụng') ||
+                  line.startsWith('Tổng quỹ rảnh lý thuyết đủ'));
+            }
+            final canInfer = !hasWorkload &&
+                availSec != null &&
+                missing != null &&
+                missing > 1 &&
+                !hasDetails;
+            final reqSec =
+                (feasibility?['required_seconds'] as num?)?.toInt() ??
+                    (canInfer ? availSec + missing : null);
+            // Không để câu làm tròn của máy chủ mâu thuẫn với số giây thật.
+            if (missing != null && missing > 0 && missing < 60) {
+              const rounded = 'Còn thiếu ít nhất 1 phút';
+              final oldPlaceholder = missing == 1 &&
+                  feasibility?['status'] != 'deficit' &&
+                  (reqSec == null ||
+                      (!hasDetails && (availSec == null || reqSec <= availSec)));
+              if (oldPlaceholder) {
+                summaryLines.removeWhere((line) => line.startsWith(rounded));
+              } else {
+                for (var i = 0; i < summaryLines.length; i++) {
+                  summaryLines[i] = summaryLines[i]
+                      .replaceFirst(rounded, 'Còn thiếu ít nhất $missing giây');
+                }
+              }
+            }
             final earliestEnd = DateTime.tryParse(
               feasibility?['earliest_feasible_end_at'] as String? ?? '',
             );
@@ -1836,6 +1885,13 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
             final extraMin = extraSec != null && extraSec > 0
                 ? (extraSec / 60).ceil()
                 : null;
+            if (reqSec == null &&
+                summaryLines.isEmpty &&
+                earliestEnd == null &&
+                (extraMin ?? 0) <= 0 &&
+                !(breakdownMap?.values.any((value) => value is num) ?? false)) {
+              return const SizedBox.shrink();
+            }
             return MelbelCard(
               key: const ValueKey('comparison-budget-breakdown'),
               tone: MelbelCardTone.amber,
@@ -1855,6 +1911,9 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                   const SizedBox(height: 6),
                   MelbelBudgetBreakdownView(
                     breakdown: breakdownMap,
+                    showWholePlanTotal: timedDetails.isNotEmpty,
+                    longestSlotMinutes: longest == null || longest < 0
+                        ? null : longest ~/ 60,
                     summaryLines: summaryLines,
                     requiredMinutes: reqSec == null ? null : (reqSec / 60).ceil(),
                     availableMinutes:
@@ -1987,6 +2046,37 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               ),
             );
           }),
+        if (proposal != null && diffEntries.isEmpty)
+          MelbelCard(
+            key: const ValueKey('comparison-empty-changes'),
+            tone: needsAdjustment ? MelbelCardTone.amber : MelbelCardTone.sage,
+            elevated: false,
+            child: Row(
+              children: [
+                Icon(
+                  needsAdjustment
+                      ? Icons.event_busy_outlined
+                      : Icons.event_available_outlined,
+                  color: needsAdjustment
+                      ? palette.onAmberSoft
+                      : palette.onSageSoft,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    needsAdjustment
+                        ? 'Chưa xếp được phiên mới. Lịch hiện tại vẫn được giữ nguyên.'
+                        : 'Không có phiên nào thay đổi trong phương án này.',
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: needsAdjustment
+                          ? palette.onAmberSoft
+                          : palette.onSageSoft,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         if (proposal != null && diffEntries.isNotEmpty)
           Builder(builder: (context) {
             final isDark = Theme.of(context).brightness == Brightness.dark;

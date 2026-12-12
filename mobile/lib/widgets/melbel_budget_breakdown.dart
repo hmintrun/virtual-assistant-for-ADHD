@@ -36,8 +36,6 @@ class MelbelBudgetBar extends StatelessWidget {
             Expanded(
               child: Text(
                 label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: textTheme.bodySmall?.copyWith(
                   color: palette.onAmberSoft,
                   fontWeight: FontWeight.w500,
@@ -91,6 +89,8 @@ class MelbelBudgetBreakdownView extends StatelessWidget {
   const MelbelBudgetBreakdownView({
     this.breakdown,
     this.summaryLines = const [],
+    this.showWholePlanTotal = false,
+    this.longestSlotMinutes,
     this.requiredMinutes,
     this.availableMinutes,
     this.deadlineLabel,
@@ -101,6 +101,8 @@ class MelbelBudgetBreakdownView extends StatelessWidget {
 
   final Map<String, dynamic>? breakdown;
   final List<String> summaryLines;
+  final bool showWholePlanTotal;
+  final int? longestSlotMinutes;
   final int? requiredMinutes;
   final int? availableMinutes;
   final String? deadlineLabel;
@@ -153,7 +155,8 @@ class MelbelBudgetBreakdownView extends StatelessWidget {
       floor: true,
     );
 
-    final hasStructuredBreakdown = rawMin != null ||
+    final hasStructuredBreakdown = longestSlotMinutes != null ||
+        rawMin != null ||
         busyMin != null ||
         fixedMin != null ||
         fragMin != null ||
@@ -190,7 +193,9 @@ class MelbelBudgetBreakdownView extends StatelessWidget {
       final bars = <({String label, int minutes, Color color, String prefix})>[
         if (rawMin != null)
           (
-            label: 'Giờ rảnh ban đầu',
+            label: showWholePlanTotal
+                ? 'Giờ rảnh ban đầu (tất cả ngày)'
+                : 'Giờ rảnh ban đầu',
             minutes: rawMin,
             color: palette.sage,
             prefix: '',
@@ -216,64 +221,74 @@ class MelbelBudgetBreakdownView extends StatelessWidget {
             color: palette.onSurfaceVariant,
             prefix: '-',
           ),
-        if (netMin != null)
+        if (netMin != null && (!showWholePlanTotal || netMin != rawMin))
           (
-            label: 'Còn dùng được',
+            label: showWholePlanTotal
+                ? 'Tổng giờ rảnh cả kế hoạch'
+                : 'Còn dùng được',
             minutes: netMin,
+            color: palette.accentInk,
+            prefix: '',
+          ),
+        if (longestSlotMinutes != null)
+          (
+            label: 'Khung dài nhất theo yêu cầu',
+            minutes: longestSlotMinutes!,
             color: palette.accentInk,
             prefix: '',
           ),
       ];
       final maxMinutes = bars.fold<int>(
-        1,
+        requiredMinutes ?? 1,
         (best, item) => item.minutes > best ? item.minutes : best,
       );
-      final semanticsText = [
-        if (summaryLines.isNotEmpty)
-          summaryLines.join('. ')
-        else
-          bars.map((b) => '${b.label}: ${b.prefix}${b.minutes}p').join('. '),
-        ...suggestionLines,
-      ].join('. ');
 
       return withSuggestions(
-        Semantics(
-          label: semanticsText,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (var i = 0; i < bars.length; i++) ...[
-                if (i > 0) const SizedBox(height: 8),
-                MelbelBudgetBar(
-                  label: bars[i].label,
-                  minutes: bars[i].minutes,
-                  maxMinutes: maxMinutes,
-                  color: bars[i].color,
-                  prefix: bars[i].prefix,
-                ),
-              ],
-              if (requiredMinutes != null) ...[
-                const SizedBox(height: 8),
-                MelbelBudgetBar(
-                  label: 'Tổng thời gian cần (gồm đệm ADHD)',
-                  minutes: requiredMinutes!,
-                  maxMinutes: requiredMinutes! > maxMinutes
-                      ? requiredMinutes!
-                      : maxMinutes,
-                  color: palette.amberInk,
-                ),
-              ],
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < bars.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
+              MelbelBudgetBar(
+                label: bars[i].label,
+                minutes: bars[i].minutes,
+                maxMinutes: maxMinutes,
+                color: bars[i].color,
+                prefix: bars[i].prefix,
+              ),
             ],
-          ),
+            if (requiredMinutes != null) ...[
+              const SizedBox(height: 8),
+              MelbelBudgetBar(
+                label: 'Tổng thời gian cần (gồm đệm ADHD)',
+                minutes: requiredMinutes!,
+                maxMinutes: maxMinutes,
+                color: palette.amberInk,
+              ),
+            ],
+            if (summaryLines.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                summaryLines.join('\n'),
+                style: textTheme.bodySmall
+                    ?.copyWith(color: palette.onAmberSoft, height: 1.35),
+              ),
+            ],
+          ],
         ),
       );
     }
 
-    if (summaryLines.isNotEmpty) {
+    if ((availableMinutes == null || requiredMinutes == null) &&
+        (requiredMinutes != null || summaryLines.isNotEmpty)) {
       return withSuggestions(
         Text(
-          summaryLines.join('\n'),
+          [
+            if (requiredMinutes != null)
+              'Tổng thời gian cần (gồm đệm ADHD): $requiredMinutes phút',
+            ...summaryLines,
+          ].join('\n'),
           style: textTheme.bodySmall?.copyWith(
             color: palette.onAmberSoft,
             height: 1.35,
@@ -318,6 +333,14 @@ class MelbelBudgetBreakdownView extends StatelessWidget {
                 fontWeight: FontWeight.w600,
               ),
             ),
+            if (summaryLines.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                summaryLines.join('\n'),
+                style: textTheme.bodySmall
+                    ?.copyWith(color: palette.onAmberSoft, height: 1.35),
+              ),
+            ],
           ],
         ),
       );
