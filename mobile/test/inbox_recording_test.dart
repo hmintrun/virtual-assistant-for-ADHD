@@ -137,7 +137,7 @@ void main() {
 
     await provider.beginInboxRecording();
     expect(provider.inboxRecordingState, InboxRecordingState.recording);
-    // Giới hạn của service phải dài hơn giới hạn Hộp suy nghĩ để callback
+    // Giới hạn của service phải dài hơn giới hạn Kho lưu trữ để callback
     // tự dừng của UF4 không bao giờ lưu nhầm bản này thành suy nghĩ trong phiên.
     expect(recorder.lastMaxDuration! > FocusProvider.inboxMaxRecording, isTrue);
 
@@ -403,7 +403,7 @@ void main() {
     expect(provider.thoughts, isEmpty);
   });
 
-  test('Đang có phiên tập trung thì không cho ghi trong Hộp suy nghĩ', () async {
+  test('Đang có phiên tập trung thì không cho ghi trong Kho lưu trữ', () async {
     final clock = _TestClock(DateTime.utc(2026, 12, 11, 10));
     final runRepo = InMemoryRunRepository();
     await runRepo.saveActiveRun({
@@ -448,7 +448,7 @@ void main() {
 
   for (final scale in [1.3, 2.0]) {
     testWidgets(
-        'Hộp suy nghĩ ở 320dp chữ ${scale}×: nút mic và hàng "Đang ghi âm" không tràn',
+        'Kho lưu trữ ở 320dp chữ ${scale}×: nút mic và hàng "Đang ghi âm" không tràn',
         (tester) async {
       tester.view.physicalSize = const Size(320, 640);
       tester.view.devicePixelRatio = 1;

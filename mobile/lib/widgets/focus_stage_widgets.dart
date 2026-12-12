@@ -475,7 +475,7 @@ class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
         child: Semantics(
           label: isRecording ? 'Lưu ghi âm' : label,
           hint: isRecording
-              ? 'Kết thúc ghi âm và lưu vào hộp nháp'
+              ? 'Kết thúc ghi âm và lưu vào Kho lưu trữ'
               : 'Kích hoạt để bắt đầu ghi âm',
           button: true,
           excludeSemantics: true,

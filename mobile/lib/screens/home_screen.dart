@@ -1942,7 +1942,7 @@ class _HomeQuickDockCard extends StatelessWidget {
             Expanded(
               child: buildAction(
                 icon: Icons.inbox_outlined,
-                label: 'Hộp suy nghĩ',
+                label: 'Kho lưu trữ',
                 onTap: onOpenThoughts,
               ),
             ),

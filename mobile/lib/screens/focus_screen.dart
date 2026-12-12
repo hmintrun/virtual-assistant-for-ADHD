@@ -1672,7 +1672,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                       const SizedBox(width: 4),
                       actionTile(
                         icon: Icons.inbox_outlined,
-                        tooltip: isBreak ? 'Hộp suy nghĩ' : 'Mở hộp suy nghĩ',
+                        tooltip: isBreak ? 'Kho lưu trữ' : 'Mở Kho lưu trữ',
                         tint: palette.onSageSoft,
                         fill: palette.sageSoft.withValues(alpha: 0.7),
                         badgeCount: focus.thoughts.length,
@@ -2356,7 +2356,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             const SizedBox(height: 10),
             Center(
               child: Tooltip(
-                message: 'Mở hộp suy nghĩ',
+                message: 'Mở Kho lưu trữ',
                 child: TextButton(
                   style: TextButton.styleFrom(
                     minimumSize: const Size(48, 48),
@@ -3069,7 +3069,7 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen> {
     final addBtnIconColor = isDark ? palette.onSage : Colors.white;
 
     return FocusReviewPage(
-      title: 'Hộp suy nghĩ',
+      title: 'Kho lưu trữ',
       children: [
         Stack(
           clipBehavior: Clip.none,

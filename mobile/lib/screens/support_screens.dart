@@ -47,7 +47,7 @@ class _HelpScreenState extends State<HelpScreen> {
     ),
     (
       'Dữ liệu của tôi được lưu ở đâu?',
-      'Ghi chú chữ đồng bộ theo tài khoản, ghi âm chỉ lưu trên máy này · Cá nhân → Hộp suy nghĩ.',
+      'Ghi chú chữ đồng bộ theo tài khoản, ghi âm chỉ lưu trên máy này · Cá nhân → Kho lưu trữ.',
     ),
     (
       'Tôi có thể bỏ qua quyền hệ thống không?',
@@ -70,7 +70,7 @@ class _HelpScreenState extends State<HelpScreen> {
 
     final tiles = [
       (
-        'Hộp suy nghĩ',
+        'Kho lưu trữ',
         Icons.inbox_outlined,
         true,
         () => _showThoughtInboxGuide(context),
@@ -347,7 +347,7 @@ class _HelpScreenState extends State<HelpScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Cách dùng Hộp suy nghĩ',
+                      'Cách dùng Kho lưu trữ',
                       style: Theme.of(sheetContext).textTheme.titleLarge,
                     ),
                   ),
@@ -363,7 +363,7 @@ class _HelpScreenState extends State<HelpScreen> {
               ),
               const SizedBox(height: 14),
               SecondaryCta(
-                label: 'Mở Hộp suy nghĩ',
+                label: 'Mở Kho lưu trữ',
                 icon: Icons.inbox_outlined,
                 onPressed: () {
                   Navigator.pop(sheetContext);
@@ -722,7 +722,7 @@ class _AccountScreenState extends State<AccountScreen> {
                     vertical: 14,
                   ),
                   icon: Icons.inbox_outlined,
-                  title: 'Hộp suy nghĩ',
+                  title: 'Kho lưu trữ',
                   subtitle: (focus?.thoughts.isNotEmpty ?? false)
                       ? '${focus!.thoughts.length} ghi chú đã cất'
                       : 'Cất nhanh ý tưởng chợt đến khi tập trung',

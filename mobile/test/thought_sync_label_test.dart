@@ -5,7 +5,7 @@ import 'package:proplan_va/providers/focus_provider.dart';
 import 'package:proplan_va/screens/support_screens.dart';
 import 'package:proplan_va/widgets/focus_stage_widgets.dart';
 
-/// #91: Hộp suy nghĩ phải phân biệt ghi chú chữ (đồng bộ theo tài khoản) với
+/// #91: Kho lưu trữ phải phân biệt ghi chú chữ (đồng bộ theo tài khoản) với
 /// ghi âm (chỉ lưu trên máy), dựa trên trạng thái thực tế của từng mục.
 ThoughtRecord _thought({
   required String id,
@@ -75,7 +75,7 @@ void main() {
   });
 
   testWidgets(
-      'Sheet hướng dẫn Hộp suy nghĩ cuộn được, không tràn ở 320dp chữ 2×',
+      'Sheet hướng dẫn Kho lưu trữ cuộn được, không tràn ở 320dp chữ 2×',
       (tester) async {
     tester.view.physicalSize = const Size(320, 568);
     tester.view.devicePixelRatio = 1;
@@ -93,10 +93,10 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Hộp suy nghĩ').first);
+    await tester.tap(find.text('Kho lưu trữ').first);
     await tester.pumpAndSettle();
 
-    expect(find.text('Cách dùng Hộp suy nghĩ'), findsOneWidget);
+    expect(find.text('Cách dùng Kho lưu trữ'), findsOneWidget);
     expect(tester.takeException(), isNull);
     final scroll = find.descendant(
       of: find.byType(BottomSheet),
@@ -105,7 +105,7 @@ void main() {
     expect(scroll, findsOneWidget);
     await tester.drag(scroll, const Offset(0, -600));
     await tester.pumpAndSettle();
-    expect(find.text('Mở Hộp suy nghĩ'), findsOneWidget);
+    expect(find.text('Mở Kho lưu trữ'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
