@@ -2677,163 +2677,14 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
 
   Future<void> _openActualCorrectionSheet(FocusProvider focus) async {
     final initialMinutes = (focus.actualWorkSeconds / 60).round();
-    final minutesController = TextEditingController(
-      text: initialMinutes.toString(),
-    );
-    final reasonController = TextEditingController();
-    const quickReasons = [
-      'Quên bấm kết thúc',
-      'Xong sớm hơn dự kiến',
-      'Nghỉ giữa chừng',
-      'Làm thêm giờ',
-    ];
-
     final result = await showModalBottomSheet<({int minutes, String reason})>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (sheetContext, setSheetState) {
-          final palette = sheetContext.melbel;
-          final textTheme = Theme.of(sheetContext).textTheme;
-          final parsedMinutes = int.tryParse(minutesController.text.trim());
-          final reasonText = reasonController.text.trim();
-          final hasValidMinutes = parsedMinutes != null && parsedMinutes >= 0;
-          final isValid = hasValidMinutes && reasonText.isNotEmpty;
-
-          void nudgeMinutes(int delta) {
-            final current =
-                int.tryParse(minutesController.text.trim()) ?? initialMinutes;
-            final next = (current + delta).clamp(0, 1440);
-            minutesController.text = next.toString();
-            setSheetState(() {});
-          }
-
-          return SafeArea(
-            child: SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(
-                20,
-                4,
-                20,
-                20 + MediaQuery.viewInsetsOf(sheetContext).bottom,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'Sửa thời gian thực tế',
-                    style: textTheme.titleLarge?.copyWith(
-                      color: palette.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Chọn nhanh hoặc nhập số phút bạn đã làm thực tế.',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: palette.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final delta in const [-10, -5, 5, 10])
-                        ActionChip(
-                          label: Text(
-                            '${delta > 0 ? '+' : ''}${delta}p',
-                          ),
-                          onPressed: () => nudgeMinutes(delta),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: minutesController,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    onChanged: (_) => setSheetState(() {}),
-                    decoration: InputDecoration(
-                      labelText: 'Số phút làm thực tế',
-                      suffixText: 'phút',
-                      errorText:
-                          minutesController.text.isNotEmpty && !hasValidMinutes
-                              ? 'Nhập số phút hợp lệ (>= 0).'
-                              : null,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Lý do nhanh',
-                    style: textTheme.labelMedium?.copyWith(
-                      color: palette.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final preset in quickReasons)
-                        ChoiceChip(
-                          label: Text(preset),
-                          selected: reasonText == preset,
-                          onSelected: (_) {
-                            reasonController.text = preset;
-                            setSheetState(() {});
-                          },
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: reasonController,
-                    maxLines: 2,
-                    textCapitalization: TextCapitalization.sentences,
-                    onChanged: (_) => setSheetState(() {}),
-                    decoration: const InputDecoration(
-                      labelText: 'Lý do điều chỉnh',
-                      hintText: 'Chọn gợi ý ở trên hoặc tự nhập ngắn gọn',
-                    ),
-                  ),
-                  if (!isValid) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      !hasValidMinutes
-                          ? 'Nhập số phút hợp lệ (>= 0).'
-                          : 'Chọn hoặc nhập lý do để lưu điều chỉnh.',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: palette.amberInk,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  PrimaryCta(
-                    label: 'Lưu điều chỉnh',
-                    onPressed: isValid
-                        ? () => Navigator.of(sheetContext).pop(
-                              (minutes: parsedMinutes, reason: reasonText),
-                            )
-                        : null,
-                  ),
-                  const SizedBox(height: 4),
-                  TextButton(
-                    onPressed: () => Navigator.of(sheetContext).pop(),
-                    child: const Text('Hủy'),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
+      builder: (_) => _ActualTimeCorrectionSheet(
+        initialMinutes: initialMinutes,
       ),
     );
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      minutesController.dispose();
-      reasonController.dispose();
-    });
     if (result == null || !mounted) return;
     final ok = await focus.submitActualCorrection(
       correctedWorkMinutes: result.minutes,
@@ -4163,6 +4014,172 @@ class _QuickTypeThoughtSheetState extends State<_QuickTypeThoughtSheet> {
               icon: Icons.inbox_outlined,
               onPressed:
                   text.isEmpty ? null : () => Navigator.pop(context, text),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ActualTimeCorrectionSheet extends StatefulWidget {
+  const _ActualTimeCorrectionSheet({required this.initialMinutes});
+
+  final int initialMinutes;
+
+  @override
+  State<_ActualTimeCorrectionSheet> createState() =>
+      _ActualTimeCorrectionSheetState();
+}
+
+class _ActualTimeCorrectionSheetState
+    extends State<_ActualTimeCorrectionSheet> {
+  static const _quickReasons = [
+    'Quên bấm kết thúc',
+    'Xong sớm hơn dự kiến',
+    'Nghỉ giữa chừng',
+    'Làm thêm giờ',
+  ];
+
+  late final TextEditingController _minutesController = TextEditingController(
+    text: widget.initialMinutes.toString(),
+  );
+  final TextEditingController _reasonController = TextEditingController();
+
+  @override
+  void dispose() {
+    _minutesController.dispose();
+    _reasonController.dispose();
+    super.dispose();
+  }
+
+  void _nudgeMinutes(int delta) {
+    final current =
+        int.tryParse(_minutesController.text.trim()) ?? widget.initialMinutes;
+    final next = (current + delta).clamp(0, 1440);
+    setState(() {
+      _minutesController.text = next.toString();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.melbel;
+    final textTheme = Theme.of(context).textTheme;
+    final parsedMinutes = int.tryParse(_minutesController.text.trim());
+    final reasonText = _reasonController.text.trim();
+    final hasValidMinutes = parsedMinutes != null && parsedMinutes >= 0;
+    final isValid = hasValidMinutes && reasonText.isNotEmpty;
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          4,
+          20,
+          20 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Sửa thời gian thực tế',
+              style: textTheme.titleLarge?.copyWith(
+                color: palette.onSurface,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Chọn nhanh hoặc nhập số phút bạn đã làm thực tế.',
+              style: textTheme.bodySmall?.copyWith(
+                color: palette.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final delta in const [-10, -5, 5, 10])
+                  ActionChip(
+                    label: Text('${delta > 0 ? '+' : ''}${delta}p'),
+                    onPressed: () => _nudgeMinutes(delta),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _minutesController,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                labelText: 'Số phút làm thực tế',
+                suffixText: 'phút',
+                errorText: _minutesController.text.isNotEmpty && !hasValidMinutes
+                    ? 'Nhập số phút hợp lệ (>= 0).'
+                    : null,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Lý do nhanh',
+              style: textTheme.labelMedium?.copyWith(
+                color: palette.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final preset in _quickReasons)
+                  ChoiceChip(
+                    label: Text(preset),
+                    selected: reasonText == preset,
+                    onSelected: (_) => setState(() {
+                      _reasonController.text = preset;
+                    }),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _reasonController,
+              maxLines: 2,
+              textCapitalization: TextCapitalization.sentences,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'Lý do điều chỉnh',
+                hintText: 'Chọn gợi ý ở trên hoặc tự nhập ngắn gọn',
+              ),
+            ),
+            if (!isValid) ...[
+              const SizedBox(height: 8),
+              Text(
+                !hasValidMinutes
+                    ? 'Nhập số phút hợp lệ (>= 0).'
+                    : 'Chọn hoặc nhập lý do để lưu điều chỉnh.',
+                style: textTheme.bodySmall?.copyWith(
+                  color: palette.amberInk,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            const SizedBox(height: 16),
+            PrimaryCta(
+              label: 'Lưu điều chỉnh',
+              onPressed: isValid
+                  ? () => Navigator.of(context).pop(
+                        (minutes: parsedMinutes, reason: reasonText),
+                      )
+                  : null,
+            ),
+            const SizedBox(height: 4),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Hủy'),
             ),
           ],
         ),

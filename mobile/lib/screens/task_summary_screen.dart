@@ -438,10 +438,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     );
     if (picked == null || !mounted) return;
     _clearPendingUndo();
+    final beforeCount = task.editableAvailabilitySlots.length;
     task.updateAvailabilitySlotAt(
       index,
       AvailabilitySlot(start: picked.start, end: picked.end),
     );
+    if (task.editableAvailabilitySlots.length < beforeCount) {
+      showMelbelSnackBar(context, 'Đã gộp khung giờ trùng lặp.');
+    }
   }
 
   void _showPendingPlanSnackBarIfNeeded(TaskProvider task) {

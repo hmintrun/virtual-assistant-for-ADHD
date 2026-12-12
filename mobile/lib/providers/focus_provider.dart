@@ -2782,6 +2782,7 @@ class FocusProvider extends ChangeNotifier {
           '/thoughts/${Uri.encodeComponent(thought.serverThoughtId!)}',
           data: {'expected_thought_revision': thought.thoughtRevision},
           idempotencyKey: delEventId,
+          idempotent: true,
         );
       }
       if (thought.localAudioPath != null) {

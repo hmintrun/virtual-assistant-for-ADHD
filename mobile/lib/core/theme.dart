@@ -647,6 +647,33 @@ class MelbelTheme {
           borderRadius: BorderRadius.circular(24),
         ),
       ),
+      datePickerTheme: DatePickerThemeData(
+        backgroundColor: palette.elevatedSurface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+        ),
+        headerHeadlineStyle: textTheme.headlineSmall?.copyWith(
+          fontSize: 24,
+          height: 1.2,
+        ),
+        headerHelpStyle: textTheme.labelMedium?.copyWith(
+          fontSize: 13,
+          height: 1.2,
+        ),
+        weekdayStyle: textTheme.labelMedium?.copyWith(
+          fontSize: 12.5,
+          height: 1.15,
+        ),
+        dayStyle: textTheme.bodyMedium?.copyWith(
+          fontSize: 13.5,
+          height: 1.15,
+        ),
+        yearStyle: textTheme.bodyMedium?.copyWith(
+          fontSize: 14.5,
+          height: 1.2,
+        ),
+      ),
       dividerTheme: DividerThemeData(
         color: palette.hairline,
         thickness: 1,

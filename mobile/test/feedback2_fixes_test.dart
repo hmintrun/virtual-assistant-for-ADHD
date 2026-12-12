@@ -67,7 +67,12 @@ class _Feedback2ApiClient extends ApiClient {
   }) async {
     calls.add((method: 'GET', path: path, body: queryParameters));
     if (path == '/schedule') {
-      final start = DateTime.now().add(const Duration(hours: 2));
+      final now = DateTime.now();
+      final latestTodayStart = DateTime(now.year, now.month, now.day, 23, 40);
+      final candidate = now.add(const Duration(hours: 2));
+      final start = candidate.isAfter(latestTodayStart)
+          ? latestTodayStart
+          : candidate;
       return {
         'items': [
           {

@@ -28,11 +28,26 @@ class CalendarScreen extends StatefulWidget {
     this.client,
     this.embeddedInShell = false,
     this.refreshSignal,
+    this.onDataChanged,
   });
 
   final ApiClient? client;
   final bool embeddedInShell;
   final ValueListenable<int>? refreshSignal;
+  final VoidCallback? onDataChanged;
+
+  /// Picks a sensible prefilled deadline when creating a task for [day],
+  /// falling back to 23:30 on the same day if it is already past 18:00.
+  static DateTime? defaultDeadlineForDay(DateTime day, {DateTime? now}) {
+    final ref = now ?? DateTime.now();
+    final defaultEnd = DateTime(day.year, day.month, day.day, 18);
+    if (defaultEnd.isAfter(ref)) return defaultEnd;
+    if (DateUtils.isSameDay(day, ref)) {
+      final lateEnd = DateTime(day.year, day.month, day.day, 23, 30);
+      if (lateEnd.isAfter(ref)) return lateEnd;
+    }
+    return null;
+  }
 
   @override
   State<CalendarScreen> createState() => _CalendarScreenState();
@@ -575,7 +590,10 @@ class _CalendarScreenState extends State<CalendarScreen> {
         session: selected.session,
         api: _api,
       );
-      if (changed && mounted) await _load();
+      if (changed && mounted) {
+        widget.onDataChanged?.call();
+        await _load();
+      }
       return;
     }
     if (selected is _CalendarDeleteTaskRequest) {
@@ -606,6 +624,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
             _sessions.removeWhere((s) => s['task_id'] == selected.taskId);
             _rebuildSessionIndex();
           });
+          widget.onDataChanged?.call();
           unawaited(_load());
         },
       );
@@ -621,7 +640,10 @@ class _CalendarScreenState extends State<CalendarScreen> {
       await Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) => const FocusScreen(),
       ));
-      if (mounted) await _load();
+      if (mounted) {
+        widget.onDataChanged?.call();
+        await _load();
+      }
       return;
     }
     if (selected != true) return;
@@ -751,11 +773,14 @@ class _CalendarScreenState extends State<CalendarScreen> {
       final task = context.read<TaskProvider>();
       await task.startNewDraft();
       if (!mounted) return;
-      final end = DateTime(day.year, day.month, day.day, 18);
-      if (end.isAfter(DateTime.now())) task.setDeadline(end);
+      final end = CalendarScreen.defaultDeadlineForDay(day);
+      if (end != null) task.setDeadline(end);
       await Navigator.push(context,
           MaterialPageRoute<void>(builder: (_) => const TaskEntryScreen()));
-      if (mounted) await _load();
+      if (mounted) {
+        widget.onDataChanged?.call();
+        await _load();
+      }
     } catch (error) {
       if (mounted) {
         showMelbelSnackBar(context, error.toString());

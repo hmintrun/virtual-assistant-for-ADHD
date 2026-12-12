@@ -135,6 +135,7 @@ class _MainShellScreenState extends State<MainShellScreen> {
               client: widget.api,
               embeddedInShell: true,
               refreshSignal: _calendarRefreshSignal,
+              onDataChanged: () => _homeRefreshSignal.value++,
             ),
           ),
           const RepaintBoundary(

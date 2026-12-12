@@ -117,4 +117,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+
+  test('defaultDeadlineForDay handles before-18:00, late-evening, past, and future days', () {
+    final morningNow = DateTime(2026, 12, 11, 10, 0);
+    expect(
+      CalendarScreen.defaultDeadlineForDay(DateTime(2026, 12, 11), now: morningNow),
+      DateTime(2026, 12, 11, 18, 0),
+    );
+
+    final lateNow = DateTime(2026, 12, 11, 22, 15);
+    expect(
+      CalendarScreen.defaultDeadlineForDay(DateTime(2026, 12, 11), now: lateNow),
+      DateTime(2026, 12, 11, 23, 30),
+    );
+
+    final veryLateNow = DateTime(2026, 12, 11, 23, 40);
+    expect(
+      CalendarScreen.defaultDeadlineForDay(DateTime(2026, 12, 11), now: veryLateNow),
+      isNull,
+    );
+
+    expect(
+      CalendarScreen.defaultDeadlineForDay(DateTime(2026, 12, 12), now: lateNow),
+      DateTime(2026, 12, 12, 18, 0),
+    );
+
+    expect(
+      CalendarScreen.defaultDeadlineForDay(DateTime(2026, 12, 10), now: lateNow),
+      isNull,
+    );
+  });
 }
