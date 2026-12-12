@@ -713,6 +713,7 @@ class ScheduleComparisonScreen extends StatefulWidget {
     this.trigger,
     this.proposalId,
     this.requestText,
+    this.manualEdits,
     this.api,
     super.key,
   });
@@ -724,6 +725,7 @@ class ScheduleComparisonScreen extends StatefulWidget {
   final String? trigger;
   final String? proposalId;
   final String? requestText;
+  final Map<String, dynamic>? manualEdits;
   final AdaptationApi? api;
 
   @override
@@ -734,9 +736,12 @@ class ScheduleComparisonScreen extends StatefulWidget {
 class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
     with WidgetsBindingObserver {
   late final _api = widget.api ?? AdaptationApi(ApiClient());
+  late String? _activeRequestText = widget.requestText;
+  late Map<String, dynamic>? _activeManualEdits = widget.manualEdits;
   Map<String, dynamic>? _proposal;
   String? _error;
   String? _notice;
+  String? _savedAvailabilityStillBlockedReason;
   bool _busy = false;
   bool _cached = false;
   bool? _explanationExpanded;
@@ -780,6 +785,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
       _busy = true;
       _error = null;
       _notice = null;
+      _savedAvailabilityStillBlockedReason = null;
     });
     try {
       await operation();
@@ -895,13 +901,14 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                 ? await _api.createProposal(
                     run,
                     widget.trigger!,
-                    requestText: widget.requestText,
+                    requestText: _activeRequestText,
                   )
                 : (taskId != null && widget.trigger != null)
                     ? await _api.createProposalForTask(
                         taskId: taskId,
                         reason: widget.trigger!,
-                        requestText: widget.requestText,
+                        manualEdits: _activeManualEdits,
+                        requestText: _activeRequestText,
                       )
                     : await _api.currentProposal();
         if (!mounted) return;
@@ -995,26 +1002,336 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
         });
       });
 
+  String? _resolveReplayTrigger() {
+    if (widget.trigger != null &&
+        widget.trigger != 'settings_change' &&
+        widget.trigger != 'resume') {
+      return widget.trigger;
+    }
+    if (_activeManualEdits != null) return 'user_reschedule';
+    final reason = (_proposal?['trigger_reason'] as String?)?.trim();
+    if (reason != null && reason.isNotEmpty && reason != 'settings_change') {
+      return reason;
+    }
+    if (_activeRequestText != null && _activeRequestText!.trim().isNotEmpty) {
+      return 'user_reschedule';
+    }
+    return null;
+  }
+
+  String? _rescheduleIntentSummary(BuildContext context) {
+    final moves = _activeManualEdits?['session_moves'];
+    if (moves is List && moves.isNotEmpty && moves.first is Map) {
+      final targetStart = _parseLocal((moves.first as Map)['target_start']);
+      if (targetStart != null) {
+        return 'Dời phiên sang ${_shortDay(targetStart)} · ${_clockOnly(targetStart)}';
+      }
+    }
+    final cleanReq = _activeRequestText?.trim();
+    if (cleanReq != null && cleanReq.isNotEmpty) return cleanReq;
+    if (widget.session != null) return 'Tìm khe rảnh mới cho phiên này';
+    return null;
+  }
+
+  bool _hasSessionMutations(Map<String, dynamic>? proposal) {
+    final changes = proposal?['proposed_changes'];
+    if (changes is! Map) return false;
+    return (changes['sessions_to_move'] as List?)?.isNotEmpty == true ||
+        (changes['sessions_to_add'] as List?)?.isNotEmpty == true ||
+        (changes['sessions_to_cancel'] as List?)?.isNotEmpty == true;
+  }
+
+  String _extractBlockingReasonText(Map<String, dynamic>? proposal) {
+    final feasibility = proposal?['feasibility'] as Map?;
+    final rawReasons = feasibility?['blocking_reasons'];
+    if (rawReasons is List) {
+      final messages = rawReasons
+          .whereType<Map>()
+          .map((item) => (item['message'] as String?)?.trim() ?? '')
+          .where((msg) => msg.isNotEmpty)
+          .toList();
+      if (messages.isNotEmpty) return messages.join(' ');
+    }
+    final explanation = (proposal?['explanation'] as String?)?.trim();
+    if (explanation != null && explanation.isNotEmpty) return explanation;
+    final deficit = (feasibility?['deficit_seconds'] as num?)?.toInt() ?? 0;
+    if (deficit > 0) {
+      return 'còn thiếu ${(deficit / 60).ceil()} phút giờ rảnh phù hợp.';
+    }
+    return 'phiên vẫn đang vướng ràng buộc lịch hiện tại.';
+  }
+
+  ({DateTime date, TimeOfDay start, TimeOfDay end})? _initialEditorSlotFromIntent() {
+    final moves = _activeManualEdits?['session_moves'];
+    if (moves is! List || moves.isEmpty || moves.first is! Map) return null;
+    final targetStart = _parseLocal((moves.first as Map)['target_start']);
+    if (targetStart == null) return null;
+    final sessionDurationMin = widget.session == null
+        ? 60
+        : math.max(
+            15,
+            widget.session!.scheduledEnd
+                .difference(widget.session!.scheduledStart)
+                .inMinutes,
+          );
+    final startMin = targetStart.hour * 60 + targetStart.minute;
+    final endMin =
+        (startMin + sessionDurationMin).clamp(startMin + 15, 23 * 60 + 55);
+    return (
+      date: DateUtils.dateOnly(targetStart),
+      start: TimeOfDay(hour: startMin ~/ 60, minute: startMin % 60),
+      end: TimeOfDay(hour: endMin ~/ 60, minute: endMin % 60),
+    );
+  }
+
   Future<void> _openAvailabilityEditor() async {
-    final taskId = _proposal?['target_task_id'] as String?;
+    final taskId = (_proposal?['target_task_id'] as String?) ??
+        widget.taskId ??
+        widget.session?.taskId;
     if (taskId == null) {
       setState(
           () => _error = 'Phương án chưa chỉ rõ công việc cần điều chỉnh.');
       return;
     }
+    AvailabilityAdjustmentOutcome? savedOutcome;
+    final prefilled = _initialEditorSlotFromIntent();
     final proposalId = await Navigator.of(context).push<String>(
       MaterialPageRoute(
-        builder: (_) => AvailabilityAdjustmentScreen(taskId: taskId),
+        builder: (_) => AvailabilityAdjustmentScreen(
+          taskId: taskId,
+          api: _api.client,
+          session: widget.session,
+          intentSummary: _rescheduleIntentSummary(context),
+          initialDate: prefilled?.date,
+          initialStart: prefilled?.start,
+          initialEnd: prefilled?.end,
+          onSaved: (outcome) => savedOutcome = outcome,
+        ),
       ),
     );
     if (!mounted || proposalId == null) return;
-    await Navigator.of(context).push<void>(MaterialPageRoute(
-      builder: (_) => ScheduleComparisonScreen(
-        reason: 'Mở thêm giờ rảnh',
-        proposalId: proposalId,
-      ),
-    ));
-    if (mounted) await _load(forceCurrent: true);
+
+    final replayTrigger = _resolveReplayTrigger();
+    final hasRescheduleIntent = replayTrigger != null ||
+        widget.session != null ||
+        (_activeRequestText != null && _activeRequestText!.trim().isNotEmpty) ||
+        _activeManualEdits != null ||
+        widget.runId != null;
+
+    if (!hasRescheduleIntent) {
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (_) => ScheduleComparisonScreen(
+          reason: 'Mở thêm giờ rảnh',
+          proposalId: proposalId,
+          api: _api,
+        ),
+      ));
+      if (mounted) await _load(forceCurrent: true);
+      return;
+    }
+
+    await _applyAvailabilityAndReplayReschedule(
+      taskId: taskId,
+      availProposalId: proposalId,
+      replayTrigger: replayTrigger ?? 'user_reschedule',
+      savedOutcome: savedOutcome,
+    );
+  }
+
+  Future<void> _applyAvailabilityAndReplayReschedule({
+    required String taskId,
+    required String availProposalId,
+    required String replayTrigger,
+    required AvailabilityAdjustmentOutcome? savedOutcome,
+  }) =>
+      _perform(() async {
+        final availProposal = await _api.proposal(availProposalId);
+        final availPending = availProposal['status'] == 'pending';
+        final availConfirmable =
+            (availProposal['feasibility'] as Map?)?['confirmable'] == true;
+        final availHasMoves = _hasSessionMutations(availProposal);
+        final slotLabel = savedOutcome?.addedSlotLabel;
+
+        Future<void> presentReplayed(Map<String, dynamic> rawReplayed) async {
+          var replayed = rawReplayed;
+          if (!replayed.containsKey('feasibility') &&
+              replayed['proposal_id'] is String) {
+            replayed = await _api.proposal(replayed['proposal_id'] as String);
+          }
+          await _api.cacheProposal(replayed);
+          final replayedConfirmable =
+              (replayed['feasibility'] as Map?)?['confirmable'] == true;
+          final replayedHasMoves = _hasSessionMutations(replayed);
+          if (!mounted) return;
+          if (replayedConfirmable && replayedHasMoves) {
+            setState(() {
+              _proposal = replayed;
+              _cached = false;
+              _explanationExpanded = null;
+              _showAllChanges = false;
+              _error = null;
+              _savedAvailabilityStillBlockedReason = null;
+              _notice = 'Đã lưu khung giờ rảnh mới'
+                  '${slotLabel == null ? '' : ' ($slotLabel)'}'
+                  ' và tính lại lịch đề xuất. Xem giờ trước/sau rồi bấm Áp dụng lịch mới.';
+            });
+          } else {
+            final reasonText = _extractBlockingReasonText(replayed);
+            setState(() {
+              _proposal = replayed;
+              _cached = false;
+              _explanationExpanded = null;
+              _showAllChanges = false;
+              _error = null;
+              _savedAvailabilityStillBlockedReason = reasonText;
+              _notice = 'Đã lưu khung giờ rảnh mới'
+                  '${slotLabel == null ? '' : ' ($slotLabel)'}'
+                  ', nhưng phiên vẫn giữ ở giờ cũ: $reasonText';
+            });
+          }
+        }
+
+        if (availPending && availConfirmable && !availHasMoves) {
+          await _api.updateProposal('approve', availProposal);
+          unawaited(PreSessionReminderSync.instance.sync());
+          try {
+            if (mounted) {
+              Provider.of<FocusProvider>(context, listen: false)
+                  .markScheduleSynced();
+            }
+          } catch (_) {}
+
+          try {
+            final replayed = _activeManualEdits != null
+                ? await _api.createFreshProposalForTask(
+                    taskId: taskId,
+                    reason: replayTrigger,
+                    manualEdits: _activeManualEdits,
+                  )
+                : widget.runId != null
+                    ? await _api.createFreshProposal(
+                        widget.runId!,
+                        replayTrigger,
+                        requestText: _activeRequestText,
+                      )
+                    : await _api.createFreshProposalForTask(
+                        taskId: taskId,
+                        reason: replayTrigger,
+                        requestText: _activeRequestText,
+                      );
+            await presentReplayed(replayed);
+          } on ApiException catch (replayError) {
+            if (!mounted) return;
+            setState(() {
+              _cached = false;
+              _error = null;
+              _savedAvailabilityStillBlockedReason = replayError.message;
+              _notice = 'Đã lưu khung giờ rảnh mới'
+                  '${slotLabel == null ? '' : ' ($slotLabel)'}'
+                  ', nhưng phiên vẫn giữ ở giờ cũ: ${replayError.message}';
+            });
+          }
+          return;
+        }
+
+        if (availPending &&
+            availHasMoves &&
+            _activeManualEdits != null &&
+            savedOutcome?.updatedAvailability != null) {
+          final combinedManualEdits = <String, dynamic>{
+            ..._activeManualEdits!,
+            'availability_override': savedOutcome!.updatedAvailability,
+          };
+          final replayed = await _api.createFreshProposalForTask(
+            taskId: taskId,
+            reason: replayTrigger,
+            manualEdits: combinedManualEdits,
+          );
+          await presentReplayed(replayed);
+          return;
+        }
+
+        await _api.cacheProposal(availProposal);
+        if (!mounted) return;
+        setState(() {
+          _proposal = availProposal;
+          _cached = false;
+          _explanationExpanded = null;
+          _showAllChanges = false;
+          _error = null;
+          _savedAvailabilityStillBlockedReason = availConfirmable
+              ? null
+              : _extractBlockingReasonText(availProposal);
+        });
+      });
+
+  Future<void> _continueRescheduleForSameSession() async {
+    final session = widget.session;
+    final taskId = (_proposal?['target_task_id'] as String?) ??
+        widget.taskId ??
+        session?.taskId;
+    if (session == null || taskId == null || taskId.isEmpty) return;
+
+    if (_activeManualEdits != null) {
+      Map<String, dynamic>? updatedEdits;
+      final newProposalId = await Navigator.of(context).push<String>(
+        MaterialPageRoute(
+          builder: (_) => ManualTaskTimeRescheduleScreen(
+            session: session,
+            api: _api.client,
+            onManualEditsCreated: (edits) => updatedEdits = edits,
+          ),
+        ),
+      );
+      if (!mounted || newProposalId == null) return;
+      if (updatedEdits != null) {
+        _activeManualEdits = updatedEdits;
+      }
+      await _perform(() async {
+        final nextProposal = await _api.proposal(newProposalId);
+        await _api.cacheProposal(nextProposal);
+        if (!mounted) return;
+        setState(() {
+          _proposal = nextProposal;
+          _cached = false;
+          _explanationExpanded = null;
+          _showAllChanges = false;
+        });
+      });
+      return;
+    }
+
+    final note = await _askReschedulePreference(context);
+    if (!mounted || note == null) return;
+    final trimmed = note.trim();
+    _activeRequestText = trimmed.isEmpty ? null : trimmed;
+    final trigger = _resolveReplayTrigger() ?? 'user_reschedule';
+    await _perform(() async {
+      final nextProposal = widget.runId != null
+          ? await _api.createFreshProposal(
+              widget.runId!,
+              trigger,
+              requestText: _activeRequestText,
+            )
+          : await _api.createFreshProposalForTask(
+              taskId: taskId,
+              reason: trigger,
+              requestText: _activeRequestText,
+            );
+      var resolved = nextProposal;
+      if (!resolved.containsKey('feasibility') &&
+          resolved['proposal_id'] is String) {
+        resolved = await _api.proposal(resolved['proposal_id'] as String);
+      }
+      await _api.cacheProposal(resolved);
+      if (!mounted) return;
+      setState(() {
+        _proposal = resolved;
+        _cached = false;
+        _explanationExpanded = null;
+        _showAllChanges = false;
+      });
+    });
   }
 
   void _explainDeadlineEditRequirement() {
@@ -1242,9 +1559,17 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
     final pending = !_cached && proposal?['status'] == 'pending';
     final isStale = proposal?['stale'] == true;
     final confirmable = feasibility?['confirmable'] == true;
-    final canApply = pending && !isStale && confirmable && _error == null;
-    final needsAdjustment =
-        pending && !isStale && ((deficit ?? 0) > 0 || !confirmable);
+    final blockedAfterAvailability =
+        _savedAvailabilityStillBlockedReason != null &&
+            !_hasSessionMutations(proposal);
+    final canApply = pending &&
+        !isStale &&
+        confirmable &&
+        !blockedAfterAvailability &&
+        _error == null;
+    final needsAdjustment = pending &&
+        !isStale &&
+        ((deficit ?? 0) > 0 || !confirmable || blockedAfterAvailability);
 
     final sharedDay = _detectSharedDay(changes);
     final diffEntries = _buildDiffEntries(changes, sharedDay: sharedDay);
@@ -1504,11 +1829,38 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
           ),
         if (_notice != null && _error == null)
           MelbelCard(
+            key: _savedAvailabilityStillBlockedReason != null
+                ? const ValueKey('availability-saved-still-blocked-card')
+                : null,
             borderRadius: MelbelMetrics.cardRadius,
-            tone: MelbelCardTone.amber,
+            tone: _savedAvailabilityStillBlockedReason != null ||
+                    !canApply
+                ? MelbelCardTone.amber
+                : MelbelCardTone.sage,
             elevated: false,
             flatSpecShadow: false,
-            child: Text(_notice!, textAlign: TextAlign.start),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(_notice!, textAlign: TextAlign.start),
+                if (_savedAvailabilityStillBlockedReason != null &&
+                    widget.session != null &&
+                    ((_proposal?['target_task_id'] as String?) ??
+                            widget.taskId ??
+                            widget.session?.taskId) !=
+                        null) ...[
+                  const SizedBox(height: 10),
+                  SecondaryCta(
+                    key: const ValueKey('continue-same-session-reschedule'),
+                    label: 'Đổi giờ khác cho phiên này',
+                    icon: Icons.edit_calendar_outlined,
+                    height: 44,
+                    onPressed:
+                        _busy ? null : _continueRescheduleForSameSession,
+                  ),
+                ],
+              ],
+            ),
           ),
         if (_cached)
           const Align(
@@ -1861,10 +2213,39 @@ class _DiffEntryRow extends StatelessWidget {
   }
 }
 
+class AvailabilityAdjustmentOutcome {
+  const AvailabilityAdjustmentOutcome({
+    required this.proposalId,
+    required this.addedSlotLabel,
+    required this.updatedAvailability,
+  });
+
+  final String proposalId;
+  final String addedSlotLabel;
+  final Map<String, dynamic> updatedAvailability;
+}
+
 class AvailabilityAdjustmentScreen extends StatefulWidget {
-  const AvailabilityAdjustmentScreen({required this.taskId, super.key});
+  const AvailabilityAdjustmentScreen({
+    required this.taskId,
+    this.api,
+    this.session,
+    this.intentSummary,
+    this.initialDate,
+    this.initialStart,
+    this.initialEnd,
+    this.onSaved,
+    super.key,
+  });
 
   final String taskId;
+  final ApiClient? api;
+  final FocusSessionInfo? session;
+  final String? intentSummary;
+  final DateTime? initialDate;
+  final TimeOfDay? initialStart;
+  final TimeOfDay? initialEnd;
+  final ValueChanged<AvailabilityAdjustmentOutcome>? onSaved;
 
   static (int, int)? _parseClock(String? raw) {
     final m = RegExp(r'^(\d{1,2}):(\d{2})').firstMatch((raw ?? '').trim());
@@ -1923,13 +2304,22 @@ class AvailabilityAdjustmentScreen extends StatefulWidget {
 
 class _AvailabilityAdjustmentScreenState
     extends State<AvailabilityAdjustmentScreen> {
-  final _api = ApiClient();
-  DateTime _date =
-      DateUtils.dateOnly(DateTime.now().add(const Duration(days: 1)));
-  TimeOfDay _start = const TimeOfDay(hour: 18, minute: 0);
-  TimeOfDay _end = const TimeOfDay(hour: 19, minute: 0);
+  late final ApiClient _api = widget.api ?? ApiClient();
+  late DateTime _date;
+  late TimeOfDay _start;
+  late TimeOfDay _end;
   bool _busy = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _date = widget.initialDate != null
+        ? DateUtils.dateOnly(widget.initialDate!)
+        : DateUtils.dateOnly(DateTime.now().add(const Duration(days: 1)));
+    _start = widget.initialStart ?? const TimeOfDay(hour: 18, minute: 0);
+    _end = widget.initialEnd ?? const TimeOfDay(hour: 19, minute: 0);
+  }
 
   String _clock(TimeOfDay time) =>
       '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
@@ -2019,6 +2409,15 @@ class _AvailabilityAdjustmentScreenState
       if (proposalId == null || proposalId.isEmpty) {
         throw const ApiException('Chưa nhận được phương án UF6 để xem lại.');
       }
+      final addedSlotLabel =
+          '${_date.day.toString().padLeft(2, '0')}/${_date.month.toString().padLeft(2, '0')} · ${_clock(_start)}–${_clock(_end)}';
+      widget.onSaved?.call(
+        AvailabilityAdjustmentOutcome(
+          proposalId: proposalId,
+          addedSlotLabel: addedSlotLabel,
+          updatedAvailability: updatedAvailability,
+        ),
+      );
       if (mounted) Navigator.of(context).pop(proposalId);
     } on ApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -2063,19 +2462,56 @@ class _AvailabilityAdjustmentScreenState
   }
 
   @override
-  Widget build(BuildContext context) => FocusReviewPage(
-        title: 'Mở thêm giờ rảnh',
-        children: [
-          const ReviewHeader(
-            'Thêm một khung giờ',
-            null,
-          ),
-          TextButton.icon(
-            onPressed: _busy ? null : _pickDate,
-            icon: const Icon(Icons.calendar_today_outlined),
-            label:
-                Text(MaterialLocalizations.of(context).formatMediumDate(_date)),
-          ),
+  Widget build(BuildContext context) {
+    final cleanIntent = widget.intentSummary?.trim();
+    final hasPreservedContext = widget.session != null ||
+        (cleanIntent != null && cleanIntent.isNotEmpty);
+    return FocusReviewPage(
+      title: 'Mở thêm giờ rảnh',
+      children: [
+        const ReviewHeader(
+          'Thêm một khung giờ',
+          null,
+        ),
+        if (hasPreservedContext) ...[
+          if (widget.session case final session?)
+            ReviewSessionCard(session: session, showSchedule: true),
+          if (cleanIntent != null && cleanIntent.isNotEmpty)
+            MelbelCard(
+              key: const ValueKey('availability-preserved-intent-card'),
+              tone: MelbelCardTone.muted,
+              elevated: false,
+              borderRadius: MelbelMetrics.miniCardRadius,
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.swap_horiz_rounded,
+                    size: 18,
+                    color: context.melbel.accentInk,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Đang giữ yêu cầu dời lịch: $cleanIntent',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: context.melbel.onSurface,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+        TextButton.icon(
+          onPressed: _busy ? null : _pickDate,
+          icon: const Icon(Icons.calendar_today_outlined),
+          label:
+              Text(MaterialLocalizations.of(context).formatMediumDate(_date)),
+        ),
           Wrap(
             spacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
@@ -2101,6 +2537,7 @@ class _AvailabilityAdjustmentScreenState
           ),
         ],
       );
+  }
 }
 
 Future<Map<String, dynamic>> _loadTaskAvailabilityForEdit(
@@ -2266,11 +2703,13 @@ Future<bool> showMelbelSessionManageSheet(
   }
 
   if (choice == 'manual') {
+    Map<String, dynamic>? capturedManualEdits;
     final proposalId = await Navigator.of(context).push<String>(
       MaterialPageRoute(
         builder: (_) => ManualTaskTimeRescheduleScreen(
           session: session,
           api: client,
+          onManualEditsCreated: (edits) => capturedManualEdits = edits,
         ),
       ),
     );
@@ -2279,9 +2718,11 @@ Future<bool> showMelbelSessionManageSheet(
       MaterialPageRoute(
         builder: (_) => ScheduleComparisonScreen(
           reason: 'Đổi giờ thủ công',
+          trigger: 'user_reschedule',
           proposalId: proposalId,
           taskId: taskId,
           session: session,
+          manualEdits: capturedManualEdits,
           api: AdaptationApi(client),
         ),
       ),
@@ -2488,11 +2929,13 @@ class ManualTaskTimeRescheduleScreen extends StatefulWidget {
   const ManualTaskTimeRescheduleScreen({
     required this.session,
     this.api,
+    this.onManualEditsCreated,
     super.key,
   });
 
   final FocusSessionInfo session;
   final ApiClient? api;
+  final ValueChanged<Map<String, dynamic>>? onManualEditsCreated;
 
   @override
   State<ManualTaskTimeRescheduleScreen> createState() =>
@@ -2562,22 +3005,24 @@ class _ManualTaskTimeRescheduleScreenState
       _error = null;
     });
     try {
+      final manualEdits = <String, dynamic>{
+        'session_moves': [
+          {
+            'session_id': widget.session.sessionId,
+            'target_start': chosenStart.toUtc().toIso8601String(),
+          },
+        ],
+      };
       final result = await AdaptationApi(_api).createProposalForTask(
         taskId: taskId,
         reason: 'user_reschedule',
-        manualEdits: {
-          'session_moves': [
-            {
-              'session_id': widget.session.sessionId,
-              'target_start': chosenStart.toUtc().toIso8601String(),
-            },
-          ],
-        },
+        manualEdits: manualEdits,
       );
       final proposalId = result['proposal_id'] as String?;
       if (proposalId == null || proposalId.isEmpty) {
         throw const ApiException('Chưa nhận được đề xuất đổi giờ để xem lại.');
       }
+      widget.onManualEditsCreated?.call(manualEdits);
       if (mounted) Navigator.of(context).pop(proposalId);
     } on ApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
