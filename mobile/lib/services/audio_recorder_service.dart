@@ -41,6 +41,19 @@ class RecorderException implements Exception {
   String toString() => message;
 }
 
+/// record 5.x serializes start, cancel and dispose on each recorder. Never
+/// block a retry on a queued cancel. Dispose stays queued on the old instance
+/// so even a late native start is cleaned up without touching the retry.
+Future<bool> cancelFailedRecording(AudioRecorder recorder) async {
+  try {
+    await recorder.cancel().timeout(const Duration(milliseconds: 150));
+    return true;
+  } catch (_) {
+    unawaited(recorder.dispose().catchError((_) {}));
+    return false;
+  }
+}
+
 /// Thu âm thô cho UF4 "Cất suy nghĩ".
 ///
 /// Quy tắc bất biến (AGENTS.md 2.2 — UF4):
@@ -65,7 +78,7 @@ class AudioRecorderService {
   /// Bộ thu native không khởi động xong trong mức này thì coi là lỗi bật mic.
   static const Duration startTimeout = kVoiceStartTimeout;
 
-  final AudioRecorder _recorder;
+  AudioRecorder _recorder;
 
   String? _currentPath;
   DateTime? _startedAt;
@@ -147,11 +160,9 @@ class AudioRecorderService {
       _startedAt = DateTime.now();
       _maxDurationTimer = Timer(maxDuration, _autoStop);
     } catch (error) {
-      if (started) {
-        // Bộ thu native treo quá [startTimeout]: hủy để micro không chạy ngầm.
-        try {
-          await _recorder.cancel();
-        } catch (_) {}
+      if (started && !await cancelFailedRecording(_recorder)) {
+        _recorder = AudioRecorder();
+        _amplitudeDb = null;
       }
       if (path != null) await _deleteIfExists(path);
       throw _recordFailure(

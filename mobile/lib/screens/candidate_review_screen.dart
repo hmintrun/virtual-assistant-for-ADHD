@@ -498,7 +498,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       started = await starting.timeout(
         kVoicePermissionPromptTimeout + const Duration(seconds: 2),
         onTimeout: () {
-          unawaited(_listener.stop().catchError((_) {}));
+          if (!finished && !stale()) {
+            unawaited(_listener.stop().catchError((_) {}));
+          }
           return false;
         },
       );
