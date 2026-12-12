@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/timezone.dart' as tz;
@@ -68,6 +69,8 @@ class PreSessionReminder {
     required this.session,
     required this.offsetSeconds,
     required this.fireAt,
+    this.reminderId,
+    this.scheduleRevision,
   });
 
   final int notificationId;
@@ -76,6 +79,37 @@ class PreSessionReminder {
   /// Số GIÂY trước giờ bắt đầu (cùng đơn vị với `reminder_offsets` của Backend).
   final int offsetSeconds;
   final DateTime fireAt;
+  final String? reminderId;
+  final int? scheduleRevision;
+}
+
+/// Dữ liệu giải mã khi người dùng chạm vào thông báo nhắc trước phiên.
+@immutable
+class PreSessionNotificationPayload {
+  const PreSessionNotificationPayload({
+    required this.sessionId,
+    this.reminderId,
+    this.scheduleRevision,
+    this.offsetSeconds,
+  });
+
+  final String sessionId;
+  final String? reminderId;
+  final int? scheduleRevision;
+  final int? offsetSeconds;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PreSessionNotificationPayload &&
+          other.sessionId == sessionId &&
+          other.reminderId == reminderId &&
+          other.scheduleRevision == scheduleRevision &&
+          other.offsetSeconds == offsetSeconds;
+
+  @override
+  int get hashCode =>
+      Object.hash(sessionId, reminderId, scheduleRevision, offsetSeconds);
 }
 
 /// Chuông kết thúc phiên Focus (UF3), kêu đúng giờ kể cả khi máy ở Doze Mode.
@@ -426,8 +460,84 @@ class AlarmService {
   static const String _preSessionChannelId = 'focus_pre_session';
   static const String _preSessionChannelName = 'Nhắc trước phiên tập trung';
 
-  /// Payload khi người dùng chạm thông báo nhắc: `pre_session:<sessionId>`.
+  /// Payload khi người dùng chạm thông báo nhắc:
+  /// `pre_session:<sessionId>?rid=...&rev=...&off=...` (vẫn hỗ trợ định dạng cũ
+  /// `pre_session:<sessionId>`).
   static const String preSessionPayloadPrefix = 'pre_session:';
+
+  static String preSessionPayload(PreSessionReminder reminder) {
+    final params = <String, String>{
+      'off': '${reminder.offsetSeconds}',
+    };
+    final rid = reminder.reminderId?.trim();
+    if (rid != null && rid.isNotEmpty) {
+      params['rid'] = rid;
+    }
+    final rev = reminder.scheduleRevision;
+    if (rev != null && rev >= 1) {
+      params['rev'] = '$rev';
+    }
+    final query = Uri(queryParameters: params).query;
+    final encodedSession = Uri.encodeComponent(reminder.session.sessionId);
+    return '$preSessionPayloadPrefix$encodedSession?$query';
+  }
+
+  static PreSessionNotificationPayload? parsePreSessionPayload(
+    String? payload,
+  ) {
+    if (payload == null || !payload.startsWith(preSessionPayloadPrefix)) {
+      return null;
+    }
+    final raw = payload.substring(preSessionPayloadPrefix.length).trim();
+    if (raw.isEmpty) {
+      return null;
+    }
+    final qIndex = raw.indexOf('?');
+    if (qIndex < 0) {
+      var sessionId = raw;
+      try {
+        sessionId = Uri.decodeComponent(raw).trim();
+      } catch (_) {
+        sessionId = raw.trim();
+      }
+      if (sessionId.isEmpty) {
+        return null;
+      }
+      return PreSessionNotificationPayload(sessionId: sessionId);
+    }
+
+    final rawSession = raw.substring(0, qIndex).trim();
+    var sessionId = rawSession;
+    try {
+      sessionId = Uri.decodeComponent(rawSession).trim();
+    } catch (_) {
+      sessionId = rawSession;
+    }
+    if (sessionId.isEmpty) {
+      return null;
+    }
+
+    final queryPart = raw.substring(qIndex + 1);
+    Map<String, String> params;
+    try {
+      params = Uri.splitQueryString(queryPart);
+    } catch (_) {
+      params = const <String, String>{};
+    }
+    final rawRid = params['rid']?.trim();
+    final reminderId = (rawRid != null && rawRid.isNotEmpty) ? rawRid : null;
+    final parsedRev = int.tryParse(params['rev'] ?? '');
+    final scheduleRevision =
+        (parsedRev != null && parsedRev >= 1) ? parsedRev : null;
+    final offsetSeconds = int.tryParse(params['off'] ?? '');
+
+    return PreSessionNotificationPayload(
+      sessionId: sessionId,
+      reminderId: reminderId,
+      scheduleRevision: scheduleRevision,
+      offsetSeconds: offsetSeconds,
+    );
+  }
 
   /// Chuẩn hóa `reminder_offsets` (giây) theo đúng luật Backend: số nguyên
   /// không âm, không trùng, giảm dần, tối đa 3 mốc. Rỗng/null → mặc định.
@@ -561,7 +671,7 @@ class AlarmService {
           androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
           uiLocalNotificationDateInterpretation:
               UILocalNotificationDateInterpretation.absoluteTime,
-          payload: '$preSessionPayloadPrefix${reminder.session.sessionId}',
+          payload: preSessionPayload(reminder),
         );
         entries.add('${reminder.notificationId}|${reminder.session.sessionId}');
       } catch (_) {
