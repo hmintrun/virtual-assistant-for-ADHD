@@ -51,6 +51,19 @@ class ProposalSourceRevisions(ApiModel):
     calendar: int = Field(ge=0)
 
 
+class ProposalBlockingDetail(ApiModel):
+    """Ràng buộc tại thời điểm tìm khe, trước khi duyệt phương án."""
+
+    code: str
+    task_id: str | None = None
+    step_id: str | None = None
+    session_id: str | None = None
+    earliest_start: AwareDatetime
+    deadline: AwareDatetime | None = None
+    required_slot_seconds: int | None = Field(default=None, gt=0)
+    longest_slot_seconds: int = Field(ge=0)
+
+
 class ProposalFeasibilityData(ApiModel):
     """Kết quả đánh giá tính khả thi của RescheduleProposal (Dòng 33–36)."""
 
@@ -67,6 +80,13 @@ class ProposalFeasibilityData(ApiModel):
     ]
     confirmable: bool
     deficit_seconds: int | None = Field(default=None, alias="deficit_seconds")
+    required_seconds: int | None = Field(
+        default=None, ge=0, description="Tổng giây làm việc đã gồm đệm, chưa cộng nghỉ và gap."
+    )
+    suggestion_day_count: int | None = Field(
+        default=None, ge=1, description="Số ngày địa phương có khung rảnh dùng để chia gợi ý."
+    )
+    blocking_details: list[ProposalBlockingDetail] = Field(default_factory=list)
     blocking_reasons: list[BlockingReason] = Field(default_factory=list)
     next_horizon_preview: dict[str, Any] | None = Field(default=None, alias="next_horizon_preview")
     breakdown: TimeBudgetBreakdown | None = None

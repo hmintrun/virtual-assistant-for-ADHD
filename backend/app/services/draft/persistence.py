@@ -125,6 +125,7 @@ def _serialize_summary_payload(draft: PlanningDraft) -> dict[str, Any]:
     summary_dict = draft.summary.model_dump(mode="json")
     summary_dict["_api_meta"] = {
         "ai_context": draft.ai_context,
+        "calendar_selections": [item.model_dump(mode="json") for item in draft.calendar_selections],
         "draft_id": draft.draft_id,
         "candidate_ref": (
             draft.candidate_ref.model_dump(mode="json") if draft.candidate_ref is not None else None
@@ -183,6 +184,7 @@ def _row_to_schema(row: PlanningDraftModel, fallback_draft_id: str | None = None
     )
     return PlanningDraft(
         ai_context=api_meta.get("ai_context") or {},
+        calendar_selections=api_meta.get("calendar_selections") or [],
         draft_id=draft_id_str,
         client_draft_id=row.client_draft_id,
         stage=row.stage,
@@ -373,6 +375,13 @@ async def _persist_draft_to_db(
         )
         if source_thought_id is not None:
             draft.source_thought_id = str(source_thought_id)
+        if draft.calendar_selections:
+            # Phân tích lại hoặc sửa tay có thể thay đổi một phần các khung.
+            from app.services.draft.calendar_review import retained_selections
+
+            draft.calendar_selections = retained_selections(
+                draft.summary.availability, draft.calendar_selections
+            )
         values = {
             "stage": draft.stage,
             "raw_input": draft.raw_input,
