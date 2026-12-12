@@ -1,0 +1,161 @@
+import 'focus_session_model.dart';
+
+/// UF6 phân biệt thiếu thời lượng với thiếu một khoảng rảnh liên tục.
+class ProposalBlockers {
+  ProposalBlockers(this._data);
+  final Map? _data;
+
+  Iterable<Map> _rows(String key) =>
+      (_data?[key] as List? ?? const []).whereType<Map>();
+  Iterable<Map> get _details => _rows('blocking_details');
+  Iterable<Map> get _reasons => _rows('blocking_reasons');
+  Iterable<String> get messages sync* {
+    for (final reason in _reasons) {
+      final message = (reason['message'] as String?)?.trim() ?? '';
+      if (message.isEmpty) continue;
+      final code = reason['code'];
+      if (code == 'FRAGMENTED_FREE_SLOTS' &&
+          message.startsWith('Phiên cần một khe liên tục') &&
+          _details.any((d) =>
+              d['code'] == code &&
+              d['required_slot_seconds'] is num &&
+              d['longest_slot_seconds'] is num)) {
+        continue;
+      }
+      if (code == 'DEADLINE_EXCEEDED' &&
+          RegExp(r'\d{4}-\d\d-\d\dT').hasMatch(message) &&
+          _details.any((d) => d['deadline'] != null)) {
+        continue;
+      }
+      yield message.replaceAllMapped(
+          RegExp(
+              r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?'),
+          (match) {
+        final dt = DateTime.tryParse(match[0]!)?.toLocal();
+        if (dt == null) return match[0]!;
+        String two(int n) => n.toString().padLeft(2, '0');
+        return '${two(dt.hour)}:${two(dt.minute)} ngày ${two(dt.day)}/${two(dt.month)}/${dt.year}';
+      });
+    }
+  }
+
+  late final codes = {..._details, ..._reasons}
+      .map((row) => row['code'])
+      .whereType<String>()
+      .toSet();
+
+  bool get hasConstraint => codes.isNotEmpty;
+  bool get canConfirm =>
+      _data?['confirmable'] == true &&
+      const {null, 'valid', 'feasible'}.contains(_data?['status']) &&
+      ((_data?['deficit_seconds'] as num?) ?? 0) <= 0 &&
+      !hasConstraint;
+
+  int get shortage {
+    final deficit = (_data?['deficit_seconds'] as num?)?.toInt() ?? 0;
+    if (deficit <= 0) return 0;
+    final required = _data?['required_seconds'];
+    final available = (_data?['breakdown'] as Map?)?['net_available_seconds'] ??
+        _data?['available_seconds'];
+    // Backend cũ dùng 1 giây khi không xếp được phiên, kể cả khi đủ giờ.
+    // Với #139, thời gian thiếu có thể tính riêng theo khung của từng việc.
+    if (deficit == 1) {
+      final confirmed = _data?['status'] == 'deficit' ||
+          (required is num &&
+              (_details.isNotEmpty ||
+                  available is num && required > available));
+      if (!confirmed) return 0;
+    }
+    return deficit;
+  }
+
+  String get headline {
+    if (shortage > 0) {
+      return shortage < 60
+          ? 'Thiếu dưới 1 phút'
+          : 'Thiếu ${(shortage / 60).ceil()} phút';
+    }
+    if (codes.contains('FRAGMENTED_FREE_SLOTS')) {
+      return 'Chưa có khung giờ đủ dài';
+    }
+    if (codes.contains('INTER_SESSION_GAP')) {
+      return 'Chưa đủ khoảng nghỉ giữa các phiên';
+    }
+    if (codes.contains('SESSION_REST')) {
+      return 'Chưa đủ chỗ cho giờ nghỉ trong phiên';
+    }
+    if (codes.contains('EARLIEST_START')) return 'Vướng giờ bắt đầu sớm nhất';
+    if (codes.contains('DEADLINE_EXCEEDED')) return 'Phiên vượt hạn chót';
+    if (codes.contains('MAX_DAILY_WORK_EXCEEDED')) {
+      return 'Đã chạm giới hạn làm việc trong ngày';
+    }
+    if (codes.any((c) => c.startsWith('OVERLAPS_'))) {
+      return 'Khung giờ bị trùng lịch';
+    }
+    if (codes.contains('STEP_ORDER_VIOLATION')) return 'Vướng thứ tự các bước';
+    if (codes.contains('INSUFFICIENT_AVAILABILITY')) {
+      return 'Chưa có khung giờ phù hợp';
+    }
+    return 'Chưa thể xếp lại lịch';
+  }
+
+  String get hint {
+    if (codes.contains('FRAGMENTED_FREE_SLOTS')) {
+      return 'Chọn một khung giờ rảnh liên tục dài hơn.';
+    }
+    if (codes.contains('INTER_SESSION_GAP') || codes.contains('SESSION_REST')) {
+      return 'Chọn khung giờ có đủ thời gian làm và nghỉ.';
+    }
+    if (codes.contains('EARLIEST_START')) {
+      return 'Chọn khung giờ rảnh muộn hơn.';
+    }
+    if (codes.contains('MAX_DAILY_WORK_EXCEEDED')) {
+      return 'Chọn giờ rảnh vào ngày khác.';
+    }
+    if (codes.contains('STEP_ORDER_VIOLATION')) {
+      return 'Chọn giờ sau khi hoàn thành bước trước.';
+    }
+    if (codes.contains('DEADLINE_EXCEEDED')) {
+      return 'Chọn một khung trước hạn chót.';
+    }
+    if (codes.any((c) => c.startsWith('OVERLAPS_'))) {
+      return 'Chọn giờ rảnh ngoài các phiên hoặc sự kiện đã có.';
+    }
+    return shortage > 0
+        ? 'Mở thêm giờ rảnh hoặc lùi hạn chót.'
+        : 'Kiểm tra lại khung giờ và các phiên đã chốt.';
+  }
+
+  String describe(
+      {required String Function(DateTime) formatTime,
+      FocusSessionInfo? session}) {
+    final lines = <String>{...messages};
+    for (final item in _details) {
+      final from =
+          DateTime.tryParse(item['earliest_start'] as String? ?? '')?.toLocal();
+      final until =
+          DateTime.tryParse(item['deadline'] as String? ?? '')?.toLocal();
+      final need = item['required_slot_seconds'];
+      final longest = item['longest_slot_seconds'];
+      final work = session != null && item['session_id'] == session.sessionId
+          ? session.workSeconds
+          : null;
+      final rest =
+          need is num && work != null && need == work + session!.restSeconds
+              ? session.restSeconds
+              : 0;
+      final parts = [
+        if (session != null && item['session_id'] == session.sessionId)
+          session.stepTitle,
+        if (from != null) 'Từ ${formatTime(from)}',
+        if (until != null) 'đến ${formatTime(until)}',
+        if (need is num) 'cần ${(need / 60).ceil()} phút liên tục',
+        if (rest > 0)
+          '${(work! / 60).ceil()} phút làm + ${(rest / 60).ceil()} phút nghỉ',
+        if (longest is num) 'khung dài nhất ${(longest / 60).floor()} phút',
+      ];
+      if (parts.isNotEmpty) lines.add('${parts.join(' · ')}.');
+    }
+    return lines.join('\n');
+  }
+}
