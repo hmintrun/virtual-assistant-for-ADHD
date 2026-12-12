@@ -289,6 +289,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   bool _applyingVoice = false;
   String _heard = '';
   VoidCallback? _finishListening;
+
   /// Hành động của nút chính hiện tại — nói "ok/chốt" = bấm nút này.
   VoidCallback? _primaryAction;
 
@@ -310,8 +311,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   DateTime? _deadlineBefore;
   List<Map<String, dynamic>> _scheduledSessions = const [];
 
-  PlanCommandListener get _listener => _commandListener ??=
-      widget.listener ?? OnDevicePlanCommandListener();
+  PlanCommandListener get _listener =>
+      _commandListener ??= widget.listener ?? OnDevicePlanCommandListener();
 
   PlanSpeaker get _voice =>
       _speaker ??= widget.speaker ?? CandidateReviewScreen.defaultSpeaker;
@@ -407,7 +408,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
 
   /// Phương án mà câu nói đang nhắm tới (đổi revision → lệnh cũ hết hiệu lực).
   static String? _candidateKey(PlanCandidateModel? candidate) =>
-      candidate == null ? null : '${candidate.candidateId}:${candidate.raw['review_revision']}';
+      candidate == null
+          ? null
+          : '${candidate.candidateId}:${candidate.raw['review_revision']}';
 
   /// Dừng mic ngay, bỏ mọi kết quả STT còn tới muộn (rời màn, mở sheet, nền).
   void _invalidateVoice() {
@@ -464,7 +467,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       finished = true;
       _finishListening = null;
       setState(() => _listening = false);
-      if (process) unawaited(_handleCommand(_heard, token: token, target: target));
+      if (process) {
+        unawaited(_handleCommand(_heard, token: token, target: target));
+      }
     }
 
     _finishListening = finish;
@@ -484,7 +489,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         onError: (_) {
           if (finished || stale()) return;
           finish(process: false);
-          if (_isCurrentRoute) unawaited(_speak(PlanVoiceSummary.unclearPrompt));
+          if (_isCurrentRoute) {
+            unawaited(_speak(PlanVoiceSummary.unclearPrompt));
+          }
         },
         onDone: finish,
       );
@@ -654,9 +661,10 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       }
     } on ApiException catch (error) {
       reply = const {
-        'ADJUSTMENT_REQUIRES_CLARIFICATION',
-        'UNSUPPORTED_CANDIDATE_CHANGE',
-      }.contains(error.code) && error.message.trim().isNotEmpty
+                'ADJUSTMENT_REQUIRES_CLARIFICATION',
+                'UNSUPPORTED_CANDIDATE_CHANGE',
+              }.contains(error.code) &&
+              error.message.trim().isNotEmpty
           ? error.message.trim()
           : PlanVoiceSummary.adjustFailedPrompt;
     } catch (_) {
@@ -685,8 +693,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     final summary = PlanVoiceSummary.changes(
       before: _spokenSteps(before),
       after: _spokenSteps(after),
-      feasible: after.isFeasible &&
-          !CandidateReviewScreen.hasPastSession(after, now),
+      feasible:
+          after.isFeasible && !CandidateReviewScreen.hasPastSession(after, now),
       deficitMinutes:
           deficitSeconds == null ? null : (deficitSeconds / 60).ceil(),
       deadline: task.deadline,
@@ -784,6 +792,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     final totalWorkSeconds = candidate.sessions
         .fold<int>(0, (sum, s) => sum + ((s['work_seconds'] as int?) ?? 0));
     final totalWorkMinutes = CandidateReviewScreen._minutes(totalWorkSeconds);
+    final scheduledLabel =
+        'Đã xếp ${totalWorkMinutes}p · ${candidate.sessions.length} phiên';
     final stepBreakdowns = [
       for (final step in candidate.steps)
         CandidateReviewScreen.stepDurationBreakdown(
@@ -879,13 +889,21 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                           icon: Icons.flag_outlined,
                           tone: MelbelCardTone.muted,
                         ),
-                        if (candidate.sessions.isNotEmpty)
-                          MelbelStatusPill(
-                            label:
-                                '${candidate.sessions.length} phiên · ${totalWorkMinutes}p',
-                            icon: Icons.schedule_rounded,
-                            tone: MelbelCardTone.muted,
-                          ),
+                        if (candidate.sessions.isNotEmpty ||
+                            candidate.steps.isNotEmpty)
+                          if (MediaQuery.textScalerOf(context).scale(14) > 18)
+                            Text(
+                              scheduledLabel,
+                              style: textTheme.labelLarge?.copyWith(
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            )
+                          else
+                            MelbelStatusPill(
+                              label: scheduledLabel,
+                              icon: Icons.schedule_rounded,
+                              tone: MelbelCardTone.muted,
+                            ),
                       ],
                     ),
                   ),
@@ -956,7 +974,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  'Cơ sở ước lượng: ${planWorkMinutes > 0 ? planWorkMinutes : totalBaseMinutes}p'
+                                  'Ước lượng toàn kế hoạch: ${planWorkMinutes > 0 ? planWorkMinutes : totalBaseMinutes}p'
                                   '${bufferMinutes > 0 ? ' (${totalBaseMinutes > 0 ? '${totalBaseMinutes}p gốc, ' : ''}đã cộng +${bufferMinutes}p đệm ADHD)' : totalBaseMinutes > 0 ? ' (${totalBaseMinutes}p gốc)' : ''}',
                                   style: textTheme.labelLarge?.copyWith(
                                     color: palette.onSurface,
@@ -1010,7 +1028,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                       color: MelbelCalmSurface.warmCard(isDark),
                       borderRadius: BorderRadius.circular(20),
                       border: highContrast
-                          ? Border.all(color: palette.controlOutline, width: 1.5)
+                          ? Border.all(
+                              color: palette.controlOutline, width: 1.5)
                           : null,
                     ),
                     clipBehavior: Clip.antiAlias,
@@ -1040,7 +1059,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                       color: MelbelCalmSurface.warmCard(isDark),
                       borderRadius: BorderRadius.circular(20),
                       border: highContrast
-                          ? Border.all(color: palette.controlOutline, width: 1.5)
+                          ? Border.all(
+                              color: palette.controlOutline, width: 1.5)
                           : null,
                     ),
                     clipBehavior: Clip.antiAlias,
@@ -1255,10 +1275,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                           ? Icons.graphic_eq_rounded
                           : Icons.mic_none_rounded,
                       height: 48,
-                      onPressed:
-                          (busy && !_listening) || _applyingVoice
-                              ? null
-                              : () => unawaited(_toggleListening()),
+                      onPressed: (busy && !_listening) || _applyingVoice
+                          ? null
+                          : () => unawaited(_toggleListening()),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -1292,26 +1311,25 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   ) {
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
-    final starts = sessions.map(_start).whereType<DateTime>().toList()..sort();
-    final ends = sessions
-        .map((s) =>
-            DateTime.tryParse(s['scheduled_end'] as String? ?? '')?.toLocal())
-        .whereType<DateTime>()
-        .toList()
-      ..sort();
-    final String slot;
-    if (starts.isEmpty) {
-      slot = 'Chưa xếp giờ';
-    } else if (ends.isEmpty) {
-      slot = _shortSlot(starts.first, now);
-    } else {
-      final last = ends.last;
-      final sameDay = last.year == starts.first.year &&
-          last.month == starts.first.month &&
-          last.day == starts.first.day;
-      slot =
-          '${_shortSlot(starts.first, now)} – ${sameDay ? _clock(last) : _shortSlot(last, now)}';
-    }
+    // Keep each start with its own end, excluding gaps between sessions.
+    final slots = [
+      for (final session in sessions)
+        if (_start(session) case final start?)
+          (
+            start: start,
+            end: DateTime.tryParse(session['scheduled_end'] as String? ?? '')
+                ?.toLocal(),
+          ),
+    ]..sort((a, b) => a.start.compareTo(b.start));
+    final times = <String>[
+      if (slots.isEmpty) 'Chưa xếp giờ',
+      if (slots.length > 1) '${slots.length} phiên',
+      for (final (:start, :end) in slots)
+        if (end == null)
+          _shortSlot(start, now)
+        else
+          '${_shortSlot(start, now)} – ${DateUtils.isSameDay(start, end) ? _clock(end) : _shortSlot(end, now)}',
+    ];
     final durationBreakdown = CandidateReviewScreen.formatStepDurationBreakdown(
       step,
       sessions: sessions,
@@ -1348,7 +1366,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  slot,
+                  times.join('\n'),
                   style: textTheme.bodySmall?.copyWith(
                     color: palette.onSurfaceVariant,
                     fontFeatures: const [FontFeature.tabularFigures()],
@@ -1555,13 +1573,14 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     final availableSeconds =
         (feasibility['available_seconds'] as num?)?.toInt();
     final rawBreakdown = feasibility['breakdown'];
-    final summaryLines = rawBreakdown is Map && rawBreakdown['summary_lines'] is List
-        ? (rawBreakdown['summary_lines'] as List)
-            .whereType<String>()
-            .map((e) => e.trim())
-            .where((e) => e.isNotEmpty)
-            .toList()
-        : const <String>[];
+    final summaryLines =
+        rawBreakdown is Map && rawBreakdown['summary_lines'] is List
+            ? (rawBreakdown['summary_lines'] as List)
+                .whereType<String>()
+                .map((e) => e.trim())
+                .where((e) => e.isNotEmpty)
+                .toList()
+            : const <String>[];
     final earliestFeasible = DateTime.tryParse(
       feasibility['earliest_feasible_end_at'] as String? ?? '',
     );
@@ -1595,8 +1614,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
           deadlineLabel: task.deadline == null
               ? null
               : _lowerFirst(task.formatDeadline(task.deadline)),
-          breakdown:
-              rawBreakdown is Map ? Map<String, dynamic>.from(rawBreakdown) : null,
+          breakdown: rawBreakdown is Map
+              ? Map<String, dynamic>.from(rawBreakdown)
+              : null,
           breakdownSummaryLines: summaryLines,
           earliestFeasibleEndAt: earliestFeasible,
           suggestedExtraFreeMinutesPerDay: suggestedExtraMinutes,
@@ -1607,7 +1627,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     );
     if (choice == null || !context.mounted) return;
     if (_candidateKey(context.read<TaskProvider>().candidate) != openedOn) {
-      showMelbelSnackBar(context, 'Phương án vừa được cập nhật, bạn xem lại nhé.');
+      showMelbelSnackBar(
+          context, 'Phương án vừa được cập nhật, bạn xem lại nhé.');
       return;
     }
     if (choice == FeasibilityAdjustment.keepCurrent) {
@@ -1831,12 +1852,12 @@ class _CandidateStepEditSheetState extends State<_CandidateStepEditSheet> {
                                     .textTheme
                                     .bodySmall
                                     ?.copyWith(
-                                      color: context.melbel.onSurface,
-                                      fontWeight: FontWeight.w600,
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                    ),
+                                  color: context.melbel.onSurface,
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
                               ),
                             if (rationale != null) ...[
                               if (durationBreakdown != null)
