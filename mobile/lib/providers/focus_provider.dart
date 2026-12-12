@@ -2227,7 +2227,7 @@ class FocusProvider extends ChangeNotifier {
   Future<void> _discardSilentRecording() async {
     if (!_isRecording) return;
     await cancelRecording();
-    _lastError = 'Chưa nghe thấy bạn nói. Giữ nút và nói lại nhé.';
+    _lastError = 'Chưa nghe thấy bạn nói. Bấm mic và nói lại nhé.';
     _notify();
   }
 

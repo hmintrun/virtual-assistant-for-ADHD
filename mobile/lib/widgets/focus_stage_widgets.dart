@@ -348,7 +348,9 @@ class FocusTimerProgressCard extends StatelessWidget {
   }
 }
 
-/// UF4 Push-to-Talk raw audio button with calm haptic & scale feedback.
+/// UF4 nút "Cất suy nghĩ": bấm 1 lần để thu, im [kVoiceSilenceTimeout] thì
+/// tự lưu (FocusProvider), bấm lần nữa để lưu sớm — cùng cách dùng với mọi
+/// nút mic khác trong app (#142).
 class FocusHoldToRecord extends StatefulWidget {
   const FocusHoldToRecord({
     required this.isRecording,
@@ -363,6 +365,8 @@ class FocusHoldToRecord extends StatefulWidget {
   final bool isRecording;
   final Future<void> Function() onStart;
   final Future<void> Function() onStop;
+
+  /// Hủy bản đang thu (rời màn). Nút không còn tự hủy khi nhấc tay.
   final Future<void> Function() onCancel;
   final String label;
   final bool minimal;
@@ -374,78 +378,24 @@ class FocusHoldToRecord extends StatefulWidget {
 class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
   bool _showFocus = false;
   bool _activating = false;
-  bool _showTapHint = false;
-  int _holdToken = 0;
-  Future<void>? _holdStart;
-  Timer? _tapHintTimer;
 
-  @override
-  void dispose() {
-    _holdToken++;
-    _holdStart = null;
-    _tapHintTimer?.cancel();
-    super.dispose();
-  }
-
-  void _startHold(LongPressStartDetails _) {
-    if (_holdStart != null || _activating) return;
-    _tapHintTimer?.cancel();
-    if (_showTapHint) setState(() => _showTapHint = false);
-    final token = ++_holdToken;
-    unawaited(HapticFeedback.mediumImpact());
-    try {
-      final started = widget.onStart();
-      _holdStart = started;
-      started.then(
-        (_) {},
-        onError: (_) {
-          if (_holdToken == token) _holdStart = null;
-        },
-      );
-    } catch (_) {
-      _holdStart = null;
-    }
-  }
-
-  void _onTapHint() {
-    if (widget.isRecording || _holdStart != null || _activating) return;
-    unawaited(HapticFeedback.selectionClick());
-    _tapHintTimer?.cancel();
-    setState(() => _showTapHint = true);
-    _tapHintTimer = Timer(const Duration(milliseconds: 2500), () {
-      if (mounted && _showTapHint) {
-        setState(() => _showTapHint = false);
-      }
-    });
-  }
-
-  Future<void> _finishHold({bool cancel = false}) async {
-    final start = _holdStart;
-    if (start == null) return;
-    final token = _holdToken;
-    final finish = cancel ? widget.onCancel : widget.onStop;
-    try {
-      try {
-        await start;
-      } catch (_) {
-        return;
-      }
-      if (!cancel) unawaited(HapticFeedback.lightImpact());
-      await finish();
-    } finally {
-      if (_holdToken == token) _holdStart = null;
-    }
-  }
-
+  /// Bấm khi đang thu → lưu; bấm khi chưa thu → bắt đầu. Lần bấm thứ hai
+  /// trong lúc micro đang bật bị bỏ qua để không vừa bật vừa tắt.
   Future<void> _activate() async {
-    if (_activating || _holdStart != null) return;
+    if (_activating) return;
     _activating = true;
+    final recording = widget.isRecording;
+    unawaited(recording
+        ? HapticFeedback.lightImpact()
+        : HapticFeedback.mediumImpact());
     try {
-      if (widget.isRecording) {
+      if (recording) {
         await widget.onStop();
       } else {
         await widget.onStart();
       }
+    } catch (_) {
+      // Lỗi bật/lưu do FocusProvider báo; nút vẫn bấm lại được.
     } finally {
       _activating = false;
     }
@@ -481,10 +431,8 @@ class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
           excludeSemantics: true,
           onTap: _activate,
           child: GestureDetector(
-            onTap: _onTapHint,
-            onLongPressStart: _startHold,
-            onLongPressEnd: (_) => _finishHold(),
-            onLongPressCancel: () => _finishHold(cancel: true),
+            behavior: HitTestBehavior.opaque,
+            onTap: _activate,
             child: widget.minimal
                 ? Column(
                     mainAxisSize: MainAxisSize.min,
@@ -492,8 +440,8 @@ class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
                       Tooltip(
                         triggerMode: TooltipTriggerMode.manual,
                         message: isRecording
-                            ? 'Thả tay để lưu'
-                            : 'Nhấn giữ để cất suy nghĩ',
+                            ? 'Bấm để lưu'
+                            : 'Bấm để cất suy nghĩ',
                         child: RepaintBoundary(
                           child: AnimatedScale(
                             scale: isRecording && !reducedMotion ? 1.06 : 1.0,
@@ -541,20 +489,12 @@ class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
                       if (isRecording) ...[
                         const SizedBox(height: 6),
                         Text(
-                          'Đang thu · thả tay để lưu',
+                          'Đang thu · im 4 giây tự lưu',
+                          key: const ValueKey('focus-record-status'),
+                          textAlign: TextAlign.center,
                           style: text.labelSmall?.copyWith(
                             color: palette.amberInk,
                             fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ] else if (_showTapHint) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                          'Nhấn giữ nút mic để cất suy nghĩ',
-                          key: const ValueKey('focus-record-tap-hint'),
-                          style: text.labelSmall?.copyWith(
-                            color: palette.onSurfaceVariant,
-                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ],
@@ -619,8 +559,8 @@ class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
                                 ? 'Nhấn Enter để lưu'
                                 : 'Nhấn Enter để nói')
                             : (isRecording
-                                ? 'Thả tay để lưu'
-                                : 'Nhấn giữ để nói'),
+                                ? 'Im 4 giây tự lưu · bấm để lưu ngay'
+                                : 'Bấm để nói'),
                         style: text.bodySmall?.copyWith(
                           color: palette.onSurfaceVariant,
                         ),

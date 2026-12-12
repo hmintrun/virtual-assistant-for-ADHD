@@ -355,7 +355,7 @@ class _HelpScreenState extends State<HelpScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Khi đang tập trung, hãy giữ nút nói hoặc bấm "Gõ nhanh suy nghĩ" để cất ý tưởng chợt nảy ra. Ghi chú chữ được đồng bộ theo tài khoản, còn ghi âm chỉ lưu trên máy này. Hết phiên, bạn có thể chuyển chúng thành công việc.',
+                'Khi đang tập trung, hãy bấm nút mic rồi nói (im 4 giây là tự lưu) hoặc bấm "Gõ nhanh suy nghĩ" để cất ý tưởng chợt nảy ra. Ghi chú chữ được đồng bộ theo tài khoản, còn ghi âm chỉ lưu trên máy này. Hết phiên, bạn có thể chuyển chúng thành công việc.',
                 style: Theme.of(sheetContext).textTheme.bodyMedium?.copyWith(
                       color: palette.onSurfaceVariant,
                       height: 1.4,

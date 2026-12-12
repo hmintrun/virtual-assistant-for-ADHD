@@ -205,7 +205,7 @@ class Uf1VoiceRecorderService {
       if (duration < minDuration) {
         await _deleteIfExists(path);
         throw const RecorderException(
-          'Giữ nút lâu hơn một chút để nói nhé.',
+          'Bản ghi quá ngắn. Nói lâu hơn một chút nhé.',
           countsAsFailure: false,
           errorCode: 'MIC_TOO_SHORT',
         );

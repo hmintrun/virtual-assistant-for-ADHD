@@ -2007,7 +2007,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             onStart: focus.retryRecording,
             onStop: focus.stopAndSaveThought,
             onCancel: focus.cancelRecording,
-            label: 'Giữ để thử ghi lại',
+            label: 'Bấm để thử ghi lại',
           ),
           const SizedBox(height: 12),
           Center(

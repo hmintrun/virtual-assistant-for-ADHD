@@ -109,7 +109,7 @@ class AudioRecorderService {
   /// Kiểm tra (và trên Android: hỏi) quyền micro.
   Future<bool> hasPermission() => _recorder.hasPermission();
 
-  /// Bắt đầu thu (khi user BẤM GIỮ nút "Cất suy nghĩ").
+  /// Bắt đầu thu (khi user bấm nút "Cất suy nghĩ").
   Future<void> start({Duration maxDuration = defaultMaxDuration}) async {
     if (isRecording) return;
     String? path;
@@ -183,7 +183,7 @@ class AudioRecorderService {
       if (duration < minDuration) {
         await _deleteIfExists(path);
         throw const RecorderException(
-          'Giữ nút lâu hơn một chút để cất suy nghĩ nhé.',
+          'Bản ghi quá ngắn. Nói lâu hơn một chút nhé.',
           countsAsFailure: false,
         );
       }
