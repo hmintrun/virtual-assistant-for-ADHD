@@ -324,7 +324,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (task.candidate != null) {
       screen = const CandidateReviewScreen();
     } else if (draft != null &&
-        (draft.stage != 'collecting' || draft.clarificationIssues.isNotEmpty)) {
+        (draft.stage != 'collecting' ||
+            draft.calendarSelections.isNotEmpty ||
+            draft.clarificationIssues.isNotEmpty)) {
       screen = const TaskSummaryScreen();
     } else {
       screen = const TaskEntryScreen();

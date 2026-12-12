@@ -9,6 +9,7 @@ import 'package:proplan_va/models/planning_models.dart';
 import 'package:proplan_va/providers/task_provider.dart';
 import 'package:proplan_va/screens/task_summary_screen.dart';
 import 'package:proplan_va/services/calendar_api.dart';
+import 'package:proplan_va/services/planning_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 PlanningDraftModel _draftWithDeadline(DateTime deadline) => PlanningDraftModel(
@@ -49,6 +50,84 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
     TaskSummaryScreen.debugResetRecap();
+  });
+
+  testWidgets('tap after start keeps the Calendar source on the remaining interval',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final start = DateTime.utc(2026, 12, 14, 12);
+    final end = start.add(const Duration(hours: 1));
+    var clock = start.subtract(const Duration(minutes: 5));
+    final source = (
+      connectionId: '00112233-4455-6677-8899-aabbccddeeff',
+      sourceKey: 'a' * 64,
+      start: start,
+      end: end,
+    );
+    final calls = <RequestOptions>[];
+    final dio = Dio(BaseOptions(baseUrl: 'http://backend.test/api/v1'));
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      calls.add(options);
+      final changes = options.data['changes'] as Map;
+      handler.resolve(Response(requestOptions: options, statusCode: 200, data: {
+        'data': {
+          'draft_id': 'draft-161',
+          'stage': 'collecting',
+          'raw_input': 'Ôn tập chương 5',
+          'summary': changes['summary'],
+          'calendar_selections': changes['calendar_selections'],
+        },
+      }));
+    }));
+    final task = TaskProvider(
+      planningApi: PlanningApi(
+        client: ApiClient(dio: dio, bindSession: false),
+        ownerId: 'test-161',
+      ),
+      ownerId: 'test-161',
+    );
+    addTearDown(task.dispose);
+    await task.openServerDraft(_draftWithDeadline(end.add(const Duration(days: 1))));
+    await tester.pumpWidget(ChangeNotifierProvider<TaskProvider>.value(
+      value: task,
+      child: MaterialApp(
+        theme: MelbelTheme.themeFor(isDark: false),
+        home: TaskSummaryScreen(
+          nowProvider: () => clock,
+          calendarSuggestions: [
+            CalendarFreeSlotSuggestion(start: start, end: end, selection: source),
+          ],
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final chip = find.byKey(const ValueKey('calendar-suggestion-chip-0'));
+    await tester.ensureVisible(chip);
+    clock = start.add(const Duration(minutes: 4, seconds: 10));
+    await tester.tap(chip);
+    await tester.pumpAndSettle();
+    final savedStart = start.add(const Duration(minutes: 5));
+    final saved = (
+      connectionId: source.connectionId,
+      sourceKey: source.sourceKey,
+      start: savedStart,
+      end: end,
+    );
+    final slot = task.editableAvailabilitySlots.single;
+    expect(slot.start, savedStart);
+    expect(slot.end, end);
+    expect(slot.selection, saved);
+    final saving = task.updateDraftOnBackend();
+    await tester.pumpAndSettle();
+    await saving;
+    final patch = calls.single;
+    expect(patch.method, 'PATCH');
+    final changes = patch.data['changes'];
+    expect(changes['calendar_selections'], [saved.toJson()]);
+    expect(task.editableAvailabilitySlots.single.selection, saved);
   });
 
   group('resolveValidCalendarSuggestion boundaries (#161)', () {

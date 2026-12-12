@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/api_client.dart';
 import '../core/responsive_layout.dart';
 import '../core/theme.dart';
+import '../providers/task_provider.dart';
 import '../services/auth_service.dart';
 import '../services/calendar_api.dart';
 import '../services/lock_screen_service.dart';
@@ -192,7 +193,19 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
       );
       if (!mounted) return;
       setState(() => _connection = updated);
-      await _loadBusyEvents();
+      final before = connection.readCalendarIds.toSet();
+      final after = updated.readCalendarIds.toSet();
+      final readChanged =
+          before.length != after.length || !before.containsAll(after);
+      final task = readChanged ? context.read<TaskProvider?>() : null;
+      try {
+        await _loadBusyEvents();
+        if (mounted && _connection == updated) {
+          task?.reviewChangedCalendar(updated.connectionId, _busyEvents);
+        }
+      } finally {
+        if (mounted && task != null) await task.refreshCalendarReviews();
+      }
       if (mounted) {
         showMelbelSnackBar(
           context,
@@ -269,7 +282,8 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
       showMelbelUndoSnackBar(
         context,
         owner: this,
-        message: 'Đã ngắt Google Calendar. Hoàn tác sẽ mở Google để cấp lại quyền.',
+        message:
+            'Đã ngắt Google Calendar. Hoàn tác sẽ mở Google để cấp lại quyền.',
         onUndo: _undoDisconnect,
       );
     } on ApiException catch (e) {

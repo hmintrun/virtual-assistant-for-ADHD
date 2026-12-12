@@ -36,6 +36,23 @@ class ResolvedCalendarSuggestion {
   final DateTime start;
   final DateTime end;
   final bool wasClipped;
+
+  AvailabilitySlot toSlot() {
+    final source = original.selection;
+    // Khi chỉ nhận phần còn lại, nguồn và giờ lưu trong nháp phải trùng nhau.
+    return AvailabilitySlot(
+      start: start,
+      end: end,
+      selection: source == null
+          ? null
+          : (
+              connectionId: source.connectionId,
+              sourceKey: source.sourceKey,
+              start: start,
+              end: end,
+            ),
+    );
+  }
 }
 
 @visibleForTesting
@@ -129,8 +146,7 @@ class TaskSummaryScreen extends StatefulWidget {
   static void debugResetRecap() => _lastRecapKey = null;
 
   @visibleForTesting
-  static void debugClearUnsentClarifications() =>
-      _unsentClarifications.clear();
+  static void debugClearUnsentClarifications() => _unsentClarifications.clear();
 
   /// Số màn Tóm tắt đang nằm trong ngăn xếp: màn Kế hoạch dùng để biết nên
   /// quay lại (pop) hay mở mới khi cần người dùng duyệt lại tóm tắt.
@@ -203,20 +219,23 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         _saveClarificationCache(task, _clarificationController.text);
       }
     }
-    if (state == AppLifecycleState.resumed && mounted) {
-      setState(() {});
-      if (widget.calendarSuggestions == null &&
-          (widget.calendarApi != null || ApiSession.current != null)) {
-        unawaited(_loadCalendarSuggestions());
-      }
+    if (state != AppLifecycleState.resumed) {
+      _pauseVoiceForOverlay();
+      return;
     }
-    if (state != AppLifecycleState.resumed) _pauseVoiceForOverlay();
+    if (!mounted || !_isCurrentRoute) return;
+    setState(() {});
+    unawaited(_taskProvider?.refreshCalendarReviews());
+    if (widget.calendarSuggestions == null &&
+        (widget.calendarApi != null || ApiSession.current != null)) {
+      unawaited(_loadCalendarSuggestions());
+    }
   }
 
   PlanSpeaker get _speaker => _speakerInstance ??=
       widget.speaker ?? CandidateReviewScreen.defaultSpeaker;
-  PlanCommandListener get _listener => _listenerInstance ??=
-      widget.listener ?? OnDevicePlanCommandListener();
+  PlanCommandListener get _listener =>
+      _listenerInstance ??= widget.listener ?? OnDevicePlanCommandListener();
 
   Future<void> _say(String text) async {
     try {
@@ -386,7 +405,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
 
   void _clearClarificationState(TaskProvider task) {
     _clarificationController.clear();
-    TaskSummaryScreen._unsentClarifications.remove(_clarificationCacheKey(task));
+    TaskSummaryScreen._unsentClarifications
+        .remove(_clarificationCacheKey(task));
   }
 
   void _clearPendingUndo() {
@@ -404,6 +424,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     WidgetsBinding.instance.addObserver(this);
     final task = context.read<TaskProvider>();
     _taskProvider = task;
+    unawaited(task.refreshCalendarReviews());
     _initialDeadline = task.deadline;
     _initialSummaryRevision = task.draft?.summaryRevision;
     if (widget.returnToReview && task.draft != null) {
@@ -787,8 +808,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final hasTitleEdited =
         draft != null && task.title.trim() != draft.title.trim();
     final hasScopeEdited = draft != null && scopeText != draft.scope;
-    final hasAvailEdited =
-        draft != null && (task.availability != null || task.availabilityCleared);
+    final hasAvailEdited = draft != null &&
+        (task.availability != null || task.availabilityCleared);
     final hasDeadlineEdited =
         draft != null && task.deadline != _initialDeadline;
     return buildSummaryClarificationPlan(
@@ -942,6 +963,15 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         return;
       }
       if (!createCandidate) return;
+      // Check again after PATCH/analyze. A changed read calendar can make a
+      // previously accepted suggestion busy without changing the draft revision.
+      await task.refreshCalendarReviews();
+      if (!mounted || voiceInterrupted()) return;
+      if (task.editableAvailabilitySlots.any(task.hasCalendarConflict)) {
+        showMelbelSnackBar(
+            context, 'Có giờ trùng lịch Google. Chọn lại để tiếp tục.');
+        return;
+      }
       await task.confirmDraftSummaryOnBackend();
       if (!mounted || voiceInterrupted()) return;
       creatingCandidate = true;
@@ -1130,6 +1160,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final highContrast = MediaQuery.highContrastOf(context);
     final editableSlots = task.editableAvailabilitySlots;
+    final conflictIndex = editableSlots.indexWhere(task.hasCalendarConflict);
     final canUseQuickDefaults = !task.canPlan &&
         (scopeText.isEmpty || task.deadline == null || !task.hasAvailability);
     final isFeasibilityAdjustment = widget.returnToReview ||
@@ -1277,8 +1308,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                             displayTitle.isEmpty
                                                 ? 'Chưa có tên'
                                                 : displayTitle,
-                                            style: textTheme.titleMedium
-                                                ?.copyWith(
+                                            style:
+                                                textTheme.titleMedium?.copyWith(
                                               color: palette.onSurface,
                                               fontWeight: FontWeight.w800,
                                               height: 1.3,
@@ -1323,7 +1354,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                               onChanged: task.setSummaryTitle,
                             ),
                           ],
-                          if (clarificationPlan.missingHintsByField['description']
+                          if (clarificationPlan
+                                  .missingHintsByField['description']
                               case final List<String> hints
                               when hints.isNotEmpty)
                             _SummaryFieldHintList(
@@ -1483,7 +1515,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                           const SizedBox(height: 2),
                                           Text(
                                             task.availabilitySummary,
-                                            style: textTheme.bodySmall?.copyWith(
+                                            style:
+                                                textTheme.bodySmall?.copyWith(
                                               color: palette.onSurfaceVariant,
                                             ),
                                           ),
@@ -1504,8 +1537,22 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                 for (var i = 0; i < editableSlots.length; i++)
                                   InputChip(
                                     key: ValueKey('availability-slot-chip-$i'),
-                                    tooltip: 'Chạm để sửa khung giờ',
-                                    label: Text(editableSlots[i].label),
+                                    avatar: task.hasCalendarConflict(
+                                            editableSlots[i])
+                                        ? const Icon(Icons.event_busy_rounded,
+                                            size: 18)
+                                        : editableSlots[i].selection != null
+                                            ? const Icon(
+                                                Icons.calendar_month_outlined,
+                                                size: 18)
+                                            : null,
+                                    tooltip: task.calendarWarningFor(
+                                            editableSlots[i]) ??
+                                        'Chạm để sửa khung giờ',
+                                    label: Text(task.hasCalendarConflict(
+                                            editableSlots[i])
+                                        ? 'Trùng lịch · ${editableSlots[i].label}'
+                                        : editableSlots[i].label),
                                     onPressed: _isSubmitting || task.isApiBusy
                                         ? null
                                         : () => _editAvailability(
@@ -1547,6 +1594,21 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                   ),
                               ],
                             ),
+                            for (var i = 0; i < editableSlots.length; i++)
+                              if (task.calendarWarningFor(editableSlots[i])
+                                  case final warning?)
+                                TextButton.icon(
+                                  key: ValueKey('calendar-review-$i'),
+                                  icon: const Icon(Icons.event_busy_outlined),
+                                  label: Text(warning),
+                                  onPressed: _isSubmitting || task.isApiBusy
+                                      ? null
+                                      : () => _editAvailability(
+                                            task,
+                                            i,
+                                            editableSlots[i],
+                                          ),
+                                ),
                             const SizedBox(height: 6),
                             Row(
                               children: [
@@ -1811,18 +1873,11 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                                             }
                                                             return;
                                                           }
-                                                          // Lưu ý tích hợp #138: chỉ giữ selection khi !fresh.wasClipped.
-                                                          task.addAvailabilitySlot(
-                                                            AvailabilitySlot(
-                                                              start:
-                                                                  fresh.start,
-                                                              end: fresh.end,
-                                                            ),
-                                                          );
+                                                          task.addAvailabilitySlot(fresh.toSlot());
                                                           showMelbelSnackBar(
                                                             context,
                                                             fresh.wasClipped
-                                                                ? 'Đã thêm phần giờ rảnh còn lại vào giờ rảnh.'
+                                                                ? 'Đã thêm phần thời gian còn lại.'
                                                                 : 'Đã thêm khung giờ gợi ý vào giờ rảnh.',
                                                           );
                                                         },
@@ -2400,19 +2455,28 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                     (reviewQuestions.isEmpty && hasNonReviewClarification);
                 final primaryAction = _isSubmitting || task.isApiBusy
                     ? null
-                    : ({bool fromVoice = false}) => _continue(
-                          createCandidate: canSubmitCreate,
-                          fromVoice: fromVoice,
-                        );
+                    : ({bool fromVoice = false}) => conflictIndex >= 0
+                        ? _editAvailability(
+                            task, conflictIndex, editableSlots[conflictIndex])
+                        : _continue(
+                            createCandidate: canSubmitCreate,
+                            fromVoice: fromVoice,
+                          );
                 _primaryAction = primaryAction;
                 final primaryBtn = PrimaryCta(
                   height: 50,
-                  label: canSubmitCreate
-                      ? (_isSubmitting ? 'Đang xử lý…' : 'Tạo phương án')
-                      : reviewQuestions.isNotEmpty
-                          ? 'Gửi xác nhận'
-                          : 'Thử lại',
-                  icon: canSubmitCreate ? Icons.arrow_forward : null,
+                  label: conflictIndex >= 0
+                      ? 'Sửa giờ trùng lịch'
+                      : canSubmitCreate
+                          ? (_isSubmitting ? 'Đang xử lý…' : 'Tạo phương án')
+                          : reviewQuestions.isNotEmpty
+                              ? 'Gửi xác nhận'
+                              : 'Thử lại',
+                  icon: conflictIndex >= 0
+                      ? Icons.edit_calendar_outlined
+                      : canSubmitCreate
+                          ? Icons.arrow_forward
+                          : null,
                   onPressed:
                       primaryAction == null ? null : () => primaryAction(),
                 );
@@ -2664,8 +2728,7 @@ Set<String> _detectMentionedFieldGroups(String text) {
 }
 
 bool _isConflictClarificationCode(String upperCode) {
-  final base =
-      upperCode.startsWith('AI_') ? upperCode.substring(3) : upperCode;
+  final base = upperCode.startsWith('AI_') ? upperCode.substring(3) : upperCode;
   return const {
         'INVALID_TIME_ORDER',
         'END_TIME_PASSED',
@@ -2698,9 +2761,7 @@ bool _isConflictClarificationSentence(String sentence) {
 }
 
 bool _isDisambiguationClarificationSentence(String sentence) {
-  final lower = sentence
-      .toLowerCase()
-      .replaceAll('kết quả hoặc sản phẩm', '');
+  final lower = sentence.toLowerCase().replaceAll('kết quả hoặc sản phẩm', '');
   return const [
     'hay ',
     'hoặc',
@@ -2874,8 +2935,8 @@ SummaryClarificationPlan buildSummaryClarificationPlan(
     }
 
     final baseCode = code.startsWith('AI_') ? code.substring(3) : code;
-    final isStartTimeBoundary =
-        baseCode == 'MISSING_START_TIME' || fieldPath == 'time_constraint.start_at';
+    final isStartTimeBoundary = baseCode == 'MISSING_START_TIME' ||
+        fieldPath == 'time_constraint.start_at';
     final isEndTimeBoundary = baseCode == 'MISSING_END_TIME' ||
         fieldPath == 'time_constraint.deadline_at' ||
         fieldPath == 'time_constraint.finish_by_at';
@@ -2921,10 +2982,8 @@ SummaryClarificationPlan buildSummaryClarificationPlan(
       text: text,
       isReview: isReview,
       isConflict: isConflict,
-      isPureMissing: !isReview &&
-          !isConflict &&
-          !isChoice &&
-          !isIncompleteOrAmbiguous,
+      isPureMissing:
+          !isReview && !isConflict && !isChoice && !isIncompleteOrAmbiguous,
       requiresTextInput: requiresTextInput,
     ));
   }
