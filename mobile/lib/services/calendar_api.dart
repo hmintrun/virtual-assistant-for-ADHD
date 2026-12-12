@@ -235,6 +235,26 @@ class CalendarFreeSlotSuggestion {
   }
 }
 
+enum CalendarFreeSlotSuggestionsStatus {
+  ready,
+  empty,
+  notConnected,
+  needsReconnect,
+  error,
+}
+
+class CalendarFreeSlotSuggestionsResult {
+  const CalendarFreeSlotSuggestionsResult({
+    required this.status,
+    this.suggestions = const [],
+    this.message,
+  });
+
+  final CalendarFreeSlotSuggestionsStatus status;
+  final List<CalendarFreeSlotSuggestion> suggestions;
+  final String? message;
+}
+
 /// Computes non-binding free availability suggestions inside waking hours
 /// (`dayStartHour..dayEndHour`) by subtracting [busyEvents] from
 /// `[max(windowStart, now), windowEnd]`.
@@ -511,6 +531,220 @@ class CalendarApi {
       );
     } catch (_) {
       return const [];
+    }
+  }
+
+  /// Tải danh sách khung giờ rảnh gợi ý từ Google Calendar kèm trạng thái rõ ràng
+  /// (dùng cho màn UF6 Mở thêm giờ rảnh: ready / empty / notConnected / needsReconnect / error).
+  /// Không tự động lưu hay áp dụng gợi ý nào.
+  Future<CalendarFreeSlotSuggestionsResult> fetchFreeSlotSuggestionsWithStatus({
+    required DateTime windowStart,
+    required DateTime windowEnd,
+    int minSlotMinutes = 30,
+    int maxSuggestions = 12,
+    List<({DateTime start, DateTime end})> confirmedBusy = const [],
+  }) async {
+    final maxWindowEnd = windowStart.add(const Duration(days: 30));
+    final effectiveEnd =
+        windowEnd.isAfter(maxWindowEnd) ? maxWindowEnd : windowEnd;
+    if (!effectiveEnd.isAfter(windowStart)) {
+      return const CalendarFreeSlotSuggestionsResult(
+        status: CalendarFreeSlotSuggestionsStatus.empty,
+        message: 'Hạn chót đã qua nên chưa có khung gợi ý mới.',
+      );
+    }
+
+    bool isAuthError(Object error) {
+      if (error is ApiException) {
+        return error.statusCode == 401 ||
+            error.statusCode == 403 ||
+            error.code == calendarUnavailableCode ||
+            error.code == 'CALENDAR_AUTH_ERROR' ||
+            error.code == 'CALENDAR_RECONNECT_REQUIRED';
+      }
+      if (error is DioException) {
+        final status = error.response?.statusCode;
+        final errMap = error.response?.data is Map
+            ? (error.response!.data as Map)['error'] as Map?
+            : null;
+        final code = errMap?['code'] as String?;
+        return status == 401 ||
+            status == 403 ||
+            code == calendarUnavailableCode ||
+            code == 'CALENDAR_AUTH_ERROR' ||
+            code == 'CALENDAR_RECONNECT_REQUIRED';
+      }
+      return false;
+    }
+
+    final List<CalendarConnection> connections;
+    try {
+      connections = await listConnections();
+    } catch (error) {
+      if (isAuthError(error)) {
+        return const CalendarFreeSlotSuggestionsResult(
+          status: CalendarFreeSlotSuggestionsStatus.needsReconnect,
+          message:
+              'Google Calendar cần cấp lại quyền đọc lịch. Bạn vẫn có thể nhập giờ rảnh thủ công bên dưới.',
+        );
+      }
+      return const CalendarFreeSlotSuggestionsResult(
+        status: CalendarFreeSlotSuggestionsStatus.error,
+        message:
+            'Không tải được gợi ý Google Calendar lúc này. Bạn vẫn có thể nhập giờ rảnh thủ công bên dưới.',
+      );
+    }
+
+    final active = connections
+        .where(
+          (c) =>
+              c.state != 'disconnected' &&
+              c.state != 'needs_reconnect' &&
+              c.readCalendarIds.isNotEmpty,
+        )
+        .toList();
+    if (active.isEmpty) {
+      final hasReconnect = connections.any((c) => c.state == 'needs_reconnect');
+      if (hasReconnect) {
+        return const CalendarFreeSlotSuggestionsResult(
+          status: CalendarFreeSlotSuggestionsStatus.needsReconnect,
+          message:
+              'Google Calendar cần kết nối lại để đọc giờ bận. Bạn vẫn có thể nhập giờ rảnh thủ công bên dưới.',
+        );
+      }
+      return const CalendarFreeSlotSuggestionsResult(
+        status: CalendarFreeSlotSuggestionsStatus.notConnected,
+        message:
+            'Chưa kết nối hoặc chưa chọn lịch Google để đọc giờ bận. Bạn vẫn có thể nhập giờ rảnh thủ công bên dưới.',
+      );
+    }
+
+    final primaryConn = active.first;
+    try {
+      final response = await _api.dio.get<Map<String, dynamic>>(
+        '/calendar/connections/${Uri.encodeComponent(primaryConn.connectionId)}/free-slot-suggestions',
+        queryParameters: {
+          'window_start': windowStart.toUtc().toIso8601String(),
+          'window_end': effectiveEnd.toUtc().toIso8601String(),
+          'min_slot_minutes': minSlotMinutes.clamp(5, 720),
+          'timezone': 'Asia/Ho_Chi_Minh',
+        },
+      );
+      final rawData = response.data?['data'];
+      final rawItems = rawData is List
+          ? rawData
+          : (rawData is Map
+              ? (rawData['slots'] ??
+                      rawData['items'] ??
+                      rawData['suggestions'])
+                  as List?
+              : null);
+      if (rawItems != null) {
+        final items = rawItems
+            .whereType<Map>()
+            .map(
+              (e) => CalendarFreeSlotSuggestion.fromJson(
+                Map<String, dynamic>.from(e),
+              ),
+            )
+            .take(maxSuggestions)
+            .toList(growable: false);
+        if (items.isEmpty) {
+          return const CalendarFreeSlotSuggestionsResult(
+            status: CalendarFreeSlotSuggestionsStatus.empty,
+            message:
+                'Chưa có khe rảnh trống phù hợp trên Google Calendar trước hạn chót. Bạn có thể tự chọn khung giờ bên dưới.',
+          );
+        }
+        return CalendarFreeSlotSuggestionsResult(
+          status: CalendarFreeSlotSuggestionsStatus.ready,
+          suggestions: items,
+        );
+      }
+    } on DioException catch (error) {
+      final status = error.response?.statusCode;
+      if (status != 404 && status != 405) {
+        if (isAuthError(error)) {
+          return const CalendarFreeSlotSuggestionsResult(
+            status: CalendarFreeSlotSuggestionsStatus.needsReconnect,
+            message:
+                'Quyền đọc Google Calendar đã hết hạn hoặc bị từ chối. Kết nối lại hoặc tự chọn giờ rảnh bên dưới.',
+          );
+        }
+        return const CalendarFreeSlotSuggestionsResult(
+          status: CalendarFreeSlotSuggestionsStatus.error,
+          message:
+              'Không tải được gợi ý từ Google Calendar. Thử lại hoặc tự nhập giờ rảnh bên dưới.',
+        );
+      }
+    } catch (error) {
+      if (isAuthError(error)) {
+        return const CalendarFreeSlotSuggestionsResult(
+          status: CalendarFreeSlotSuggestionsStatus.needsReconnect,
+          message:
+              'Quyền đọc Google Calendar đã hết hạn hoặc bị từ chối. Kết nối lại hoặc tự chọn giờ rảnh bên dưới.',
+        );
+      }
+      return const CalendarFreeSlotSuggestionsResult(
+        status: CalendarFreeSlotSuggestionsStatus.error,
+        message:
+            'Không tải được gợi ý từ Google Calendar. Thử lại hoặc tự nhập giờ rảnh bên dưới.',
+      );
+    }
+
+    try {
+      final busy = <CalendarBusyEvent>[
+        for (final item in confirmedBusy)
+          CalendarBusyEvent(
+            googleCalendarId: 'proplan_confirmed',
+            title: 'Phiên đã chốt',
+            startAt: item.start.toLocal(),
+            endAt: item.end.toLocal(),
+          ),
+      ];
+      for (final conn in active) {
+        for (final calId in conn.readCalendarIds) {
+          busy.addAll(
+            await listBusyEvents(
+              connectionId: conn.connectionId,
+              googleCalendarId: calId,
+              from: windowStart,
+              to: effectiveEnd,
+            ),
+          );
+        }
+      }
+      final items = computeCalendarFreeSuggestions(
+        busyEvents: busy,
+        windowStart: windowStart,
+        windowEnd: effectiveEnd,
+        minSlotMinutes: minSlotMinutes,
+        maxSuggestions: maxSuggestions,
+      );
+      if (items.isEmpty) {
+        return const CalendarFreeSlotSuggestionsResult(
+          status: CalendarFreeSlotSuggestionsStatus.empty,
+          message:
+              'Chưa có khe rảnh trống phù hợp trên Google Calendar trước hạn chót. Bạn có thể tự chọn khung giờ bên dưới.',
+        );
+      }
+      return CalendarFreeSlotSuggestionsResult(
+        status: CalendarFreeSlotSuggestionsStatus.ready,
+        suggestions: items,
+      );
+    } catch (error) {
+      if (isAuthError(error)) {
+        return const CalendarFreeSlotSuggestionsResult(
+          status: CalendarFreeSlotSuggestionsStatus.needsReconnect,
+          message:
+              'Quyền đọc Google Calendar đã hết hạn hoặc bị từ chối. Kết nối lại hoặc tự chọn giờ rảnh bên dưới.',
+        );
+      }
+      return const CalendarFreeSlotSuggestionsResult(
+        status: CalendarFreeSlotSuggestionsStatus.error,
+        message:
+            'Không tải được gợi ý từ Google Calendar. Thử lại hoặc tự nhập giờ rảnh bên dưới.',
+      );
     }
   }
 
