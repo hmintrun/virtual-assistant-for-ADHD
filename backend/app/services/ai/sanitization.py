@@ -703,6 +703,11 @@ _UF2_CHAPTER_PREFIX_RE = re.compile(r"\bchương\s+(?:(?:thứ|số)\s+)?$", re.
 _UF2_CHAPTER_JOIN_RE = re.compile(r"\s*(?:,|và|đến|tới|[-–—])\s*", re.IGNORECASE)
 _UF2_EMPTY_CHAPTER_PAIR_RE = re.compile(r"\bchương\s+(?:và|đến|tới)\s+chương\b", re.IGNORECASE)
 _UF2_SENTENCE_BREAK_RE = re.compile(r"[!?;]+|(?<!\d)\.(?=\s|$)|(?<=\d)\.(?!\d)")
+_UF2_LIMIT_PREFIX_RE = re.compile(
+    r"\b(?:tối\s+(?:thiểu|đa)|(?:ít|nhiều)\s+(?:nhất|hơn)|"
+    r"không\s+(?:quá|dưới|trên|vượt\s+quá))(?:\s+là)?\s*[:=]?\s*$",
+    re.IGNORECASE,
+)
 _UF2_DURATION_QUALIFIER_RE = re.compile(
     r"\b(?:ít nhất|tối thiểu|tối đa|hơn|dưới|dao động|mỗi|đến|tới)\s*$"
     r"|^\s*(?:(?:cho |trên )?mỗi\b|/)",
@@ -884,13 +889,19 @@ def _uf2_output_excerpt(
     expected_output: str, quantities: set[tuple[str, str]], max_length: int
 ) -> str:
     excerpt = _UF2_SENTENCE_BREAK_RE.split(expected_output.strip(), maxsplit=1)[0]
+    # Bỏ cả trích dẫn nếu xóa số sẽ để lại cụm như “tối thiểu bài tập”.
+    # Bên gọi sẽ thử tiêu đề bước rồi mới dùng mô tả công việc chung.
+    if any(_UF2_LIMIT_PREFIX_RE.search(excerpt, 0, m.start()) for m in _UF2_DURATION_RE.finditer(excerpt)):
+        return ""
     excerpt = _UF2_DURATION_RE.sub("", excerpt)
     if _UF2_EMPTY_CHAPTER_PAIR_RE.search(excerpt):
         return ""
     for match, quantity in reversed(_uf2_quantity_matches(excerpt)):
         if not quantity[1] or quantity not in quantities:
-            if quantity[1] in {"trang", _UF2_CHAPTER_LABEL}:
-                return ""  # Dùng tiêu đề thay vì để lại cụm thiếu số trang hoặc số chương.
+            if quantity[1] in {"trang", _UF2_CHAPTER_LABEL} or _UF2_LIMIT_PREFIX_RE.search(
+                excerpt, 0, match.start()
+            ):
+                return ""
             excerpt = excerpt[: match.start()] + excerpt[match.end() :]
     excerpt = " ".join(excerpt.split()).strip(" ,:;.!?-–—")
     if len(excerpt) > max_length:
