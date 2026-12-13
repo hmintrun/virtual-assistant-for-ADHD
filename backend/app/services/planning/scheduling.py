@@ -982,6 +982,7 @@ def find_earliest_feasible_end_at(
     proactive_event_ids: Collection[str] | None = None,
     first_horizon_days: int | None = None,
     require_all_within_first_horizon: bool = False,
+    earliest_across_preferences: bool = False,
 ) -> datetime | None:
     """Tìm mốc kết thúc khả thi sớm nhất bằng cách tìm kiếm mở rộng trong tối đa 365 ngày (U2-BE-05)."""
     if start_at.utcoffset() is None:
@@ -1036,13 +1037,23 @@ def find_earliest_feasible_end_at(
     if not (scheduled and sum(remaining.values()) == 0):
         return None
 
-    earliest_end = scheduled[-1].scheduled_end
-    if constraints.min_contiguous_slot_seconds is not None:
-        earliest_end = max(
-            earliest_end,
-            scheduled[-1].scheduled_start
-            + timedelta(seconds=constraints.min_contiguous_slot_seconds),
+    def required_end(last: CandidateSession) -> datetime:
+        minimum = constraints.min_contiguous_slot_seconds or 0
+        return max(last.scheduled_end, last.scheduled_start + timedelta(seconds=minimum))
+
+    # UF2 có thể dùng giờ ngoài khung ưu tiên nếu hạn ngắn hơn. So sánh cả
+    # hai cách xếp, rồi kiểm chứng lại đúng quy tắc hai lượt tại hạn đề xuất.
+    if earliest_across_preferences and constraints.preferred_time_windows:
+        unrestricted, pending = _run_schedule_pass(
+            ordered, free, pref, gap, constraints, local_tz
         )
+        if (
+            unrestricted
+            and not any(pending.values())
+            and required_end(unrestricted[-1]) < required_end(scheduled[-1])
+        ):
+            scheduled = unrestricted
+    earliest_end = required_end(scheduled[-1])
 
     # Làm tròn lên phút tròn gần nhất (tránh UI HH:MM cắt giây làm fail khi áp dụng lại)
     # mà vẫn giữ chặt Proof-of-Feasibility (rút 1 phút luôn < scheduled_end thực).
@@ -1188,5 +1199,6 @@ def compute_feasibility_recovery(
             proactive_event_ids=proactive_event_ids,
             first_horizon_days=first_horizon_days,
             require_all_within_first_horizon=require_all_within_first_horizon,
+            earliest_across_preferences=True,
         )
     return (earliest_end, extra_per_day)

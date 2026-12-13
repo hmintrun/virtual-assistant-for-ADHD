@@ -36,6 +36,7 @@ from app.services.plan.candidates import (
     _extract_feasibility_and_reasoning,
     _micro_tasks,
     _read_candidate,
+    _refine_recovery_with_extended_calendar,
     _reschedule,
     _review_feasibility,
     _selection,
@@ -803,6 +804,15 @@ async def patch_candidate(
         )
         tentative = await _enrich_candidate_sessions(tentative, task_title_text)
         tentative = _review_feasibility(tentative, initial_source)
+        tentative = await _refine_recovery_with_extended_calendar(
+            db=db,
+            user_id=user_id,
+            candidate=tentative,
+            source=initial_source,
+            selected=selected,
+            full_end=full_end,
+            extra_requirements=extra_requirements,
+        )
 
         async with db.begin():
             await _lock_user(db, user_id)
