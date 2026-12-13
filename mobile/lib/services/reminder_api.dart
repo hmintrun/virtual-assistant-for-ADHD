@@ -26,6 +26,20 @@ class ReminderApi {
     return items.whereType<Map<String, dynamic>>().toList(growable: false);
   }
 
+  static String receiptIdempotencyKey({
+    required String reminderId,
+    required String deviceId,
+    required int scheduleRevision,
+    required String deliveryState,
+    String? userAction,
+  }) {
+    final normalizedAction = userAction?.trim() ?? '';
+    return ApiClient.stableIdempotencyKey(
+      'reminder_receipt_$reminderId',
+      '$deviceId:$scheduleRevision:$deliveryState:$normalizedAction',
+    );
+  }
+
   Future<Map<String, dynamic>> reportReceipt({
     required String reminderId,
     required String deviceId,
@@ -35,19 +49,24 @@ class ReminderApi {
     String? userAction,
   }) {
     final timestamp = (occurredAt ?? DateTime.now()).toUtc().toIso8601String();
+    final trimmedAction = userAction?.trim();
+    final effectiveAction =
+        trimmedAction == null || trimmedAction.isEmpty ? null : trimmedAction;
     return _api.postData(
       '/reminders/${Uri.encodeComponent(reminderId)}/receipt',
-      idempotencyKey: ApiClient.stableIdempotencyKey(
-        'reminder_receipt_$reminderId',
-        '$deviceId:$scheduleRevision:$deliveryState:${userAction ?? ''}',
+      idempotencyKey: receiptIdempotencyKey(
+        reminderId: reminderId,
+        deviceId: deviceId,
+        scheduleRevision: scheduleRevision,
+        deliveryState: deliveryState,
+        userAction: effectiveAction,
       ),
       data: {
         'device_id': deviceId,
         'schedule_revision': scheduleRevision,
         'delivery_state': deliveryState,
         'occurred_at': timestamp,
-        if (userAction != null && userAction.trim().isNotEmpty)
-          'user_action': userAction.trim(),
+        if (effectiveAction != null) 'user_action': effectiveAction,
       },
     );
   }

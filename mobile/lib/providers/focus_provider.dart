@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -355,6 +356,11 @@ class FocusProvider extends ChangeNotifier {
   late final DeviceTelemetryService _telemetryService;
   final List<ThoughtRecord> _thoughts = [];
   List<Map<String, dynamic>> _upcomingReminders = const [];
+  final Set<String> _sentReminderReceiptKeys = <String>{};
+  final Set<String> _inFlightReminderReceiptKeys = <String>{};
+
+  String get _pendingReminderReceiptsKey =>
+      'proplan.uf3.pending_reminder_receipts.v1.$_ownerId';
 
   bool get hasVoicePlayback => _voicePlayback != null;
   VoicePlaybackService get voicePlayback => _voicePlayback ??= VoicePlaybackService(
@@ -968,6 +974,7 @@ class FocusProvider extends ChangeNotifier {
     if (_outboxWorker != null) {
       unawaited(_outboxWorker.triggerReplay());
     }
+    unawaited(_flushPendingReminderReceipts());
     final nativeRecovery = _nativeRecoveryChecker != null
         ? await _nativeRecoveryChecker.recoverOnAppStart()
         : (_usesNativeFocus
@@ -2130,25 +2137,369 @@ class FocusProvider extends ChangeNotifier {
   }
 
   /// Ghi nhận trạng thái phát nhắc nhở (`POST /reminders/{id}/receipt`).
-  Future<void> reportReminderReceipt({
+  ///
+  /// Tự chống gửi trùng trong phiên bằng key idempotency ổn định và đẩy vào
+  /// hàng đợi bền vững (Outbox hoặc SharedPreferences fallback) khi ngoại tuyến
+  /// hoặc lỗi tạm thời để không chặn điều hướng.
+  Future<bool> reportReminderReceipt({
     required String reminderId,
     required int scheduleRevision,
     required String deliveryState,
+    DateTime? occurredAt,
     String? userAction,
   }) async {
-    if (_disposed) return;
+    final trimmedReminderId = reminderId.trim();
+    if (_disposed || trimmedReminderId.isEmpty || scheduleRevision < 1) {
+      return false;
+    }
+
+    final deviceId = await _getDeviceId();
+    if (_disposed) {
+      return false;
+    }
+
+    final occurred = (occurredAt ?? _clock.now()).toUtc();
+    final rawAction = userAction?.trim();
+    final normalizedAction =
+        (rawAction != null && rawAction.isNotEmpty) ? rawAction : null;
+    final idempotencyKey = ReminderApi.receiptIdempotencyKey(
+      reminderId: trimmedReminderId,
+      deviceId: deviceId,
+      scheduleRevision: scheduleRevision,
+      deliveryState: deliveryState,
+      userAction: normalizedAction,
+    );
+
+    if (_sentReminderReceiptKeys.contains(idempotencyKey)) {
+      return true;
+    }
+    if (_inFlightReminderReceiptKeys.contains(idempotencyKey)) {
+      return false;
+    }
+
+    _inFlightReminderReceiptKeys.add(idempotencyKey);
     try {
-      final deviceId = await _getDeviceId();
       await _reminderApi.reportReceipt(
-        reminderId: reminderId,
+        reminderId: trimmedReminderId,
         deviceId: deviceId,
         scheduleRevision: scheduleRevision,
         deliveryState: deliveryState,
-        occurredAt: _clock.now(),
-        userAction: userAction,
+        occurredAt: occurred,
+        userAction: normalizedAction,
       );
+      _sentReminderReceiptKeys.add(idempotencyKey);
+      await _removePendingReminderReceiptFallback(idempotencyKey);
+      return true;
+    } on ApiException catch (error) {
+      final status = error.statusCode;
+      final isTransient = status == null ||
+          status == 408 ||
+          status == 429 ||
+          status >= 500;
+      if (isTransient) {
+        await _enqueuePendingReminderReceipt(
+          idempotencyKey: idempotencyKey,
+          reminderId: trimmedReminderId,
+          deviceId: deviceId,
+          scheduleRevision: scheduleRevision,
+          deliveryState: deliveryState,
+          occurredAt: occurred,
+          userAction: normalizedAction,
+        );
+        return false;
+      }
+      if (status == 409 || status == 404) {
+        _sentReminderReceiptKeys.add(idempotencyKey);
+      }
+      return false;
     } catch (_) {
-      // Bỏ qua khi ngoại tuyến.
+      await _enqueuePendingReminderReceipt(
+        idempotencyKey: idempotencyKey,
+        reminderId: trimmedReminderId,
+        deviceId: deviceId,
+        scheduleRevision: scheduleRevision,
+        deliveryState: deliveryState,
+        occurredAt: occurred,
+        userAction: normalizedAction,
+      );
+      return false;
+    } finally {
+      _inFlightReminderReceiptKeys.remove(idempotencyKey);
+    }
+  }
+
+  /// Ghi nhận người dùng đã chạm thông báo nhắc trước phiên để mở phiên tập trung.
+  Future<bool> acknowledgeReminderTap(
+    PreSessionNotificationPayload tap, {
+    DateTime? occurredAt,
+  }) async {
+    if (_disposed || tap.sessionId.trim().isEmpty) {
+      return false;
+    }
+    var resolvedReminderId = tap.reminderId?.trim();
+    var resolvedRevision = tap.scheduleRevision;
+
+    if (resolvedReminderId == null ||
+        resolvedReminderId.isEmpty ||
+        resolvedRevision == null ||
+        resolvedRevision < 1) {
+      final resolved = await _resolveReminderMetadataForTap(tap);
+      if (resolved != null) {
+        resolvedReminderId = resolved.reminderId;
+        resolvedRevision = resolved.scheduleRevision;
+      }
+    }
+
+    if (resolvedReminderId == null ||
+        resolvedReminderId.isEmpty ||
+        resolvedRevision == null ||
+        resolvedRevision < 1) {
+      return false;
+    }
+
+    return reportReminderReceipt(
+      reminderId: resolvedReminderId,
+      scheduleRevision: resolvedRevision,
+      deliveryState: 'acknowledged',
+      occurredAt: occurredAt,
+      userAction: 'start_session',
+    );
+  }
+
+  Future<({String reminderId, int scheduleRevision})?>
+      _resolveReminderMetadataForTap(PreSessionNotificationPayload tap) async {
+    ({String reminderId, int scheduleRevision})? pickFrom(
+      List<Map<String, dynamic>> rows,
+    ) {
+      Map<String, dynamic>? bestMatch;
+      var bestRevision = -1;
+      for (final row in rows) {
+        if (row['session_id'] != tap.sessionId) {
+          continue;
+        }
+        final state = row['delivery_state'] as String? ?? 'scheduled';
+        if (state == 'cancelled' ||
+            state == 'acknowledged' ||
+            state == 'dismissed' ||
+            state == 'superseded') {
+          continue;
+        }
+        final rid = (row['reminder_id'] as String?)?.trim();
+        final rev = (row['schedule_revision'] as num?)?.toInt();
+        if (rid == null || rid.isEmpty || rev == null || rev < 1) {
+          continue;
+        }
+        final rowOffset = (row['offset_seconds'] as num?)?.toInt();
+        final offsetMatches = tap.offsetSeconds != null &&
+            rowOffset != null &&
+            rowOffset == tap.offsetSeconds;
+        if (bestMatch == null || offsetMatches || rev > bestRevision) {
+          bestMatch = row;
+          bestRevision = rev;
+          if (offsetMatches) {
+            break;
+          }
+        }
+      }
+      if (bestMatch == null) {
+        return null;
+      }
+      return (
+        reminderId: (bestMatch['reminder_id'] as String).trim(),
+        scheduleRevision: (bestMatch['schedule_revision'] as num).toInt(),
+      );
+    }
+
+    final local = pickFrom(_upcomingReminders);
+    if (local != null) {
+      return local;
+    }
+
+    try {
+      final deviceId = await _getDeviceId();
+      final fetched = await _reminderApi.fetchUpcoming(deviceId: deviceId);
+      if (!_disposed && fetched.isNotEmpty) {
+        _upcomingReminders = fetched;
+      }
+      return pickFrom(fetched);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _enqueuePendingReminderReceipt({
+    required String idempotencyKey,
+    required String reminderId,
+    required String deviceId,
+    required int scheduleRevision,
+    required String deliveryState,
+    required DateTime occurredAt,
+    required String? userAction,
+  }) async {
+    final payload = <String, dynamic>{
+      'device_id': deviceId,
+      'schedule_revision': scheduleRevision,
+      'delivery_state': deliveryState,
+      'occurred_at': occurredAt.toIso8601String(),
+      if (userAction != null) 'user_action': userAction,
+    };
+
+    if (_outboxRepository != null) {
+      await _outboxRepository.enqueueOutboxRecord(
+        OutboxRecord(
+          clientEventId: idempotencyKey,
+          eventType: OutboxEventType.reminderReceipt,
+          targetResourceId: reminderId,
+          endpoint: '/reminders/${Uri.encodeComponent(reminderId)}/receipt',
+          httpMethod: 'POST',
+          payload: payload,
+          occurredAt: occurredAt,
+          holdUntil: occurredAt,
+        ),
+        holdDuration: Duration.zero,
+      );
+      return;
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_pendingReminderReceiptsKey);
+      final items = <Map<String, dynamic>>[];
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final entry in decoded.whereType<Map>()) {
+            final map = Map<String, dynamic>.from(entry);
+            if (map['idempotency_key'] != idempotencyKey) {
+              items.add(map);
+            }
+          }
+        }
+      }
+      items.add({
+        'idempotency_key': idempotencyKey,
+        'reminder_id': reminderId,
+        'device_id': deviceId,
+        'schedule_revision': scheduleRevision,
+        'delivery_state': deliveryState,
+        'occurred_at': occurredAt.toIso8601String(),
+        if (userAction != null) 'user_action': userAction,
+      });
+      await prefs.setString(_pendingReminderReceiptsKey, jsonEncode(items));
+    } catch (_) {
+      // Ignore storage persistence errors on restricted environments.
+    }
+  }
+
+  Future<void> _removePendingReminderReceiptFallback(
+    String idempotencyKey,
+  ) async {
+    if (_outboxRepository != null) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_pendingReminderReceiptsKey);
+      if (raw == null || raw.isEmpty) {
+        return;
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        return;
+      }
+      final kept = decoded
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .where((m) => m['idempotency_key'] != idempotencyKey)
+          .toList(growable: false);
+      if (kept.length == decoded.length) {
+        return;
+      }
+      if (kept.isEmpty) {
+        await prefs.remove(_pendingReminderReceiptsKey);
+      } else {
+        await prefs.setString(_pendingReminderReceiptsKey, jsonEncode(kept));
+      }
+    } catch (_) {
+      // Ignore storage persistence errors on restricted environments.
+    }
+  }
+
+  Future<void> _flushPendingReminderReceipts() async {
+    if (_disposed || _outboxRepository != null) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_pendingReminderReceiptsKey);
+      if (raw == null || raw.isEmpty) {
+        return;
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        return;
+      }
+      final remaining = <Map<String, dynamic>>[];
+      for (final entry in decoded.whereType<Map>()) {
+        if (_disposed) {
+          remaining.add(Map<String, dynamic>.from(entry));
+          continue;
+        }
+        final item = Map<String, dynamic>.from(entry);
+        final reminderId = item['reminder_id'] as String?;
+        final deviceId = item['device_id'] as String?;
+        final rev = (item['schedule_revision'] as num?)?.toInt();
+        final state = item['delivery_state'] as String?;
+        final occurredRaw = item['occurred_at'] as String?;
+        final action = item['user_action'] as String?;
+        final key = item['idempotency_key'] as String?;
+        if (reminderId == null ||
+            deviceId == null ||
+            rev == null ||
+            rev < 1 ||
+            state == null) {
+          continue;
+        }
+        try {
+          await _reminderApi.reportReceipt(
+            reminderId: reminderId,
+            deviceId: deviceId,
+            scheduleRevision: rev,
+            deliveryState: state,
+            occurredAt:
+                occurredRaw == null ? null : DateTime.tryParse(occurredRaw),
+            userAction: action,
+          );
+          if (key != null && key.isNotEmpty) {
+            _sentReminderReceiptKeys.add(key);
+          }
+        } on ApiException catch (error) {
+          final status = error.statusCode;
+          final isTransient = status == null ||
+              status == 408 ||
+              status == 429 ||
+              status >= 500;
+          if (isTransient) {
+            remaining.add(item);
+          } else if ((status == 409 || status == 404) &&
+              key != null &&
+              key.isNotEmpty) {
+            _sentReminderReceiptKeys.add(key);
+          }
+        } catch (_) {
+          remaining.add(item);
+        }
+      }
+      if (remaining.isEmpty) {
+        await prefs.remove(_pendingReminderReceiptsKey);
+      } else {
+        await prefs.setString(
+          _pendingReminderReceiptsKey,
+          jsonEncode(remaining),
+        );
+      }
+    } catch (_) {
+      // Ignore storage persistence errors on restricted environments.
     }
   }
 
