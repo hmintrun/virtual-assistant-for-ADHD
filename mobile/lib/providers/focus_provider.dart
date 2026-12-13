@@ -1340,9 +1340,10 @@ class FocusProvider extends ChangeNotifier {
   }
 
   void _onMicroTaskElapsed() {
-    if (_stage != FocusStage.microTask) return;
+    if (_stage != FocusStage.microTask) {
+      return;
+    }
     _stage = FocusStage.ready;
-    _onFocusRecorded?.call(120);
     _notify();
   }
 

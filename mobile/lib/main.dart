@@ -170,9 +170,7 @@ class _OwnerAppState extends State<_OwnerApp> {
   Future<FocusProvider> _createFocusProvider() async {
     void onFocusRecorded(int seconds) {
       unawaited(
-        _streakProvider
-            .recordFocusActivity(seconds: seconds)
-            .then((_) => _streakProvider.syncFromBackend()),
+        _streakProvider.recordFocusActivityFromSession(seconds: seconds),
       );
     }
 

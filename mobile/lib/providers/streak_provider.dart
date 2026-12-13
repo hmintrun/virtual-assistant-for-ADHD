@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -257,8 +258,12 @@ class StreakProvider extends ChangeNotifier {
   int? _equippedOutfitMonth;
   bool _restored = false;
   bool _syncing = false;
+  Future<bool>? _inFlightSync;
+  bool _resyncRequested = false;
   bool _repairing = false;
   bool _syncedFromBackend = false;
+  String? _lastCelebratedDateKey;
+  int? _lastCelebratedStreakDays;
   StreakCelebrationEvent? _pendingCelebration;
   final Map<String, StreakDayRecord> _dayRecords = {};
 
@@ -452,6 +457,9 @@ class StreakProvider extends ChangeNotifier {
     _softResetNotice = json['soft_reset_notice'] as bool? ?? false;
     _crownEnabled = json['crown_enabled'] as bool? ?? true;
     _introDismissed = json['intro_dismissed'] as bool? ?? false;
+    _lastCelebratedDateKey = json['last_celebrated_date_key'] as String?;
+    _lastCelebratedStreakDays =
+        (json['last_celebrated_streak_days'] as num?)?.toInt();
     final rawOutfit = (json['equipped_outfit_month'] as num?)?.toInt();
     _equippedOutfitMonth =
         rawOutfit != null && rawOutfit >= 1 && rawOutfit <= 12
@@ -650,10 +658,107 @@ class StreakProvider extends ChangeNotifier {
       evolved: unlockedNow && newTier.level > oldTier.level,
       tier: newTier,
     );
+    if (_alreadyCelebratedToday(day, streakDays: _currentStreak)) {
+      await _persist();
+      notifyListeners();
+      return null;
+    }
     _pendingCelebration = event;
     await _persist();
     notifyListeners();
     return event;
+  }
+
+  /// Records a completed focus session against backend truth before queuing any
+  /// streak celebration. Falls back to [recordFocusActivity] when offline or
+  /// running without a backend client.
+  Future<StreakCelebrationEvent?> recordFocusActivityFromSession({
+    required int seconds,
+    DateTime? at,
+  }) async {
+    if (seconds < minFocusSeconds) {
+      return null;
+    }
+    if (_api == null) {
+      return recordFocusActivity(seconds: seconds, at: at);
+    }
+
+    final day = DateUtils.dateOnly(at ?? _now());
+    _reconcileForDate(day);
+    final previousDays = effectiveDisplayStreak;
+    final previousFreeze = _freezeCount;
+
+    final synced = await syncFromBackend(forceFresh: true);
+    if (_disposed) {
+      return null;
+    }
+    if (!synced) {
+      return recordFocusActivity(seconds: seconds, at: at);
+    }
+
+    if (!todayDone || effectiveDisplayStreak <= 0) {
+      if (_pendingCelebration != null &&
+          !_pendingCelebration!.restoredFromRepair) {
+        _pendingCelebration = null;
+        await _persist();
+        _notifySafe();
+      }
+      return null;
+    }
+
+    final currentDays = effectiveDisplayStreak;
+    if (_alreadyCelebratedToday(day, streakDays: currentDays)) {
+      return null;
+    }
+    if (_pendingCelebration != null) {
+      return _pendingCelebration;
+    }
+
+    final recordedMinutes = dayMinutes(day);
+    final minutes = math.max(
+      1,
+      recordedMinutes > 0 ? recordedMinutes : (seconds / 60).round(),
+    );
+    final preTodayEstimate = (previousDays >= currentDays)
+        ? math.max(0, currentDays - 1)
+        : previousDays;
+    final oldTierEstimate = tierFor(preTodayEstimate);
+    final newTier = tierFor(currentDays);
+    final unlockedNow = currentDays >= unlockDays;
+    final justUnlocked = preTodayEstimate < unlockDays && unlockedNow;
+    final earnedFreeze = _freezeCount > previousFreeze ||
+        (unlockedNow &&
+            !justUnlocked &&
+            _freezeCount < maxFreeze &&
+            (currentDays == 7 || currentDays % 5 == 0) &&
+            preTodayEstimate < currentDays);
+
+    final event = StreakCelebrationEvent(
+      streakDays: currentDays,
+      minutesAdded: minutes,
+      justUnlocked: justUnlocked,
+      restoredFromRepair: false,
+      earnedFreeze: earnedFreeze,
+      evolved: unlockedNow && newTier.level > oldTierEstimate.level,
+      tier: newTier,
+    );
+    _pendingCelebration = event;
+    await _persist();
+    _notifySafe();
+    return event;
+  }
+
+  bool _alreadyCelebratedToday(DateTime today, {int? streakDays}) {
+    final todayKey = dateKey(DateUtils.dateOnly(today));
+    if (_lastCelebratedDateKey != todayKey) {
+      return false;
+    }
+    if (streakDays != null &&
+        _lastCelebratedStreakDays != null &&
+        streakDays != _lastCelebratedStreakDays) {
+      return false;
+    }
+    return true;
   }
 
   /// Backfills historical completed sessions fetched from `/schedule` so the
@@ -722,6 +827,17 @@ class StreakProvider extends ChangeNotifier {
   StreakCelebrationEvent? consumePendingCelebration() {
     final event = _pendingCelebration;
     _pendingCelebration = null;
+    if (event == null) {
+      return null;
+    }
+    final today = DateUtils.dateOnly(_now());
+    if (!event.restoredFromRepair &&
+        _alreadyCelebratedToday(today, streakDays: event.streakDays)) {
+      return null;
+    }
+    _lastCelebratedDateKey = dateKey(today);
+    _lastCelebratedStreakDays = event.streakDays;
+    unawaited(_persist());
     return event;
   }
 
@@ -765,22 +881,51 @@ class StreakProvider extends ChangeNotifier {
   }
 
   /// Fetches live streak status from `GET /api/v1/streak` and caches locally.
-  Future<bool> syncFromBackend() async {
+  ///
+  /// Concurrent calls coalesce onto the in-flight request; passing
+  /// `forceFresh: true` schedules one follow-up fetch so invalidation +
+  /// session completion events never drop the post-completion state.
+  Future<bool> syncFromBackend({bool forceFresh = false}) async {
     final api = _api;
-    if (api == null || _disposed || _syncing) return false;
-    _syncing = true;
-    try {
-      final data = await api.getData('/streak');
-      if (_disposed) return false;
-      _applyBackendSnapshot(data);
-      await _persist();
-      _notifySafe();
-      return true;
-    } catch (_) {
+    if (api == null || _disposed) {
       return false;
-    } finally {
-      _syncing = false;
     }
+    if (_inFlightSync != null) {
+      if (forceFresh) {
+        _resyncRequested = true;
+      }
+      return _inFlightSync!;
+    }
+
+    Future<bool> run() async {
+      _syncing = true;
+      try {
+        var ok = false;
+        do {
+          _resyncRequested = false;
+          try {
+            final data = await api.getData('/streak');
+            if (_disposed) {
+              return false;
+            }
+            _applyBackendSnapshot(data);
+            await _persist();
+            _notifySafe();
+            ok = true;
+          } catch (_) {
+            ok = false;
+          }
+        } while (_resyncRequested && !_disposed);
+        return ok;
+      } finally {
+        _syncing = false;
+        _inFlightSync = null;
+      }
+    }
+
+    final future = run();
+    _inFlightSync = future;
+    return future;
   }
 
   /// Exercises a 24h recovery repair via `POST /api/v1/streak/repair`.
@@ -847,6 +992,8 @@ class StreakProvider extends ChangeNotifier {
     final today = DateUtils.dateOnly(_now());
     final todayKey = dateKey(today);
     final mKey = monthKey(today);
+    final previousDisplayStreak = effectiveDisplayStreak;
+    final previousTier = tierFor(previousDisplayStreak);
     _repairMonthKey ??= mKey;
 
     if (repairPending != null) {
@@ -923,6 +1070,36 @@ class StreakProvider extends ChangeNotifier {
         _dayRecords.remove(todayKey);
       }
     }
+    if (_pendingCelebration != null &&
+        !_pendingCelebration!.restoredFromRepair) {
+      final serverStreak = effectiveDisplayStreak;
+      if (!todayCompleted || serverStreak <= 0) {
+        _pendingCelebration = null;
+      } else if (_alreadyCelebratedToday(today, streakDays: serverStreak)) {
+        _pendingCelebration = null;
+      } else {
+        final newTier = tierFor(serverStreak);
+        final unlockedNow = serverStreak >= unlockDays;
+        final reconciledMinutes = todayMinutes > 0
+            ? todayMinutes
+            : _pendingCelebration!.minutesAdded;
+        _pendingCelebration = StreakCelebrationEvent(
+          streakDays: serverStreak,
+          minutesAdded: math.max(1, reconciledMinutes),
+          justUnlocked: _pendingCelebration!.justUnlocked ||
+              (previousDisplayStreak < unlockDays && unlockedNow),
+          restoredFromRepair: false,
+          earnedFreeze: _pendingCelebration!.earnedFreeze,
+          evolved: _pendingCelebration!.evolved ||
+              (unlockedNow && newTier.level > previousTier.level),
+          tier: newTier,
+        );
+      }
+    }
+    if (!todayCompleted && _lastCelebratedDateKey == todayKey) {
+      _lastCelebratedDateKey = null;
+      _lastCelebratedStreakDays = null;
+    }
     _syncedFromBackend = true;
   }
 
@@ -945,6 +1122,8 @@ class StreakProvider extends ChangeNotifier {
         'crown_enabled': _crownEnabled,
         'intro_dismissed': _introDismissed,
         'equipped_outfit_month': _equippedOutfitMonth,
+        'last_celebrated_date_key': _lastCelebratedDateKey,
+        'last_celebrated_streak_days': _lastCelebratedStreakDays,
         'day_records': {
           for (final entry in _dayRecords.entries)
             entry.key: entry.value.toJson(),
