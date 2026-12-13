@@ -412,11 +412,16 @@ def _extract_clock_times(
     return None, None, False
 
 
+class InvalidCalendarDate(ValueError):
+    """Ngày được ghi rõ nhưng không tồn tại hoặc không xác định duy nhất."""
+
+
 def extract_temporal_anchors(
     text: str,
     *,
     reference_now: datetime,
     timezone: str = "Asia/Ho_Chi_Minh",
+    strict_dates: bool = False,
 ) -> list[TemporalAnchor]:
     """Phân tích câu tiếng Việt theo tiểu mệnh đề thành danh sách ``TemporalAnchor`` tất định."""
     if not text or not text.strip():
@@ -470,13 +475,17 @@ def extract_temporal_anchors(
                             continue
                         yr = int(dm.group(3)) if dm.group(3) else _infer_year(ref_date, mo)
                     d_obj = date(yr, mo, dy)
-                except ValueError:
+                except ValueError as exc:
+                    if strict_dates:
+                        raise InvalidCalendarDate("Ngày không hợp lệ. Bạn hãy chọn lại ngày dời phiên.") from exc
                     continue
                 occupied_date_spans.append((ds, de))
                 masked_clock_span = _mask_with_spaces(masked_clock_span, ds, de)
                 if d_obj not in parsed_dates:
                     parsed_dates.append(d_obj)
 
+        if strict_dates and len(parsed_dates) > 1:
+            raise InvalidCalendarDate("Bạn hãy chọn một ngày cụ thể để dời phiên.")
         explicit_date: str | None = parsed_dates[0].isoformat() if len(parsed_dates) == 1 else None
 
         # 3. Period
