@@ -722,8 +722,8 @@ def _reschedule(
             input_timezone=source.availability.timezone,
             skip_deadline_extension=horizon_only_overflow,
             proactive_event_ids=source.proactive_event_ids,
-            first_horizon_days=settings.DEFAULT_PLANNING_HORIZON_DAYS,
-            require_all_within_first_horizon=(not allow_horizon_slice),
+            first_horizon_days=settings.MAX_PLANNING_HORIZON_DAYS,
+            require_all_within_first_horizon=True,
         )
         report = report.model_copy(
             update={
@@ -1063,7 +1063,6 @@ async def _create_candidate(
         selected=selected,
         full_end=full_end,
         extra_requirements=draft.summary.extra_requirements,
-        allow_horizon_slice=allow_slice_flag,
     )
     tentative = await _enrich_candidate_sessions(tentative, draft_title_text)
     if db.in_transaction():
@@ -1421,7 +1420,6 @@ async def _refine_recovery_with_extended_calendar(
     selected: list[str],
     full_end: datetime,
     extra_requirements: Sequence[str] | None,
-    allow_horizon_slice: bool,
 ) -> PlanCandidate:
     """Nạp lịch bận Google ngoài cửa sổ Context hiện tại để tinh chỉnh mốc nới hạn chót."""
     feas = candidate.feasibility
@@ -1437,18 +1435,25 @@ async def _refine_recovery_with_extended_calendar(
     if feas.earliest_feasible_end_at.astimezone(UTC) <= ctx_end:
         return candidate
 
-    unverified_candidate = candidate.model_copy(
-        update={"feasibility": feas.model_copy(update={"earliest_feasible_end_at": None})}
-    )
-    ext_end = min(
-        horizon_start + timedelta(days=90),
-        max(
-            feas.earliest_feasible_end_at.astimezone(UTC) + timedelta(days=14),
-            horizon_start + timedelta(days=30),
-        ),
-    )
+    def unverified() -> PlanCandidate:
+        reason = BlockingReason(
+            code="CALENDAR_UNAVAILABLE",
+            message="Chưa kiểm tra được lịch bận sau hạn cũ. Hãy cập nhật lịch để tìm mốc đủ giờ.",
+        )
+        return candidate.model_copy(
+            update={
+                "feasibility": feas.model_copy(
+                    update={
+                        "earliest_feasible_end_at": None,
+                        "blocking_reasons": [*feas.blocking_reasons, reason],
+                    }
+                )
+            }
+        )
+
+    ext_end = horizon_start + timedelta(days=settings.MAX_PLANNING_HORIZON_DAYS)
     if ext_end <= ctx_end:
-        return unverified_candidate
+        return unverified()
 
     try:
         ext_res = await ingest_calendar_sources(
@@ -1462,12 +1467,12 @@ async def _refine_recovery_with_extended_calendar(
             user_tz_name=source.availability.timezone,
         )
     except Exception:
-        return unverified_candidate
+        return unverified()
     finally:
         await db.rollback()
 
     if ext_res.coverage_state not in {"complete", "manual_fallback"}:
-        return unverified_candidate
+        return unverified()
 
     merged_ctx = source.context.model_copy(
         update={
@@ -1496,8 +1501,8 @@ async def _refine_recovery_with_extended_calendar(
         input_timezone=source.availability.timezone,
         skip_deadline_extension=False,
         proactive_event_ids=source.proactive_event_ids,
-        first_horizon_days=settings.DEFAULT_PLANNING_HORIZON_DAYS,
-        require_all_within_first_horizon=(not allow_horizon_slice),
+        first_horizon_days=settings.MAX_PLANNING_HORIZON_DAYS,
+        require_all_within_first_horizon=True,
     )
     if refined_end is not None and refined_end > ext_end:
         refined_end = None
@@ -1538,16 +1543,23 @@ async def apply_candidate_deadline(
 
     target_deadline = payload.deadline_at or candidate.feasibility.earliest_feasible_end_at
     if target_deadline is None:
+        if any(r.code == "CALENDAR_UNAVAILABLE" for r in candidate.feasibility.blocking_reasons):
+            raise _error(
+                "CALENDAR_UNAVAILABLE",
+                "Chưa kiểm tra được lịch bận sau hạn cũ. Hãy cập nhật lịch để tìm mốc đủ giờ.",
+                503,
+                "retry_or_review_calendar_sources",
+            )
         raise _error(
             "NO_DEADLINE_SUGGESTION",
-            "Phương án hiện không có mốc hạn chót khả thi đề xuất.",
+            "Chưa tìm được mốc đủ giờ. Hãy kiểm tra lịch bận hoặc bổ sung giờ rảnh.",
             action="review_feasibility",
         )
     tc = draft.summary.time_constraint
     if tc is None:
         raise _invalid("Thiếu ràng buộc thời gian.")
     target_utc = target_deadline.astimezone(UTC)
-    if target_utc <= tc.start_at.astimezone(UTC) or target_utc <= datetime_cls().now(UTC):
+    if target_utc <= max(tc.start_at, candidate.planning_horizon.start_at, datetime_cls().now(UTC)):
         raise _invalid(
             "Hạn chót mới phải nằm sau mốc bắt đầu và thời điểm hiện tại.",
             "deadline_at",
@@ -1566,7 +1578,12 @@ async def apply_candidate_deadline(
             "summary_confirmed_revision": next_summary_rev,
         }
     )
-    new_horizon = _horizon(updated_draft, None)
+    # Khi áp dụng, kiểm tra trọn phương án tới hạn mới (tối đa 21 ngày).
+    # Chỉ xếp được một phần trong chặng mặc định không phải là bằng chứng đủ giờ.
+    new_horizon = _horizon(
+        updated_draft,
+        TimeInterval(start_at=candidate.planning_horizon.start_at, end_at=target_deadline),
+    )
     new_full_end = max(new_horizon.end_at, _full_project_end(updated_draft))
 
     micro_tasks = _micro_tasks(cand_row)
@@ -1580,8 +1597,6 @@ async def apply_candidate_deadline(
     _, explicit_user_selected = _resolve_candidate_step_selection(
         cand_row, candidate, original_full_end=original_full_end
     )
-    allow_slice_flag = explicit_user_selected is None and not unexpanded
-
     initial_source = await get_sources_fn()(
         db,
         user_id,
@@ -1591,6 +1606,11 @@ async def apply_candidate_deadline(
         read_only=True,
     )
     await db.rollback()
+    if initial_source.revisions != candidate.source_revisions:
+        raise _error(
+            "SOURCE_CHANGED",
+            "Nguồn lập lịch đã đổi. Hãy tạo lại phương án để kiểm tra hạn mới.",
+        )
 
     context_window = initial_source.context.query_start_end
     refreshed_ctx_model: CalendarContext | None = None
@@ -1603,24 +1623,29 @@ async def apply_candidate_deadline(
         prev_excluded = list(initial_source.context.excluded_sources)
         prev_manual_busy = list(initial_source.context.manual_busy_intervals)
         if prev_selected_sources:
-            ing = await ingest_calendar_sources(
-                db,
-                user_id,
-                selected_sources=prev_selected_sources,
-                excluded_sources=prev_excluded,
-                query_start=new_horizon.start_at,
-                query_end=new_horizon.end_at,
-                manual_busy_intervals=prev_manual_busy,
-                user_tz_name=initial_source.availability.timezone,
+            unavailable = _error(
+                "CALENDAR_UNAVAILABLE",
+                "Không thể kiểm tra lịch bận cho hạn mới. Hãy thử lại hoặc xem lại nguồn lịch.",
+                503,
+                "retry_or_review_calendar_sources",
             )
-            await db.rollback()
-            if ing.coverage_state == "degraded":
-                raise _error(
-                    "CALENDAR_UNAVAILABLE",
-                    "Không thể đọc một hoặc nhiều nguồn lịch đã chọn cho hạn chót mới.",
-                    503,
-                    "retry_or_review_calendar_sources",
+            try:
+                ing = await ingest_calendar_sources(
+                    db,
+                    user_id,
+                    selected_sources=prev_selected_sources,
+                    excluded_sources=prev_excluded,
+                    query_start=new_horizon.start_at,
+                    query_end=new_horizon.end_at,
+                    manual_busy_intervals=prev_manual_busy,
+                    user_tz_name=initial_source.availability.timezone,
                 )
+            except (OSError, RuntimeError) as exc:
+                raise unavailable from exc
+            finally:
+                await db.rollback()
+            if ing.coverage_state not in {"complete", "manual_fallback"}:
+                raise unavailable
             busy_iv = ing.busy_intervals
             ev_snaps = ing.event_snapshots
             cal_errs = ing.calendar_errors
@@ -1743,7 +1768,6 @@ async def apply_candidate_deadline(
         selected,
         full_end=new_full_end,
         extra_requirements=updated_draft.summary.extra_requirements,
-        allow_horizon_slice=allow_slice_flag,
     )
     concrete_issues = get_concrete_issues_fn()(tentative, plan_sources)
     if (
@@ -1759,7 +1783,6 @@ async def apply_candidate_deadline(
             selected=selected,
             full_end=new_full_end,
             extra_requirements=updated_draft.summary.extra_requirements,
-            allow_horizon_slice=allow_slice_flag,
         )
         earliest = tentative.feasibility.earliest_feasible_end_at
         deficit_mins = (
