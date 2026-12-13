@@ -12,6 +12,7 @@ import '../providers/focus_provider.dart';
 import '../providers/streak_provider.dart';
 import '../providers/theme_provider.dart';
 import '../models/focus_session_model.dart';
+import '../services/candidate_timing.dart';
 import '../services/schedule_service.dart';
 import 'focus_review_screens.dart';
 import 'focus_screen.dart';
@@ -204,8 +205,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
         : index == 1
             ? surface.goldInk
             : surface.accent.withValues(alpha: 0.35);
-    final workMin = ((session['work_seconds'] as int? ?? 0) / 60).ceil();
-    final restMin = ((session['rest_seconds'] as int? ?? 0) / 60).ceil();
+    final timing = CandidateTiming.session(session);
     final stepTitle = session['step_title'] as String? ?? 'Phiên làm việc';
     final taskTitle = session['task_title'] as String?;
 
@@ -259,14 +259,16 @@ class _CalendarScreenState extends State<CalendarScreen> {
                   height: 1.25,
                 ),
               ),
-              const SizedBox(height: 2),
-              Text(
-                '${workMin}p · nghỉ ${restMin}p',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: surface.mutedInk,
-                  fontWeight: FontWeight.w600,
+              if (timing.seconds > 0) ...[
+                const SizedBox(height: 2),
+                Text(
+                  timing.duration,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: surface.mutedInk,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
+              ],
               if (showTaskTitle &&
                   taskTitle != null &&
                   taskTitle.trim().isNotEmpty) ...[
@@ -812,6 +814,12 @@ class _CalendarScreenState extends State<CalendarScreen> {
   void _changeMonth(int amount) {
     setState(() {
       _month = DateTime(_month.year, _month.month + amount);
+      final lastDay = DateUtils.getDaysInMonth(_month.year, _month.month);
+      _selectedDay = DateTime(
+        _month.year,
+        _month.month,
+        _selectedDay.day.clamp(1, lastDay),
+      );
       _hoveredDay = null;
       _focusedDay = null;
     });

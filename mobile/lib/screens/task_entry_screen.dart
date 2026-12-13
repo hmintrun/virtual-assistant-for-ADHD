@@ -69,6 +69,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
   );
   bool _useOnDevice = false;
   Future<void>? _recordingStart;
+  int _voiceTurn = 0;
   int _voiceFailures = 0;
   bool _showEditor = false;
   String? _voiceHint;
@@ -119,11 +120,15 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
     final recorder = _recorder;
     if (recorder != null) {
       recorder.onAutoStopped = (recording) {
+        if (!mounted || !_isListening) {
+          unawaited(recorder.deleteRecording(recording.path));
+          return;
+        }
         _stopRecordingFeedback();
         unawaited(_transcribe(recording));
       };
       recorder.onAutoStopFailed = (error) {
-        if (mounted) _handleRecorderError(error);
+        if (mounted && _isListening) _handleRecorderError(error);
       };
       try {
         recorder.onAmplitudeLevel = (_, hasSpeech) {
@@ -177,10 +182,11 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
         state != AppLifecycleState.detached) {
       return;
     }
+    ++_voiceTurn;
     _persistInProgressInput();
     if (!_isListening && !_startingSpeech && !_isTranscribing) return;
     _stopRecordingFeedback();
-    if (_isListening && !_isTranscribing) {
+    if ((_isListening || _startingSpeech) && !_isTranscribing) {
       final recorder = _recorder;
       if (_useOnDevice || recorder == null) {
         unawaited(_speechService.cancel());
@@ -204,6 +210,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
 
   @override
   void dispose() {
+    ++_voiceTurn;
     _persistInProgressInput();
     WidgetsBinding.instance.removeObserver(this);
     _stopRecordingFeedback();
@@ -414,9 +421,11 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
 
   Future<void> _transcribe(ThoughtRecording recording) async {
     final recorder = _recorder!;
+    final turn = _voiceTurn;
+    bool current() => mounted && turn == _voiceTurn;
     _stopRecordingFeedback();
     try {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _startingSpeech = true;
         _isTranscribing = true;
@@ -425,10 +434,11 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
         recording.path,
         recordingId: recording.path,
       );
+      if (!current()) return;
       _recognizedWords = result.text;
       _finishSpeechAttempt(lowConfidence: result.lowConfidence);
     } on SttCancelled {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _isListening = false;
           _showEditor = true;
@@ -437,9 +447,9 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
         });
       }
     } on SttNeedsOnDeviceFallback {
-      _offerOnDevice();
+      if (current()) _offerOnDevice();
     } on ApiException catch (error) {
-      if (mounted) {
+      if (current()) {
         final isUnsupportedAudio =
             error.code == 'UNSUPPORTED_AUDIO' || error.statusCode == 422;
         var shouldOfferFallback = false;
@@ -467,10 +477,10 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
         if (shouldOfferFallback) _offerOnDevice();
       }
     } catch (_) {
-      _offerOnDevice();
+      if (current()) _offerOnDevice();
     } finally {
       await recorder.deleteRecording(recording.path);
-      if (mounted) {
+      if (current()) {
         setState(() {
           _startingSpeech = false;
           _isTranscribing = false;
@@ -483,6 +493,8 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
     if (_startingSpeech) return;
     final recorder = _recorder;
     if (recorder == null || _useOnDevice) return _toggleOnDevice();
+    final turn = _isListening ? _voiceTurn : ++_voiceTurn;
+    bool current() => mounted && turn == _voiceTurn;
     if (_isListening) {
       var isFinalizing = false;
       try {
@@ -498,11 +510,16 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
       _stopRecordingFeedback();
       setState(() => _startingSpeech = true);
       try {
-        await _transcribe(await recorder.stopAndFinalize());
+        final recording = await recorder.stopAndFinalize();
+        if (current()) {
+          await _transcribe(recording);
+        } else {
+          await recorder.deleteRecording(recording.path);
+        }
       } on RecorderException catch (error) {
-        _handleRecorderError(error);
+        if (current()) _handleRecorderError(error);
       } catch (_) {
-        _offerOnDevice();
+        if (current()) _offerOnDevice();
       }
       return;
     }
@@ -511,27 +528,33 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
     _voiceHint = null;
     setState(() => _startingSpeech = true);
     try {
-      await _recordingStart;
-      if (!mounted) return;
-      final start = recorder.start(maxDuration: const Duration(seconds: 45));
+      await _recordingStart?.timeout(kVoicePermissionPromptTimeout);
+      if (!current()) return;
+      // Chờ cả việc hủy lượt cũ trước khi cho phép bật lại sau resume.
+      final start = recorder.start(maxDuration: const Duration(seconds: 45))
+          .then<void>((_) async {
+        if (!current()) await recorder.cancel();
+      });
       _recordingStart =
           start.then<void>((_) {}, onError: (Object _, StackTrace __) {});
       await start;
-      if (mounted) {
+      if (current()) {
         _startRecordingFeedback();
         setState(() => _isListening = true);
       }
     } on RecorderException catch (error) {
-      _handleRecorderError(error);
+      if (current()) _handleRecorderError(error);
     } catch (_) {
-      _offerOnDevice();
+      if (current()) _offerOnDevice();
     } finally {
-      if (mounted) setState(() => _startingSpeech = false);
+      if (current()) setState(() => _startingSpeech = false);
     }
   }
 
   Future<void> _toggleOnDevice() async {
     if (_startingSpeech) return;
+    final turn = _isListening ? _voiceTurn : ++_voiceTurn;
+    bool current() => mounted && turn == _voiceTurn;
     if (_isListening) {
       _stopRecordingFeedback();
       setState(() => _startingSpeech = true);
@@ -542,8 +565,10 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
           await _speechService.cancel().timeout(const Duration(seconds: 2));
         } catch (_) {}
       } finally {
-        _finishSpeechAttempt();
-        if (mounted) setState(() => _startingSpeech = false);
+        if (current()) {
+          _finishSpeechAttempt();
+          setState(() => _startingSpeech = false);
+        }
       }
       return;
     }
@@ -557,7 +582,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
     try {
       final started = await _speechService.start(
         onWords: (words, isFinal) {
-          if (!mounted || !_isListening) return;
+          if (!current() || !_isListening) return;
           if (words.trim().isNotEmpty) {
             _recognizedWords = words;
             if (!isFinal) {
@@ -566,18 +591,22 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
           }
           if (isFinal) _finishSpeechAttempt();
         },
-        onError: (msg) => _finishSpeechAttempt(
-          failed: true,
-          customHint: msg.trim().startsWith('error_') ? null : msg,
-        ),
-        onDone: _finishSpeechAttempt,
+        onError: (msg) {
+          if (!current()) return;
+          _finishSpeechAttempt(
+            failed: true,
+            customHint: msg.trim().startsWith('error_') ? null : msg,
+          );
+        },
+        onDone: () {
+          if (current()) _finishSpeechAttempt();
+        },
       );
-      if (!started) _finishSpeechAttempt(failed: true);
+      if (current() && !started) _finishSpeechAttempt(failed: true);
     } catch (_) {
-      _finishSpeechAttempt(failed: true);
+      if (current()) _finishSpeechAttempt(failed: true);
     } finally {
-      _startingSpeech = false;
-      if (mounted) setState(() {});
+      if (current()) setState(() => _startingSpeech = false);
     }
   }
 

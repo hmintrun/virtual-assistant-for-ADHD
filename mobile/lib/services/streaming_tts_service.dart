@@ -146,6 +146,7 @@ class _PcmBuffer {
   final List<Uint8List> chunks = [];
   final StreamController<void> _changes = StreamController<void>.broadcast();
   final Completer<int> firstChunk = Completer<int>();
+  final _finished = Completer<void>();
   int sampleRate = 24000;
   bool done = false;
   Object? error;
@@ -157,7 +158,7 @@ class _PcmBuffer {
   void abort(Object reason) {
     final sub = _subscription;
     _subscription = null;
-    if (sub != null) unawaited(sub.cancel());
+    if (sub != null) unawaited(sub.cancel().catchError((_) {}));
     if (!cancelToken.isCancelled) cancelToken.cancel('tts_aborted');
     if (!done) finish(reason);
   }
@@ -187,6 +188,7 @@ class _PcmBuffer {
   void finish([Object? failure]) {
     if (done) return;
     done = true;
+    _finished.complete();
     error ??= failure;
     if (!firstChunk.isCompleted) {
       firstChunk.completeError(failure ?? StateError('no_audio'));
@@ -201,6 +203,7 @@ class StreamingTtsPlayer {
     PcmStreamSource? source,
     PcmSink Function()? sinkFactory,
     this.firstChunkTimeout = const Duration(seconds: 6),
+    this.chunkTimeout = const Duration(seconds: 12),
     this.maxCachedTexts = 8,
     this.prebuffer = const Duration(milliseconds: 400),
     this.minFeedBlock = const Duration(milliseconds: 200),
@@ -210,6 +213,8 @@ class StreamingTtsPlayer {
   final PcmStreamSource _source;
   final PcmSink Function() _sinkFactory;
   final Duration firstChunkTimeout;
+  /// Giới hạn khoảng im giữa hai mẩu, không giới hạn tổng độ dài câu.
+  final Duration chunkTimeout;
   final int maxCachedTexts;
 
   /// Âm thanh gom sẵn trước khi bắt đầu phát (đổi ~0,4s trễ lấy tiếng không rè).
@@ -247,30 +252,26 @@ class StreamingTtsPlayer {
 
   Future<void> _download(_PcmBuffer buffer, String text) async {
     try {
-      final opened =
-          await _source.open(text, cancelToken: buffer.cancelToken);
+      final opened = await _source
+          .open(text, cancelToken: buffer.cancelToken)
+          .timeout(chunkTimeout);
       if (buffer.done) {
         // Đã bị bỏ trong lúc chờ mở → đóng stream vừa nhận, không rò kết nối.
         unawaited(opened.chunks.listen(null).cancel());
         return;
       }
       buffer.sampleRate = opened.sampleRate;
-      final finished = Completer<void>();
-      buffer._subscription = opened.chunks.listen(
+      buffer._subscription = opened.chunks.timeout(chunkTimeout).listen(
         buffer.add,
-        onError: (Object error) {
-          buffer.finish(error);
-          if (!finished.isCompleted) finished.complete();
-        },
-        onDone: () {
-          buffer.finish(buffer.chunks.isEmpty ? StateError('no_audio') : null);
-          if (!finished.isCompleted) finished.complete();
-        },
+        onError: (Object error) => buffer.abort(error),
+        onDone: () =>
+            buffer.finish(buffer.chunks.isEmpty ? StateError('no_audio') : null),
         cancelOnError: true,
       );
-      await finished.future;
+      // cancel() không gọi onDone, abort cũng phải đánh thức tác vụ tải.
+      await buffer._finished.future;
     } catch (error) {
-      buffer.finish(error);
+      buffer.abort(error);
     } finally {
       buffer._subscription = null;
       // Lỗi → không giữ trong cache, lần sau tải lại thay vì trúng buffer hỏng.
@@ -301,8 +302,9 @@ class StreamingTtsPlayer {
         buffer.firstChunk.future.timeout(firstChunkTimeout),
         cancelled.future.then((_) => null),
       ]);
-      if (first == null)
+      if (first == null) {
         return true; // Bị dừng trong lúc chờ: không đọc dự phòng.
+      }
       sampleRate = first;
     } catch (error) {
       // Hết giờ chờ: ngắt tải + bỏ khỏi cache để lần nghe lại không trúng buffer treo.
@@ -318,7 +320,10 @@ class StreamingTtsPlayer {
     final sink = _sinkFactory();
     _sink = sink;
     try {
-      await sink.setup(sampleRate);
+      await Future.any([
+        sink.setup(sampleRate).timeout(chunkTimeout),
+        cancelled.future,
+      ]);
       if (turn != _turn) return true; // Bị stop trong lúc mở loa.
       // Chống rè: mạng (hotspot/4G) đưa mẩu tới không đều → nếu feed từng mẩu
       // ~80ms ngay khi tới, loa hay cạn dữ liệu (underrun) và lách tách. Gom đủ
@@ -352,7 +357,7 @@ class StreamingTtsPlayer {
             block.add(buffer.chunks[fed++]);
           }
           started = true;
-          await sink.feed(block.takeBytes());
+          await sink.feed(block.takeBytes()).timeout(chunkTimeout);
         }
         if (buffer.done && !caughtUp.isCompleted) caughtUp.complete();
       }
@@ -373,7 +378,12 @@ class StreamingTtsPlayer {
       await sub.cancel();
       if (turn != _turn) return true;
       sink.markEnd();
-      await Future.any([sink.drained(), cancelled.future]);
+      final bytes = buffer.chunks.fold<int>(0, (n, block) => n + block.length);
+      final duration = Duration(seconds: (bytes / bytesPerSecond).ceil());
+      await Future.any([
+        sink.drained().timeout(duration + chunkTimeout),
+        cancelled.future,
+      ]);
     } catch (_) {
       if (turn != _turn) return true;
       return false; // Loa native lỗi → giọng dự phòng.
@@ -399,7 +409,7 @@ class StreamingTtsPlayer {
     _sink = null;
     if (sink == null) return;
     try {
-      await sink.release();
+      await sink.release().timeout(const Duration(seconds: 2));
     } catch (_) {}
   }
 }

@@ -401,7 +401,7 @@ class _NextFocusActionScreenState extends State<NextFocusActionScreen> {
     await focus.startSession(next, continueImmediately: true);
     await focus.startRun();
     if (!mounted) return;
-    if (focus.isActiveRun) {
+    if (focus.isActiveRun || focus.stage == FocusStage.lateStart) {
       await Navigator.of(context).pushReplacement<void, void>(
         MaterialPageRoute<void>(builder: (_) => const FocusScreen()),
       );
@@ -423,7 +423,9 @@ class _NextFocusActionScreenState extends State<NextFocusActionScreen> {
         builder: (context, snapshot) {
           final next = snapshot.data;
           final canStartNextNow = next != null &&
-              next.scheduledStart.difference(DateTime.now()).inMinutes <= 15;
+              !next.scheduledStart.isAfter(
+                DateTime.now().add(const Duration(minutes: 15)),
+              );
           return PopScope(
             onPopInvokedWithResult: (didPop, _) {
               if (!didPop) return;
@@ -1125,7 +1127,8 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                 .difference(widget.session!.scheduledStart)
                 .inMinutes,
           );
-    final startMin = targetStart.hour * 60 + targetStart.minute;
+    final startMin =
+        (targetStart.hour * 60 + targetStart.minute).clamp(0, 23 * 60 + 40);
     final endMin =
         (startMin + sessionDurationMin).clamp(startMin + 15, 23 * 60 + 55);
     return (

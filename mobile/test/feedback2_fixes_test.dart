@@ -572,14 +572,14 @@ void main() {
 
     expect(find.byKey(const ValueKey('plan-estimation-rationale')),
         findsOneWidget);
-    expect(find.textContaining('đã cộng +3p đệm ADHD'), findsOneWidget);
+    expect(find.text('1 phiên · 18 phút'), findsOneWidget);
+    expect(find.text('Ước lượng toàn kế hoạch · 18 phút'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('plan-estimation-rationale')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Thời gian gốc từng bước: 15p'), findsOneWidget);
-    expect(find.textContaining('Thời gian đệm ADHD (+20%): +3p'), findsOneWidget);
-    expect(find.textContaining('Phân loại quần áo: 18p (15p gốc + 3p đệm)'),
-        findsOneWidget);
+    expect(find.textContaining('Thời lượng dựa trên các bước'), findsOneWidget);
+    expect(find.textContaining('gốc'), findsNothing);
+    expect(find.textContaining('đệm ADHD'), findsNothing);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -835,7 +835,7 @@ void main() {
   });
 
   testWidgets(
-      'CandidateReviewScreen shows base+buffer breakdown and estimation rationale on step row and in editor',
+      'CandidateReviewScreen hides legacy formulas and keeps the expected output on row and editor',
       (tester) async {
     final futureStart = DateTime.now().add(const Duration(hours: 2));
     final futureEnd = futureStart.add(const Duration(minutes: 18));
@@ -887,23 +887,16 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('18p (15p gốc + 3p đệm)'), findsOneWidget);
-    expect(
-      find.text('15p gốc (mức vừa) + 3p đệm (×1.2) = 18p'),
-      findsOneWidget,
-    );
+    expect(find.text('18 phút'), findsOneWidget);
+    expect(find.textContaining('15p gốc'), findsNothing);
+    expect(find.textContaining('kết quả cần đạt là Tủ gọn'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('plan-step-edit-0')));
     await tester.pumpAndSettle();
 
-    expect(
-      find.text('Cách tính: 18p (15p gốc + 3p đệm)'),
-      findsOneWidget,
-    );
-    expect(
-      find.text('15p gốc (mức vừa) + 3p đệm (×1.2) = 18p'),
-      findsAtLeastNWidgets(1),
-    );
+    expect(find.text('Cách tính: 18 phút'), findsOneWidget);
+    expect(find.textContaining('15p gốc'), findsNothing);
+    expect(find.textContaining('kết quả cần đạt là Tủ gọn'), findsAtLeastNWidgets(1));
   });
 
   testWidgets(

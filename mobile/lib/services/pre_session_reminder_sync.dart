@@ -62,7 +62,7 @@ class PreSessionReminderSync {
             sessionId: info.sessionId,
             scheduledStart: info.scheduledStart,
             stepTitle: info.stepTitle,
-            plannedMinutes: (info.workSeconds / 60).ceil(),
+            plannedMinutes: (info.plannedDurationSeconds / 60).ceil(),
             microTaskText: info.microTaskText,
           ),
         );
@@ -93,14 +93,6 @@ class PreSessionReminderSync {
     };
     final deduped = <String, Map<String, dynamic>>{};
     for (final row in serverReminders) {
-      final state = row['delivery_state'] as String? ?? 'scheduled';
-      if (state == 'cancelled' ||
-          state == 'delivered' ||
-          state == 'acknowledged' ||
-          state == 'dismissed' ||
-          state == 'superseded') {
-        continue;
-      }
       final key = (row['dedupe_key'] as String?) ??
           (row['reminder_id'] as String? ?? '');
       if (key.isEmpty) continue;
@@ -121,6 +113,14 @@ class PreSessionReminderSync {
       int? scheduleRevision,
     })>[];
     for (final row in deduped.values) {
+      final state = row['delivery_state'] as String? ?? 'scheduled';
+      if (state == 'cancelled' ||
+          state == 'delivered' ||
+          state == 'acknowledged' ||
+          state == 'dismissed' ||
+          state == 'superseded') {
+        continue;
+      }
       final sessionId = row['session_id'] as String?;
       if (sessionId == null) continue;
       final session = bySessionId[sessionId];
@@ -225,6 +225,9 @@ class PreSessionReminderSync {
         );
         if (reconciled.isNotEmpty) {
           return await _scheduleExplicit(reconciled);
+        }
+        if (serverReminders.isNotEmpty) {
+          return await _scheduleExplicit(const []);
         }
       } catch (_) {
         // Fallback smoothly to local schedule computation when /reminders is unavailable.

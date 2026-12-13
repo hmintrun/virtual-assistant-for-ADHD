@@ -68,12 +68,15 @@ class TwoTierSttService {
       timeout: timeout,
       backend: (path, {required recordingId, thoughtId}) async {
         try {
-          final text = await voice.transcribeM4a(
+          final result = await voice.transcribeM4aWithMetadata(
             path,
             recordingId: recordingId,
             thoughtId: thoughtId,
           );
-          return TwoTierTranscript(text: text);
+          return TwoTierTranscript(
+            text: result.text,
+            lowConfidence: result.lowConfidence,
+          );
         } on ApiException catch (error) {
           // transcribeM4a báo chữ rỗng bằng ApiException không mã → gắn mã
           // NO_SPEECH_DETECTED để không bị hiểu nhầm là mất mạng.

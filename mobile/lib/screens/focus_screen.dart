@@ -34,31 +34,39 @@ import '../widgets/hold_to_end_button.dart';
 
 /// Phán đoán lựa chọn Check-in UF5 từ lời nói tiếng Việt.
 String? parseCheckInVoiceOutcome(String transcript) {
-  final q = transcript.trim().toLowerCase();
-  if (q.isEmpty) return null;
-  if (q.contains('chưa xong') ||
-      q.contains('chưa hoàn thành') ||
-      q.contains('dang dở') ||
-      q.contains('còn thiếu') ||
-      q.contains('chưa kịp')) {
-    return 'incomplete';
+  final q = transcript.toLowerCase().replaceAll(
+        RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true),
+        ' ',
+      ).trim();
+  if (q.isEmpty || transcript.contains('?') || transcript.contains('%')) {
+    return null;
   }
-  if (q.contains('đột xuất') ||
-      q.contains('việc bận') ||
-      q.contains('bận rồi') ||
-      q.contains('bận việc')) {
-    return 'busy';
+  final padded = ' $q ';
+  bool has(String pattern) => RegExp(' (?:$pattern) ').hasMatch(padded);
+
+  // Không ghi kết quả từ câu hỏi, câu phủ định hoặc nhiều lựa chọn.
+  if (has('không|ko|chẳng|đừng|đâu|chớ|chả|khoan|hay|hoặc|nếu|liệu|'
+      'sắp|gần|suýt|muốn|có lẽ|chắc là|nhầm|à|hả|chứ|sao|một phần|'
+      'nhưng|sẽ|giả sử|ví dụ|chỉ mới|có thể|định|đang|cần phải|'
+      'bao giờ|khi nào|lúc nào|bao lâu|bao nhiêu|làm gì|là gì|thế nào|'
+      'còn lâu|mới xong|mới hoàn thành|một nửa|phần trăm|một ít|thì|'
+      'có nên|nên bỏ qua|nên hoãn|chắc|vẫn còn|chỉ xong|nữa mới|chưa chắc|nửa chừng|'
+      'xong chưa|hoàn thành chưa|đột xuất chưa|bỏ qua chưa|chưa từng|chưa hề') ||
+      q.endsWith(' chưa')) {
+    return null;
   }
-  if (q.contains('bỏ qua') || q.contains('hoãn')) {
-    return 'skipped';
-  }
-  if (q.contains('hoàn thành') ||
-      q.contains('xong rồi') ||
-      q.contains('đã xong') ||
-      q.contains('xong hết')) {
-    return 'completed';
-  }
-  return null;
+  const unfinished = 'chưa (?:(?:làm|thể|kịp) )*(?:xong|hoàn thành)(?: rồi| hết)?';
+  final remaining = padded.replaceAll(RegExp(' $unfinished '), ' ');
+  final choices = {
+    if (has('$unfinished|dang dở|còn thiếu|chưa kịp')) 'incomplete',
+    if (has('đột xuất|việc bận|bận rồi|bận việc')) 'busy',
+    if (has('bỏ qua|hoãn')) 'skipped',
+    if (!remaining.contains(' chưa ') &&
+        RegExp(' (?:hoàn thành|xong rồi|đã xong|xong hết) ').hasMatch(remaining))
+      'completed',
+  };
+  if (remaining.contains(' chưa ') && !has('chưa kịp')) return null;
+  return choices.length == 1 ? choices.single : null;
 }
 
 /// UF3–UF4 flow for an already scheduled Session. The session comes from the
@@ -90,6 +98,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   Uf1VoiceRecorderService? _checkInRecorder;
   OnDeviceSpeechService? _checkInSpeech;
   TwoTierSttService? _checkInStt;
+  int _checkInTurn = 0;
+  bool _checkInStarting = false;
   bool _checkInListening = false;
   bool _checkInTranscribing = false;
   bool _checkInOnDeviceOnly = false;
@@ -189,6 +199,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         unawaited(focus.checkCheckInExpiry());
       }
     } else if (state == AppLifecycleState.paused) {
+      _cancelCheckInVoice();
       final focus = context.read<FocusProvider>();
       focus.reportAppVisibility(foreground: false);
       if (!kIsWeb &&
@@ -291,12 +302,53 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     await _speakCheckInPrompt(focus, session);
   }
 
+  void _cancelCheckInVoice() {
+    ++_checkInTurn;
+    _checkInStt?.cancel();
+    if (_checkInListening || _checkInStarting) {
+      unawaited(_checkInRecorder?.cancel().catchError((_) {}));
+      unawaited(_checkInSpeech?.cancel());
+    }
+    if (_checkInListening || _checkInTranscribing) {
+      setState(() {
+        _checkInListening = false;
+        _checkInTranscribing = false;
+      });
+    }
+  }
+
   Future<void> _toggleCheckInVoice(
     FocusProvider focus,
     FocusSessionInfo session,
   ) async {
-    if (_checkInTranscribing) return;
-    await focus.stopVoicePlayback();
+    if (_checkInTranscribing || _checkInStarting || focus.runCommandBusy) return;
+    _checkInStarting = true;
+    final turn = _checkInListening ? _checkInTurn : ++_checkInTurn;
+    final runId = focus.serverRunId;
+    bool current() =>
+        mounted &&
+        turn == _checkInTurn &&
+        focus.serverRunId == runId &&
+        focus.session?.sessionId == session.sessionId &&
+        focus.stage == FocusStage.ended &&
+        focus.canAnswerCheckIn &&
+        !focus.hasPendingCheckInResponse;
+    try {
+      await focus.stopVoicePlayback();
+      if (!mounted || !current() || ModalRoute.isCurrentOf(context) == false) {
+        return;
+      }
+      await _listenForCheckIn(focus, session, current);
+    } finally {
+      _checkInStarting = false;
+    }
+  }
+
+  Future<void> _listenForCheckIn(
+    FocusProvider focus,
+    FocusSessionInfo session,
+    bool Function() current,
+  ) async {
     if (mounted && _speakingCheckIn) {
       setState(() => _speakingCheckIn = false);
     }
@@ -308,11 +360,14 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     if (useNativeRecorder) {
       final recorder = _checkInRecorder ??= Uf1VoiceRecorderService();
       recorder.onAutoStopped = (rec) {
-        if (mounted)
-          unawaited(_transcribeCheckInRecording(focus, session, rec));
+        if (current() && _checkInListening) {
+          unawaited(_transcribeCheckInRecording(focus, session, rec, current));
+        } else {
+          unawaited(recorder.deleteRecording(rec.path));
+        }
       };
       recorder.onAutoStopFailed = (error) {
-        if (!mounted) return;
+        if (!current()) return;
         final keepServer = Uf1VoiceRecorderService.shouldKeepServerVoice(error);
         setState(() {
           _checkInListening = false;
@@ -326,13 +381,13 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         setState(() => _checkInListening = false);
         try {
           final recording = await recorder.stopAndFinalize();
-          if (mounted) {
-            await _transcribeCheckInRecording(focus, session, recording);
+          if (current()) {
+            await _transcribeCheckInRecording(focus, session, recording, current);
           } else {
             await recorder.deleteRecording(recording.path);
           }
         } on RecorderException catch (error) {
-          if (mounted) {
+          if (current()) {
             final keepServer =
                 Uf1VoiceRecorderService.shouldKeepServerVoice(error);
             setState(() {
@@ -343,7 +398,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             });
           }
         } catch (_) {
-          if (mounted) {
+          if (current()) {
             setState(() {
               _checkInOnDeviceOnly = true;
               _checkInVoiceHint =
@@ -360,8 +415,9 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       });
       try {
         await recorder.start(maxDuration: const Duration(seconds: 25));
+        if (!current()) await recorder.cancel();
       } on RecorderException catch (error) {
-        if (mounted) {
+        if (current()) {
           final keepServer =
               Uf1VoiceRecorderService.shouldKeepServerVoice(error);
           setState(() {
@@ -373,7 +429,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           });
         }
       } catch (_) {
-        if (mounted) {
+        if (current()) {
           setState(() {
             _checkInListening = false;
             _checkInOnDeviceOnly = true;
@@ -388,43 +444,33 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     final speech = _checkInSpeech ??= OnDeviceSpeechService();
     if (_checkInListening) {
       await speech.stop();
-      if (mounted) setState(() => _checkInListening = false);
+      if (current()) setState(() => _checkInListening = false);
       return;
     }
     setState(() {
       _checkInListening = true;
       _checkInVoiceHint = null;
     });
-    String lastWords = '';
+    void retry() {
+      if (!current() || !_checkInListening) return;
+      setState(() {
+        _checkInListening = false;
+        _checkInVoiceHint = 'Chưa nghe rõ. Bạn nói lại hoặc chọn thẻ nhé.';
+      });
+    }
+
     try {
       final started = await speech.start(
         onWords: (words, isFinal) {
-          if (!mounted) return;
-          if (words.trim().isNotEmpty) lastWords = words.trim();
-          if (isFinal && _checkInListening) {
-            setState(() => _checkInListening = false);
-            if (lastWords.isNotEmpty) {
-              unawaited(_handleCheckInTranscript(focus, session, lastWords));
-            }
-          }
-        },
-        onError: (msg) {
-          if (!mounted) return;
-          setState(() {
-            _checkInListening = false;
-            _checkInVoiceHint =
-                'Chưa nhận được giọng nói ($msg). Bạn chạm chọn thẻ bên dưới nhé.';
-          });
-        },
-        onDone: () {
-          if (!mounted || !_checkInListening) return;
+          if (!isFinal || !current() || !_checkInListening) return;
+          if (words.trim().isEmpty) return retry();
           setState(() => _checkInListening = false);
-          if (lastWords.isNotEmpty) {
-            unawaited(_handleCheckInTranscript(focus, session, lastWords));
-          }
+          unawaited(_handleCheckInTranscript(focus, session, words.trim()));
         },
+        onError: (_) => retry(),
+        onDone: retry,
       );
-      if (!started && mounted) {
+      if (!started && current()) {
         setState(() {
           _checkInListening = false;
           _checkInVoiceHint =
@@ -432,7 +478,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _checkInListening = false;
           _checkInVoiceHint =
@@ -446,10 +492,11 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     FocusProvider focus,
     FocusSessionInfo session,
     ThoughtRecording recording,
+    bool Function() current,
   ) async {
     final recorder = _checkInRecorder;
     final stt = _checkInStt ??=
-        TwoTierSttService.fromVoiceService(VoiceTranscriptionService());
+        TwoTierSttService.fromVoiceService(VoiceTranscriptionService.forCheckIn());
     setState(() {
       _checkInListening = false;
       _checkInTranscribing = true;
@@ -460,21 +507,26 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         recording.path,
         recordingId: recording.path,
       );
-      if (!mounted) return;
+      if (!current()) return;
+      if (result.lowConfidence) {
+        setState(() => _checkInVoiceHint =
+            'Chưa nghe rõ. Bạn nói lại hoặc chọn thẻ nhé.');
+        return;
+      }
       await _handleCheckInTranscript(focus, session, result.text);
     } on SttCancelled {
-      if (mounted) setState(() => _checkInVoiceHint = null);
+      if (current()) setState(() => _checkInVoiceHint = null);
     } on SttNeedsOnDeviceFallback catch (e) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _checkInOnDeviceOnly = true;
           _checkInVoiceHint = e.userMessage;
         });
       }
     } on ApiException catch (e) {
-      if (mounted) setState(() => _checkInVoiceHint = e.message);
+      if (current()) setState(() => _checkInVoiceHint = e.message);
     } catch (_) {
-      if (mounted) {
+      if (current()) {
         setState(() => _checkInVoiceHint =
             'Chưa chuyển được lời nói. Bạn thử lại hoặc chọn thẻ nhé.');
       }
@@ -482,7 +534,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       if (recorder != null) {
         await recorder.deleteRecording(recording.path);
       }
-      if (mounted) setState(() => _checkInTranscribing = false);
+      if (current()) setState(() => _checkInTranscribing = false);
     }
   }
 
@@ -491,6 +543,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     FocusSessionInfo session,
     String transcript,
   ) async {
+    if (ModalRoute.isCurrentOf(context) == false || focus.runCommandBusy) return;
     final outcome = parseCheckInVoiceOutcome(transcript);
     if (outcome == null) {
       setState(() {
@@ -545,7 +598,11 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         if (!mounted) return;
         final currentFocus = context.read<FocusProvider>();
         if (currentFocus.canAnswerCheckIn) {
-          unawaited(_speakCheckInPrompt(currentFocus, session));
+          if (!_checkInListening && !_checkInStarting && !_checkInTranscribing &&
+              currentFocus.serverRunId == runId &&
+              ModalRoute.isCurrentOf(context) != false) {
+            unawaited(_speakCheckInPrompt(currentFocus, session));
+          }
         }
       });
     }
@@ -968,7 +1025,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           ],
           const SizedBox(height: 14),
           PrimaryCta(
-            label: 'Bắt đầu · ${focusMinutes(session.workSeconds)}p',
+            label: 'Bắt đầu · ${focusMinutes(session.plannedDurationSeconds)}p',
             icon: Icons.play_arrow_rounded,
             onPressed: focus.runCommandBusy ? null : focus.startRun,
           ),
@@ -1381,7 +1438,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             ),
           const SizedBox(height: 20),
           PrimaryCta(
-            label: 'Bắt đầu đếm giờ ${focusMinutes(session.workSeconds)} phút',
+            label: 'Bắt đầu đếm giờ ${focusMinutes(session.plannedDurationSeconds)} phút',
             icon: Icons.play_arrow_rounded,
             onPressed: focus.runCommandBusy ? null : focus.startRun,
           ),
@@ -1508,7 +1565,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
               ),
             MelbelStatusPill(
               label:
-                  '${formatFocusClock(session.scheduledStart)} · ${focusMinutes(session.workSeconds)}p',
+                  '${formatFocusClock(session.scheduledStart)} · ${focusMinutes(session.plannedDurationSeconds)}p',
               icon: Icons.schedule_rounded,
               tone: MelbelCardTone.muted,
             ),
@@ -2185,7 +2242,10 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                     label: isSpeaking ? 'Dừng đọc' : 'Nghe lại',
                     tooltip: isSpeaking ? 'Dừng đọc' : 'Nghe lại',
                     tone: MelbelCardTone.muted,
-                    onPressed: focus.runCommandBusy
+                    onPressed: focus.runCommandBusy ||
+                            _checkInListening ||
+                            _checkInTranscribing ||
+                            _checkInStarting
                         ? null
                         : () => _replayOrStopPrompt(focus, session),
                   ),
@@ -2420,6 +2480,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _chooseSkip(FocusProvider focus) async {
+    _cancelCheckInVoice();
     await focus.stopVoicePlayback();
     if (!mounted) return;
     final session = focus.session;
@@ -2528,8 +2589,9 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     FocusSessionInfo session,
     String outcome,
   ) async {
+    _cancelCheckInVoice();
     await focus.stopVoicePlayback();
-    if (!mounted) return;
+    if (!mounted || focus.session?.sessionId != session.sessionId) return;
     if (outcome == 'completed') {
       if (session.isLastSessionOfStep) {
         setState(() => _awaitingStepCompletionConfirm = true);

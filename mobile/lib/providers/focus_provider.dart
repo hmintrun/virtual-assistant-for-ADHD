@@ -320,6 +320,7 @@ class FocusProvider extends ChangeNotifier {
         provider._onStreakInvalidated?.call();
       }
     };
+    worker.startListening();
     unawaited(() async {
       try {
         await outboxRepo.pruneSynced();
@@ -808,6 +809,8 @@ class FocusProvider extends ChangeNotifier {
   bool? _alarmScheduled;
   bool _isOffline = false;
   bool _isRecording = false;
+  bool _startingFocusRecording = false;
+  int _focusRecordingGeneration = 0;
   int _recordingAttempts = 0;
   String? _lastError;
   String _lastRecorderErrorCode = 'MIC_WRITE_FAILED';
@@ -1266,6 +1269,7 @@ class FocusProvider extends ChangeNotifier {
       holdUntil: nowUtc,
     );
     unawaited(repo.enqueueOutboxRecord(record));
+    _outboxWorker?.triggerReplay();
   }
 
   Future<void> startSession(
@@ -1504,12 +1508,15 @@ class FocusProvider extends ChangeNotifier {
         .skip(startIndex)
         .fold<int>(0, (total, segment) => total + segment.durationSeconds);
     final serverPlannedEndsAt = _runEndsAt;
-    final remainingFromServer = serverPlannedEndsAt != null
-        ? serverPlannedEndsAt.difference(_clock.now())
-        : Duration(seconds: totalSeconds);
-    final effectiveDuration = remainingFromServer > Duration.zero
-        ? remainingFromServer
-        : Duration(seconds: totalSeconds);
+    Duration computeEffectiveDuration() {
+      final remainingFromServer = serverPlannedEndsAt != null
+          ? serverPlannedEndsAt.difference(_clock.now())
+          : Duration(seconds: totalSeconds);
+      return remainingFromServer > Duration.zero
+          ? remainingFromServer
+          : Duration(seconds: totalSeconds);
+    }
+
     if (_usesNativeFocus && _session != null) {
       unawaited(
         AlarmService.instance
@@ -1523,6 +1530,7 @@ class FocusProvider extends ChangeNotifier {
         } catch (_) {
           // Timer vẫn chạy nếu alarm permission chưa được cấp.
         }
+        final effectiveDuration = computeEffectiveDuration();
         final FocusStartResult result;
         if (previousRunId != null && previousRunId != _focusOwnerId) {
           result = await FocusNativeController.instance.continueToNextRun(
@@ -1648,6 +1656,7 @@ class FocusProvider extends ChangeNotifier {
         (currentSegment?.kind == 'rest' ? timer.elapsedSeconds : 0);
     timer.stop();
     _stopOfflineProbe();
+    _cancelPendingFocusStart();
     if (awaitCheckIn && _usesNativeFocus && _isRecording) {
       _stopFocusSilenceWatch();
       try {
@@ -2604,19 +2613,53 @@ class FocusProvider extends ChangeNotifier {
     _notify();
   }
 
+  void _cancelPendingFocusStart() {
+    if (!_startingFocusRecording) return;
+    _focusRecordingGeneration++;
+    unawaited(recorder.cancel().catchError((_) {}));
+  }
+
   Future<void> beginRecording() async {
-    if (_isRecording || !isActiveRun || _stage == FocusStage.breakTime) return;
+    if (_disposed ||
+        _startingFocusRecording ||
+        _isRecording ||
+        _inboxRecordingState != InboxRecordingState.idle ||
+        !isActiveRun ||
+        _stage == FocusStage.breakTime) {
+      return;
+    }
+    // Giữ quyền dùng mic cho tới khi khởi động xong, kể cả lúc chờ cấp quyền.
+    _startingFocusRecording = true;
+    final generation = ++_focusRecordingGeneration;
+    final owner = _focusOwnerId;
+    final segment = _segmentIndex;
+    bool stale() =>
+        _disposed ||
+        generation != _focusRecordingGeneration ||
+        owner != _focusOwnerId ||
+        segment != _segmentIndex ||
+        !isActiveRun ||
+        _stage == FocusStage.breakTime;
     _lastError = null;
     try {
       await recorder.start();
+      if (stale()) {
+        // Máy có thể trả về thành công sau khi phiên đã chuyển sang Check-in.
+        await recorder.cancel();
+        return;
+      }
       _isRecording = true;
       _startFocusSilenceWatch();
       _notify();
     } catch (error) {
+      if (stale()) return;
       _lastError = error.toString();
       _lastRecorderErrorCode =
           error is RecorderException ? error.errorCode : 'MIC_START_FAILED';
       await _recordingFailed();
+    } finally {
+      _startingFocusRecording = false;
+      if (!isActiveRun) _notify();
     }
   }
 
@@ -2690,6 +2733,7 @@ class FocusProvider extends ChangeNotifier {
   }
 
   Future<void> cancelRecording() async {
+    _focusRecordingGeneration++;
     _stopFocusSilenceWatch();
     await recorder.cancel();
     _isRecording = false;
@@ -2733,6 +2777,7 @@ class FocusProvider extends ChangeNotifier {
   bool get canRecordInInbox =>
       !kIsWeb &&
       !isActiveRun &&
+      !_startingFocusRecording &&
       !_isRecording &&
       _inboxRecordingState == InboxRecordingState.idle;
 
@@ -3856,7 +3901,8 @@ class FocusProvider extends ChangeNotifier {
       if (_pendingResponse != null) 'pending_response': _pendingResponse,
       if (_skipUndoUntil != null)
         'skip_undo_until': _skipUndoUntil!.toUtc().toIso8601String(),
-      if (_runEndsAt != null) 'run_ends_at': _runEndsAt!.toIso8601String(),
+      if (_runEndsAt ?? _lastRunEndsAt case final persistedRunEnd?)
+        'run_ends_at': persistedRunEnd.toIso8601String(),
       'segments': _segments.map((segment) => segment.toJson()).toList(),
       'segment_index': _segmentIndex,
       'actual_work_seconds': _actualWorkSeconds,
@@ -3893,6 +3939,10 @@ class FocusProvider extends ChangeNotifier {
       _notify();
     }
     if (!offline) {
+      if (_outboxWorker != null) {
+        unawaited(_outboxWorker.triggerReplay());
+      }
+      unawaited(_flushPendingReminderReceipts());
       if (_thoughts.any((thought) => thought.isPendingSync)) {
         unawaited(flushOutbox());
       }
@@ -4013,11 +4063,13 @@ class FocusProvider extends ChangeNotifier {
       } catch (_) {}
     }
     _skipSendTimer?.cancel();
+    _outboxWorker?.stopListening();
     _checkInDeadline?.cancel();
     _checkInExpiryTicker?.cancel();
     _stopOfflineProbe();
     _stopInboxTimers();
     _stopFocusSilenceWatch();
+    _cancelPendingFocusStart();
     if (_inboxRecordingState == InboxRecordingState.starting) {
       _inboxCancelRequested = true;
     } else if (_inboxRecordingState == InboxRecordingState.recording) {

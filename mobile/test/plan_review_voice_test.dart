@@ -79,6 +79,7 @@ class _FreshTask extends TaskProvider {
 /// Giả lập mic: test gọi [say] để "nói" một câu.
 class _FakeListener extends PlanCommandListener {
   final sessions = <void Function(String words, bool isFinal)>[];
+  late void Function() endWithoutFinal;
   int starts = 0;
   int stops = 0;
 
@@ -94,6 +95,7 @@ class _FakeListener extends PlanCommandListener {
   }) async {
     starts++;
     sessions.add(onWords);
+    endWithoutFinal = onDone;
     return true;
   }
 
@@ -649,6 +651,23 @@ void main() {
       expect(speaker.stops, greaterThan(stopsBefore));
       expect(listener.starts, 1);
       expect(find.text('Đang nghe…'), findsOneWidget);
+    });
+
+    testWidgets('Không chốt lịch nếu mic chỉ trả lời tạm',
+        (tester) async {
+      final listener = _FakeListener();
+      final task = _FreshTask(_candidate(), fresh: false);
+      addTearDown(task.dispose);
+      await _pump(tester, task, _FakeSpeaker(), listener: listener);
+      await tester.pumpAndSettle();
+      await _startPlanMic(tester);
+      listener.sessions.last('chốt', false);
+      listener.endWithoutFinal();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(task.confirms, 0);
+      expect(find.text('Hoàn tác'), findsNothing);
     });
 
     testWidgets('nói "ổn rồi chốt đi" → Hoàn tác 5s, hết 5s mới chốt (UI-02)',

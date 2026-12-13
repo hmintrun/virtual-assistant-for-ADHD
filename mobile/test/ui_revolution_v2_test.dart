@@ -17,6 +17,7 @@ import 'package:proplan_va/screens/focus_review_screens.dart';
 import 'package:proplan_va/screens/focus_screen.dart';
 import 'package:proplan_va/screens/task_entry_screen.dart';
 import 'package:proplan_va/screens/task_summary_screen.dart';
+import 'package:proplan_va/services/voice_playback_service.dart';
 import 'package:proplan_va/widgets/countdown_timer_widget.dart';
 import 'package:proplan_va/widgets/focus_stage_widgets.dart';
 import 'package:proplan_va/widgets/melbel_ui.dart';
@@ -67,6 +68,35 @@ class _TestCandidateTask extends TaskProvider {
   bool get isApiBusy => false;
 }
 
+// Không khởi tạo loa hay gọi HTTP thật khi kiểm tra bố cục Check-in.
+class _LayoutVoice extends Fake implements VoicePlaybackService {
+  @override
+  bool get isSpeaking => false;
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> dispose() async {}
+
+  @override
+  Future<CheckInPromptPlayback> speakCheckInPrompt({
+    required String fallbackText,
+    String kind = 'final',
+    bool isFinalSessionOfStep = false,
+    String? expectedOutput,
+    String? sessionOutcome,
+    String? voice,
+  }) async =>
+      CheckInPromptPlayback(
+        prompt: const {},
+        playback: VoicePlaybackResult(
+          VoicePlaybackSource.textOnly,
+          text: fallbackText,
+        ),
+      );
+}
+
 class _TestFocusProvider extends FocusProvider {
   _TestFocusProvider({
     required FocusStage testStage,
@@ -78,7 +108,8 @@ class _TestFocusProvider extends FocusProvider {
     this.testMicroTaskRemaining = 120,
     this.testMicroTaskProgress = 0.0,
   })  : _testStage = testStage,
-        _testSession = testSession;
+        _testSession = testSession,
+        super(voicePlayback: _LayoutVoice());
 
   final FocusStage _testStage;
   final FocusSessionInfo _testSession;

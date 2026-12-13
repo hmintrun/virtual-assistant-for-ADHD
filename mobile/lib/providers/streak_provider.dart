@@ -415,7 +415,9 @@ class StreakProvider extends ChangeNotifier {
   }
 
   static bool _isRibbonKind(StreakDayKind? kind) =>
-      kind == StreakDayKind.done || kind == StreakDayKind.freeze;
+      kind == StreakDayKind.done ||
+      kind == StreakDayKind.freeze ||
+      kind == StreakDayKind.repair;
 
   Future<void> restore() async {
     try {

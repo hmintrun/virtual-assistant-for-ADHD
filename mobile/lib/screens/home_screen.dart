@@ -357,8 +357,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await _reopenFocus(focus);
       return;
     }
-    final imminent =
-        focusSession.scheduledStart.difference(DateTime.now()).inMinutes <= 15;
+    final imminent = !focusSession.scheduledStart
+        .isAfter(DateTime.now().add(const Duration(minutes: 15)));
     await focus.startSession(focusSession, skipReminder: imminent);
     if (!mounted) return;
     await Navigator.push(
@@ -1276,7 +1276,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final date = isNextHero && !DateUtils.isSameDay(start, now)
         ? '${start.day}/${start.month} · '
         : '';
-    final durationMinutes = (session.workSeconds / 60).ceil();
+    final durationMinutes = (session.plannedDurationSeconds / 60).ceil();
     final palette = context.melbel;
     final text = Theme.of(context).textTheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;

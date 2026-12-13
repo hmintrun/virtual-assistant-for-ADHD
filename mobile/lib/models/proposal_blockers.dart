@@ -137,21 +137,12 @@ class ProposalBlockers {
           DateTime.tryParse(item['deadline'] as String? ?? '')?.toLocal();
       final need = item['required_slot_seconds'];
       final longest = item['longest_slot_seconds'];
-      final work = session != null && item['session_id'] == session.sessionId
-          ? session.workSeconds
-          : null;
-      final rest =
-          need is num && work != null && need == work + session!.restSeconds
-              ? session.restSeconds
-              : 0;
       final parts = [
         if (session != null && item['session_id'] == session.sessionId)
           session.stepTitle,
         if (from != null) 'Từ ${formatTime(from)}',
         if (until != null) 'đến ${formatTime(until)}',
         if (need is num) 'cần ${(need / 60).ceil()} phút liên tục',
-        if (rest > 0)
-          '${(work! / 60).ceil()} phút làm + ${(rest / 60).ceil()} phút nghỉ',
         if (longest is num) 'khung dài nhất ${(longest / 60).floor()} phút',
       ];
       if (parts.isNotEmpty) lines.add('${parts.join(' · ')}.');

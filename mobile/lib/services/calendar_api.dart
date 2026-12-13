@@ -98,7 +98,9 @@ String formatCalendarSyncSuccessMessage(Map<String, dynamic> result) {
     return 'Đã kiểm tra lịch Google (phát hiện $issues phiên bị thay đổi hoặc xóa ngoài lịch).';
   }
 
-  final enqueued = readInt('enqueued_jobs') ?? readInt('queued_jobs');
+  final enqueued = readInt('links_enqueued') ??
+      readInt('enqueued_jobs') ??
+      readInt('queued_jobs');
   if (enqueued != null && enqueued > 0) {
     return 'Đã gửi đồng bộ ($enqueued phiên đang chờ đẩy).';
   }

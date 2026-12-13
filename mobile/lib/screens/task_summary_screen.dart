@@ -303,6 +303,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       if (process) unawaited(_handleVoice(_heard, token: token));
     }
 
+    // Chạm dừng là thao tác chủ động, khác với mic tự lỗi giữa câu.
     _finishListening = finish;
     bool started;
     try {
@@ -321,7 +322,9 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
           finish(process: false);
           if (_isCurrentRoute) unawaited(_say(PlanVoiceSummary.unclearPrompt));
         },
-        onDone: finish,
+        onDone: () => finish(
+          process: PlanVoiceIntentParser.classify(_heard) == PlanVoiceIntent.adjust,
+        ),
       );
       // #142: bật mic không trả lời thì tự thoát "Đang nghe…". Chờ lâu hơn
       // mức hộp thoại xin quyền micro lần đầu để không cắt ngang người dùng.
@@ -376,6 +379,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     task.setScope(_scopeController.text.trim());
     try {
       await task.submitClarification(transcript.trim());
+      if (mounted) _initialDeadline = task.deadline;
     } catch (_) {
       if (_canRespondToVoice(token)) {
         unawaited(_say(PlanVoiceSummary.adjustFailedPrompt));
@@ -1096,7 +1100,9 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         : title;
     final issues = task.draft?.clarificationIssues ?? const <JsonMap>[];
     final draft = task.draft;
-    final scopeText = _scopeController.text.trim();
+    final scopeText = _scopeFocusNode.hasFocus
+        ? _scopeController.text.trim()
+        : task.scope.trim();
     final hasLocalFormChanges = draft != null &&
         (task.title.trim() != draft.title.trim() ||
             scopeText != draft.scope ||

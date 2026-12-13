@@ -1317,8 +1317,9 @@ class PlanLockedScreen extends StatelessWidget {
                 .where((s) => s.stepId == firstSession.stepId)
                 .firstOrNull ??
             confirmedSteps.firstOrNull;
-    final firstMinutes =
-        firstSession == null ? 0 : (firstSession.workSeconds / 60).ceil();
+    final firstMinutes = firstSession == null
+        ? 0
+        : (firstSession.plannedDurationSeconds / 60).ceil();
     final firstMicroTask = firstSession?.microTaskText.trim() ?? '';
     final localizations = MaterialLocalizations.of(context);
     final firstStart = firstSession?.scheduledStart.toLocal();
@@ -1804,7 +1805,7 @@ class SessionReminderScreen extends StatelessWidget {
               PrimaryCta(
                   label: session == null
                       ? 'Xem kế hoạch'
-                      : 'Mở phiên · ${(session.workSeconds / 60).ceil()} phút',
+                      : 'Mở phiên · ${(session.plannedDurationSeconds / 60).ceil()} phút',
                   icon: Icons.play_arrow_rounded,
                   onPressed: session == null
                       ? () => _open(context, const PlanOverviewScreen())
@@ -1872,7 +1873,7 @@ class _LockScreenPreviewState extends State<LockScreenPreview> {
     final locale = MaterialLocalizations.of(context);
     final session = task.confirmedTask?.sessions.firstOrNull;
     final workMinutes =
-        session == null ? null : (session.workSeconds / 60).ceil();
+        session == null ? null : (session.plannedDurationSeconds / 60).ceil();
     return MelbelPageBackdrop(
       showTopCloud: false,
       showBottomClouds: false,

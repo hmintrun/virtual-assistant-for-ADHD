@@ -78,7 +78,7 @@ void main() {
       expect(parts.workMinutes, 54);
       expect(
         CandidateReviewScreen.formatStepDurationBreakdown(step),
-        '54p (45p gốc + 9p đệm)',
+        '54 phút dự kiến',
       );
       expect(
         CandidateReviewScreen.formatStepRationale(step),
@@ -86,7 +86,7 @@ void main() {
       );
       expect(
         CandidateReviewScreen.formatStepEstimateLine(step),
-        '54p (45p gốc + 9p đệm) · Cần đối chiếu 4 bảng doanh thu và kiểm tra chênh lệch trước khi vẽ biểu đồ.',
+        '54 phút dự kiến · Cần đối chiếu 4 bảng doanh thu và kiểm tra chênh lệch trước khi vẽ biểu đồ.',
       );
     });
 
@@ -107,7 +107,7 @@ void main() {
       expect(parts.workMinutes, 45);
       expect(
         CandidateReviewScreen.formatStepDurationBreakdown(step),
-        '45p gốc',
+        '45 phút dự kiến',
       );
       expect(
         CandidateReviewScreen.formatStepDurationBreakdown(step),
@@ -127,7 +127,7 @@ void main() {
 
       expect(
         CandidateReviewScreen.formatStepDurationBreakdown(manualStep),
-        '36p (30p gốc + 6p đệm)',
+        '36 phút dự kiến',
       );
       expect(
         CandidateReviewScreen.formatStepRationale(manualStep),
@@ -166,7 +166,7 @@ void main() {
       expect(sameParts.extraMinutes, 0);
       expect(
         CandidateReviewScreen.formatStepDurationBreakdown(sameCeilStep),
-        '26p gốc',
+        '25 phút 40 giây dự kiến',
       );
 
       // 1540s (25m40s -> ceil 26p) + 50s = 1590s (26m30s -> ceil 27p)
@@ -184,13 +184,13 @@ void main() {
       expect(nextParts.workMinutes, 27);
       expect(
         CandidateReviewScreen.formatStepDurationBreakdown(nextCeilStep),
-        '27p (26p gốc + 1p đệm)',
+        '26 phút 30 giây dự kiến',
       );
     });
   });
 
   testWidgets(
-      'Complex multi-step plan shows full rationale without 1-line clipping alongside base+buffer on rows, summary card, and edit sheet',
+      'Complex multi-step plan shows full rationale without 1-line clipping with scheduled durations and no duplicate rationale',
       (tester) async {
     final slot1 = DateTime.now().add(const Duration(hours: 2));
     final slot2 = slot1.add(const Duration(hours: 2));
@@ -236,7 +236,7 @@ void main() {
           'client_step_key': 'step-1',
           'scheduled_start': slot1.toUtc().toIso8601String(),
           'scheduled_end':
-              slot1.add(const Duration(minutes: 54)).toUtc().toIso8601String(),
+              slot1.add(const Duration(minutes: 59)).toUtc().toIso8601String(),
           'work_seconds': 3240,
           'rest_seconds': 300,
         },
@@ -244,7 +244,7 @@ void main() {
           'client_step_key': 'step-2',
           'scheduled_start': slot2.toUtc().toIso8601String(),
           'scheduled_end':
-              slot2.add(const Duration(minutes: 72)).toUtc().toIso8601String(),
+              slot2.add(const Duration(minutes: 82)).toUtc().toIso8601String(),
           'work_seconds': 4320,
           'rest_seconds': 600,
         },
@@ -260,9 +260,9 @@ void main() {
     await tester.pumpWidget(_wrapReview(task));
     await tester.pumpAndSettle();
 
-    // 1. Step rows show BOTH base+buffer breakdown AND full semantic rationale without 1-line truncation.
-    expect(find.text('54p (45p gốc + 9p đệm)'), findsOneWidget);
-    expect(find.text('72p (60p gốc + 12p đệm)'), findsOneWidget);
+    // #177: 54 + 5 phút = 59 phút, 72 + 10 phút = 82 phút. Chỉ hiện tổng sau cùng, giữ lý do theo #90.
+    expect(find.text('59 phút'), findsOneWidget);
+    expect(find.text('82 phút'), findsOneWidget);
 
     final rationale1Widget = tester.widget<Text>(
       find.byKey(const ValueKey('plan-step-rationale-0')),
@@ -277,32 +277,19 @@ void main() {
     expect(rationale2Widget.data, longRationale2);
     expect(rationale2Widget.maxLines, isNull);
 
-    // 2. Summary header shows overall base vs ADHD buffer.
-    expect(
-      find.textContaining('126p (105p gốc, đã cộng +21p đệm ADHD)'),
-      findsOneWidget,
-    );
-
-    // 3. Expanding plan-estimation-rationale shows overall summary + BOTH duration breakdown and rationale for every step.
+    expect(find.text('2 phiên · 141 phút'), findsOneWidget);
+    expect(find.text('Ước lượng toàn kế hoạch · 141 phút'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('plan-estimation-rationale')));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Thời gian gốc từng bước: 105p'), findsOneWidget);
-    expect(find.textContaining('Thời gian đệm ADHD (+20%): +21p'), findsOneWidget);
-    expect(
-      find.textContaining(
-        '• Đối chiếu số liệu quý: 54p (45p gốc + 9p đệm) — $longRationale1',
-      ),
-      findsOneWidget,
-    );
-    expect(
-      find.textContaining(
-        '• Soạn phần phân tích & đề xuất: 72p (60p gốc + 12p đệm) — $longRationale2',
-      ),
-      findsOneWidget,
-    );
+    expect(find.textContaining('đã bao gồm 15 phút nghỉ'), findsOneWidget);
+    expect(find.textContaining('thời gian đệm'), findsOneWidget);
+    expect(find.textContaining('phút gốc'), findsNothing);
+    expect(find.textContaining('Nghỉ ngắn xen kẽ'), findsNothing);
+    expect(find.textContaining(longRationale1), findsOneWidget);
+    expect(find.textContaining(longRationale2), findsOneWidget);
 
-    // 4. Opening edit sheet displays BOTH Python base+buffer breakdown and semantic rationale.
+    // Sheet chỉnh bước dùng cùng thời lượng và cùng lý do như ngoài danh sách.
     await tester.dragUntilVisible(
       find.byKey(const ValueKey('plan-step-edit-0')),
       find.byType(ListView),
@@ -317,7 +304,7 @@ void main() {
     expect(
       find.descendant(
         of: editorCard,
-        matching: find.text('Cách tính: 54p (45p gốc + 9p đệm)'),
+        matching: find.text('Cách tính: 59 phút'),
       ),
       findsOneWidget,
     );
@@ -375,7 +362,7 @@ void main() {
     await tester.pumpWidget(_wrapReview(task));
     await tester.pumpAndSettle();
 
-    expect(find.text('45p gốc'), findsOneWidget);
+    expect(find.text('45 phút'), findsOneWidget);
     expect(find.textContaining('+0p'), findsNothing);
     expect(find.textContaining('đệm ADHD'), findsNothing);
     expect(
@@ -385,17 +372,15 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('plan-estimation-rationale')));
     await tester.pumpAndSettle();
-    expect(
-      find.textContaining(
-        '• Hoàn thiện checklist phát hành: 45p gốc — Kiểm tra từng mục trên 10 đầu việc cố định.',
-      ),
-      findsOneWidget,
-    );
+    expect(find.textContaining('45p gốc'), findsNothing);
+    expect(find.textContaining('Kiểm tra từng mục trên 10 đầu việc cố định.'),
+        findsOneWidget);
+    expect(find.textContaining('thời gian đệm'), findsNothing);
     expect(find.textContaining('+0p'), findsNothing);
   });
 
   testWidgets(
-      'Unscheduled / deficit step with empty sessions still shows base+buffer breakdown and rationale accurately',
+      'Unscheduled step shows the adjusted estimate and its rationale',
       (tester) async {
     final slot1 = DateTime.now().add(const Duration(hours: 2));
     final candidate = PlanCandidateModel.fromJson({
@@ -452,9 +437,8 @@ void main() {
     await tester.pumpWidget(_wrapReview(task));
     await tester.pumpAndSettle();
 
-    // Unscheduled step-2 still shows Chưa xếp giờ, 72p (60p gốc + 12p đệm), and rationale.
     expect(find.text('Chưa xếp giờ'), findsOneWidget);
-    expect(find.text('72p (60p gốc + 12p đệm)'), findsOneWidget);
+    expect(find.text('72 phút dự kiến'), findsOneWidget);
     expect(
       find.text(
         'Cần dựng 3 biểu đồ so sánh theo tháng và viết nhận xét xu hướng.',
@@ -462,11 +446,8 @@ void main() {
       findsOneWidget,
     );
 
-    // Summary header counts BOTH scheduled and unscheduled steps' base + buffer!
-    expect(
-      find.textContaining('108p (90p gốc, đã cộng +18p đệm ADHD)'),
-      findsOneWidget,
-    );
+    expect(find.text('1 phiên · 36 phút'), findsOneWidget);
+    expect(find.text('Ước lượng toàn kế hoạch · 108 phút'), findsOneWidget);
   });
 
   testWidgets(
@@ -518,7 +499,7 @@ void main() {
           'client_step_key': 'step-2',
           'scheduled_start': slot2.toUtc().toIso8601String(),
           'scheduled_end':
-              slot2.add(const Duration(minutes: 54)).toUtc().toIso8601String(),
+              slot2.add(const Duration(minutes: 59)).toUtc().toIso8601String(),
           'work_seconds': 3240,
           'rest_seconds': 300,
         },
@@ -534,9 +515,9 @@ void main() {
     await tester.pumpWidget(_wrapReview(task));
     await tester.pumpAndSettle();
 
-    expect(find.text('36p (30p gốc + 6p đệm)'), findsOneWidget);
+    expect(find.text('36 phút'), findsOneWidget);
     expect(find.text('Thời lượng do bạn chỉnh sửa.'), findsOneWidget);
-    expect(find.text('54p (45p gốc + 9p đệm)'), findsOneWidget);
+    expect(find.text('59 phút'), findsOneWidget);
     expect(
       find.text('Rà soát 6 endpoint chính và kiểm tra đầu vào/đầu ra.'),
       findsOneWidget,
@@ -551,7 +532,7 @@ void main() {
     expect(
       find.descendant(
         of: editorCard,
-        matching: find.text('Cách tính: 36p (30p gốc + 6p đệm)'),
+        matching: find.text('Cách tính: 36 phút'),
       ),
       findsOneWidget,
     );
@@ -595,7 +576,7 @@ void main() {
           'client_step_key': 'step-1',
           'scheduled_start': slot1.toUtc().toIso8601String(),
           'scheduled_end':
-              slot1.add(const Duration(minutes: 54)).toUtc().toIso8601String(),
+              slot1.add(const Duration(minutes: 59)).toUtc().toIso8601String(),
           'work_seconds': 3240,
           'rest_seconds': 300,
         },
@@ -627,7 +608,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('54p (45p gốc + 9p đệm)'), findsOneWidget);
+      expect(find.text('59 phút'), findsOneWidget);
       expect(
         find.text(
           'Cần đọc 4 phần đặc tả và ghi chú các điểm cần thống nhất với nhóm.',

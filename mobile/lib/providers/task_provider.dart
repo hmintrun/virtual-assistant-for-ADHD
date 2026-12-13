@@ -1404,14 +1404,15 @@ class TaskProvider extends ChangeNotifier {
     final deadline = _deadline;
     if (deadline == null) return false;
     if (!deadline.isAfter(DateTime.now())) return true;
-    return _availabilitySlots.any((slot) => slot.end.isAfter(deadline));
+    return editableAvailabilitySlots.any((slot) => slot.end.isAfter(deadline));
   }
 
   String get conflictMessage {
     if (_deadline != null && !_deadline!.isAfter(DateTime.now())) {
       return 'Hạn chót đã qua. Hãy chọn một hạn mới.';
     }
-    if (_deadline != null && _availabilitySlots.isNotEmpty) {
+    if (_deadline != null &&
+        editableAvailabilitySlots.any((slot) => slot.end.isAfter(_deadline!))) {
       return 'Khung giờ rảnh kết thúc sau hạn chót đã chọn.';
     }
     return 'Thông tin thời gian chưa khớp.';

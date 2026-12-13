@@ -510,12 +510,15 @@ class _SettingsScreenState extends State<SettingsScreen>
       );
       if (!mounted) return;
       _pendingChange = result;
-      unawaited(
-        PreSessionReminderSync.instance.sync(
-          api: _api,
-          offsetsSeconds: _reminders,
-        ),
-      );
+      if (result['pending_proposal_id'] == null &&
+          result['application_state'] != 'pending_review') {
+        unawaited(
+          PreSessionReminderSync.instance.sync(
+            api: _api,
+            offsetsSeconds: _reminders,
+          ),
+        );
+      }
       await _load();
       if (!mounted) return;
       if (result['pending_proposal_id'] case final String proposalId) {
@@ -724,7 +727,7 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   String _suggestionTitle(Object? kind) => switch (kind) {
         'buffer_multiplier' => 'Thêm thời gian dự phòng',
-        'reminder_offsets' => 'Điều chỉnh mốc nhắc',
+        'reminder_offset' || 'reminder_offsets' => 'Điều chỉnh mốc nhắc',
         _ => 'Gợi ý nhịp học',
       };
 

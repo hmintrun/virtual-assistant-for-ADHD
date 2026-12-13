@@ -79,6 +79,9 @@ class AudioRecorderService {
   static const Duration startTimeout = kVoiceStartTimeout;
 
   AudioRecorder _recorder;
+  bool _finalizing = false;
+  int _captureTurn = 0;
+  bool _starting = false;
 
   String? _currentPath;
   DateTime? _startedAt;
@@ -124,22 +127,25 @@ class AudioRecorderService {
 
   /// Bắt đầu thu (khi user bấm nút "Cất suy nghĩ").
   Future<void> start({Duration maxDuration = defaultMaxDuration}) async {
-    if (isRecording) return;
+    if (isRecording || _starting || _finalizing) return;
+    _starting = true;
+    final turn = ++_captureTurn;
     String? path;
     var started = false;
     try {
-      if (!await _recorder.hasPermission()) {
+      if (!await hasPermission().timeout(kVoicePermissionPromptTimeout)) {
         throw const RecorderException(
           'Chưa có quyền dùng micro.',
           errorCode: 'MIC_PERMISSION_DENIED',
         );
       }
-      try {
-        if (await _recorder.isRecording()) {
-          await _recorder.cancel();
-        }
-      } catch (_) {}
+      if (await _recorder.isRecording().timeout(startTimeout)) {
+        await _cancelNative();
+      }
       path = await _newRecordingPath();
+      if (turn != _captureTurn) {
+        throw const RecorderException('Đã dừng thu âm.', countsAsFailure: false);
+      }
       started = true;
       await _recorder.start(
         RecordConfig(
@@ -156,21 +162,29 @@ class AudioRecorderService {
         ),
         path: path,
       ).timeout(startTimeout);
+      if (turn != _captureTurn) {
+        throw const RecorderException('Đã dừng thu âm.', countsAsFailure: false);
+      }
       _currentPath = path;
       _startedAt = DateTime.now();
       _maxDurationTimer = Timer(maxDuration, _autoStop);
     } catch (error) {
-      if (started && !await cancelFailedRecording(_recorder)) {
-        _recorder = AudioRecorder();
-        _amplitudeDb = null;
-      }
+      if (started) await _cancelNative();
       if (path != null) await _deleteIfExists(path);
       throw _recordFailure(
         error,
         fallback: 'Chưa bắt đầu thu được.',
         errorCode: 'MIC_START_FAILED',
       );
+    } finally {
+      _starting = false;
     }
+  }
+
+  Future<void> _cancelNative() async {
+    if (await cancelFailedRecording(_recorder)) return;
+    _recorder = AudioRecorder();
+    _amplitudeDb = null;
   }
 
   /// Dừng và kiểm tra file (khi user NHẢ nút). Chỉ trả về khi file đã lưu
@@ -184,12 +198,13 @@ class AudioRecorderService {
         countsAsFailure: false,
       );
     }
+    _finalizing = true;
     _maxDurationTimer?.cancel();
     _currentPath = null;
     _startedAt = null;
 
     try {
-      final path = await _recorder.stop() ?? expectedPath;
+      final path = await _recorder.stop().timeout(startTimeout) ?? expectedPath;
       final duration = DateTime.now().difference(startedAt);
       if (duration < minDuration) {
         await _deleteIfExists(path);
@@ -216,27 +231,27 @@ class AudioRecorderService {
       _failedAttempts = 0;
       return ThoughtRecording(path: path, duration: duration, sizeBytes: size);
     } catch (error) {
+      if (error is! RecorderException) await _cancelNative();
       await _deleteIfExists(expectedPath);
       throw _recordFailure(
         error,
         fallback: 'Chưa lưu được tệp ghi âm.',
         errorCode: 'MIC_WRITE_FAILED',
       );
+    } finally {
+      _finalizing = false;
     }
   }
 
   /// Hủy bản đang thu và xóa file dở. Không tính là lỗi.
   Future<void> cancel() async {
+    ++_captureTurn;
     final path = _currentPath;
     _maxDurationTimer?.cancel();
     _currentPath = null;
     _startedAt = null;
     if (path == null) return;
-    try {
-      await _recorder.cancel();
-    } catch (_) {
-      // Recorder đã dừng sẵn → chỉ cần dọn file bên dưới.
-    }
+    await _cancelNative();
     await _deleteIfExists(path);
   }
 

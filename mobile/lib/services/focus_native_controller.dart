@@ -351,11 +351,11 @@ class FocusNativeController {
     }
   }
 
-  /// Chuông pha chỉ hợp lệ khi tổng các đoạn đúng bằng thời lượng lượt.
+  /// Chuông pha chỉ hợp lệ khi tổng các đoạn khớp thời lượng lượt (cho phép sai số nhỏ do độ trễ mạng).
   static bool phasesMatchDuration(List<FocusPhase> phases, Duration duration) {
     if (phases.isEmpty) return false;
     final total = phases.fold<int>(0, (sum, p) => sum + p.durationSeconds);
-    return total == duration.inSeconds;
+    return (total - duration.inSeconds).abs() <= 10;
   }
 
   Future<void> _saveActiveRun(

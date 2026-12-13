@@ -98,6 +98,7 @@ class _FakeSpeaker implements PlanSpeaker {
 
 class _FakeListener extends PlanCommandListener {
   final sessions = <void Function(String words, bool isFinal)>[];
+  late void Function() endWithoutFinal;
   int stops = 0;
 
   void say(String words) {
@@ -111,6 +112,7 @@ class _FakeListener extends PlanCommandListener {
     required void Function() onDone,
   }) async {
     sessions.add(onWords);
+    endWithoutFinal = onDone;
     return true;
   }
 
@@ -306,6 +308,23 @@ void main() {
       await tester.pumpAndSettle();
       expect(task.messages, [command]);
       expect(listener.stops, 1);
+    });
+
+    testWidgets('Không tạo phương án nếu mic chỉ trả lời tạm',
+        (tester) async {
+      final listener = _FakeListener();
+      final task = _VoiceSummaryTask()
+        ..readyToPlan = true
+        ..withDeadline = true;
+      await _open(tester, task, _FakeSpeaker(), listener);
+      await _startSummaryMic(tester);
+      listener.sessions.last('tạo phương án', false);
+      listener.endWithoutFinal();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(task.confirms, 0);
+      expect(task.generations, 0);
     });
 
     for (final sheet in [false, true]) {

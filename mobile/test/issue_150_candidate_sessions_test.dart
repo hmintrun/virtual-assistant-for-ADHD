@@ -106,8 +106,8 @@ void main() {
       'partial plan distinguishes scheduled work from all estimated steps',
       (tester) async {
     await render(tester, [part(17, 25, 35)]);
-    expect(find.text('Đã xếp 35p · 1 phiên'), findsOneWidget);
-    expect(find.textContaining('Ước lượng toàn kế hoạch: 70p'), findsOneWidget);
+    expect(find.text('1 phiên · 35 phút'), findsOneWidget);
+    expect(find.textContaining('Ước lượng toàn kế hoạch · 70 phút'), findsOneWidget);
     expect(find.text('Chưa xếp giờ'), findsOneWidget);
     expect(find.text('${date(day)} 17:25 – 18:00'), findsOneWidget);
   });
@@ -121,8 +121,8 @@ void main() {
         find.text(
             '2 phiên\n${date(day)} 18:30\n${date(day)} 23:50 – ${date(day.add(const Duration(days: 1)))} 00:10'),
         findsOneWidget);
-    expect(find.textContaining('Ước lượng toàn kế hoạch: 70p'), findsOneWidget);
-    final scheduled = tester.widget<Text>(find.text('Đã xếp 35p · 2 phiên'));
+    expect(find.textContaining('Ước lượng toàn kế hoạch · 70 phút'), findsOneWidget);
+    final scheduled = tester.widget<Text>(find.text('2 phiên · 35 phút'));
     expect(scheduled.maxLines, isNull);
   });
 }

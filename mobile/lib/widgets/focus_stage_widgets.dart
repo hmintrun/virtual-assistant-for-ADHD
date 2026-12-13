@@ -106,7 +106,7 @@ class FocusSessionSummaryCard extends StatelessWidget {
                         _CompactMetaChip(
                           icon: Icons.schedule_rounded,
                           label:
-                              '${formatFocusClock(session.scheduledStart)} · ${focusMinutes(session.workSeconds)}p',
+                              '${formatFocusClock(session.scheduledStart)} · ${focusMinutes(session.plannedDurationSeconds)}p',
                         ),
                         if (session.deadline case final deadline?)
                           _CompactMetaChip(
@@ -1038,16 +1038,10 @@ class FocusLaunchpadHero extends StatelessWidget {
                   tone: MelbelCardTone.amber,
                 ),
               MelbelStatusPill(
-                label: 'Tập trung ${focusMinutes(session.workSeconds)}p',
+                label: '${focusMinutes(session.plannedDurationSeconds)} phút',
                 icon: Icons.timer_outlined,
                 tone: MelbelCardTone.sage,
               ),
-              if (session.restSeconds > 0)
-                MelbelStatusPill(
-                  label: 'Nghỉ ${(session.restSeconds / 60).round()}p',
-                  icon: Icons.local_cafe_outlined,
-                  tone: MelbelCardTone.amber,
-                ),
               if (supportsDnd)
                 _DndTogglePill(
                   granted: dndPermission,
@@ -1065,7 +1059,7 @@ class FocusLaunchpadHero extends StatelessWidget {
                 alignment: Alignment.topCenter,
                 children: [
                   MelbelFocusTimerRing(
-                    timeText: formatFocusTimer(session.workSeconds),
+                    timeText: formatFocusTimer(session.plannedDurationSeconds),
                     progress: 1.0,
                     subtitle: 'Kết thúc ${formatFocusClock(projectedEnd)}',
                     isBreak: isLate,

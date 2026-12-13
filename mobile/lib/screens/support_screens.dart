@@ -810,7 +810,10 @@ class _AccountScreenState extends State<AccountScreen> {
 /// D-14. The screen is navigable without STT or Calendar APIs and shows no
 /// fabricated answer data.
 class CalendarVoiceQuestionScreen extends StatefulWidget {
-  const CalendarVoiceQuestionScreen({super.key});
+  const CalendarVoiceQuestionScreen({super.key, this.recorder, this.client});
+
+  final Uf1VoiceRecorderService? recorder;
+  final ApiClient? client;
 
   @override
   State<CalendarVoiceQuestionScreen> createState() =>
@@ -818,11 +821,13 @@ class CalendarVoiceQuestionScreen extends StatefulWidget {
 }
 
 class _CalendarVoiceQuestionScreenState
-    extends State<CalendarVoiceQuestionScreen> {
+    extends State<CalendarVoiceQuestionScreen> with WidgetsBindingObserver {
   final _controller = TextEditingController();
   final _speech = OnDeviceSpeechService();
-  final _schedule = ScheduleService(ApiClient());
-  final _stt = TwoTierSttService.fromVoiceService(VoiceTranscriptionService());
+  late final _schedule = ScheduleService(widget.client ?? ApiClient());
+  late final _stt = TwoTierSttService.fromVoiceService(
+    VoiceTranscriptionService(api: widget.client),
+  );
   Uf1VoiceRecorderService? _recorder;
   VoicePlaybackService? _voice;
   Future<List<Map<String, dynamic>>>? _result;
@@ -837,8 +842,38 @@ class _CalendarVoiceQuestionScreenState
   VoicePlaybackService _ensureVoice() => _voice ??=
       VoicePlaybackService(cache: kIsWeb ? MemoryTtsAudioCache() : null);
 
+  int _micTurn = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.paused && state != AppLifecycleState.detached) {
+      return;
+    }
+    ++_micTurn;
+    unawaited(_stopPlaybackIfAny());
+    _stt.cancel();
+    unawaited(_speech.cancel());
+    unawaited(_recorder?.cancel().catchError((_) {}));
+    if (mounted && (_listening || _transcribing || _starting)) {
+      setState(() {
+        _starting = false;
+        _listening = false;
+        _transcribing = false;
+        _hint = 'Đã dừng mic. Bạn chạm để nói lại nhé.';
+      });
+    }
+  }
+
   @override
   void dispose() {
+    ++_micTurn;
+    WidgetsBinding.instance.removeObserver(this);
     _stt.cancel();
     if (_voice != null) {
       unawaited(_voice!.dispose().catchError((_) {}));
@@ -862,18 +897,30 @@ class _CalendarVoiceQuestionScreenState
 
   Future<void> _toggleMic() async {
     if (_starting || _transcribing) return;
-    await _stopPlaybackIfAny();
+    final turn = _listening ? _micTurn : ++_micTurn;
+    bool current() => mounted && turn == _micTurn;
+    _starting = true;
+    try {
+      await _stopPlaybackIfAny();
+    } finally {
+      _starting = false;
+    }
+    if (!current()) return;
 
     final useNative = !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android &&
         !_useOnDevice;
     if (useNative) {
-      final recorder = _recorder ??= Uf1VoiceRecorderService();
+      final recorder = _recorder ??= widget.recorder ?? Uf1VoiceRecorderService();
       recorder.onAutoStopped = (rec) {
-        if (mounted) unawaited(_transcribeRecording(rec));
+        if (current() && _listening) {
+          unawaited(_transcribeRecording(rec));
+        } else {
+          unawaited(recorder.deleteRecording(rec.path));
+        }
       };
       recorder.onAutoStopFailed = (error) {
-        if (!mounted) return;
+        if (!current()) return;
         final keepServer = Uf1VoiceRecorderService.shouldKeepServerVoice(error);
         setState(() {
           _listening = false;
@@ -890,13 +937,13 @@ class _CalendarVoiceQuestionScreenState
         });
         try {
           final recording = await recorder.stopAndFinalize();
-          if (mounted) {
+          if (current()) {
             await _transcribeRecording(recording);
           } else {
             await recorder.deleteRecording(recording.path);
           }
         } on RecorderException catch (error) {
-          if (mounted) {
+          if (current()) {
             final keepServer =
                 Uf1VoiceRecorderService.shouldKeepServerVoice(error);
             setState(() {
@@ -907,7 +954,7 @@ class _CalendarVoiceQuestionScreenState
             });
           }
         } catch (_) {
-          if (mounted) {
+          if (current()) {
             setState(() {
               _useOnDevice = true;
               _hint =
@@ -915,6 +962,7 @@ class _CalendarVoiceQuestionScreenState
             });
           }
         } finally {
+          // Đổi app làm tăng _micTurn, nhưng lượt cũ vẫn phải mở khóa nút mic.
           if (mounted) setState(() => _starting = false);
         }
         return;
@@ -927,8 +975,9 @@ class _CalendarVoiceQuestionScreenState
       });
       try {
         await recorder.start(maxDuration: const Duration(seconds: 25));
+        if (!current()) await recorder.cancel();
       } on RecorderException catch (error) {
-        if (mounted) {
+        if (current()) {
           final keepServer =
               Uf1VoiceRecorderService.shouldKeepServerVoice(error);
           setState(() {
@@ -940,7 +989,7 @@ class _CalendarVoiceQuestionScreenState
           });
         }
       } catch (_) {
-        if (mounted) {
+        if (current()) {
           setState(() {
             _listening = false;
             _useOnDevice = true;
@@ -968,7 +1017,7 @@ class _CalendarVoiceQuestionScreenState
       _hint = null;
     });
     void done([String? hint]) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _listening = false;
         _hint = hint;
@@ -978,7 +1027,7 @@ class _CalendarVoiceQuestionScreenState
     try {
       final started = await _speech.start(
         onWords: (words, isFinal) {
-          if (!mounted || !_listening) return;
+          if (!current() || !_listening) return;
           setState(() => _controller.text = words);
           if (isFinal && words.trim().isNotEmpty) {
             done();
@@ -988,10 +1037,8 @@ class _CalendarVoiceQuestionScreenState
         onError: (_) =>
             done('Chưa nhận được giọng nói. Bạn có thể nhập bằng chữ.'),
         onDone: () {
-          if (!mounted || !_listening) return;
-          final hasQuery = _controller.text.trim().isNotEmpty;
-          done(_hint);
-          if (hasQuery) _lookup();
+          if (!current() || !_listening) return;
+          done('Chưa nghe rõ. Kiểm tra câu hỏi rồi bấm gửi nhé.');
         },
       );
       if (!started) done('Chưa bật được mic. Bạn có thể nhập bằng chữ.');
@@ -1003,6 +1050,8 @@ class _CalendarVoiceQuestionScreenState
   }
 
   Future<void> _transcribeRecording(ThoughtRecording recording) async {
+    final turn = _micTurn;
+    bool current() => mounted && turn == _micTurn;
     final recorder = _recorder;
     setState(() {
       _listening = false;
@@ -1014,29 +1063,34 @@ class _CalendarVoiceQuestionScreenState
         recording.path,
         recordingId: recording.path,
       );
-      if (!mounted) return;
+      if (!current()) return;
       _controller.text = transcript.text;
-      if (transcript.text.trim().isNotEmpty) _lookup();
+      if (transcript.lowConfidence) {
+        setState(() => _hint = 'Kiểm tra câu hỏi rồi bấm gửi nhé.');
+      } else if (transcript.text.trim().isNotEmpty) {
+        _lookup();
+      }
     } on SttCancelled {
-      if (mounted) setState(() => _hint = null);
+      if (current()) setState(() => _hint = null);
     } on SttNeedsOnDeviceFallback catch (e) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _useOnDevice = true;
           _hint = e.userMessage;
         });
       }
     } on ApiException catch (e) {
-      if (mounted) setState(() => _hint = e.message);
+      if (current()) setState(() => _hint = e.message);
     } catch (_) {
-      if (mounted)
+      if (current()) {
         setState(
             () => _hint = 'Chưa chuyển được lời nói. Bạn có thể nhập chữ.');
+      }
     } finally {
       if (recorder != null) {
         await recorder.deleteRecording(recording.path);
       }
-      if (mounted) setState(() => _transcribing = false);
+      if (current()) setState(() => _transcribing = false);
     }
   }
 
@@ -1044,6 +1098,7 @@ class _CalendarVoiceQuestionScreenState
     BuildContext context,
     List<Map<String, dynamic>> sessions,
   ) async {
+    if (_listening || _starting || _transcribing) return;
     if (_speaking || (_voice?.isSpeaking ?? false)) {
       await _stopPlaybackIfAny();
       return;
@@ -1242,14 +1297,24 @@ class _CalendarVoiceQuestionScreenState
                                 ? null
                                 : () async {
                                     final now = DateTime.now();
+                                    final firstDate = DateUtils.dateOnly(now)
+                                        .subtract(const Duration(days: 30));
+                                    final lastDate = DateUtils.dateOnly(now)
+                                        .add(const Duration(days: 365));
+                                    final candidate = DateUtils.dateOnly(
+                                      _queriedDay ?? now,
+                                    );
+                                    final initialDate =
+                                        candidate.isBefore(firstDate)
+                                            ? firstDate
+                                            : (candidate.isAfter(lastDate)
+                                                ? lastDate
+                                                : candidate);
                                     final picked = await showDatePicker(
                                       context: context,
-                                      initialDate: _queriedDay ?? now,
-                                      firstDate: DateUtils.dateOnly(now)
-                                          .subtract(const Duration(days: 30)),
-                                      lastDate: now.add(
-                                        const Duration(days: 365),
-                                      ),
+                                      initialDate: initialDate,
+                                      firstDate: firstDate,
+                                      lastDate: lastDate,
                                     );
                                     if (picked == null || !mounted) return;
                                     _controller.text =

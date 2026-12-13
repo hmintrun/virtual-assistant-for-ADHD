@@ -11,6 +11,7 @@ import '../core/responsive_layout.dart';
 import '../core/theme.dart';
 import '../models/planning_models.dart';
 import '../providers/task_provider.dart';
+import '../services/candidate_timing.dart';
 import '../services/voice_endpointing.dart';
 import '../services/auth_service.dart';
 import '../services/plan_voice_intent.dart';
@@ -100,13 +101,16 @@ class OnDevicePlanCommandListener implements PlanCommandListener {
     required void Function(String message) onError,
     required void Function() onDone,
   }) =>
-      _speech.start(onWords: onWords, onError: onError, onDone: onDone);
+      _speech.start(
+        onWords: onWords,
+        onError: onError,
+        // Chỉ onWords với isFinal mới xác nhận một lệnh.
+        onDone: () => onError('Chưa nghe rõ lệnh.'),
+      );
 
   @override
   Future<void> stop() {
-    // Hai màn xử lý chữ đã nhận trong _heard khi người dùng dừng mic.
-    // Android speech_to_text 7.5.0 bỏ qua cancel sau khi stop tắt listening.
-    // Hủy ngay ở đây để kết quả cuối của lượt cũ không lọt sang lượt mới.
+    // Hủy callback native đến trễ. Màn hình đã giữ lời nghe được lúc chạm.
     return _speech.cancel();
   }
 
@@ -170,72 +174,64 @@ class CandidateReviewScreen extends StatefulWidget {
 
   static int _minutes(int seconds) => (seconds / 60).ceil();
 
-  /// Tách số liệu thời lượng do Backend Python cung cấp (`estimated_base_seconds`,
-  /// `buffered_work_seconds`, `buffer_extra_seconds`, `buffer_multiplier` hoặc
-  /// tổng `work_seconds` của các phiên). Không tự bịa công thức buffer mới ở client.
+  /// Số liệu công việc để đối chiếu nội bộ, không dùng làm độ dài phiên.
   static ({int baseMinutes, int extraMinutes, int workMinutes})
       stepDurationBreakdown(
     Map<String, dynamic> step, {
     Iterable<Map<String, dynamic>> sessions = const [],
   }) {
-    final baseSec = (step['estimated_base_seconds'] as num?)?.toInt() ?? 0;
-    final baseMin = baseSec > 0 ? _minutes(baseSec) : 0;
-    final bufferedSec = (step['buffered_work_seconds'] as num?)?.toInt() ?? 0;
-    final hasExtraField = step['buffer_extra_seconds'] is num;
-    final extraSec = (step['buffer_extra_seconds'] as num?)?.toInt() ?? 0;
-    final bufferMultiplier =
-        (step['buffer_multiplier'] as num?)?.toDouble() ?? 0;
-    final sessionWorkSec = sessions.fold<int>(
-      0,
-      (sum, s) => sum + ((s['work_seconds'] as num?)?.toInt() ?? 0),
+    final baseMin = _minutes((step['estimated_base_seconds'] as num?)?.toInt() ?? 0);
+    final sessionWork = sessions.fold<int>(
+      0, (sum, s) => sum + ((s['work_seconds'] as num?)?.toInt() ?? 0),
     );
-    final int totalSec;
-    if (bufferedSec > 0) {
-      totalSec = bufferedSec;
-    } else if (extraSec > 0 && baseSec > 0) {
-      totalSec = baseSec + extraSec;
-    } else if (hasExtraField && extraSec == 0 && baseSec > 0) {
-      totalSec = baseSec;
-    } else if (sessionWorkSec > 0) {
-      totalSec = sessionWorkSec;
-    } else if (baseSec > 0 && bufferMultiplier > 1.0) {
-      totalSec = (baseSec * bufferMultiplier).ceil();
-    } else {
-      totalSec = baseSec;
-    }
-    final workMin = totalSec > 0 ? _minutes(totalSec) : baseMin;
-    final extraMin = (baseMin > 0 && workMin > baseMin) ? workMin - baseMin : 0;
+    final workMin = _minutes(sessionWork > 0
+        ? sessionWork
+        : CandidateTiming.estimatedSeconds(step));
     return (
       baseMinutes: baseMin,
-      extraMinutes: extraMin,
+      extraMinutes: workMin > baseMin ? workMin - baseMin : 0,
       workMinutes: workMin,
     );
   }
 
-  /// Chuỗi phân tách ước lượng gốc và thời gian đệm của 1 bước.
   static String? formatStepDurationBreakdown(
     Map<String, dynamic> step, {
     Iterable<Map<String, dynamic>> sessions = const [],
   }) {
-    final parts = stepDurationBreakdown(step, sessions: sessions);
-    if (parts.workMinutes <= 0 && parts.baseMinutes <= 0) return null;
-    if (parts.baseMinutes > 0 && parts.extraMinutes > 0) {
-      return '${parts.workMinutes}p (${parts.baseMinutes}p gốc + ${parts.extraMinutes}p đệm)';
-    }
-    if (parts.baseMinutes > 0) {
-      if (parts.workMinutes > 0 && parts.workMinutes < parts.baseMinutes) {
-        return '${parts.baseMinutes}p gốc · đã xếp ${parts.workMinutes}p';
-      }
-      return '${parts.baseMinutes}p gốc';
-    }
-    return '${parts.workMinutes}p dự kiến';
+    final timing = CandidateTiming.scheduled(sessions);
+    if (timing.seconds > 0) return timing.detail;
+    final estimate = CandidateTiming.estimatedSeconds(step);
+    if (estimate <= 0) return null;
+    return '${CandidateTiming.label(estimate)} dự kiến';
   }
 
   /// Giải thích ngữ nghĩa từ Backend cho từng bước (`estimation_rationale`).
   static String? formatStepRationale(Map<String, dynamic> step) {
-    final serverRationale = (step['estimation_rationale'] as String?)?.trim();
-    if (serverRationale != null && serverRationale.isNotEmpty) {
-      return serverRationale;
+    final raw = (step['estimation_rationale'] as String?)?.trim() ?? '';
+    // Một số phản hồi cũ kèm phép tính hoặc thời lượng trước điều chỉnh.
+    // Chỉ bỏ phần nói về phút, giữ số trang, số chương và lý do cụ thể.
+    final duration = RegExp(
+      r'\d+(?:[.,]\d+)?\s*(?:phút|p\b|giây|minutes?\b)',
+      caseSensitive: false,
+    );
+    final reasons = <String>[];
+    for (final sentence in raw.split(RegExp(r'(?<=[.!?])\s+|\s*[;\n]\s*'))) {
+      final cleaned = sentence.replaceFirst(
+        RegExp(
+          r'^(?:(?:dành|cần|mất|khoảng|ước tính)\s+)*(?:\d+\s*(?:phút|p\b|giây))\s*(?:để\s+|cho\s+|[:–-]\s*)',
+          caseSensitive: false,
+        ),
+        '',
+      ).trim();
+      if (cleaned.isEmpty || duration.hasMatch(cleaned)) continue;
+      reasons.add('${cleaned[0].toUpperCase()}${cleaned.substring(1)}');
+    }
+    if (reasons.isNotEmpty) return reasons.join(' ');
+    if (raw.isNotEmpty) {
+      final output = (step['expected_output'] as String?)?.trim() ?? '';
+      if (output.isNotEmpty && !duration.hasMatch(output)) {
+        return 'Ước lượng theo kết quả cần đạt là $output.';
+      }
     }
     if (const {'manual', 'user_confirmed'}
         .contains((step['estimate_source'] as String?)?.trim())) {
@@ -244,7 +240,7 @@ class CandidateReviewScreen extends StatefulWidget {
     return null;
   }
 
-  /// Dòng tóm tắt gồm cả phân tách gốc/đệm và giải thích ngữ nghĩa (nếu có).
+  /// Thời lượng kèm căn cứ của riêng bước này.
   static String? formatStepEstimateLine(
     Map<String, dynamic> step, {
     Iterable<Map<String, dynamic>> sessions = const [],
@@ -520,6 +516,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       }
     }
 
+    // Chạm dừng là thao tác chủ động, khác với mic tự lỗi giữa câu.
     _finishListening = finish;
     bool started;
     try {
@@ -541,7 +538,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
             unawaited(_speak(PlanVoiceSummary.unclearPrompt));
           }
         },
-        onDone: finish,
+        onDone: () => finish(
+          process: PlanVoiceIntentParser.classify(_heard) == PlanVoiceIntent.adjust,
+        ),
       );
       // #142: bật mic không trả lời thì tự thoát "Đang nghe…". Chờ lâu hơn
       // mức hộp thoại xin quyền micro lần đầu để không cắt ngang người dùng.
@@ -570,7 +569,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     try {
       await _listener.stop();
     } catch (_) {}
-    // Dừng tay → xử lý phần đã nghe được nếu callback chưa chốt lượt.
+    // Chỉ xử lý nếu lượt nghe chưa bị lỗi hoặc bị hủy do chuyển màn.
     finish?.call();
   }
 
@@ -692,13 +691,11 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                         .toList()
                       ..sort())
                     .firstOrNull,
-                minutes: CandidateReviewScreen._minutes(candidate.sessions
-                    .where(
-                        (s) => s['client_step_key'] == step['client_step_key'])
-                    .fold<int>(
-                        0,
-                        (sum, s) =>
-                            sum + ((s['work_seconds'] as num?)?.toInt() ?? 0))),
+                minutes: CandidateReviewScreen._minutes(
+                  CandidateTiming.scheduled(candidate.sessions.where(
+                    (s) => s['client_step_key'] == step['client_step_key'],
+                  )).seconds,
+                ),
               ),
           ];
 
@@ -876,33 +873,22 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         candidate.sessions
             .where((s) => s['client_step_key'] == step['client_step_key']);
 
-    final totalWorkSeconds = candidate.sessions
-        .fold<int>(0, (sum, s) => sum + ((s['work_seconds'] as int?) ?? 0));
-    final totalWorkMinutes = CandidateReviewScreen._minutes(totalWorkSeconds);
-    final scheduledLabel =
-        'Đã xếp ${totalWorkMinutes}p · ${candidate.sessions.length} phiên';
-    final stepBreakdowns = [
-      for (final step in candidate.steps)
-        CandidateReviewScreen.stepDurationBreakdown(
-          step,
-          sessions: sessionsOf(step),
-        ),
-    ];
-    final totalBaseMinutes =
-        stepBreakdowns.fold<int>(0, (sum, b) => sum + b.baseMinutes);
-    final planWorkMinutes =
-        stepBreakdowns.fold<int>(0, (sum, b) => sum + b.workMinutes);
-    final totalRestMinutes = CandidateReviewScreen._minutes(
-      candidate.sessions.fold<int>(
-        0,
-        (sum, s) => sum + ((s['rest_seconds'] as int?) ?? 0),
-      ),
-    );
-    final bufferMinutes =
-        stepBreakdowns.fold<int>(0, (sum, b) => sum + b.extraMinutes);
-    final bufferPercent = totalBaseMinutes > 0 && bufferMinutes > 0
-        ? ((bufferMinutes / totalBaseMinutes) * 100).round()
-        : 0;
+    final timing = CandidateTiming.scheduled(candidate.sessions);
+    final scheduledLabel = candidate.sessions.isEmpty
+        ? 'Chưa xếp phiên'
+        : '${candidate.sessions.length} phiên · ${timing.duration}';
+    // Chỉ cộng phần chưa xếp vào ước lượng toàn kế hoạch (#150).
+    // Không cộng lại toàn bộ bước đã có một phần lịch.
+    var remainingSeconds = 0;
+    for (final step in candidate.steps) {
+      final key = step['client_step_key'];
+      if (scheduledKeys.contains(key) && !unscheduledKeys.contains(key)) continue;
+      final estimate = CandidateTiming.estimatedSeconds(step);
+      final booked = CandidateTiming.scheduled(sessionsOf(step));
+      final remaining = estimate - (booked.seconds - booked.restSeconds);
+      if (remaining > 0) remainingSeconds += remaining;
+    }
+    final planDuration = CandidateTiming.label(timing.seconds + remainingSeconds);
     final speech = CandidateReviewScreen.speechFor(
       task,
       candidate,
@@ -1061,8 +1047,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  'Ước lượng toàn kế hoạch: ${planWorkMinutes > 0 ? planWorkMinutes : totalBaseMinutes}p'
-                                  '${bufferMinutes > 0 ? ' (${totalBaseMinutes > 0 ? '${totalBaseMinutes}p gốc, ' : ''}đã cộng +${bufferMinutes}p đệm ADHD)' : totalBaseMinutes > 0 ? ' (${totalBaseMinutes}p gốc)' : ''}',
+                                  'Ước lượng toàn kế hoạch · $planDuration',
                                   style: textTheme.labelLarge?.copyWith(
                                     color: palette.onSurface,
                                     fontWeight: FontWeight.w700,
@@ -1086,11 +1071,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                             Text(
                               _buildEstimationBreakdownText(
                                 candidate: candidate,
-                                sessionsOf: sessionsOf,
-                                totalBaseMinutes: totalBaseMinutes,
-                                bufferMinutes: bufferMinutes,
-                                bufferPercent: bufferPercent,
-                                totalRestMinutes: totalRestMinutes,
+                                timing: timing,
+                                remainingSeconds: remainingSeconds,
                               ),
                               style: textTheme.bodySmall?.copyWith(
                                 color: palette.onSurfaceVariant,
@@ -1502,46 +1484,37 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
 
   String _buildEstimationBreakdownText({
     required PlanCandidateModel candidate,
-    required Iterable<Map<String, dynamic>> Function(Map<String, dynamic> step)
-        sessionsOf,
-    required int totalBaseMinutes,
-    required int bufferMinutes,
-    required int bufferPercent,
-    required int totalRestMinutes,
+    required CandidateTiming timing,
+    required int remainingSeconds,
   }) {
-    final lines = <String>[
-      '• Thời gian gốc từng bước: ${totalBaseMinutes}p',
-      if (bufferMinutes > 0)
-        '• Thời gian đệm ADHD${bufferPercent > 0 ? ' (+$bufferPercent%)' : ''}: +${bufferMinutes}p (tránh ước lượng thiếu & bù trừ chuyển việc)',
-    ];
-    for (final step in candidate.steps) {
-      final serverRationale = CandidateReviewScreen.formatStepRationale(step);
-      final durationText = CandidateReviewScreen.formatStepDurationBreakdown(
-        step,
-        sessions: sessionsOf(step),
-      );
-      final rawTitle = (step['title'] as String?)?.trim() ?? '';
-      final stepTitle = rawTitle.isEmpty ? 'Bước' : rawTitle;
-      if (durationText != null && serverRationale != null) {
-        lines.add('• $stepTitle: $durationText — $serverRationale');
-      } else if (durationText != null) {
-        lines.add('• $stepTitle: $durationText');
-      } else if (serverRationale != null) {
-        lines.add('• $stepTitle: $serverRationale');
-      }
-    }
-    if (totalRestMinutes > 0) {
-      lines.add('• Nghỉ ngắn xen kẽ: ${totalRestMinutes}p');
-    }
-    lines.add('• Chạm biểu tượng bút chì ở mỗi bước để tự chỉnh thời lượng.');
-    return lines.join('\n');
+    final buffered = candidate.steps.any((step) =>
+        ((step['buffer_extra_seconds'] as num?) ?? 0) > 0 ||
+        ((step['buffer_multiplier'] as num?) ?? 1) > 1);
+    final adjusted = candidate.steps.any((step) =>
+        step['buffered_work_seconds'] != null &&
+        step['buffered_work_seconds'] != step['estimated_base_seconds']);
+    return [
+      if (timing.restSeconds > 0)
+        'Tổng thời gian đã bao gồm ${CandidateTiming.label(timing.restSeconds)} nghỉ trong các phiên học.',
+      if (remainingSeconds > 0)
+        'Còn ${CandidateTiming.label(remainingSeconds)} dự kiến chưa xếp giờ.',
+      if (buffered)
+        'Ước lượng đã tính thời gian đệm theo nhịp làm việc của bạn.'
+      else if (adjusted)
+        'Thời lượng đã được điều chỉnh theo từng bước.'
+      else
+        'Thời lượng dựa trên các bước trong kế hoạch.',
+      if (candidate.sessions.length > 1)
+        'Khoảng trống giữa các phiên không tính vào tổng.',
+      if (timing.mismatch)
+        'Thời lượng phiên và khung giờ chưa khớp. Bạn kiểm tra lại trước khi chốt nhé.',
+    ].join('\n');
   }
 
   Widget _sessionCard(
     BuildContext context,
-    Map<String, dynamic> session, {
-    bool hasBuffer = false,
-  }) {
+    Map<String, dynamic> session,
+  ) {
     final textTheme = Theme.of(context).textTheme;
     final start =
         DateTime.tryParse(session['scheduled_start'] as String? ?? '');
@@ -1557,10 +1530,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         children: [
           Text('${time(start)} – ${time(end)}', style: textTheme.titleSmall),
           const SizedBox(height: 4),
-          Text(
-              '${CandidateReviewScreen._minutes(session['work_seconds'] as int? ?? 0)}p'
-              '${hasBuffer ? ' (gồm đệm)' : ''} · '
-              'nghỉ ${CandidateReviewScreen._minutes(session['rest_seconds'] as int? ?? 0)}p',
+          Text(CandidateTiming.session(session).detail,
               style: textTheme.bodySmall),
         ],
       ),
@@ -1581,19 +1551,16 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     final rationale = CandidateReviewScreen.formatStepRationale(step);
     final initialTitle = step['title'] as String? ?? '';
     final initialOutput = step['expected_output'] as String? ?? '';
-    final initialMinutes =
-        ((step['estimated_base_seconds'] as int? ?? 1500) / 60)
-            .round()
-            .toString();
+    final originalSeconds =
+        (step['estimated_base_seconds'] as num?)?.toInt() ?? 1500;
     final result = await showModalBottomSheet<
-        ({String title, String output, int minutes})>(
+        ({String title, String output, int? minutes})>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (_) => _CandidateStepEditSheet(
         initialTitle: initialTitle,
         initialOutput: initialOutput,
-        initialMinutes: initialMinutes,
         durationBreakdown: durationBreakdown,
         rationale: rationale,
       ),
@@ -1604,7 +1571,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         clientStepKey: step['client_step_key'] as String,
         title: result.title,
         expectedOutput: result.output,
-        estimatedBaseSeconds: result.minutes * 60,
+        estimatedBaseSeconds: result.minutes == null
+            ? originalSeconds
+            : result.minutes! * 60,
       );
     } catch (error) {
       if (context.mounted) {
@@ -1855,14 +1824,12 @@ class _CandidateStepEditSheet extends StatefulWidget {
   const _CandidateStepEditSheet({
     required this.initialTitle,
     required this.initialOutput,
-    required this.initialMinutes,
     this.durationBreakdown,
     this.rationale,
   });
 
   final String initialTitle;
   final String initialOutput;
-  final String initialMinutes;
   final String? durationBreakdown;
   final String? rationale;
 
@@ -1875,9 +1842,8 @@ class _CandidateStepEditSheetState extends State<_CandidateStepEditSheet> {
   final _form = GlobalKey<FormState>();
   late String _title = widget.initialTitle;
   late String _output = widget.initialOutput;
-  late String _minutes = widget.initialMinutes;
-  late final TextEditingController _minutesController =
-      TextEditingController(text: widget.initialMinutes);
+  String _minutes = '';
+  final _minutesController = TextEditingController();
 
   @override
   void dispose() {
@@ -1995,7 +1961,7 @@ class _CandidateStepEditSheetState extends State<_CandidateStepEditSheet> {
                     : null,
               ),
               const SizedBox(height: 12),
-              const MelbelFieldLabel('Thời lượng ước tính (phút)'),
+              const MelbelFieldLabel('Đổi thời lượng tập trung (phút)'),
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
@@ -2020,12 +1986,13 @@ class _CandidateStepEditSheetState extends State<_CandidateStepEditSheet> {
                 controller: _minutesController,
                 keyboardType: TextInputType.number,
                 decoration: const InputDecoration(
-                  hintText: 'Thời lượng ước tính (phút)',
+                  hintText: 'Để trống nếu muốn giữ nguyên',
                   floatingLabelBehavior: FloatingLabelBehavior.never,
                 ),
                 onChanged: (value) => setState(() => _minutes = value),
                 validator: (value) =>
-                    (int.tryParse(value?.trim() ?? '') ?? 0) < 1
+                    (value?.trim().isNotEmpty ?? false) &&
+                            (int.tryParse(value!.trim()) ?? 0) < 1
                         ? 'Nhập số phút từ 1 trở lên.'
                         : null,
               ),
@@ -2039,7 +2006,7 @@ class _CandidateStepEditSheetState extends State<_CandidateStepEditSheet> {
                       (
                         title: _title.trim(),
                         output: _output.trim(),
-                        minutes: int.parse(_minutes.trim()),
+                        minutes: int.tryParse(_minutes.trim()),
                       ),
                     );
                   }

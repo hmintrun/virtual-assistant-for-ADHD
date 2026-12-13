@@ -149,6 +149,17 @@ class FocusSessionInfo {
         if (microTaskSeconds != null) 'micro_task_seconds': microTaskSeconds,
       };
 
+  /// Tổng thời lượng khung giờ phiên trên lịch (ví dụ 20:00–20:45 → 2700s = 45 phút).
+  /// Chỉ dùng hiển thị nhất quán với UF2; giữ nguyên [workSeconds] cho đếm giờ và UF5/UF7.
+  int get plannedDurationSeconds {
+    final span = scheduledEnd.difference(scheduledStart).inSeconds;
+    if (span > 0) return span;
+    if (workSeconds > 0) {
+      return workSeconds + (restSeconds > 0 ? restSeconds : 0);
+    }
+    return 0;
+  }
+
   List<SessionSegmentModel> get effectiveSegments {
     if (segments.isNotEmpty) {
       return [...segments]
