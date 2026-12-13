@@ -97,7 +97,7 @@ from app.services.reschedule.constants import (
 )
 from app.services.reschedule.empathy import _has_schedule_diff
 from app.services.reschedule.staleness import _approved_postpone_source_run_ids
-from app.utils.temporal_parser import extract_temporal_anchors
+from app.utils.temporal_parser import InvalidCalendarDate, extract_temporal_anchors
 
 logger = logging.getLogger(__name__)
 
@@ -126,19 +126,24 @@ def _extract_request_cursor_from_text(
     request_text: str | None,
     calc_now: datetime,
     local_tz: Any,
+    *,
+    strict_dates: bool = False,
 ) -> tuple[datetime | None, bool]:
     """Dùng temporal_parser (Mini-Duckling) trích mốc thời gian đích từ request_text UF6."""
     if not request_text or not request_text.strip():
         return None, False
     tz_name = getattr(local_tz, "key", None) or "Asia/Ho_Chi_Minh"
-    anchors = extract_temporal_anchors(
-        request_text,
-        reference_now=calc_now,
-        timezone=tz_name,
-    )
+    try:
+        anchors = extract_temporal_anchors(
+            request_text, reference_now=calc_now, timezone=tz_name, strict_dates=strict_dates
+        )
+    except InvalidCalendarDate as exc:
+        raise _validation_error(str(exc), "request_text") from exc
     today_local = calc_now.astimezone(local_tz).date()
     for anchor in anchors:
         if anchor.weekday_date_conflict:
+            if strict_dates:
+                raise _validation_error("Thứ và ngày không khớp. Bạn hãy chọn lại ngày.", "request_text")
             continue
         target_date: date | None = None
         if anchor.resolved_date:
@@ -152,6 +157,12 @@ def _extract_request_cursor_from_text(
             else:
                 continue
 
+        if strict_dates and target_date < today_local:
+            raise _validation_error("Ngày đã qua. Bạn hãy chọn lại ngày dời phiên.", "request_text")
+
+        if strict_dates and target_date == date.max:
+            raise _validation_error("Ngày vượt phạm vi lập lịch. Bạn hãy chọn lại ngày.", "request_text")
+
         hh, mm = 9, 0
         if anchor.has_explicit_clock_time and anchor.start_local:
             parts = anchor.start_local.split(":")
@@ -164,6 +175,9 @@ def _extract_request_cursor_from_text(
                 hh, mm = 9, 0
         elif anchor.period and anchor.period in _PERIOD_DEFAULT_HHMM:
             hh, mm = _PERIOD_DEFAULT_HHMM[anchor.period]
+        elif strict_dates and anchor.resolved_date:
+            # Không áp đặt 09:00 nếu người dùng chỉ chọn ngày.
+            hh, mm = 0, 0
         elif target_date > today_local:
             hh, mm = 9, 0
         else:
@@ -1108,9 +1122,10 @@ async def _build_normal_proposal_plan(
         t_used[d_local] = t_used.get(d_local, 0) + work_secs_val
 
     initial_cursor = (calc_now + timedelta(minutes=15)).replace(second=0, microsecond=0)
+    requested_day_end: datetime | None = None
     if manual_edits is None:
         parsed_req_cursor, parsed_req_explicit_clock = _extract_request_cursor_from_text(
-            request_text, calc_now, local_tz
+            request_text, calc_now, local_tz, strict_dates=trigger_reason == "user_reschedule"
         )
         if (
             trigger_reason == "user_reschedule"
@@ -1123,6 +1138,11 @@ async def _build_normal_proposal_plan(
                 "request_text",
             )
         if parsed_req_cursor is not None:
+            if trigger_reason == "user_reschedule":
+                local_start = parsed_req_cursor.astimezone(local_tz)
+                requested_day_end = (
+                    local_start.replace(hour=0, minute=0) + timedelta(days=1)
+                ).astimezone(UTC)
             initial_cursor = max(initial_cursor, parsed_req_cursor)
     else:
         parsed_req_cursor, parsed_req_explicit_clock = None, False
@@ -2408,7 +2428,16 @@ async def _build_normal_proposal_plan(
             task_cursor = task_cursors.get(t_uuid, initial_cursor)
             constraints = _get_constraints(t_uuid, task_row)
             t_daily_used = daily_work_by_task.setdefault(t_uuid, {})
-            task_free, t_deadline = _task_free_windows(task_row)
+            # Chỉ phiên đích bị giới hạn trong ngày yêu cầu. Các phiên sau
+            # vẫn được dời dây chuyền sang ngày khác nếu cần (#74).
+            target_end = (
+                min(requested_day_end, horizon_end)
+                if requested_day_end is not None
+                and t_uuid not in task_cursors
+                and (target_uuid is None or t_uuid == target_uuid)
+                else None
+            )
+            task_free, t_deadline = _task_free_windows(task_row, window_end_override=target_end)
             avail_for_existing = _subtract_blocked_from_free(task_free, fixed_intervals)
             existing_valid = any(fs <= s_start and s_end <= fe for fs, fe in avail_for_existing)
 
@@ -2522,6 +2551,7 @@ async def _build_normal_proposal_plan(
                     not prior_in_prog_conflict
                     and (t_start_lim is None or req_start >= t_start_lim)
                     and (t_end_lim is None or req_end <= t_end_lim)
+                    and (target_end is None or req_end <= target_end)
                     and _fits_daily_cap(
                         req_start, req_end, sess.work_seconds, constraints.max_daily_work_seconds, t_daily_used
                     )
@@ -3205,7 +3235,19 @@ async def _build_normal_proposal_plan(
             min(horizon_end, rep_deadline_snap)
             if rep_deadline_snap is not None else horizon_end
         )
-    if rep_avail_snap is not None:
+    # Dùng chung phạm vi cho tổng giờ, lý do thiếu và gợi ý. Với nhiều
+    # phiên, các phiên nối tiếp vẫn dùng quỹ đến hạn chót của công việc.
+    if requested_day_end is not None and parsed_req_cursor is not None:
+        b_start = max(b_start, parsed_req_cursor if parsed_req_explicit_clock else initial_cursor)
+        if len(movable_work_snap) == 1:
+            b_end = min(b_end, requested_day_end)
+        extra_summary_notes.append(
+            f"Quỹ giờ rảnh tính từ {b_start.astimezone(local_tz):%H:%M ngày %d/%m} "
+            f"đến {max(b_start, b_end).astimezone(local_tz):%H:%M ngày %d/%m}."
+        )
+    if b_end <= b_start:
+        raw_i0 = []
+    elif rep_avail_snap is not None:
         raw_i0 = compute_raw_free_intervals(
             rep_avail_snap,
             b_start,
@@ -3234,7 +3276,7 @@ async def _build_normal_proposal_plan(
         all(item[1] == rep_task_uuid_snap for item in movable_work_snap + unplaced_work_items)
         and all(str(a.task_id) == str(rep_task_uuid_snap) for a in adds)
     )
-    budget_start = max(initial_cursor, b_start)
+    budget_start = b_start if requested_day_end is not None else max(initial_cursor, b_start)
     if blocked_work and single_scope and manual_edits is None:
         budget_windows = _subtract_blocked_from_free(
             [(max(start, budget_start), end) for start, end in raw_i0 if end > budget_start],
@@ -3420,6 +3462,10 @@ async def _build_normal_proposal_plan(
                     task_id=str(rep_task_uuid_snap) if rep_task_uuid_snap is not None else None,
                 )
         except Exception:  # noqa: BLE001
+            earliest_feasible_end_at = None
+
+    if requested_day_end is not None and earliest_feasible_end_at is not None:
+        if earliest_feasible_end_at > requested_day_end and len(movable_work_snap) == 1:
             earliest_feasible_end_at = None
 
     if is_infeasible:
