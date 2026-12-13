@@ -697,6 +697,11 @@ _UF2_SOURCE_FACT_RE = re.compile(
     re.IGNORECASE,
 )
 _UF2_UNIT_RE = re.compile(rf"\s*({_SCOPE_UNIT_PAT}|[^\W\d_]+)\b", re.IGNORECASE)
+# Phân biệt số thứ tự "chương 3" với số lượng "3 chương".
+_UF2_CHAPTER_LABEL = "số thứ tự chương"
+_UF2_CHAPTER_PREFIX_RE = re.compile(r"\bchương\s+(?:(?:thứ|số)\s+)?$", re.IGNORECASE)
+_UF2_CHAPTER_JOIN_RE = re.compile(r"\s*(?:,|và|đến|tới|[-–—])\s*", re.IGNORECASE)
+_UF2_EMPTY_CHAPTER_PAIR_RE = re.compile(r"\bchương\s+(?:và|đến|tới)\s+chương\b", re.IGNORECASE)
 _UF2_SENTENCE_BREAK_RE = re.compile(r"[!?;]+|(?<!\d)\.(?=\s|$)|(?<=\d)\.(?!\d)")
 _UF2_DURATION_QUALIFIER_RE = re.compile(
     r"\b(?:ít nhất|tối thiểu|tối đa|hơn|dưới|dao động|mỗi|đến|tới)\s*$"
@@ -744,6 +749,7 @@ def _uf2_count_key(number: str, unit: str) -> tuple[str, str]:
 def _uf2_quantity_matches(text: str) -> list[tuple[re.Match[str], tuple[str, str]]]:
     non_count_spans = [match.span() for match in _UF2_NON_COUNT_RE.finditer(text)]
     matches = []
+    chapter_end: int | None = None
     for match in _UF2_NUMBER_RE.finditer(text):
         if any(start <= match.start() < end for start, end in non_count_spans):
             continue
@@ -752,7 +758,18 @@ def _uf2_quantity_matches(text: str) -> list[tuple[re.Match[str], tuple[str, str
             matches.append((match, (f"{match['first']}–{match['last']}", "trang")))
             continue
         unit = _UF2_UNIT_RE.match(text, match.end())
-        matches.append((match, _uf2_count_key(match.group(), unit[1] if unit else "")))
+        label = unit[1] if unit else ""
+        # "chương 2 và 3" dùng chung danh từ. Không coi "10 trang" là số chương.
+        follows_chapter = (
+            chapter_end is not None
+            and _UF2_CHAPTER_JOIN_RE.fullmatch(text, chapter_end, match.start())
+            and not re.fullmatch(_SCOPE_UNIT_PAT, label, re.IGNORECASE)
+            and not _UF2_DURATION_RE.match(text, match.start())
+        )
+        if _UF2_CHAPTER_PREFIX_RE.search(text, 0, match.start()) or follows_chapter:
+            label = _UF2_CHAPTER_LABEL
+            chapter_end = match.end()
+        matches.append((match, _uf2_count_key(match.group(), label)))
     return matches
 
 
@@ -763,9 +780,13 @@ def _uf2_step_quantities(
     allowed: set[tuple[str, str]] = set()
     limits: dict[str, int] = {}
     bounds: set[tuple[int, int]] = set()
+    named_chapters: set[str] = set()
     for source in grounding:
         for match, key in _uf2_quantity_matches(source):
             number, unit = key
+            if unit == _UF2_CHAPTER_LABEL:
+                named_chapters.add(number)
+                continue
             if match["first"]:
                 start, end = int(match["first"]), int(match["last"])
                 if 0 < start <= end:
@@ -783,7 +804,21 @@ def _uf2_step_quantities(
     if bounds:
         limits["trang"] = max(end - start + 1 for start, end in bounds)
 
-    step = _uf2_quantity_matches(title) + _uf2_quantity_matches(expected_output)
+    title_matches = _uf2_quantity_matches(title)
+    output_matches = _uf2_quantity_matches(expected_output)
+    # Giới hạn theo chương trong tiêu đề trước, rồi mới xét đầu ra của bước.
+    # Danh sách chương do người dùng nêu cụ thể ưu tiên hơn tổng số chương.
+    for matches in (title_matches, output_matches):
+        chapters = {n for _, (n, unit) in matches if unit == _UF2_CHAPTER_LABEL}
+        if chapters:
+            for n in chapters:
+                if n.isdigit() and int(n) > 0 and (
+                    n in named_chapters if named_chapters else int(n) <= limits.get("chương", 0)
+                ):
+                    allowed.add((n, _UF2_CHAPTER_LABEL))
+            break
+
+    step = title_matches + output_matches
     spans = {(int(m["first"]), int(m["last"]), key) for m, key in step if m["first"]}
     if spans:
         # Khoảng trang cụ thể quyết định độ dài, không tin số khác trong đầu ra AI.
@@ -850,10 +885,12 @@ def _uf2_output_excerpt(
 ) -> str:
     excerpt = _UF2_SENTENCE_BREAK_RE.split(expected_output.strip(), maxsplit=1)[0]
     excerpt = _UF2_DURATION_RE.sub("", excerpt)
+    if _UF2_EMPTY_CHAPTER_PAIR_RE.search(excerpt):
+        return ""
     for match, quantity in reversed(_uf2_quantity_matches(excerpt)):
         if not quantity[1] or quantity not in quantities:
-            if quantity[1] == "trang":
-                return ""  # Dùng tiêu đề thay vì để lại cụm cụt nghĩa như “đọc trang đầu”.
+            if quantity[1] in {"trang", _UF2_CHAPTER_LABEL}:
+                return ""  # Dùng tiêu đề thay vì để lại cụm thiếu số trang hoặc số chương.
             excerpt = excerpt[: match.start()] + excerpt[match.end() :]
     excerpt = " ".join(excerpt.split()).strip(" ,:;.!?-–—")
     if len(excerpt) > max_length:
@@ -887,6 +924,7 @@ def sanitize_uf2_estimation_rationale(
         0 < len(cleaned) <= _UF2_RATIONALE_LIMIT
         and _is_vietnamese_input(cleaned)
         and not _UF2_BUFFER_RE.search(cleaned)
+        and not _UF2_EMPTY_CHAPTER_PAIR_RE.search(cleaned)
         and not has_unsupported_facts(cleaned)
         and not _UF2_SENTENCE_BREAK_RE.search(cleaned.rstrip(".!?"))
         and basis_words & (title_words | output_words)
