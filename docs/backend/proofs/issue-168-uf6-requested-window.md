@@ -33,6 +33,8 @@ Mỗi lần POST thành công đều kiểm tra GET trả lại cùng `feasibili
 Từ `backend`, dùng cùng file kiểm thử trên từng phiên bản.
 
 ```sh
-uv run pytest -q tests/test_issue168_requested_window.py
-uv run pytest -q tests/test_issue168_requested_window.py tests/test_issue74_uf6_reschedule_edge_cases.py tests/test_uf6_feasibility_budget.py tests/test_temporal_parser.py tests/test_open_backend_issues.py tests/test_w310_uf6_reschedule.py
+uv run pytest -q tests/test_issue168_requested_window.py -k "not date_only_noop_before_nine"
+uv run pytest -q tests/test_issue168_requested_window.py tests/test_issue74_uf6_reschedule_edge_cases.py tests/test_uf6_feasibility_budget.py tests/test_temporal_parser.py tests/test_open_backend_issues.py tests/test_w310_uf6_reschedule.py tests/test_uf2_layer3_layer4.py::test_u2_be_18_se_04_05_expand_horizon_ai_decompose_enrich_and_calendar_outbox
 ```
+
+Ngoài 17 ca đối chứng, kiểm tra riêng trường hợp “Dời sang mai” khi phiên đã nằm trong khung 08:00–08:40 ngày mai. Kết quả đúng là HTTP 409 do lịch không thay đổi. Ca tích hợp Calendar chọn ngày kế tiếp phiên gốc để luôn tạo thay đổi thực sự và kiểm tra cả ngày được dời lẫn thông tin sự kiện.

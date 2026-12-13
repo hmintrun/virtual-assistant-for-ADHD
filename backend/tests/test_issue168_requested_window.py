@@ -23,7 +23,7 @@ RULES = [
 ]
 
 
-async def create_and_read(monkeypatch, text, rules=None):
+async def create_and_read(monkeypatch, text, rules=None, *, original=ORIGINAL):
     engine, factory = await _make_mem_env()
     monkeypatch.setattr(reschedule_service, "_current_utc_now", lambda now=None: now or NOW)
     try:
@@ -32,7 +32,7 @@ async def create_and_read(monkeypatch, text, rules=None):
                 db,
                 weekly_rules=rules if rules is not None else RULES,
                 deadline_at=NOW.replace(day=16, hour=20, minute=0),
-                sess_start=ORIGINAL,
+                sess_start=original,
                 sess_duration_secs=2100,
                 sess_work_secs=1800,
                 sess_rest_secs=300,
@@ -78,8 +78,8 @@ async def create_and_read(monkeypatch, text, rules=None):
         async with factory() as db:
             session = await db.get(SessionRow, ids["sess_id"])
             assert session.schedule_revision == 1 and session.status == "scheduled"
-            assert session.scheduled_start == ORIGINAL
-            assert session.scheduled_end == ORIGINAL + timedelta(minutes=35)
+            assert session.scheduled_start == original
+            assert session.scheduled_end == original + timedelta(minutes=35)
         return response.status_code, body
     finally:
         app.dependency_overrides.clear()
@@ -173,3 +173,10 @@ async def test_blocked_day_does_not_move_to_another_date(monkeypatch):
     assert not prop["feasibility"]["confirmable"]
     assert not prop["proposed_changes"]["sessions_to_move"]
     assert prop["feasibility"]["breakdown"]["net_available_seconds"] == 0
+
+
+async def test_date_only_noop_before_nine(monkeypatch):
+    original = NOW.replace(day=14, hour=8, minute=0)
+    rules = [{"weekday": 1, "start_local": "08:00", "end_local": "08:40"}, *RULES]
+    status, body = await create_and_read(monkeypatch, "Dời sang mai", rules, original=original)
+    assert status == 409 and body["error"]["code"] == "INVALID_STATE_TRANSITION"

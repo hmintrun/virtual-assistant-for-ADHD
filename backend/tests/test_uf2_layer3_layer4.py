@@ -1365,6 +1365,10 @@ async def test_u2_be_18_se_04_05_expand_horizon_ai_decompose_enrich_and_calendar
         assert "Mục tiêu: Mục tiêu expand phần 1" in add_jobs[0].payload_snapshot["description"]
 
     # 4) user_reschedule (moved_sessions) -> CalendarSyncJob uses build_calendar_event_text too
+    # Khung 08:00–08:40 ngày mai có thể đã chứa phiên gốc. Chọn ngày
+    # kế tiếp phiên đó để thực sự kiểm tra dời lịch và tạo job đồng bộ.
+    original_start = datetime.fromisoformat(cand["sessions"][0]["scheduled_start"])
+    move_date = original_start.astimezone(UTC).date() + timedelta(days=1)
     async with factory() as db:
         owner = resolve_user_uuid("user_a")
         revs3, _ = await reschedule_service._compute_db_source_revisions(
@@ -1381,11 +1385,12 @@ async def test_u2_be_18_se_04_05_expand_horizon_ai_decompose_enrich_and_calendar
                 allowed_task_ids=[task_id],
                 expected_base_schedule_revision=sched_rev3,
                 expected_source_revisions=ProposalSourceRevisions.model_validate(revs3.model_dump()),
-                request_text="Dời sang mai",
+                request_text=f"Dời sang ngày {move_date:%d/%m/%Y}",
             ),
             now=now + timedelta(hours=1, minutes=2),
         )
         assert len(prop_move.proposed_changes.sessions_to_move) >= 1
+        assert prop_move.proposed_changes.sessions_to_move[0].to_start.astimezone(UTC).date() == move_date
 
     async with factory() as db:
         approved_move = await reschedule_service.approve_proposal(
