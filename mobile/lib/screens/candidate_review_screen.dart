@@ -958,6 +958,24 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         .toList();
     final unexpandedScope = candidate.unexpandedScope?.trim() ?? '';
     final deficit = (candidate.feasibility['deficit_seconds'] as num?)?.ceil() ?? 0;
+    final requiredSeconds = (feasibility['required_seconds'] as num?)?.toInt();
+    final unscheduledSeconds =
+        (feasibility['unscheduled_seconds'] as num?)?.toInt() ?? 0;
+    final rawBreakdown = feasibility['breakdown'];
+    final breakdownSummaryLines =
+        rawBreakdown is Map && rawBreakdown['summary_lines'] is List
+            ? (rawBreakdown['summary_lines'] as List)
+                .whereType<String>()
+                .map((e) => e.trim())
+                .where((e) => e.isNotEmpty)
+                .toList(growable: false)
+            : const <String>[];
+    final blockingMessages =
+        (feasibility['blocking_reasons'] as List? ?? const [])
+            .whereType<Map>()
+            .map((r) => (r['message'] as String?)?.trim() ?? '')
+            .where((m) => m.isNotEmpty)
+            .toList(growable: false);
     final hasRemainder =
         unexpandedScope.isNotEmpty || stepsWithoutFullSchedule.isNotEmpty;
     final hasPastSession = CandidateReviewScreen.hasPastSession(candidate, now);
@@ -971,24 +989,41 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
             .where((s) => s['client_step_key'] == step['client_step_key']);
 
     final timing = CandidateTiming.scheduled(candidate.sessions);
+    final isFullyScheduled = candidate.isFeasible &&
+        candidate.sessions.isNotEmpty &&
+        feasibility['fully_scheduled'] != false &&
+        unscheduledSeconds <= 0;
+    var remainingSeconds = 0;
+    if (!isFullyScheduled) {
+      if (unscheduledSeconds > 0) {
+        remainingSeconds = unscheduledSeconds;
+      } else {
+        // Chỉ cộng phần chưa xếp vào ước lượng toàn kế hoạch (#150).
+        // Không cộng lại toàn bộ bước đã có một phần lịch.
+        for (final step in candidate.steps) {
+          final key = step['client_step_key'];
+          if (scheduledKeys.contains(key) && !unscheduledKeys.contains(key)) {
+            continue;
+          }
+          final estimate = CandidateTiming.estimatedSeconds(step);
+          final booked = CandidateTiming.scheduled(sessionsOf(step));
+          final remaining = estimate - (booked.seconds - booked.restSeconds);
+          if (remaining > 0) remainingSeconds += remaining;
+        }
+      }
+    }
+    final effectiveScheduledSeconds =
+        (isFullyScheduled && requiredSeconds != null && requiredSeconds > 0)
+            ? requiredSeconds
+            : timing.seconds;
+    final planTotalSeconds =
+        (isFullyScheduled && requiredSeconds != null && requiredSeconds > 0)
+            ? requiredSeconds
+            : (timing.seconds + remainingSeconds);
     final scheduledLabel = candidate.sessions.isEmpty
         ? 'Chưa xếp phiên'
-        : '${candidate.sessions.length} phiên · ${timing.duration}';
-    // Chỉ cộng phần chưa xếp vào ước lượng toàn kế hoạch (#150).
-    // Không cộng lại toàn bộ bước đã có một phần lịch.
-    var remainingSeconds = 0;
-    for (final step in candidate.steps) {
-      final key = step['client_step_key'];
-      if (scheduledKeys.contains(key) && !unscheduledKeys.contains(key)) {
-        continue;
-      }
-      final estimate = CandidateTiming.estimatedSeconds(step);
-      final booked = CandidateTiming.scheduled(sessionsOf(step));
-      final remaining = estimate - (booked.seconds - booked.restSeconds);
-      if (remaining > 0) remainingSeconds += remaining;
-    }
-    final planDuration =
-        CandidateTiming.label(timing.seconds + remainingSeconds);
+        : '${candidate.sessions.length} phiên · ${CandidateTiming.label(effectiveScheduledSeconds)}';
+    final planDuration = CandidateTiming.label(planTotalSeconds);
     final speech = CandidateReviewScreen.speechFor(
       task,
       candidate,
@@ -1099,9 +1134,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                   ),
                 ],
               ),
-              if (remainingSeconds > 0 && timing.seconds > 0)
+              if (remainingSeconds > 0 && effectiveScheduledSeconds > 0)
                 Text(
-                  'Đã xếp ${timing.duration} trong tổng số $planDuration dự kiến.',
+                  'Đã xếp ${CandidateTiming.label(effectiveScheduledSeconds)} trong tổng số $planDuration dự kiến.',
                   style: textTheme.bodyMedium,
                 ),
               if (timing.restSeconds > 0)
@@ -1187,6 +1222,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                                 candidate: candidate,
                                 timing: timing,
                                 remainingSeconds: remainingSeconds,
+                                backendSummaryLines: breakdownSummaryLines,
                               ),
                               style: textTheme.bodySmall?.copyWith(
                                 color: palette.onSurfaceVariant,
@@ -1257,31 +1293,44 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                     ),
                   );
                 }),
-              if (hasRemainder || deficit > 0) ...[
+              if (hasRemainder ||
+                  deficit > 0 ||
+                  unscheduledSeconds > 0 ||
+                  blockingMessages.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 MelbelCard(
                   padding: const EdgeInsets.all(14),
                   tone: MelbelCardTone.amber,
                   elevated: false,
                   flatSpecShadow: false,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Phần chưa có lịch',
-                        style: textTheme.titleSmall?.copyWith(
-                          color: palette.onAmberSoft,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      if (deficit > 0)
+                  child: Builder(builder: (context) {
+                    final String? primaryShortageText = blockingMessages
+                            .isNotEmpty
+                        ? blockingMessages.first
+                        : deficit > 0
+                            ? 'Còn thiếu ${CandidateTiming.label(deficit)} trước hạn chót.'
+                            : unscheduledSeconds > 0
+                                ? 'Còn ${CandidateTiming.label(unscheduledSeconds)} chưa xếp vào khung giờ rảnh.'
+                                : null;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                         Text(
-                          'Còn thiếu ${CandidateTiming.label(deficit)} trước hạn chót.',
-                          style: textTheme.bodyMedium?.copyWith(
+                          'Phần chưa có lịch',
+                          style: textTheme.titleSmall?.copyWith(
                             color: palette.onAmberSoft,
-                            fontWeight: FontWeight.w700,
                           ),
                         ),
+                        const SizedBox(height: 6),
+                        if (primaryShortageText != null)
+                          Text(
+                            primaryShortageText,
+                            key: const ValueKey('candidate-deficit-reason'),
+                            style: textTheme.bodyMedium?.copyWith(
+                              color: palette.onAmberSoft,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                       if (unexpandedScope.isNotEmpty)
                         Text(
                           'Chưa chia thành bước: $unexpandedScope',
@@ -1325,8 +1374,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                             ),
                           );
                         }),
-                    ],
-                  ),
+                      ],
+                    );
+                  }),
                 ),
               ],
               if (candidate.isPartiallyDecomposed) ...[
@@ -1616,7 +1666,15 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     required PlanCandidateModel candidate,
     required CandidateTiming timing,
     required int remainingSeconds,
+    List<String> backendSummaryLines = const [],
   }) {
+    if (backendSummaryLines.isNotEmpty) {
+      return [
+        ...backendSummaryLines,
+        if (timing.mismatch)
+          'Thời lượng phiên và khung giờ chưa khớp. Bạn kiểm tra lại trước khi chốt nhé.',
+      ].join('\n');
+    }
     return [
       if (timing.restSeconds > 0)
         'Tổng đã tính cả thời gian nghỉ trong phiên.'
@@ -1744,6 +1802,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     // chọn cũ không được áp lên phương án mới.
     final openedOn = _candidateKey(task.candidate);
     final deficitSeconds = (feasibility['deficit_seconds'] as num?)?.toInt();
+    final unscheduledSeconds =
+        (feasibility['unscheduled_seconds'] as num?)?.toInt();
     final requiredSeconds = (feasibility['required_seconds'] as num?)?.toInt();
     final availableSeconds =
         (feasibility['available_seconds'] as num?)?.toInt();
@@ -1767,6 +1827,11 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     final blockingReasons = (feasibility['blocking_reasons'] as List? ?? const [])
         .whereType<Map>()
         .toList(growable: false);
+    final blockingReasonMessages = [
+      for (final r in blockingReasons)
+        if ((r['message'] as String?)?.trim().isNotEmpty == true)
+          (r['message'] as String).trim(),
+    ];
     final calendarUnavailableReason = blockingReasons
         .where((r) => r['code'] == 'CALENDAR_UNAVAILABLE')
         .firstOrNull;
@@ -1808,6 +1873,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
           deficitSeconds: deficitSeconds,
           requiredSeconds: requiredSeconds,
           availableSeconds: availableSeconds,
+          unscheduledSeconds: unscheduledSeconds,
+          blockingReasons: blockingReasonMessages,
           unscheduledStepTitles: unscheduledStepTitles,
           deadlineLabel: task.deadline == null
               ? null

@@ -20,12 +20,19 @@ import 'voice_service.dart';
 
 /// Kết quả chép lời từ Backend.
 class TwoTierTranscript {
-  const TwoTierTranscript({required this.text, this.lowConfidence = false});
+  const TwoTierTranscript({
+    required this.text,
+    this.lowConfidence = false,
+    this.checkInHint,
+  });
 
   final String text;
 
   /// Backend báo độ tin cậy thấp → UI nên cho người dùng xem/sửa chữ.
   final bool lowConfidence;
+
+  /// Gợi ý tiến độ check-in UF5 (chỉ có khi `lowConfidence == false`).
+  final CheckInVoiceHint? checkInHint;
 }
 
 /// Backend không chép được → UI chuyển sang nghe trực tiếp trên máy.
@@ -92,6 +99,7 @@ class TwoTierSttService {
         return TwoTierTranscript(
           text: result.text,
           lowConfidence: result.lowConfidence,
+          checkInHint: result.lowConfidence ? null : result.checkInHint,
         );
       } on ApiException catch (error) {
         // transcribeM4a báo chữ rỗng bằng ApiException không mã → gắn mã

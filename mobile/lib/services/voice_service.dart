@@ -16,6 +16,46 @@ import 'voice_playback_service.dart';
 
 export 'voice_endpointing.dart';
 
+/// Gợi ý tiến độ từ Backend `/api/v1/voice/transcriptions` khi `purpose=uf5_checkin`.
+/// Mobile chỉ dùng để điền sẵn màn xác nhận, không tự lưu check-in.
+class CheckInVoiceHint {
+  const CheckInVoiceHint({
+    required this.sessionOutcome,
+    required this.completedPercent,
+    required this.remainingPercent,
+    required this.remainingNote,
+  });
+
+  final String sessionOutcome;
+  final int completedPercent;
+  final int remainingPercent;
+  final String remainingNote;
+
+  static CheckInVoiceHint? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final outcome = (raw['session_outcome'] as String?)?.trim() ?? '';
+    final completed = (raw['completed_percent'] as num?)?.toInt();
+    final remaining = (raw['remaining_percent'] as num?)?.toInt();
+    final note = (raw['remaining_note'] as String?)?.trim() ?? '';
+    if (outcome != 'partial' ||
+        completed == null ||
+        remaining == null ||
+        completed < 1 ||
+        completed > 99 ||
+        remaining < 1 ||
+        remaining > 99 ||
+        note.isEmpty) {
+      return null;
+    }
+    return CheckInVoiceHint(
+      sessionOutcome: outcome,
+      completedPercent: completed,
+      remainingPercent: remaining,
+      remainingNote: note,
+    );
+  }
+}
+
 /// DTO kết quả phiên âm từ Backend (`/api/v1/voice/transcriptions`).
 class VoiceTranscriptionResult {
   const VoiceTranscriptionResult({
@@ -23,19 +63,25 @@ class VoiceTranscriptionResult {
     this.inputSource = 'voice',
     this.lowConfidence = false,
     this.thoughtId,
+    this.checkInHint,
   });
 
   final String text;
   final String inputSource;
   final bool lowConfidence;
   final String? thoughtId;
+  final CheckInVoiceHint? checkInHint;
 
   factory VoiceTranscriptionResult.fromJson(Map<String, dynamic> json) {
+    final lowConfidence = json['low_confidence'] == true;
     return VoiceTranscriptionResult(
       text: (json['text'] as String?)?.trim() ?? '',
       inputSource: json['input_source'] as String? ?? 'voice',
-      lowConfidence: json['low_confidence'] == true,
+      lowConfidence: lowConfidence,
       thoughtId: json['thought_id'] as String?,
+      checkInHint: lowConfidence
+          ? null
+          : CheckInVoiceHint.tryFromJson(json['checkin_hint']),
     );
   }
 }

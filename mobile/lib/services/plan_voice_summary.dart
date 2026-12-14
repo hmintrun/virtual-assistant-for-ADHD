@@ -156,30 +156,35 @@ class PlanVoiceSummary {
       // Giờ rảnh đến từ lịch hằng tuần / Google Calendar, không có khung sửa tay.
       parts.add('Giờ rảnh lấy theo lịch rảnh của bạn.');
     }
+    // Đọc đủ các câu hỏi đang chặn (gộp 1 vòng như UF1), tối đa 3 câu cho ngắn;
+    // loại bỏ câu trùng hoặc hỏi lại đúng trường vừa nêu trong "Bạn còn thiếu...".
+    final questions = _dedupeRecapQuestions(
+      [reviewQuestion ?? '', ...reviewQuestions],
+      missingFields: {
+        if (cleanTitle.isEmpty) 'title',
+        if (cleanScope.isEmpty) 'scope',
+        if (slots.isEmpty && !hasAvailability) 'availability',
+        if (deadline == null) 'time_constraint',
+      },
+    );
+    final hasSpecificAvailabilityPrompt = questions.any((q) {
+      final lower = q.toLowerCase();
+      return _preservesAvailabilityDetail(lower) &&
+          (lower.contains('rảnh') || lower.contains('bắt đầu lúc'));
+    });
     final missing = [
       if (cleanTitle.isEmpty) 'tên công việc',
       if (cleanScope.isEmpty) 'phạm vi',
-      if (slots.isEmpty && !hasAvailability) 'giờ rảnh',
+      if (slots.isEmpty && !hasAvailability && !hasSpecificAvailabilityPrompt)
+        'giờ rảnh',
       if (deadline == null) 'hạn chót',
     ];
-    final missingFields = <String>{
-      if (cleanTitle.isEmpty) 'title',
-      if (cleanScope.isEmpty) 'scope',
-      if (slots.isEmpty && !hasAvailability) 'availability',
-      if (deadline == null) 'time_constraint',
-    };
     if (missing.isNotEmpty) {
       final list = missing.length == 1
           ? missing.single
           : '${missing.sublist(0, missing.length - 1).join(', ')} và ${missing.last}';
       parts.add('Bạn còn thiếu $list.');
     }
-    // Đọc đủ các câu hỏi đang chặn (gộp 1 vòng như UF1), tối đa 3 câu cho ngắn;
-    // loại bỏ câu trùng hoặc hỏi lại đúng trường vừa nêu trong "Bạn còn thiếu...".
-    final questions = _dedupeRecapQuestions(
-      [reviewQuestion ?? '', ...reviewQuestions],
-      missingFields: missingFields,
-    );
     parts.addAll(questions);
     final readyPrompt = isFeasibilityAdjustment
         ? (hasPendingChanges
@@ -196,8 +201,10 @@ class PlanVoiceSummary {
         'Bạn còn thiếu ',
         'Hạn chót ',
         'Giờ rảnh ',
+        'Tối nay ',
         'Bạn muốn bắt đầu lúc ',
         'Bạn rảnh đến ',
+        'Bạn rảnh từ ',
       ],
     );
   }
@@ -240,16 +247,19 @@ class PlanVoiceSummary {
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
 
+  static bool _preservesAvailabilityDetail(String lower) => RegExp(
+        r'(?:\d+\s*(?:h|giờ|:)|(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười) giờ|\b(?:tối\s+nay|sáng\s+nay|chiều\s+nay|trưa\s+nay|hôm\s+nay|ngày\s+mai|sáng\s+mai|chiều\s+mai|tối\s+mai)\b|ngày\s+\d{1,2}/\d{1,2})',
+      ).hasMatch(lower);
+
   static bool _isRedundantMissingFieldPrompt(
     String sentence,
     Set<String> missingFields,
   ) {
     final lower =
         sentence.toLowerCase().replaceAll('kết quả hoặc sản phẩm', '');
-    // “Rảnh từ 22h30 đến mấy giờ?” giữ lại dữ kiện đã nghe. Chỉ bỏ
-    // câu hỏi chung trùng với các trường vừa được liệt kê là còn thiếu.
-    if (RegExp(r'(?:\d+\s*(?:h|giờ|:)|(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười) giờ)')
-        .hasMatch(lower)) {
+    // “Rảnh từ 22h30 đến mấy giờ?” hoặc “Tối nay bạn rảnh từ mấy giờ đến mấy giờ?”
+    // giữ lại dữ kiện đã nghe. Chỉ bỏ câu hỏi chung trùng với các trường vừa nêu.
+    if (_preservesAvailabilityDetail(lower)) {
       return false;
     }
     const keepKeywords = [

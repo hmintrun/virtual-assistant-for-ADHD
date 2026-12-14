@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../core/theme.dart';
 import '../core/responsive_layout.dart';
+import '../services/candidate_timing.dart';
 import '../services/voice_playback_service.dart';
 import '../models/focus_session_model.dart';
 import '../models/task_model.dart';
@@ -824,6 +825,8 @@ class FeasibilityScreen extends StatefulWidget {
     this.deficitSeconds,
     this.requiredSeconds,
     this.availableSeconds,
+    this.unscheduledSeconds,
+    this.blockingReasons = const [],
     this.unscheduledStepTitles = const [],
     this.deadlineLabel,
     this.currentDeadline,
@@ -842,6 +845,8 @@ class FeasibilityScreen extends StatefulWidget {
   final int? deficitSeconds;
   final int? requiredSeconds;
   final int? availableSeconds;
+  final int? unscheduledSeconds;
+  final List<String> blockingReasons;
   final List<String> unscheduledStepTitles;
   final String? deadlineLabel;
   final DateTime? currentDeadline;
@@ -902,29 +907,47 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
     final availSec = widget.availableSeconds ??
         (netSeconds is num ? netSeconds.toInt() : null);
     final defSec = widget.deficitSeconds;
-    final hasRoundingMismatch = reqSec != null &&
-        availSec != null &&
-        defSec != null &&
-        defSec > 0 &&
-        widget.requiredMinutes != null &&
-        available != null &&
-        deficit != null &&
-        (widget.requiredMinutes! - available != deficit);
-    final summary = hasRoundingMismatch
-        ? [
-            'Cần ${_formatExactDuration(reqSec)}',
-            'Rảnh ${_formatExactDuration(availSec)}',
-            'Thiếu ${_formatExactDuration(defSec)}',
-          ]
-        : [
-            if (widget.requiredMinutes != null) 'Cần ${widget.requiredMinutes} phút',
-            if (available != null) 'Rảnh $available phút',
-            if (deficit != null && deficit > 0) 'Thiếu $deficit phút',
-          ];
+    final unschedSec = widget.unscheduledSeconds;
+    final summary = <String>[
+      if (reqSec != null && reqSec > 0)
+        'Cần ${_formatExactDuration(reqSec)}'
+      else if (widget.requiredMinutes != null && widget.requiredMinutes! > 0)
+        'Cần ${widget.requiredMinutes} phút',
+      if (availSec != null && availSec >= 0)
+        'Rảnh ${_formatExactDuration(availSec)}'
+      else if (available != null)
+        'Rảnh $available phút',
+      if (defSec != null && defSec > 0)
+        'Thiếu ${_formatExactDuration(defSec)}'
+      else if (defSec == null && deficit != null && deficit > 0)
+        'Thiếu $deficit phút'
+      else if (unschedSec != null && unschedSec > 0)
+        'Chưa xếp ${_formatExactDuration(unschedSec)}',
+    ];
+    final primaryReason = widget.blockingReasons
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .firstOrNull ??
+        widget.breakdownSummaryLines
+            .map((e) => e.trim())
+            .where((e) {
+              final lower = e.toLowerCase();
+              return lower.contains('thiếu') ||
+                  lower.contains('chưa xếp') ||
+                  lower.contains('chuyển tiếp') ||
+                  lower.contains('chia vụn') ||
+                  lower.contains('vượt quá');
+            })
+            .firstOrNull;
     final availabilityHints = [
       if (dailyExtra != null && dailyExtra > 0)
         'Thêm khoảng $dailyExtra phút rảnh/ngày',
-      if (deficit != null && deficit > 0) 'Tổng thiếu $deficit phút',
+      if (defSec != null && defSec > 0)
+        'Tổng thiếu ${_formatExactDuration(defSec)}'
+      else if (defSec == null && deficit != null && deficit > 0)
+        'Tổng thiếu $deficit phút'
+      else if (unschedSec != null && unschedSec > 0)
+        'Chưa xếp ${_formatExactDuration(unschedSec)} · Mở khung dài hơn',
     ];
     final keepSubtitle = widget.canConfirmPartial
         ? (widget.scheduledSessionCount > 0
@@ -990,19 +1013,36 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
             padding: MelbelLayout.pageInsets(context,
                 top: MelbelMetrics.pageTop, bottom: 24),
             children: [
-              if (summary.isNotEmpty) ...[
+              if (summary.isNotEmpty || primaryReason != null) ...[
                 MelbelCard(
                   key: const ValueKey('feasibility-rationale-card'),
                   tone: MelbelCardTone.amber,
                   elevated: false,
                   borderRadius: MelbelMetrics.miniCardRadius,
                   padding: const EdgeInsets.all(12),
-                  child: Text(
-                    summary.join(' · '),
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      color: context.melbel.onAmberSoft,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (summary.isNotEmpty)
+                        Text(
+                          summary.join(' · '),
+                          style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                            color: context.melbel.onAmberSoft,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      if (primaryReason != null) ...[
+                        if (summary.isNotEmpty) const SizedBox(height: 6),
+                        Text(
+                          primaryReason,
+                          key: const ValueKey('feasibility-blocking-reason'),
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: context.melbel.onAmberSoft,
+                            height: 1.4,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -1242,9 +1282,9 @@ class UnconfirmedPlanScreen extends StatelessWidget {
         : candidate.isFeasible
             ? 'Có thể xếp lịch'
             : deficit > 0
-                ? 'Còn thiếu ${(deficit / 60).ceil()} phút trước hạn — bạn có thể nới hạn hoặc giảm phạm vi sau.'
+                ? 'Còn thiếu ${CandidateTiming.label(deficit)} trước hạn — bạn có thể nới hạn hoặc giảm phạm vi sau.'
                 : unscheduled > 0
-                    ? 'Còn ${(unscheduled / 60).ceil()} phút chưa xếp vào giờ rảnh — lịch chính thức chưa thay đổi.'
+                    ? 'Còn ${CandidateTiming.label(unscheduled)} chưa xếp vào giờ rảnh — lịch chính thức chưa thay đổi.'
                     : 'Chưa thể xếp lịch với giờ rảnh hiện tại';
 
     final palette = context.melbel;

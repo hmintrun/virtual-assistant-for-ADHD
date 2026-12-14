@@ -19,6 +19,7 @@ import '../services/lock_screen_service.dart';
 import '../services/pre_session_reminder_sync.dart';
 import '../services/schedule_service.dart';
 import '../services/voice_playback_service.dart';
+import '../services/voice_service.dart' show CheckInVoiceHint;
 import '../widgets/countdown_timer_widget.dart';
 import '../widgets/melbel_budget_breakdown.dart';
 import '../widgets/melbel_ui.dart';
@@ -250,16 +251,28 @@ class FocusReviewPage extends StatelessWidget {
       );
 }
 
+class UnfinishedReviewResult {
+  const UnfinishedReviewResult({
+    required this.outcome,
+    required this.remainingNote,
+  });
+
+  final String outcome;
+  final String remainingNote;
+}
+
 class UnfinishedReviewScreen extends StatefulWidget {
   const UnfinishedReviewScreen({
     required this.session,
     this.halfRemaining = false,
+    this.checkInHint,
     this.listener,
     super.key,
   });
 
   final FocusSessionInfo session;
   final bool halfRemaining;
+  final CheckInVoiceHint? checkInHint;
   final PlanCommandListener? listener;
 
   @override
@@ -401,7 +414,10 @@ class _UnfinishedReviewScreenState extends State<UnfinishedReviewScreen>
   }
 
   static const _half = 'Còn khoảng nửa';
-  late String? _estimate = widget.halfRemaining ? _half : null;
+  late String? _estimate =
+      (widget.halfRemaining || widget.checkInHint?.remainingPercent == 50)
+          ? _half
+          : null;
 
   @override
   void dispose() {
@@ -422,10 +438,17 @@ class _UnfinishedReviewScreenState extends State<UnfinishedReviewScreen>
   Widget build(BuildContext context) {
     final busyVoice = _listening || _starting || _listener.isProcessing;
     final statusNotice = _listener.statusNotice?.value;
+    final hint = widget.checkInHint;
+    final hasConfirmedHint = hint != null && _estimate == _half;
     return FocusReviewPage(
       title: 'Chưa xong',
       children: [
-        if (widget.halfRemaining && _estimate == _half)
+        if (hasConfirmedHint)
+          ReviewHeader(
+            'Đã làm ${hint.completedPercent}%, còn ${hint.remainingPercent}%',
+            'Xác nhận tiến độ này hoặc chỉnh lại trước khi ghi nhận.',
+          )
+        else if (widget.halfRemaining && _estimate == _half)
           const ReviewHeader(
             'Còn khoảng một nửa',
             'Bạn có thể chỉnh lại trước khi ghi nhận.',
@@ -434,6 +457,20 @@ class _UnfinishedReviewScreenState extends State<UnfinishedReviewScreen>
           const ReviewHeader(
               'Còn bao nhiêu việc?', 'Bạn có thể ước lượng hoặc để trống.'),
         ReviewSessionCard(session: widget.session),
+        if (hasConfirmedHint)
+          MelbelCard(
+            key: const ValueKey('checkin-hint-confirmation-summary'),
+            tone: MelbelCardTone.sage,
+            elevated: false,
+            flatSpecShadow: false,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Text(
+              hint.remainingNote,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+          ),
         Wrap(
           spacing: 8,
           children: [
@@ -476,12 +513,26 @@ class _UnfinishedReviewScreenState extends State<UnfinishedReviewScreen>
           label: 'Ghi nhận tiến độ',
           onPressed: busyVoice
               ? null
-              : () => Navigator.pop(
-                  context,
-                  [
-                    if (_estimate != null) _estimate!,
-                    if (_note.text.trim().isNotEmpty) _note.text.trim()
-                  ].join(' · ')),
+              : () {
+                  final extra = _note.text.trim();
+                  final outcome =
+                      hasConfirmedHint ? hint.sessionOutcome : 'incomplete';
+                  final remainingNote = hasConfirmedHint
+                      ? (extra.isEmpty
+                          ? hint.remainingNote
+                          : '${hint.remainingNote} · $extra')
+                      : [
+                          if (_estimate != null) _estimate!,
+                          if (extra.isNotEmpty) extra,
+                        ].join(' · ');
+                  Navigator.pop(
+                    context,
+                    UnfinishedReviewResult(
+                      outcome: outcome,
+                      remainingNote: remainingNote,
+                    ),
+                  );
+                },
         ),
       ],
     );

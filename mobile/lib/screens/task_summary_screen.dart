@@ -463,6 +463,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         await _saveDraft(fromVoice: true);
         return;
       case PlanVoiceIntent.unclear:
+        final trimmed = transcript.trim();
+        if (!task.canPlan &&
+            RegExp(
+              r'^(?:hôm\s+nay|tối\s+nay|sáng\s+nay|chiều\s+nay|trưa\s+nay|ngày\s+mai|mai|sáng\s+mai|chiều\s+mai|tối\s+mai)[.!]?$',
+              caseSensitive: false,
+            ).hasMatch(trimmed)) {
+          break;
+        }
         await _say(PlanVoiceSummary.unclearPrompt);
         return;
       case PlanVoiceIntent.needsDetail:
@@ -735,11 +743,29 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     unawaited(_hush());
   }
 
-  DateTime? _suggestedStart(TaskProvider task) =>
-      task.hasAvailability || task.availabilityCleared || task.hasConflict
-          ? null
-          : availabilityStartHint(task.inputText,
-              now: _currentNow(), deadline: task.deadline);
+  DateTime? _suggestedStart(TaskProvider task) {
+    if (task.hasAvailability || task.availabilityCleared || task.hasConflict) {
+      return null;
+    }
+    final now = _currentNow();
+    for (final issue in task.draft?.clarificationIssues ?? const <JsonMap>[]) {
+      if (issue['blocking'] != true || !isAvailabilityClarificationIssue(issue)) {
+        continue;
+      }
+      final q = (issue['question'] ?? issue['message'])?.toString() ?? '';
+      final fromQuestion = availabilityStartHintFromQuestion(
+        q,
+        now: now,
+        deadline: task.deadline,
+      );
+      if (fromQuestion != null) return fromQuestion;
+    }
+    return availabilityStartHint(
+      task.inputText,
+      now: now,
+      deadline: task.deadline,
+    );
+  }
 
   Future<void> _pickAvailability(TaskProvider task) async {
     _pauseVoiceForOverlay();
@@ -1313,10 +1339,19 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final highContrast = MediaQuery.highContrastOf(context);
     final editableSlots = task.editableAvailabilitySlots;
+    final serverHasAnchoredAvailabilityHint = editableSlots.isEmpty &&
+        (clarificationPlan.missingHintsByField['availability']?.any(
+              (q) => RegExp(
+                r'\d+\s*(?:h|giờ|:)|tối\s+nay|sáng\s+nay|chiều\s+nay|hôm\s+nay|ngày\s+mai|ngày\s+\d{1,2}/\d{1,2}',
+                caseSensitive: false,
+              ).hasMatch(q),
+            ) ??
+            false);
     final startHint = editableSlots.isEmpty ? _suggestedStart(task) : null;
-    final startQuestion = startHint == null
-        ? null
-        : 'Bạn muốn bắt đầu lúc ${PlanVoiceSummary.spokenMoment(startHint, _currentNow())}. Bạn rảnh đến mấy giờ?';
+    final startQuestion =
+        (startHint != null && !serverHasAnchoredAvailabilityHint)
+            ? 'Bạn muốn bắt đầu lúc ${PlanVoiceSummary.spokenMoment(startHint, _currentNow())}. Bạn rảnh đến mấy giờ?'
+            : null;
     final conflictIndex = editableSlots.indexWhere(task.hasCalendarConflict);
     final canUseQuickDefaults = !task.canPlan &&
         (scopeText.isEmpty || task.deadline == null || !task.hasAvailability);
@@ -1675,7 +1710,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                         if (editableSlots.isEmpty) ...[
                                           const SizedBox(height: 2),
                                           Text(
-                                            startQuestion ?? task.availabilitySummary,
+                                            startQuestion ??
+                                                task.availabilitySummary,
                                             style:
                                                 textTheme.bodySmall?.copyWith(
                                               color: palette.onSurfaceVariant,

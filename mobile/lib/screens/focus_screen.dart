@@ -721,7 +721,12 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             'Chưa nghe rõ. Bạn nói lại hoặc chọn thẻ nhé.');
         return;
       }
-      await _handleCheckInTranscript(focus, session, result.text);
+      await _handleCheckInTranscript(
+        focus,
+        session,
+        result.text,
+        checkInHint: result.checkInHint,
+      );
     } on SttCancelled {
       if (current()) setState(() => _checkInVoiceHint = null);
     } on SttNeedsOnDeviceFallback catch (e) {
@@ -749,9 +754,21 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   Future<void> _handleCheckInTranscript(
     FocusProvider focus,
     FocusSessionInfo session,
-    String transcript,
-  ) async {
+    String transcript, {
+    CheckInVoiceHint? checkInHint,
+  }) async {
     if (ModalRoute.isCurrentOf(context) == false || focus.runCommandBusy) return;
+    if (checkInHint != null) {
+      setState(() => _checkInVoiceHint = null);
+      await _reviewOutcome(
+        focus,
+        session,
+        checkInHint.sessionOutcome,
+        halfRemaining: checkInHint.remainingPercent == 50,
+        checkInHint: checkInHint,
+      );
+      return;
+    }
     final outcome = parseCheckInVoiceOutcome(transcript);
     if (outcome == null) {
       setState(() {
@@ -2900,6 +2917,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     FocusSessionInfo session,
     String outcome, {
     bool halfRemaining = false,
+    CheckInVoiceHint? checkInHint,
   }) async {
     _cancelCheckInVoice();
     await focus.stopVoicePlayback();
@@ -2991,26 +3009,30 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       });
       return;
     }
+    var effectiveOutcome = outcome;
     String? note;
-    if (outcome == 'incomplete') {
+    if (outcome == 'incomplete' || outcome == 'partial') {
       final runId = focus.serverRunId;
-      note = await Navigator.of(context).push<String>(
+      final review = await Navigator.of(context).push<UnfinishedReviewResult>(
         MaterialPageRoute(
           builder: (_) => UnfinishedReviewScreen(
             session: session,
             halfRemaining: halfRemaining,
+            checkInHint: checkInHint,
           ),
         ),
       );
       if (!mounted ||
-          note == null ||
+          review == null ||
           focus.session?.sessionId != session.sessionId ||
           runId != focus.serverRunId ||
           !focus.canAnswerCheckIn) {
         return;
       }
+      effectiveOutcome = review.outcome;
+      note = review.remainingNote;
     }
-    await focus.answerCheckIn(outcome, remainingNote: note);
+    await focus.answerCheckIn(effectiveOutcome, remainingNote: note);
     if (!mounted) return;
     if (focus.runError != null) {
       showMelbelSnackBar(context, focus.runError!);
