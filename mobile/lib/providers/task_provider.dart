@@ -159,6 +159,7 @@ class TaskProvider extends ChangeNotifier {
   bool _isVoiceLowConfidence = false;
   String _scope = '';
   DateTime? _deadline;
+  DateTime? _preferredDay;
   List<AvailabilitySlot> _availabilitySlots = const [];
   List<AvailabilitySlot> _previousClearedSlots = const [];
   bool _draftSaved = false;
@@ -194,6 +195,7 @@ class TaskProvider extends ChangeNotifier {
   bool get isVoiceLowConfidence => _isVoiceLowConfidence;
   String get scope => _scope;
   DateTime? get deadline => _deadline;
+  DateTime? get preferredDay => _preferredDay;
   AvailabilitySlot? get availability =>
       _availabilitySlots.isEmpty ? null : _availabilitySlots.first;
   List<AvailabilitySlot> get availabilitySlots =>
@@ -766,6 +768,7 @@ class TaskProvider extends ChangeNotifier {
       _draftSaved = true;
       _scope = '';
       _deadline = null;
+      _preferredDay = null;
       _availabilitySlots = const [];
       _previousClearedSlots = const [];
       _confirmedTask = null;
@@ -1972,11 +1975,78 @@ class TaskProvider extends ChangeNotifier {
   static AvailabilitySlot defaultQuickAvailability({
     DateTime? deadline,
     DateTime? now,
+    DateTime? preferredDay,
   }) {
     final ref = now ?? DateTime.now();
     final vn = AvailabilitySlot._inVietnam(ref);
     final vnToday = DateTime.utc(vn.year, vn.month, vn.day);
     final deadlineUtc = deadline?.toUtc();
+
+    if (preferredDay != null) {
+      final vnPrefDay = DateTime.utc(
+        preferredDay.year,
+        preferredDay.month,
+        preferredDay.day,
+      );
+      final dlVnDay = deadlineUtc == null
+          ? null
+          : (() {
+              final dlVn = AvailabilitySlot._inVietnam(deadlineUtc);
+              return DateTime.utc(dlVn.year, dlVn.month, dlVn.day);
+            })();
+      final prefBeforeDeadlineDay =
+          dlVnDay == null || !vnPrefDay.isAfter(dlVnDay);
+      if (!vnPrefDay.isBefore(vnToday) && prefBeforeDeadlineDay) {
+        final candidates = vnPrefDay == vnToday
+            ? [
+                (
+                  start: vnPrefDay.add(const Duration(hours: 19 - 7, minutes: 30)),
+                  end: vnPrefDay.add(const Duration(hours: 21 - 7, minutes: 30)),
+                ),
+                (
+                  start: vnPrefDay.add(const Duration(hours: 14 - 7)),
+                  end: vnPrefDay.add(const Duration(hours: 16 - 7)),
+                ),
+                (
+                  start: vnPrefDay.add(const Duration(hours: 9 - 7)),
+                  end: vnPrefDay.add(const Duration(hours: 11 - 7)),
+                ),
+              ]
+            : [
+                (
+                  start: vnPrefDay.add(const Duration(hours: 9 - 7)),
+                  end: vnPrefDay.add(const Duration(hours: 11 - 7)),
+                ),
+                (
+                  start: vnPrefDay.add(const Duration(hours: 14 - 7)),
+                  end: vnPrefDay.add(const Duration(hours: 16 - 7)),
+                ),
+                (
+                  start: vnPrefDay.add(const Duration(hours: 19 - 7, minutes: 30)),
+                  end: vnPrefDay.add(const Duration(hours: 21 - 7, minutes: 30)),
+                ),
+              ];
+        for (final slot in candidates) {
+          if (slot.start.isAfter(ref) &&
+              (deadlineUtc == null || !slot.end.isAfter(deadlineUtc))) {
+            return AvailabilitySlot(start: slot.start, end: slot.end);
+          }
+        }
+        if (deadlineUtc != null &&
+            deadlineUtc.isAfter(ref) &&
+            dlVnDay == vnPrefDay) {
+          final dayFloor = vnPrefDay == vnToday
+              ? ref.toUtc().add(const Duration(minutes: 5))
+              : vnPrefDay.subtract(const Duration(hours: 7));
+          final desiredStart = deadlineUtc.subtract(const Duration(hours: 2));
+          final start =
+              desiredStart.isAfter(dayFloor) ? desiredStart : dayFloor;
+          if (deadlineUtc.isAfter(start)) {
+            return AvailabilitySlot(start: start, end: deadlineUtc);
+          }
+        }
+      }
+    }
 
     final tonightStart =
         vnToday.add(const Duration(hours: 19 - 7, minutes: 30));
@@ -2211,13 +2281,30 @@ class TaskProvider extends ChangeNotifier {
     final ref = now ?? DateTime.now();
     if (_deadline == null &&
         (!respectTextHints || !hasDateOrTimeHint(inputText))) {
-      setDeadline(defaultQuickDeadline(now: ref));
+      final pref = _preferredDay;
+      final todayLocal = DateTime(ref.year, ref.month, ref.day);
+      DateTime? prefDeadline;
+      if (pref != null &&
+          !DateTime(pref.year, pref.month, pref.day).isBefore(todayLocal)) {
+        final d18 = DateTime(pref.year, pref.month, pref.day, 18, 0);
+        if (d18.isAfter(ref)) {
+          prefDeadline = d18;
+        } else {
+          final d2330 = DateTime(pref.year, pref.month, pref.day, 23, 30);
+          if (d2330.isAfter(ref)) prefDeadline = d2330;
+        }
+      }
+      setDeadline(prefDeadline ?? defaultQuickDeadline(now: ref));
       changed = true;
     }
     if (!hasAvailability &&
         (!respectTextHints || !hasAvailabilityHint(inputText))) {
       addAvailabilitySlot(
-        defaultQuickAvailability(deadline: _deadline, now: ref),
+        defaultQuickAvailability(
+          deadline: _deadline,
+          now: ref,
+          preferredDay: _preferredDay,
+        ),
       );
       changed = true;
     }
@@ -2332,6 +2419,7 @@ class TaskProvider extends ChangeNotifier {
     if (_draft != null) {
       _scope = '';
       _deadline = null;
+      _preferredDay = null;
       _availabilitySlots = const [];
       _previousClearedSlots = const [];
       _availabilityCleared = false;
@@ -2372,6 +2460,14 @@ class TaskProvider extends ChangeNotifier {
     if (_deadline != value) _candidate = null;
     _deadline = value;
     _confirmed = false;
+    _changed();
+  }
+
+  void setPreferredDay(DateTime? value) {
+    final normalized =
+        value == null ? null : DateTime(value.year, value.month, value.day);
+    if (_preferredDay == normalized) return;
+    _preferredDay = normalized;
     _changed();
   }
 
@@ -2566,6 +2662,9 @@ class TaskProvider extends ChangeNotifier {
       _scope = data['scope'] as String? ?? '';
       final deadline = data['deadline'] as String?;
       _deadline = deadline == null ? null : DateTime.tryParse(deadline);
+      final preferredDay = data['preferred_day'] as String?;
+      _preferredDay =
+          preferredDay == null ? null : DateTime.tryParse(preferredDay);
       final rawSlots = data['availability_slots'];
       if (rawSlots is List && rawSlots.isNotEmpty) {
         _availabilitySlots = List<AvailabilitySlot>.unmodifiable(
@@ -2711,6 +2810,7 @@ class TaskProvider extends ChangeNotifier {
     _title = draft.title.isNotEmpty ? draft.title : (draft.rawInput ?? '');
     _scope = draft.scope;
     _deadline = null;
+    _preferredDay = null;
     _availabilitySlots = const [];
     _previousClearedSlots = const [];
     _availabilityCleared = false;
@@ -2782,6 +2882,7 @@ class TaskProvider extends ChangeNotifier {
     _isVoiceLowConfidence = false;
     _scope = '';
     _deadline = null;
+    _preferredDay = null;
     _availabilitySlots = const [];
     _previousClearedSlots = const [];
     _availabilityCleared = false;
@@ -2819,6 +2920,7 @@ class TaskProvider extends ChangeNotifier {
       'entry_source': _entrySource,
       'scope': _scope,
       'deadline': _deadline?.toIso8601String(),
+      'preferred_day': _preferredDay?.toIso8601String(),
       'availability_start': availability?.start.toIso8601String(),
       'availability_end': availability?.end.toIso8601String(),
       'availability_slots': [
