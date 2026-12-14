@@ -196,21 +196,11 @@ async def _add_session(db, ids, start, duration=780):
 
 
 @pytest.mark.parametrize(
-    "seconds,gap,trim",
-    [
-        (0, 900, 0),
-        (1, 900, 1),
-        (15, 900, 15),
-        (30, 900, 30),
-        (59, 900, 59),
-        (59.5, 900, 60),
-        (15, 914, 1),
-        (59, 960, 0),
-        (60, 900, None),
-        (1, 899, None),
-    ],
+    "seconds,gap",
+    [(0, 900), (1, 900), (15, 900), (30, 900), (59, 900), (59.5, 900),
+     (15, 914), (59, 960), (60, 900), (1, 899)],
 )
-async def test_start_minute_preserves_gap(scenario, seconds, gap, trim):
+async def test_start_minute_preserves_work_and_never_overlaps(scenario, seconds, gap):
     clock, factory, seed, request = scenario
     start = clock[0].replace(hour=23, minute=11)
     ids = await seed(start, start.replace(minute=59))
@@ -218,16 +208,11 @@ async def test_start_minute_preserves_gap(scenario, seconds, gap, trim):
     async with factory() as db:
         await _add_session(db, ids, other_start)
     clock[0] = start + timedelta(seconds=seconds)
-    if trim is None:
-        assert (await request(ids, *_start(ids, clock[0]), status=409))[
-            "code"
-        ] == "START_REQUIRES_REPLAN"
-        return
     run = await request(ids, *_start(ids, clock[0]), status=201)
     assert datetime.fromisoformat(run["started_at"]) == clock[0]
-    assert run["total_planned_seconds"] == 780 - trim
-    assert sum(seg["duration_seconds"] for seg in run["segments"]) == 780 - trim
-    assert datetime.fromisoformat(run["planned_ends_at"]) + timedelta(seconds=900) <= other_start
+    assert run["total_planned_seconds"] == 780
+    assert sum(seg["duration_seconds"] for seg in run["segments"]) == 780
+    assert datetime.fromisoformat(run["planned_ends_at"]) <= other_start
     async with factory() as db:
         original = await db.get(Session, ids["sess_id"])
         assert original.duration_seconds == 780

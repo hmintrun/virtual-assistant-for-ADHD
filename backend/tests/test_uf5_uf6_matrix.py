@@ -1969,7 +1969,9 @@ async def test_TC_E2E_01_incomplete_to_adaptive_reschedule_flow(
             yield session
 
     app.dependency_overrides[get_db] = _override_db
-    fixed_now = datetime(2026, 11, 2, 14, 25, 30, tzinfo=TZ_VN)
+    # #199 Chờ tới 14:27 để phiên 14:40 thực sự phải dời theo thời gian
+    # chuẩn bị khi xếp lại. Không dựa vào việc tự động cộng 30 phút.
+    fixed_now = datetime(2026, 11, 2, 14, 27, 30, tzinfo=TZ_VN)
     monkeypatch.setattr(reschedule_service, "_current_utc_now", lambda now=None: now or fixed_now)
 
     try:
@@ -2038,6 +2040,7 @@ async def test_TC_E2E_01_incomplete_to_adaptive_reschedule_flow(
             )
             assert r_prop.status_code == 201
             prop_data = r_prop.json()["data"]
+            assert prop_data["proposed_changes"]["sessions_to_move"]
             prop_id = prop_data["proposal_id"]
 
             # Bước 5: Duyệt proposal

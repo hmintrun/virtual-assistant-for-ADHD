@@ -8659,6 +8659,41 @@
         "title": "CheckInData",
         "description": "Bản ghi câu hỏi check-in và phản hồi giữa phiên / cuối phiên (O13)."
       },
+      "CheckInHint": {
+        "properties": {
+          "session_outcome": {
+            "type": "string",
+            "const": "partial",
+            "title": "Session Outcome"
+          },
+          "completed_percent": {
+            "type": "integer",
+            "maximum": 99.0,
+            "minimum": 1.0,
+            "title": "Completed Percent"
+          },
+          "remaining_percent": {
+            "type": "integer",
+            "maximum": 99.0,
+            "minimum": 1.0,
+            "title": "Remaining Percent"
+          },
+          "remaining_note": {
+            "type": "string",
+            "title": "Remaining Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_outcome",
+          "completed_percent",
+          "remaining_percent",
+          "remaining_note"
+        ],
+        "title": "CheckInHint",
+        "description": "Cách hiểu câu báo tiến độ, chỉ lưu khi người dùng xác nhận qua API check-in."
+      },
       "CheckInListResult": {
         "properties": {
           "items": {
@@ -14268,6 +14303,19 @@
           },
           "session": {
             "$ref": "#/components/schemas/SessionSnapshot"
+          },
+          "suggested_rest_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Rest Seconds",
+            "description": "Khoảng nghỉ gợi ý theo cài đặt, không chặn bắt đầu phiên."
           }
         },
         "additionalProperties": false,
@@ -17289,6 +17337,16 @@
             "type": "boolean",
             "title": "Low Confidence",
             "default": false
+          },
+          "checkin_hint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CheckInHint"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,

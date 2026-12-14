@@ -847,10 +847,11 @@ async def test_adv_p1_uf7_rebuild_after_reopen_and_reject_preserves_old_schedule
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delay_seconds", [30, 120])
 async def test_adv_p1_uf6_continuation_waiting_start_boundaries(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, delay_seconds: int,
 ) -> None:
-    """Kiểm tra biên gap_exceptions (120s immediate, 780s borrowed_break) & start sớm >15p khi start_continuation=False."""
+    """#199 Cho bắt đầu sau khi kết thúc phiên trước, chỉ chặn trùng giờ thực tế."""
     engine, factory, override_get_db = await _make_mem_db()
     app.dependency_overrides[get_db] = override_get_db
     t_end_run1 = datetime(2026, 11, 2, 14, 25, 0, tzinfo=VN_TZ)
@@ -1010,19 +1011,21 @@ async def test_adv_p1_uf6_continuation_waiting_start_boundaries(
             )
             new_sched_rev = appr_data["updated_schedule_revision"]
 
-            # Subcase A: Start sớm trước immediate gap 120s (14:25 + 30s = 14:25:30) -> bị chặn 409
+            # Trùng giây cuối của lượt đã chạy (14:24:59) dù lịch cũ đã được giải phóng.
             r_too_early = await client.post(
                 f"/api/v1/sessions/{cont_id}/start",
                 headers={**headers, "Idempotency-Key": f"idem-{uuid4()}"},
                 json={
                     "expected_schedule_revision": new_sched_rev,
                     "device_id": "dev-1",
-                    "requested_start_at": (t_end_run1 + timedelta(seconds=30)).isoformat(),
+                    "requested_start_at": (t_end_run1 - timedelta(seconds=1)).isoformat(),
                 },
             )
             assert r_too_early.status_code == 409
 
-            # Subcase B: Start sớm >15p trước sess2 trên session thường (lệch >900s) -> bị chặn 409
+            assert r_too_early.json()["error"]["code"] == "START_REQUIRES_REPLAN"
+
+            # Chạy phiên 2 lúc 14:30 sẽ trùng với phiên nối tiếp đã chốt 14:27–14:42.
             r_sess2_early = await client.post(
                 f"/api/v1/sessions/{sess2_id}/start",
                 headers={**headers, "Idempotency-Key": f"idem-{uuid4()}"},
@@ -1034,14 +1037,16 @@ async def test_adv_p1_uf6_continuation_waiting_start_boundaries(
             )
             assert r_sess2_early.status_code == 409
 
-            # Subcase C: Start đúng giờ 14:27 (cách sess2 780s, thỏa gap_exceptions) -> 201 Created
+            assert r_sess2_early.json()["error"]["code"] == "START_REQUIRES_REPLAN"
+
+            # Cả 14:25:30 và 14:27 đều không trùng. Khoảng nghỉ chỉ là gợi ý.
             r_ok = await client.post(
                 f"/api/v1/sessions/{cont_id}/start",
                 headers={**headers, "Idempotency-Key": f"idem-{uuid4()}"},
                 json={
                     "expected_schedule_revision": new_sched_rev,
                     "device_id": "dev-1",
-                    "requested_start_at": (t_end_run1 + timedelta(seconds=120)).isoformat(),
+                    "requested_start_at": (t_end_run1 + timedelta(seconds=delay_seconds)).isoformat(),
                 },
             )
             assert r_ok.status_code == 201, r_ok.text

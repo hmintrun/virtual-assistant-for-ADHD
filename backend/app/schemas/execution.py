@@ -93,6 +93,9 @@ class SettingsSnapshot(ApiModel):
 
     effective_revision: int = Field(ge=0)
     session: SessionSnapshot
+    suggested_rest_seconds: int | None = Field(
+        default=None, ge=0, description="Khoảng nghỉ gợi ý theo cài đặt, không chặn bắt đầu phiên."
+    )
 
 
 class CheckInData(ApiModel):

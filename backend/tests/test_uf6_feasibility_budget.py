@@ -20,7 +20,7 @@ from tests.test_phase1_uf6_uf7_non_ai_fixes import _auth_headers, _make_mem_env,
 NOW = datetime(2026, 12, 12, 16, 48, tzinfo=TZ_VN)
 
 
-async def plan(work, windows, *, copies=1, days=1, start_in=10):
+async def plan(work, windows, *, copies=1, days=1, start_in=10, request_text=None):
     engine = make_engine("sqlite+aiosqlite:///:memory:")
     try:
         async with engine.begin() as conn:
@@ -52,7 +52,7 @@ async def plan(work, windows, *, copies=1, days=1, start_in=10):
                 trigger_reason="user_reschedule",
                 target_task_id=task_id,
                 allowed_task_ids=[task_id],
-                request_text=None,
+                request_text=request_text,
                 allow_ai_rollback=False,
                 override_availability={
                     "timezone": "Asia/Ho_Chi_Minh",
@@ -125,15 +125,17 @@ def test_unique_local_dates_and_exclusive_midnight():
     assert count_suggestion_days([(start, midnight + day)], start, tz) == 2
 
 
-async def test_current_session_fits_but_not_after_auto_shift():
-    # Phiên ban đầu 18:00–18:35 hợp lệ. Chỉ còn 10 phút sau mốc dời tối thiểu 18:30.
-    result = await plan(2100, [(0, "18:00", "18:40")], start_in=72)
-    assert not result.confirmable and result.deficit_seconds == 0
+async def test_current_session_fits_until_explicit_shift():
+    # #199 Giữ nguyên 18:00–18:35 nếu người dùng chưa yêu cầu giờ khác.
+    windows = [(0, "18:00", "18:40")]
+    unchanged = await plan(2100, windows, start_in=72)
+    assert unchanged.status == "feasible" and unchanged.deficit_seconds == 0
+    assert not unchanged.confirmable
+    result = await plan(2100, windows, start_in=72, request_text="từ 18:30 hôm nay")
+    # Người dùng chỉ định giờ cụ thể có thể chọn ngoài khung thường lệ (#168).
+    assert result.confirmable and result.deficit_seconds == 0
     assert result.suggested_extra_free_seconds_per_day is None
-    detail = result.blocking_details[0]
-    assert detail.code == "EARLIEST_START"
-    assert detail.earliest_start == NOW.replace(hour=18, minute=30)
-    assert detail.longest_slot_seconds == 600
+    assert any("18:30" in line for line in result.breakdown.summary_lines)
 
 
 async def test_gap_between_sessions_is_not_missing_work():

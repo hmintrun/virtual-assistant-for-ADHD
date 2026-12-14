@@ -2408,7 +2408,8 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
                 "calendar_event_link_id": null,
                 "start_state": "started",
                 "start_decision_due_at": "2026-11-20T03:05:00Z"
-              }
+              },
+              "suggested_rest_seconds": null
             },
             "check_in": null,
             "dnd_release_at": null,
@@ -2491,7 +2492,8 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
                 "calendar_event_link_id": null,
                 "start_state": "started",
                 "start_decision_due_at": "2026-11-20T03:05:00Z"
-              }
+              },
+              "suggested_rest_seconds": null
             },
             "check_in": null,
             "dnd_release_at": null,
