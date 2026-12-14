@@ -1047,6 +1047,33 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         blockers.any(isAvailabilityClarificationIssue) || !task.hasAvailability;
     final useAnswerAsScope = onlyScopeIsMissing && answer.isNotEmpty;
     final scope = useAnswerAsScope ? answer : _scopeController.text.trim();
+    final hasFormChanges = draft != null &&
+        (task.title.trim() != draft.title.trim() ||
+            scope.trim() != draft.scope.trim() ||
+            task.availability != null ||
+            task.availabilityCleared ||
+            task.deadline != _initialDeadline);
+    final hasNonFallbackReviewBlocker = blockers.any((issue) {
+      final code = issue['code'] as String? ?? '';
+      return code == 'AI_AVAILABILITY_REVIEW_REQUIRED' ||
+          code == 'AI_TIME_REVIEW_REQUIRED' ||
+          code == 'AI_FIELD_REVIEW_REQUIRED';
+    });
+    final hasFallbackReviewBlocker = blockers.any(
+      (issue) => issue['code'] == 'AI_FALLBACK_REVIEW_REQUIRED',
+    );
+    // Mặc định chọn sẵn "Dùng đề xuất mới" khi đang so sánh đề xuất sửa từ voice/AI
+    // và không có thay đổi form khác hoặc fallback/thiếu trường (#196).
+    final canApplyDefaultProposedReview = answer.isEmpty &&
+        !hasFormChanges &&
+        blockers.isNotEmpty &&
+        blockers.every(isReviewRequiredIssue) &&
+        hasNonFallbackReviewBlocker &&
+        !hasFallbackReviewBlocker;
+    if (canApplyDefaultProposedReview && !voiceInterrupted()) {
+      await _submitQuickClarification(task, 'đồng ý dùng đề xuất');
+      return;
+    }
     if (answer.isEmpty &&
         blockers.any(isReviewRequiredIssue) &&
         _clarificationPlanFor(task, scopeOverride: scope)
@@ -1058,12 +1085,6 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       if (fromVoice) await _say(_recap);
       return;
     }
-    final hasFormChanges = draft != null &&
-        (task.title.trim() != draft.title.trim() ||
-            scope.trim() != draft.scope.trim() ||
-            task.availability != null ||
-            task.availabilityCleared ||
-            task.deadline != _initialDeadline);
     if (draft != null &&
         !task.canPlan &&
         blockers.isNotEmpty &&
@@ -2527,70 +2548,95 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                           spacing: 8,
                           runSpacing: 8,
                           children: [
+                            if (hasNonFallbackReview)
+                              Semantics(
+                                selected: true,
+                                child: FilledButton.tonalIcon(
+                                  key: const ValueKey(
+                                    'review-use-proposed-button',
+                                  ),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: palette.sageSoft,
+                                    foregroundColor: palette.onSageSoft,
+                                    shape: const StadiumBorder(),
+                                    minimumSize: const Size(48, 44),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
+                                  ),
+                                  onPressed: _isSubmitting || task.isApiBusy
+                                      ? null
+                                      : () => _submitQuickClarification(
+                                            task,
+                                            'đồng ý dùng đề xuất',
+                                          ),
+                                  icon: const Icon(
+                                    Icons.check_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Dùng đề xuất mới'),
+                                ),
+                              ),
                             if (canKeepCurrentAvailability &&
                                 !hasTimeReview &&
                                 !hasFieldReview &&
                                 !hasFallbackReview)
-                              OutlinedButton.icon(
-                                style: OutlinedButton.styleFrom(
-                                  shape: const StadiumBorder(),
-                                  minimumSize: const Size(48, 44),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
+                              Semantics(
+                                selected: false,
+                                child: OutlinedButton.icon(
+                                  key: const ValueKey(
+                                    'review-keep-current-button',
                                   ),
+                                  style: OutlinedButton.styleFrom(
+                                    shape: const StadiumBorder(),
+                                    minimumSize: const Size(48, 44),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
+                                  ),
+                                  onPressed: _isSubmitting || task.isApiBusy
+                                      ? null
+                                      : () => _confirmKeepCurrent(
+                                            task,
+                                            availabilityOnly: true,
+                                          ),
+                                  icon: const Icon(
+                                    Icons.history_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Giữ giờ rảnh hiện tại'),
                                 ),
-                                onPressed: _isSubmitting || task.isApiBusy
-                                    ? null
-                                    : () => _confirmKeepCurrent(
-                                          task,
-                                          availabilityOnly: true,
-                                        ),
-                                icon: const Icon(Icons.history_rounded, size: 18),
-                                label: const Text('Giữ giờ rảnh hiện tại'),
                               )
                             else if (hasAnyReview)
-                              OutlinedButton.icon(
-                                style: OutlinedButton.styleFrom(
-                                  shape: const StadiumBorder(),
-                                  minimumSize: const Size(48, 44),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
+                              Semantics(
+                                selected: false,
+                                child: OutlinedButton.icon(
+                                  key: const ValueKey(
+                                    'review-keep-current-button',
                                   ),
-                                ),
-                                onPressed: _isSubmitting || task.isApiBusy
-                                    ? null
-                                    : () => _confirmKeepCurrent(
-                                          task,
-                                          availabilityOnly: false,
-                                          keepAll: reviewFieldRoots.length > 1,
-                                        ),
-                                icon: const Icon(Icons.history_rounded, size: 18),
-                                label: const Text('Giữ hiện tại'),
-                              ),
-                            if (hasNonFallbackReview)
-                              OutlinedButton.icon(
-                                style: OutlinedButton.styleFrom(
-                                  backgroundColor:
-                                      MelbelCalmSurface.lilacBand(isDark),
-                                  minimumSize: const Size(48, 44),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
+                                  style: OutlinedButton.styleFrom(
+                                    shape: const StadiumBorder(),
+                                    minimumSize: const Size(48, 44),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
                                   ),
+                                  onPressed: _isSubmitting || task.isApiBusy
+                                      ? null
+                                      : () => _confirmKeepCurrent(
+                                            task,
+                                            availabilityOnly: false,
+                                            keepAll: reviewFieldRoots.length > 1,
+                                          ),
+                                  icon: const Icon(
+                                    Icons.history_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Giữ hiện tại'),
                                 ),
-                                onPressed: _isSubmitting || task.isApiBusy
-                                    ? null
-                                    : () => _submitQuickClarification(
-                                          task,
-                                          'đồng ý dùng đề xuất',
-                                        ),
-                                icon: const Icon(
-                                  Icons.auto_awesome_outlined,
-                                  size: 18,
-                                ),
-                                label: const Text('Dùng đề xuất mới'),
                               ),
                           ],
                         ),
