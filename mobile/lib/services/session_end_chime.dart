@@ -21,9 +21,9 @@ class SessionEndChime {
   /// Đường dẫn khai báo trong pubspec (`assets/audio/`).
   static const String asset = 'assets/audio/melbel_session_end.ogg';
 
-  /// Tiếng chuông dài khoảng 2,4 giây. Chờ tối đa mốc này rồi đi tiếp,
-  /// để máy không báo xong vẫn hỏi check-in được.
-  static const Duration maxWait = Duration(milliseconds: 3200);
+  /// Tiếng chuông dài khoảng 2,4 giây; cộng thời gian khởi tạo/thoát bộ đệm
+  /// âm thanh để không bị timeout trả `false` khi vừa phát xong (#203).
+  static const Duration maxWait = Duration(milliseconds: 4200);
 
   /// Chỉ rung chuông khi phiên vừa hết giờ, không phát lại khi mở app sau.
   static const Duration freshWindow = Duration(seconds: 15);

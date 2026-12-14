@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -26,15 +27,25 @@ class MainActivity : FlutterActivity() {
         private const val ALARM_LAUNCH_WINDOW_MS = 6 * 60 * 1000L
         private const val LOCK_TASK_PREFS = "proplan_focus_pin_prefs"
         private const val LOCK_TASK_EXPIRES_AT_KEY = "lock_task_expires_at_ms"
+        private const val LOCK_SCREEN_EXPIRES_AT_KEY = "lock_screen_expires_at_ms"
+        private const val FOCUS_END_NOTIFICATION_ID = 9001
+        private const val WAKE_LOCK_TIMEOUT_MS = 10_000L
+        private const val WAKE_LOCK_TAG = "ProPlanVA:FocusWake"
     }
 
     // Mốc (epoch ms) hết hạn cờ hiện-trên-màn-khóa; 0 = không có cờ.
     // Báo thức nền (isolate riêng) trả DND được nhưng không chạm được Activity →
     // tự kiểm tra hạn mỗi lần Activity hiện lại để không dính màn khóa sau phiên.
     private var lockScreenExpiresAtMs = 0L
+    private var pendingAlarmChimeRunId: String? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onStart() {
         super.onStart()
+        if (lockScreenExpiresAtMs == 0L) {
+            lockScreenExpiresAtMs = getSharedPreferences(LOCK_TASK_PREFS, MODE_PRIVATE)
+                .getLong(LOCK_SCREEN_EXPIRES_AT_KEY, 0L)
+        }
         if (lockScreenExpiresAtMs in 1..System.currentTimeMillis()) {
             setLockScreenFlags(visible = false, turnScreenOn = false)
         }
@@ -55,8 +66,10 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Bật cờ TRƯỚC super.onCreate để khung hình đầu tiên đã hiện trên màn khóa.
-        // savedInstanceState != null: Activity tạo lại (xoay/đổi theme) với intent cũ → bỏ qua.
+        // Khôi phục hoặc bật cờ TRƯỚC super.onCreate để khung hình đầu tiên đã hiện trên màn khóa
+        // ngay cả khi OneUI/Android tạo lại Activity lúc khóa màn hình.
+        restoreLockScreenFlagsIfValid()
+        // savedInstanceState != null: Activity tạo lại (xoay/đổi theme) với intent cũ → bỏ qua alarm intent.
         if (savedInstanceState == null) applyAlarmLaunchFlags(intent)
         super.onCreate(savedInstanceState)
     }
@@ -64,6 +77,26 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         applyAlarmLaunchFlags(intent)
         super.onNewIntent(intent)
+    }
+
+    private fun persistLockScreenExpiry(expiresAtMs: Long) {
+        val prefs = getSharedPreferences(LOCK_TASK_PREFS, MODE_PRIVATE).edit()
+        if (expiresAtMs > 0L) {
+            prefs.putLong(LOCK_SCREEN_EXPIRES_AT_KEY, expiresAtMs)
+        } else {
+            prefs.remove(LOCK_SCREEN_EXPIRES_AT_KEY)
+        }
+        prefs.apply()
+    }
+
+    private fun restoreLockScreenFlagsIfValid() {
+        val saved = getSharedPreferences(LOCK_TASK_PREFS, MODE_PRIVATE)
+            .getLong(LOCK_SCREEN_EXPIRES_AT_KEY, 0L)
+        if (saved > System.currentTimeMillis()) {
+            setLockScreenFlags(visible = true, turnScreenOn = false, expiresAtMs = saved)
+        } else if (saved > 0L) {
+            setLockScreenFlags(visible = false, turnScreenOn = false)
+        }
     }
 
     /// Chuông hết phiên (UF3 → UF5) mở app: hiện trên màn khóa + bật sáng màn hình
@@ -75,16 +108,60 @@ class MainActivity : FlutterActivity() {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val payload = intent.getStringExtra(PAYLOAD_EXTRA) ?: return
         if (payload.startsWith(FOCUS_END_PREFIX)) {
+            val runId = payload.removePrefix(FOCUS_END_PREFIX).trim()
             setLockScreenFlags(
                 visible = true,
                 turnScreenOn = true,
                 expiresAtMs = System.currentTimeMillis() + ALARM_LAUNCH_WINDOW_MS,
             )
+            val chime = sessionChime
+            if (chime != null) {
+                if (chime.ringFromAlarmLaunch(runId)) {
+                    cancelFocusEndNotification()
+                }
+            } else {
+                pendingAlarmChimeRunId = runId
+            }
+        }
+    }
+
+    private fun cancelFocusEndNotification() {
+        try {
+            getSystemService(NotificationManager::class.java)?.cancel(FOCUS_END_NOTIFICATION_ID)
+        } catch (_: Exception) {
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireWakeLock() {
+        try {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            releaseWakeLock()
+            val lock = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                    PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                    PowerManager.ON_AFTER_RELEASE,
+                WAKE_LOCK_TAG,
+            )
+            lock.setReferenceCounted(false)
+            lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+            wakeLock = lock
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseWakeLock() {
+        val lock = wakeLock ?: return
+        wakeLock = null
+        try {
+            if (lock.isHeld) lock.release()
+        } catch (_: Exception) {
         }
     }
 
     private fun setLockScreenFlags(visible: Boolean, turnScreenOn: Boolean, expiresAtMs: Long = 0L) {
         lockScreenExpiresAtMs = if (visible) expiresAtMs else 0L
+        persistLockScreenExpiry(lockScreenExpiresAtMs)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(visible)
             setTurnScreenOn(turnScreenOn)
@@ -95,6 +172,13 @@ class MainActivity : FlutterActivity() {
             val screenOn = WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
             if (visible) window.addFlags(flags) else window.clearFlags(flags)
             if (turnScreenOn) window.addFlags(screenOn) else window.clearFlags(screenOn)
+        }
+        if (visible) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (turnScreenOn) acquireWakeLock()
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            releaseWakeLock()
         }
     }
 
@@ -150,6 +234,7 @@ class MainActivity : FlutterActivity() {
     private var sessionChime: SessionEndChimePlayer? = null
 
     override fun onDestroy() {
+        releaseWakeLock()
         pcmPlayer?.release()
         pcmPlayer = null
         sessionChime?.dispose()
@@ -163,6 +248,12 @@ class MainActivity : FlutterActivity() {
         pcmPlayer = PcmStreamPlayer(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         sessionChime?.dispose()
         sessionChime = SessionEndChimePlayer(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        pendingAlarmChimeRunId?.let { runId ->
+            pendingAlarmChimeRunId = null
+            if (sessionChime?.ringFromAlarmLaunch(runId) == true) {
+                cancelFocusEndNotification()
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "proplan/device_state")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -48,6 +48,69 @@ class CalendarScreen extends StatefulWidget {
       if (lateEnd.isAfter(ref)) return lateEnd;
     }
     return null;
+  }
+
+  /// Stable identifier for a timeline session used to match the single global
+  /// active/next upcoming session highlight across days.
+  @visibleForTesting
+  static String sessionHighlightKey(Map<String, dynamic> session) {
+    final id = session['session_id']?.toString().trim();
+    if (id != null && id.isNotEmpty) return id;
+    return '${session['task_id'] ?? ''}|${session['scheduled_start'] ?? ''}|${session['scheduled_end'] ?? ''}';
+  }
+
+  /// Returns the [sessionHighlightKey] for the single active (`in_progress` /
+  /// `active`) or earliest upcoming `scheduled` session (`scheduled_end > now`)
+  /// in [sessions], or `null` when viewing a non-current month or when no
+  /// session is active/upcoming.
+  @visibleForTesting
+  static String? upcomingHighlightSessionKey(
+    List<Map<String, dynamic>> sessions, {
+    DateTime? now,
+    DateTime? displayedMonth,
+  }) {
+    final current = now ?? DateTime.now();
+
+    DateTime? parseLocal(Object? raw) =>
+        raw is String ? DateTime.tryParse(raw)?.toLocal() : null;
+
+    int compareStart(Map<String, dynamic> a, Map<String, dynamic> b) {
+      final aStart = parseLocal(a['scheduled_start']);
+      final bStart = parseLocal(b['scheduled_start']);
+      if (aStart == null && bStart == null) return 0;
+      if (aStart == null) return 1;
+      if (bStart == null) return -1;
+      return aStart.compareTo(bStart);
+    }
+
+    Map<String, dynamic>? activeMatch;
+    for (final session in sessions) {
+      final status = session['status']?.toString().trim().toLowerCase();
+      if (status == 'in_progress' || status == 'active') {
+        if (activeMatch == null || compareStart(session, activeMatch) < 0) {
+          activeMatch = session;
+        }
+      }
+    }
+    if (activeMatch != null) return sessionHighlightKey(activeMatch);
+
+    if (displayedMonth != null &&
+        (displayedMonth.year != current.year ||
+            displayedMonth.month != current.month)) {
+      return null;
+    }
+
+    Map<String, dynamic>? upcomingMatch;
+    for (final session in sessions) {
+      final status = session['status']?.toString().trim().toLowerCase();
+      if (status != 'scheduled') continue;
+      final end = parseLocal(session['scheduled_end']);
+      if (end != null && !end.isAfter(current)) continue;
+      if (upcomingMatch == null || compareStart(session, upcomingMatch) < 0) {
+        upcomingMatch = session;
+      }
+    }
+    return upcomingMatch != null ? sessionHighlightKey(upcomingMatch) : null;
   }
 
   @override
@@ -201,24 +264,34 @@ class _CalendarScreenState extends State<CalendarScreen> {
     return '${_time(session['scheduled_start'])} – ${_time(session['scheduled_end'])}';
   }
 
-  static ({String label, MelbelCardTone tone})? _sessionStatusBadge(
-    Object? rawStatus,
-  ) {
+  static ({String label, _CalendarBadgeKind kind})? _sessionStatusBadge(
+    Object? rawStatus, {
+    bool isPast = false,
+    bool isUpcoming = false,
+  }) {
     final status = rawStatus?.toString().trim().toLowerCase();
     return switch (status) {
-      'completed' => (label: 'Đã hoàn thành', tone: MelbelCardTone.sage),
-      'incomplete' => (label: 'Chưa xong', tone: MelbelCardTone.amber),
+      'completed' => (label: 'Đã hoàn thành', kind: _CalendarBadgeKind.sage),
+      'incomplete' => (label: 'Chưa xong', kind: _CalendarBadgeKind.amber),
       'interrupted' || 'stopped' || 'busy' => (
         label: 'Đã dừng',
-        tone: MelbelCardTone.amber,
+        kind: _CalendarBadgeKind.amber,
       ),
       'skipped' || 'cancelled' => (
         label: 'Đã bỏ qua',
-        tone: MelbelCardTone.neutral,
+        kind: _CalendarBadgeKind.neutral,
       ),
       'in_progress' || 'active' => (
         label: 'Đang diễn ra',
-        tone: MelbelCardTone.sage,
+        kind: _CalendarBadgeKind.sage,
+      ),
+      'scheduled' when isPast => (
+        label: 'Đã qua giờ',
+        kind: _CalendarBadgeKind.amber,
+      ),
+      'scheduled' when isUpcoming => (
+        label: 'Sắp tới',
+        kind: _CalendarBadgeKind.upcoming,
       ),
       _ => null,
     };
@@ -230,6 +303,29 @@ class _CalendarScreenState extends State<CalendarScreen> {
       if (value is String && value.trim().isNotEmpty) return value.trim();
     }
     return 'Phiên lúc ${_time(session['scheduled_start'])}';
+  }
+
+  static bool _isSessionPastOrFinished(
+    Map<String, dynamic> session,
+    DateTime now,
+  ) {
+    final status = session['status']?.toString().trim().toLowerCase();
+    if (const {
+      'completed',
+      'incomplete',
+      'interrupted',
+      'stopped',
+      'busy',
+      'skipped',
+      'cancelled',
+    }.contains(status)) {
+      return true;
+    }
+    if (status == 'in_progress' || status == 'active') {
+      return false;
+    }
+    final end = _parseLocalDate(session['scheduled_end']);
+    return end != null && !end.isAfter(now);
   }
 
   bool _canStart(Map<String, dynamic> session) {
@@ -244,6 +340,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
     required Map<String, dynamic> session,
     required int index,
     required int totalCount,
+    required bool isHighlighted,
+    required bool isPastOrFinished,
+    bool nextIsHighlighted = false,
     required bool showTaskTitle,
     required bool showLeadPlayIcon,
     required bool isInteractive,
@@ -251,15 +350,19 @@ class _CalendarScreenState extends State<CalendarScreen> {
   }) {
     final isFirst = index == 0;
     final isLast = index == totalCount - 1;
-    final dotColor = index == 0
+    final dotColor = isHighlighted
         ? surface.accent
-        : index == 1
-            ? surface.goldInk
-            : surface.accent.withValues(alpha: 0.35);
+        : isPastOrFinished
+            ? surface.mutedInk.withValues(alpha: 0.45)
+            : surface.goldInk;
     final timing = CandidateTiming.session(session);
     final stepTitle = _titleOf(session);
     final taskTitle = session['task_title'] as String?;
-    final statusBadge = _sessionStatusBadge(session['status']);
+    final statusBadge = _sessionStatusBadge(
+      session['status'],
+      isPast: isPastOrFinished,
+      isUpcoming: isHighlighted,
+    );
 
     final content = Row(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -271,8 +374,6 @@ class _CalendarScreenState extends State<CalendarScreen> {
             color: surface.accent,
           ),
           const SizedBox(width: 10),
-        ] else if (!isFirst && !showTaskTitle) ...[
-          // Compact inline preview non-first row shows clock badge next to time
         ],
         Expanded(
           child: Column(
@@ -284,7 +385,8 @@ class _CalendarScreenState extends State<CalendarScreen> {
                     Icon(
                       Icons.schedule_rounded,
                       size: 15,
-                      color: surface.goldInk,
+                      color:
+                          isPastOrFinished ? surface.mutedInk : surface.goldInk,
                     ),
                     const SizedBox(width: 6),
                   ],
@@ -292,7 +394,11 @@ class _CalendarScreenState extends State<CalendarScreen> {
                     child: Text(
                       _timeRange(session),
                       style: theme.textTheme.labelMedium?.copyWith(
-                        color: surface.accent,
+                        color: isHighlighted
+                            ? surface.accent
+                            : isPastOrFinished
+                                ? surface.mutedInk
+                                : surface.futureTimeInk,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
@@ -301,10 +407,17 @@ class _CalendarScreenState extends State<CalendarScreen> {
                     const SizedBox(width: 6),
                     Builder(builder: (context) {
                       final p = context.melbel;
-                      final (bg, fg) = switch (statusBadge.tone) {
-                        MelbelCardTone.amber => (p.amberSoft, p.onAmberSoft),
-                        MelbelCardTone.sage => (p.sageSoft, p.onSageSoft),
-                        _ => (
+                      final (bg, fg) = switch (statusBadge.kind) {
+                        _CalendarBadgeKind.upcoming => (
+                          surface.accent.withValues(
+                            alpha:
+                                theme.brightness == Brightness.dark ? 0.24 : 0.14,
+                          ),
+                          surface.accent,
+                        ),
+                        _CalendarBadgeKind.amber => (p.amberSoft, p.onAmberSoft),
+                        _CalendarBadgeKind.sage => (p.sageSoft, p.onSageSoft),
+                        _CalendarBadgeKind.neutral => (
                           surface.hairline.withValues(alpha: 0.45),
                           surface.mutedInk,
                         ),
@@ -381,24 +494,37 @@ class _CalendarScreenState extends State<CalendarScreen> {
       ],
     );
 
+    final topGap = isHighlighted && !isFirst ? 8.0 : 0.0;
+    final bottomGap = isHighlighted && !isLast ? 8.0 : 0.0;
+    final dotTop = isHighlighted ? (topGap + 16.0) : 14.0;
+    final dotCenter = dotTop + 6.0;
+
     final rowCard = Material(
-      color: isFirst ? surface.highlightCardBg : Colors.transparent,
+      color: isHighlighted ? surface.highlightCardBg : Colors.transparent,
       borderRadius: BorderRadius.circular(16),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(16),
         child: Container(
-          padding: isFirst
+          padding: isHighlighted
               ? const EdgeInsets.all(14)
               : const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
-          decoration: !isFirst && !isLast
+          decoration: isHighlighted
               ? BoxDecoration(
-                  border: Border(
-                    bottom: BorderSide(color: surface.hairline, width: 1),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: surface.accent.withValues(alpha: 0.32),
+                    width: 1.2,
                   ),
                 )
-              : null,
+              : !isLast && !nextIsHighlighted
+                  ? BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(color: surface.hairline, width: 1),
+                      ),
+                    )
+                  : null,
           child: content,
         ),
       ),
@@ -416,24 +542,35 @@ class _CalendarScreenState extends State<CalendarScreen> {
             children: [
               if (totalCount > 1)
                 Positioned(
-                  top: isFirst ? 20 : 0,
+                  top: isFirst ? dotCenter : 0,
                   bottom: isLast ? null : 0,
-                  height: isLast ? 20 : null,
+                  height: isLast ? dotCenter : null,
                   child: Container(
                     width: 1.5,
                     color: surface.hairline,
                   ),
                 ),
               Positioned(
-                top: 14,
+                top: dotTop,
                 child: Container(
                   width: 12,
                   height: 12,
-                  decoration: BoxDecoration(
-                    color: surface.canvasBg,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: dotColor, width: 3),
-                  ),
+                  decoration: isHighlighted
+                      ? BoxDecoration(
+                          color: surface.accent,
+                          shape: BoxShape.circle,
+                          boxShadow: [
+                            BoxShadow(
+                              color: surface.accent.withValues(alpha: 0.28),
+                              spreadRadius: 2.5,
+                            ),
+                          ],
+                        )
+                      : BoxDecoration(
+                          color: surface.canvasBg,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: dotColor, width: 3),
+                        ),
                 ),
               ),
             ],
@@ -442,7 +579,8 @@ class _CalendarScreenState extends State<CalendarScreen> {
         Padding(
           padding: EdgeInsets.only(
             left: 32,
-            bottom: isFirst && !isLast ? 8 : 0,
+            top: topGap,
+            bottom: bottomGap,
           ),
           child: rowCard,
         ),
@@ -460,7 +598,13 @@ class _CalendarScreenState extends State<CalendarScreen> {
     final streakStatus = streak?.dayStatus(day);
     final streakMinutes = streak?.dayMinutes(day) ?? 0;
     final sessions = _onDate(day);
-    final past = cleanDay.isBefore(DateUtils.dateOnly(DateTime.now()));
+    final now = DateTime.now();
+    final highlightKey = CalendarScreen.upcomingHighlightSessionKey(
+      _visibleSessions,
+      now: now,
+      displayedMonth: _month,
+    );
+    final past = cleanDay.isBefore(DateUtils.dateOnly(now));
     final dayLabel = _formatFullVietnameseDate(day);
     final surface = _CalendarSurfaceTokens.of(context);
     final selected = await showModalBottomSheet<Object>(
@@ -596,15 +740,33 @@ class _CalendarScreenState extends State<CalendarScreen> {
                             ),
                           ),
                         for (var i = 0; i < sessions.length; i++)
-                          _buildTimelineSessionRow(
-                            surface: surface,
-                            theme: Theme.of(context),
-                            session: sessions[i],
-                            index: i,
-                            totalCount: sessions.length,
-                            showTaskTitle: true,
-                            showLeadPlayIcon: i == 0 && _canStart(sessions[i]),
-                            isInteractive: true,
+                          Builder(builder: (context) {
+                            final rowSession = sessions[i];
+                            final isHighlighted = highlightKey != null &&
+                                CalendarScreen.sessionHighlightKey(
+                                        rowSession) ==
+                                    highlightKey;
+                            final nextIsHighlighted = i + 1 < sessions.length &&
+                                highlightKey != null &&
+                                CalendarScreen.sessionHighlightKey(
+                                        sessions[i + 1]) ==
+                                    highlightKey;
+                            return _buildTimelineSessionRow(
+                              surface: surface,
+                              theme: Theme.of(context),
+                              session: rowSession,
+                              index: i,
+                              totalCount: sessions.length,
+                              isHighlighted: isHighlighted,
+                              isPastOrFinished: _isSessionPastOrFinished(
+                                rowSession,
+                                now,
+                              ),
+                              nextIsHighlighted: nextIsHighlighted,
+                              showTaskTitle: true,
+                              showLeadPlayIcon:
+                                  isHighlighted && _canStart(rowSession),
+                              isInteractive: true,
                             onTap: () async {
                               final session = sessions[i];
                               final hasTaskId =
@@ -654,7 +816,8 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                   );
                               }
                             },
-                          ),
+                          );
+                          }),
                       ])),
                   if (!past)
                     Padding(
@@ -754,7 +917,11 @@ class _CalendarScreenState extends State<CalendarScreen> {
             ? palette.softError
             : const Color(0xFFD94D56);
     final canStart = _canStart(session);
-    final badge = _sessionStatusBadge(session['status']);
+    final isPast = _isSessionPastOrFinished(session, DateTime.now());
+    final canReschedule = !_cached &&
+        hasTaskId &&
+        session['status']?.toString().trim().toLowerCase() == 'scheduled';
+    final badge = _sessionStatusBadge(session['status'], isPast: isPast);
     final taskTitle = (session['task_title'] as String?)?.trim();
     return showModalBottomSheet<_CalendarSessionAction>(
       context: context,
@@ -788,7 +955,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 onPressed: () =>
                     Navigator.pop(sheetContext, _CalendarSessionAction.start),
               ),
-              if (hasTaskId && canStart) ...[
+              if (canReschedule) ...[
                 const SizedBox(height: 8),
                 Material(
                   type: MaterialType.transparency,
@@ -1206,6 +1373,12 @@ class _CalendarScreenState extends State<CalendarScreen> {
     ThemeData theme,
   ) {
     final previewItems = _onDate(_selectedDay).take(2).toList();
+    final now = DateTime.now();
+    final highlightKey = CalendarScreen.upcomingHighlightSessionKey(
+      _visibleSessions,
+      now: now,
+      displayedMonth: _month,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1257,17 +1430,30 @@ class _CalendarScreenState extends State<CalendarScreen> {
         if (previewItems.isNotEmpty) ...[
           const SizedBox(height: 10),
           for (var i = 0; i < previewItems.length; i++)
-            _buildTimelineSessionRow(
-              surface: surface,
-              theme: theme,
-              session: previewItems[i],
-              index: i,
-              totalCount: previewItems.length,
-              showTaskTitle: false,
-              showLeadPlayIcon: false,
-              isInteractive: true,
-              onTap: _loading ? null : () => _openDay(_selectedDay),
-            ),
+            Builder(builder: (context) {
+              final rowSession = previewItems[i];
+              final isHighlighted = highlightKey != null &&
+                  CalendarScreen.sessionHighlightKey(rowSession) ==
+                      highlightKey;
+              final nextIsHighlighted = i + 1 < previewItems.length &&
+                  highlightKey != null &&
+                  CalendarScreen.sessionHighlightKey(previewItems[i + 1]) ==
+                      highlightKey;
+              return _buildTimelineSessionRow(
+                surface: surface,
+                theme: theme,
+                session: rowSession,
+                index: i,
+                totalCount: previewItems.length,
+                isHighlighted: isHighlighted,
+                isPastOrFinished: _isSessionPastOrFinished(rowSession, now),
+                nextIsHighlighted: nextIsHighlighted,
+                showTaskTitle: false,
+                showLeadPlayIcon: false,
+                isInteractive: true,
+                onTap: _loading ? null : () => _openDay(_selectedDay),
+              );
+            }),
         ],
       ],
     );
@@ -2045,6 +2231,8 @@ class _CalendarScreenState extends State<CalendarScreen> {
   }
 }
 
+enum _CalendarBadgeKind { upcoming, sage, amber, neutral }
+
 class _CalendarSurfaceTokens {
   const _CalendarSurfaceTokens({
     required this.canvasBg,
@@ -2057,6 +2245,7 @@ class _CalendarSurfaceTokens {
     required this.accent,
     required this.goldWash,
     required this.goldInk,
+    required this.futureTimeInk,
   });
 
   factory _CalendarSurfaceTokens.of(BuildContext context) {
@@ -2073,6 +2262,7 @@ class _CalendarSurfaceTokens {
         accent: Color(0xFFD2AEF6),
         goldWash: Color(0xFF46392C),
         goldInk: Color(0xFFF0C652),
+        futureTimeInk: Color(0xFFF0C652),
       );
     }
     return const _CalendarSurfaceTokens(
@@ -2086,6 +2276,7 @@ class _CalendarSurfaceTokens {
       accent: Color(0xFF6A3AB2),
       goldWash: Color(0xFFFDF2D8),
       goldInk: Color(0xFFC98B2B),
+      futureTimeInk: Color(0xFF8A5A10),
     );
   }
 
@@ -2099,6 +2290,7 @@ class _CalendarSurfaceTokens {
   final Color accent;
   final Color goldWash;
   final Color goldInk;
+  final Color futureTimeInk;
 }
 
 class _CalendarPeekerBackdropPainter extends CustomPainter {

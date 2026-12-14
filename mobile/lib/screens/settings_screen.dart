@@ -1229,7 +1229,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           ],
           const MelbelFlatDivider(),
         ],
-        if (streak != null && !streak.isUnlocked) ...[
+        if (streak != null) ...[
           SwitchListTile.adaptive(
             contentPadding: const EdgeInsets.symmetric(horizontal: 4),
             activeThumbColor: Colors.white,
@@ -1241,6 +1241,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                 fontSize: 16,
                 fontWeight: FontWeight.w600,
                 color: palette.onSurface,
+              ),
+            ),
+            subtitle: Text(
+              streak.isUnlocked
+                  ? 'Hiện chuỗi ${streak.effectiveDisplayStreak} ngày trên Trang chủ'
+                  : 'Hiện tiến độ ${streak.effectiveDisplayStreak.clamp(0, StreakProvider.unlockDays - 1)}/${StreakProvider.unlockDays} ngày trên Trang chủ',
+              style: textTheme.bodySmall?.copyWith(
+                color: palette.onSurfaceVariant,
               ),
             ),
             value: !streak.introDismissed,

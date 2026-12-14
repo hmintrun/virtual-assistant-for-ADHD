@@ -94,9 +94,8 @@ class MelbelHabitatBanner extends StatelessWidget {
       onPetted: onPetted,
     );
 
-    final showStreakFooter = currentStreak != null &&
-        !currentStreak.introDismissed &&
-        currentStreak.isUnlocked;
+    final showStreakFooter =
+        currentStreak != null && !currentStreak.introDismissed;
 
     final habitatContent = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -365,11 +364,19 @@ class _HabitatStreakBadge extends StatelessWidget {
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
     final days = streak.effectiveDisplayStreak;
+    final unlocked = streak.isUnlocked;
     final flameColor =
         isDark ? const Color(0xFFF4D68E) : const Color(0xFFD97706);
+    final progress = days.clamp(0, StreakProvider.unlockDays - 1);
+    final semanticLabel = unlocked
+        ? 'Chuỗi tập trung $days ngày'
+        : 'Nhịp tập trung $progress trên ${StreakProvider.unlockDays} ngày';
+    final displayText = unlocked
+        ? 'Chuỗi $days ngày'
+        : 'Nhịp tập trung · $progress/${StreakProvider.unlockDays} ngày';
 
     final pill = Semantics(
-      label: 'Chuỗi tập trung $days ngày',
+      label: semanticLabel,
       excludeSemantics: true,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -384,14 +391,16 @@ class _HabitatStreakBadge extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              Icons.local_fire_department_rounded,
-              size: 17,
-              color: flameColor,
+              unlocked
+                  ? Icons.local_fire_department_rounded
+                  : Icons.eco_outlined,
+              size: unlocked ? 17 : 16,
+              color: unlocked ? flameColor : palette.onAmberSoft,
             ),
             const SizedBox(width: 5),
             Flexible(
               child: Text(
-                'Chuỗi $days ngày',
+                displayText,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: textTheme.labelLarge?.copyWith(

@@ -2551,7 +2551,7 @@ void main() {
   );
 
   testWidgets(
-    'NavBar Dark shell removes outer card, labeled tabs have equal touch areas, ThemeTogglePill aligns across all screens, and Calendar paws render unclipped',
+    'NavBar Dark shell removes outer card, icon tabs have equal touch areas, ThemeTogglePill aligns across all screens, and Calendar paws render unclipped',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       FlutterSecureStorage.setMockInitialValues({});

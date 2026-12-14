@@ -3994,9 +3994,7 @@ class _MelbelCushionScenePainter extends CustomPainter {
       oldDelegate.isDark != isDark;
 }
 
-/// Handoff v1.0 floating bottom navigation bar (`radius 24`, goldSoft active
-/// capsule, center bold highlighted "Thêm việc" primary CTA, `220ms` glide)
-/// while preserving all icon/label contracts and >= 48dp hit targets.
+/// Icon-only tabs with names available to screen readers and on long press.
 class MelbelFloatingNavBar extends StatelessWidget {
   const MelbelFloatingNavBar(
       {required this.selectedIndex, required this.onSelected, super.key});
@@ -4011,7 +4009,6 @@ class MelbelFloatingNavBar extends StatelessWidget {
   ];
 
   Widget _tab(
-    BuildContext context,
     int index,
     MelbelPalette palette,
     bool reducedMotion,
@@ -4030,37 +4027,23 @@ class MelbelFloatingNavBar extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () => onSelected(index),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              AnimatedScale(
-                scale: selected ? 1.06 : 1,
-                duration: reducedMotion
-                    ? Duration.zero
-                    : const Duration(milliseconds: 180),
-                child: Icon(selected ? activeIcon : idleIcon,
-                    size: 24, color: color),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                label,
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      fontSize: 12,
-                      color: color,
-                      fontWeight:
-                          selected || add ? FontWeight.w800 : FontWeight.w600,
-                    ),
-              ),
-            ],
+        child: Center(
+          child: AnimatedScale(
+            scale: selected ? 1.06 : 1,
+            duration: reducedMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 180),
+            child: Icon(
+              selected ? activeIcon : idleIcon,
+              size: add ? 28 : 24,
+              color: color,
+            ),
           ),
         ),
       ),
     );
     return Semantics(
+      label: label,
       selected: selected,
       button: true,
       child: Tooltip(
@@ -4133,17 +4116,14 @@ class MelbelFloatingNavBar extends StatelessWidget {
                       ),
                     ),
                   ),
-                  // Allow a second line on narrow devices and at large text sizes.
-                  IntrinsicHeight(
+                  SizedBox(
+                    height: 48,
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         for (var i = 0; i < _items.length; i++)
                           Expanded(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(minHeight: 56),
-                              child: _tab(context, i, palette, reducedMotion),
-                            ),
+                            child: _tab(i, palette, reducedMotion),
                           ),
                       ],
                     ),

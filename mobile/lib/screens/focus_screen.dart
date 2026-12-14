@@ -63,12 +63,19 @@ const _interruptCause =
     r'(?:(?:có |bị |đang có |gặp |bận )?'
     r'(?:(?:việc |chuyện )?(?:đột xuất|bận đột xuất|bận gấp)|'
     r'(?:việc|chuyện) gấp)(?: rồi)?)';
+const _urgentEventCause =
+    r'(?:(?:có )?(?:cuộc gọi|điện thoại) (?:khẩn|gấp)|'
+    r'(?:nhà|gia đình) có việc(?: gấp| đột xuất)?|'
+    r'(?:có )?(?:cuộc )?họp (?:khẩn|gấp|đột xuất))';
 const _leaveAction =
-    r'(?:(?:nên |và |giờ |bây giờ )?(?:phải |cần )?'
-    r'(?:đi|ra ngoài|về|dừng|dừng lại|nghỉ|ngưng)'
+    r'(?:(?:nên |và |giờ |bây giờ )?'
+    '$_speakerPrefix'
+    r'(?:phải |cần )?'
+    r'(?:đi|ra ngoài|về|dừng lại|dừng|nghỉ|ngưng)'
     r'(?: (?:gấp|ngay|liền|trước|rồi|đây))*)';
 final _interruptedCheckIn = RegExp(
   '^$_speakerPrefix(?:$_interruptCause(?: $_leaveAction)?'
+  '|$_urgentEventCause $_leaveAction'
   '|(?:phải |cần )(?:đi|ra ngoài|về)(?: (?:gấp|ngay|liền))+)'
   '(?: (?:nên |và |mà )?$_speakerPrefix$_unfinishedPhrase)?(?: ạ| nha| nhé)?\$',
 );
@@ -109,6 +116,24 @@ String? parseCheckInVoiceOutcome(String transcript) {
   }
   var q = _checkInWords(normalizedRaw);
   if (q.isEmpty) {
+    return null;
+  }
+  final earlyPadded = ' $q ';
+  bool hasEarly(String pattern) =>
+      RegExp(' (?:$pattern) ').hasMatch(earlyPadded);
+  // #201: bỏ qua câu nói về người khác, mốc ngày khác, hoàn thành một phần đầu,
+  // hoặc "bỏ qua câu hỏi" trong khi vẫn làm tiếp — phải hỏi lại.
+  if (hasEarly(
+    'người khác|có người|bạn cùng nhóm|bạn học|bạn làm|bạn thân|'
+    'bạn mình|bạn tôi|bạn em|bạn ấy|bạn đó|'
+    'anh ấy|chị ấy|cô ấy|chú ấy|cậu ấy|người ta|đồng nghiệp|thành viên khác|nhóm khác|ai đó|'
+    'hôm qua|hôm kia|hôm trước|hôm nọ|tuần trước|tháng trước|'
+    'sáng qua|chiều qua|tối qua|đêm qua|'
+    'ngày mai|sáng mai|trưa mai|chiều mai|tối mai|ngày kia|tuần sau|tháng sau|hôm sau|'
+    'vẫn thiếu|trang đầu|chương đầu|câu đầu|mục đầu|đoạn đầu|bài đầu|bước đầu|'
+    'bỏ qua (?:câu hỏi|câu này|lời hỏi|lời nhắc|thông báo|chuyện này|chuyện đó|phần hỏi)|'
+    'vẫn làm tiếp',
+  )) {
     return null;
   }
   if (!hasPercent && _interruptedCheckIn.hasMatch(q)) return 'busy';
@@ -262,6 +287,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   FocusProvider? _observedFocus;
   bool _pinningRequested = false;
   bool _isPinned = false;
+  bool _lockScreenVisible = false;
+  bool? _canUseFullScreenIntent;
   bool _awaitingStepCompletionConfirm = false;
   String? _spokenCheckInRunId;
   String? _chimeRunId;
@@ -324,9 +351,18 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _showOnLockScreenIfRunning(context.read<FocusProvider>());
+        unawaited(_refreshFullScreenIntentStatus());
         context.read<FocusProvider>().reportAppVisibility(foreground: true);
       }
     });
+  }
+
+  Future<void> _refreshFullScreenIntentStatus() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    final allowed = await LockScreenService.instance.canUseFullScreenIntent();
+    if (mounted && allowed != _canUseFullScreenIntent) {
+      setState(() => _canUseFullScreenIntent = allowed);
+    }
   }
 
   /// Chỉ màn Focus được hiện trên màn khóa (không lộ danh sách việc khi máy khóa).
@@ -341,12 +377,33 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       expiresAt = now
           .add(Duration(seconds: focus.remainingSeconds))
           .add(FocusNativeController.checkInDndTimeout);
+    } else if (focus.isMicroTaskRunning) {
+      expiresAt = now
+          .add(Duration(seconds: focus.microTaskRemainingSeconds))
+          .add(FocusNativeController.checkInDndTimeout);
     } else if (focus.awaitingCheckIn || focus.hasOpenCheckIn) {
       expiresAt = now.add(FocusNativeController.checkInDndTimeout);
     }
     if (expiresAt == null) return;
+    _lockScreenVisible = true;
     unawaited(
         LockScreenService.instance.setVisible(true, expiresAt: expiresAt));
+  }
+
+  void _syncLockScreenVisibility(FocusProvider focus) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    final shouldKeepOnLockScreen = focus.isActiveRun ||
+        focus.isMicroTaskRunning ||
+        focus.awaitingCheckIn ||
+        focus.hasOpenCheckIn;
+    if (shouldKeepOnLockScreen && !_lockScreenVisible) {
+      _showOnLockScreenIfRunning(focus);
+    } else if (!shouldKeepOnLockScreen &&
+        _lockScreenVisible &&
+        focus.stage != FocusStage.ended) {
+      _lockScreenVisible = false;
+      unawaited(LockScreenService.instance.setVisible(false));
+    }
   }
 
   @override
@@ -387,6 +444,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       focus.refreshDndPermission();
       focus.handleAppResume();
       focus.reportAppVisibility(foreground: true);
+      _showOnLockScreenIfRunning(focus);
+      unawaited(_refreshFullScreenIntentStatus());
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         unawaited(
             AlarmService.instance.cancelFocusReturnNudge().catchError((_) {}));
@@ -402,6 +461,12 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       if (focus.stage == FocusStage.ended) {
         focus.refreshRunCheckIn();
         unawaited(focus.checkCheckInExpiry());
+        if (focus.serverRunId != null &&
+            _chimeRunId == focus.serverRunId &&
+            _spokenCheckInRunId != focus.serverRunId &&
+            mounted) {
+          setState(() {});
+        }
       }
     } else if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
@@ -865,6 +930,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final focus = context.watch<FocusProvider>();
     _maybeShowThoughtSavedSnackBar(focus);
+    _syncLockScreenVisibility(focus);
     if (focus.consumeMicroTaskElapsedReady() &&
         !focus.isActiveRun &&
         !focus.runCommandBusy &&
@@ -884,6 +950,45 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     final session = focus.session;
     final runId = focus.serverRunId;
     final life = WidgetsBinding.instance.lifecycleState;
+    if (focus.stage == FocusStage.ended &&
+        runId != null &&
+        _chimeRunId != runId &&
+        ModalRoute.isCurrentOf(context) != false &&
+        SessionEndChime.shouldRing(
+          naturalEndAt: focus.naturalEndAt,
+          now: focus.runClockNow,
+        )) {
+      _chimeRunId = runId;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            ModalRoute.isCurrentOf(this.context) == false ||
+            focus.serverRunId != runId ||
+            focus.stage != FocusStage.ended) {
+          return;
+        }
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+          _lockScreenVisible = true;
+          unawaited(
+            LockScreenService.instance
+                .setVisible(
+                  true,
+                  turnScreenOn: true,
+                  expiresAt:
+                      DateTime.now().add(FocusNativeController.checkInDndTimeout),
+                )
+                .catchError((_) => false),
+          );
+          unawaited(AlarmService.instance.cancelEnd().catchError((_) {}));
+        }
+        unawaited(HapticFeedback.heavyImpact().catchError((_) {}));
+        // Chuông theo giờ kết thúc cục bộ, độc lập với độ trễ của /end.
+        final chime = SessionEndChime.instance.ring(runId: runId);
+        _pendingChime = chime;
+        unawaited(chime.then((_) {
+          if (identical(_pendingChime, chime)) _pendingChime = null;
+        }));
+      });
+    }
     if (focus.stage == FocusStage.ended &&
         runId != null &&
         runId != _spokenCheckInRunId &&
@@ -907,22 +1012,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
 
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!stillCurrent() || _spokenCheckInRunId == runId) return;
-        // Chuông theo giờ kết thúc cục bộ, độc lập với độ trễ của /end.
-        if (_chimeRunId != runId &&
-            SessionEndChime.shouldRing(
-              naturalEndAt: focus.naturalEndAt,
-              now: focus.runClockNow,
-            )) {
-          _chimeRunId = runId;
-          if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-            unawaited(AlarmService.instance.cancelEnd().catchError((_) {}));
-          }
-          final chime = SessionEndChime.instance.ring(runId: runId);
-          _pendingChime = chime;
-          unawaited(chime.then((_) {
-            if (identical(_pendingChime, chime)) _pendingChime = null;
-          }));
-        }
         if (!focus.hasOpenCheckIn || !focus.canAnswerCheckIn) return;
         _spokenCheckInRunId = runId;
         if (_chimeRunId == runId) await _pendingChime;
@@ -1782,6 +1871,18 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                   ? MelbelCardTone.sage
                   : MelbelCardTone.muted,
             ),
+          if (!kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android &&
+              _canUseFullScreenIntent == false) ...[
+            if (focus.supportsDnd) const SizedBox(height: 8),
+            const FocusInfoCard(
+              icon: Icons.screen_lock_portrait_rounded,
+              title: 'Chưa bật hiện trên màn hình khóa',
+              subtitle:
+                  'Bật "Thông báo toàn màn hình" để hết phiên tự sáng màn Check-in.',
+              tone: MelbelCardTone.muted,
+            ),
+          ],
           const SizedBox(height: 20),
           if (!focus.startRequiresReplan) ...[
             PrimaryCta(
@@ -1823,6 +1924,21 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
               child: TextButton(
                 onPressed: focus.openDndSettings,
                 child: const Text('Cấp quyền Không làm phiền'),
+              ),
+            ),
+          ],
+          if (!kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android &&
+              _canUseFullScreenIntent == false) ...[
+            const SizedBox(height: 4),
+            Center(
+              child: TextButton(
+                onPressed: () async {
+                  await AlarmService.instance
+                      .requestFullScreenIntentPermission();
+                  unawaited(_refreshFullScreenIntentStatus());
+                },
+                child: const Text('Bật hiện trên màn hình khóa'),
               ),
             ),
           ],

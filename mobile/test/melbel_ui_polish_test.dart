@@ -82,7 +82,7 @@ class _LocalValidationSummaryTask extends TaskProvider {
 
 void main() {
   testWidgets(
-      'navigation supports large text at 320dp without shrinking labels',
+      'icon-only navigation keeps 48dp targets at 320dp and double text size',
       (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;
@@ -102,7 +102,8 @@ void main() {
     ));
     expect(tester.takeException(), isNull);
     expect(find.byTooltip('Tài khoản'), findsOneWidget);
-    expect(find.text('Tài khoản').hitTestable(), findsOneWidget);
+    expect(find.text('Tài khoản'), findsNothing);
+    expect(tester.getSize(find.byTooltip('Tài khoản')).height, 48);
     await tester.tap(find.byTooltip('Lịch'));
     expect(selected, 1);
   });
@@ -437,7 +438,7 @@ void main() {
 
     for (final label
         in const ['Hôm nay', 'Lịch', 'Thêm việc', 'Nhật ký', 'Tài khoản']) {
-      expect(find.text(label), findsOneWidget);
+      expect(find.text(label), findsNothing);
       expect(find.byTooltip(label), findsOneWidget);
     }
     await tester.tap(find.byTooltip('Lịch'));

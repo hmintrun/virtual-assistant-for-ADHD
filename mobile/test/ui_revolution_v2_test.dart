@@ -221,12 +221,14 @@ void main() {
       );
     }
 
-    expect(find.text('Lịch'), findsOneWidget);
+    expect(find.text('Lịch'), findsNothing);
+    expect(find.bySemanticsLabel('Lịch'), findsOneWidget);
     await tester.tap(find.byTooltip('Lịch'));
     await tester.pumpAndSettle();
 
     expect(find.byIcon(Icons.home_outlined), findsOneWidget);
     expect(find.byIcon(Icons.calendar_month_rounded), findsOneWidget);
+    expect(find.text('Lịch'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
