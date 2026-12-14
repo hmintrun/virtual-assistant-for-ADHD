@@ -787,6 +787,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       context: context,
       deadline: task.deadline,
       initialStart: _suggestedStart(task),
+      preferredDay: task.preferredDay,
       hasExistingSlots: task.editableAvailabilitySlots.isNotEmpty,
     );
     if (picked == null || picked.isEmpty || !mounted) return;
@@ -812,6 +813,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       deadline: task.deadline,
       initialStart: slot.start,
       initialEnd: slot.end,
+      preferredDay: task.preferredDay,
       hasExistingSlots: true,
       title: 'Sửa khung giờ rảnh',
       confirmLabel: 'Lưu thay đổi',

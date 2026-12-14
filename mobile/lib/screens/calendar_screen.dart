@@ -885,7 +885,10 @@ class _CalendarScreenState extends State<CalendarScreen> {
       await task.startNewDraft();
       if (!mounted) return;
       final end = CalendarScreen.defaultDeadlineForDay(day);
-      if (end != null) task.setDeadline(end);
+      if (end != null) {
+        task.setDeadline(end);
+        task.setPreferredDay(day);
+      }
       await Navigator.push(context,
           MaterialPageRoute<void>(builder: (_) => const TaskEntryScreen()));
       if (mounted) {
