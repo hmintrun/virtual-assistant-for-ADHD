@@ -759,6 +759,20 @@ class VoicePlaybackService {
     }();
   }
 
+  /// Gộp prompt check-in kép thành 1 câu ngắn gọn cho phiên cuối của bước (#188).
+  @visibleForTesting
+  static String condenseDoubleCheckInPrompt(String text) {
+    final lower = text.toLowerCase();
+    final isDouble = lower.contains('tách riêng xác nhận') ||
+        (lower.contains('xác nhận kết quả phiên') &&
+            (lower.contains('toàn bộ bước') ||
+                lower.contains('đầu ra của bước')));
+    if (isDouble) {
+      return 'Phiên cuối xong rồi. Bạn làm xong bước này chưa?';
+    }
+    return text;
+  }
+
   Future<_PromptEntry?> _fetchPrompt(Map<String, dynamic> body) {
     final key = jsonEncode(body);
     final cached = _promptCache[key];
@@ -775,8 +789,10 @@ class VoicePlaybackService {
         final prompt = Map<String, dynamic>.from(
           data['prompt'] as Map? ?? const <String, dynamic>{},
         );
-        final text = normalizeText(prompt['prompt_text'] as String? ?? '');
-        if (text.isEmpty) return null;
+        final rawPromptText =
+            normalizeText(prompt['prompt_text'] as String? ?? '');
+        if (rawPromptText.isEmpty) return null;
+        final text = condenseDoubleCheckInPrompt(rawPromptText);
         final voice = body['voice'] as String?;
         final audio = _decode(data['audio_base64'], data['audio_mime_type']);
         if (audio != null) {

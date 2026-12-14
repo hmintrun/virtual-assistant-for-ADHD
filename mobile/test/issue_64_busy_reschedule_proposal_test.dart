@@ -361,11 +361,10 @@ void main() {
       expect(find.byType(FocusScreen), findsNothing);
       expect(find.text('HomeStub'), findsOneWidget);
       expect(
-        find.text(
-          'Đã ghi bận đột xuất. Lúc bạn quay lại, Melbel đề xuất lịch mới nhé.',
-        ),
+        find.text('Đã ghi bận đột xuất. Giữ nguyên lịch hiện tại.'),
         findsOneWidget,
       );
+      expect(find.text('Xem lịch bù'), findsOneWidget);
       expect(calls, contains('PUT /check-ins/ck-64/response'));
       expect(calls, contains('GET /runs/run-64/upcoming-schedule-context'));
       expect(calls, contains('POST /proposals'));

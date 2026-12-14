@@ -30,6 +30,14 @@ class _GoogleCalendarScreenState extends State<GoogleCalendarScreen>
   bool _pendingConsent = false;
   bool _needsReconnect = false;
   String? _error;
+
+  static bool _looksLikeReconnectError(String? message) {
+    final lower = (message ?? '').toLowerCase();
+    return lower.contains('kết nối lại') ||
+        lower.contains('hết hạn') ||
+        lower.contains('cấp lại quyền') ||
+        lower.contains('reconnect');
+  }
   final Set<String> _autoProvisionedConnections = {};
 
   @override
@@ -327,7 +335,8 @@ class _GoogleCalendarScreenState extends State<GoogleCalendarScreen>
                                     Expanded(child: Text(_error!)),
                                   ],
                                 ),
-                                if (_needsReconnect) ...[
+                                if (_needsReconnect ||
+                                    _looksLikeReconnectError(_error)) ...[
                                   const SizedBox(height: 8),
                                   TextButton.icon(
                                     onPressed: _loading ? null : _connect,
@@ -482,7 +491,29 @@ class _GoogleCalendarScreenState extends State<GoogleCalendarScreen>
                                     .titleSmall
                                     ?.copyWith(fontWeight: FontWeight.w700),
                               ),
-                              subtitle: Text(_connectionSubtitle(connection)),
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(_connectionSubtitle(connection)),
+                                  if (connection['connection_state'] !=
+                                          'connected' ||
+                                      _looksLikeReconnectError(
+                                          _connectionSubtitle(connection)))
+                                    TextButton.icon(
+                                      style: TextButton.styleFrom(
+                                        padding: EdgeInsets.zero,
+                                        minimumSize: const Size(48, 36),
+                                      ),
+                                      onPressed: _loading ? null : _connect,
+                                      icon: const Icon(
+                                        Icons.link_rounded,
+                                        size: 16,
+                                      ),
+                                      label: const Text('Kết nối lại'),
+                                    ),
+                                ],
+                              ),
                               trailing: Icon(
                                 Icons.chevron_right_rounded,
                                 color: palette.onSurfaceVariant,
@@ -557,7 +588,8 @@ class _GoogleCalendarAccountState extends State<_GoogleCalendarAccount> {
   late String? _writeId = widget.connection['write_calendar_id'] as String?;
   String? _error;
   bool _busy = false;
-  bool _needsReconnect = false;
+  late bool _needsReconnect =
+      widget.connection['connection_state'] != 'connected';
   bool _loadedEvents = false;
   late DateTime _day;
 
@@ -795,7 +827,9 @@ class _GoogleCalendarAccountState extends State<_GoogleCalendarAccount> {
                       Wrap(
                         spacing: 8,
                         children: [
-                          if (_needsReconnect)
+                          if (_needsReconnect ||
+                              _GoogleCalendarScreenState
+                                  ._looksLikeReconnectError(_error))
                             TextButton.icon(
                               onPressed: _busy ? null : _reconnect,
                               icon: const Icon(Icons.link_rounded),

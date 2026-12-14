@@ -642,11 +642,10 @@ void main() {
       expect(focus.answerCalls, [(outcome: 'busy', stepCompleted: null)]);
       expect(find.byType(FocusScreen), findsNothing);
       expect(
-        find.text(
-          'Đã ghi bận đột xuất. Lúc bạn quay lại, Melbel đề xuất lịch mới nhé.',
-        ),
+        find.text('Đã ghi bận đột xuất. Giữ nguyên lịch hiện tại.'),
         findsOneWidget,
       );
+      expect(find.text('Xem lịch bù'), findsOneWidget);
       expect(fakeAdaptation.createdCalls, hasLength(1));
       expect(fakeAdaptation.createdCalls.single.runId, 'run_busy_1');
       expect(fakeAdaptation.createdCalls.single.reason, 'checkin_busy');

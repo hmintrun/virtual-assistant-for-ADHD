@@ -124,6 +124,8 @@ class CandidateReviewScreen extends StatefulWidget {
   @visibleForTesting
   static PlanSpeaker? debugDefaultSpeaker;
 
+  static bool get hasCustomDefaultSpeaker => debugDefaultSpeaker != null;
+
   static PlanSpeaker get defaultSpeaker =>
       debugDefaultSpeaker ?? VoicePlaybackPlanSpeaker.shared;
 

@@ -501,6 +501,14 @@ class FocusProvider extends ChangeNotifier {
   bool get startRequiresReplan => _runError != null && _startRequiresReplan;
   bool _startRequiresReplan = false;
 
+  void clearRunError({bool notify = true}) {
+    if (_runError == null && _runErrorCode == null && !_startRequiresReplan) {
+      return;
+    }
+    _clearRunError();
+    if (notify) _notify();
+  }
+
   void _clearRunError({bool clearBlockingRun = false}) {
     _runError = null;
     _runErrorCode = null;
@@ -1369,7 +1377,16 @@ class FocusProvider extends ChangeNotifier {
     _setStage(FocusStage.microTask);
   }
 
+  bool _microTaskElapsedReady = false;
+
+  bool consumeMicroTaskElapsedReady() {
+    if (!_microTaskElapsedReady) return false;
+    _microTaskElapsedReady = false;
+    return true;
+  }
+
   void skipMicroTask() {
+    _microTaskElapsedReady = false;
     microTaskTimer.stop();
     _setStage(FocusStage.ready);
   }
@@ -1382,6 +1399,7 @@ class FocusProvider extends ChangeNotifier {
         !canStartMicroTask) {
       return;
     }
+    _microTaskElapsedReady = false;
     microTaskTimer.start(2 * 60);
     _notify();
   }
@@ -1391,6 +1409,7 @@ class FocusProvider extends ChangeNotifier {
       return;
     }
     _stage = FocusStage.ready;
+    _microTaskElapsedReady = true;
     _notify();
   }
 
@@ -1398,6 +1417,7 @@ class FocusProvider extends ChangeNotifier {
   /// Náº¿u Ä‘áº¿n trÆ°á»›c hoáº·c trá»… trong vÃ²ng 15 phÃºt (<= 15m), cho phÃ©p báº¯t Ä‘áº§u phiÃªn bÃ¬nh thÆ°á»ng.
   /// Náº¿u trá»… quÃ¡ 15 phÃºt (> 15m), chuyá»ƒn sang tráº¡ng thÃ¡i lateStart Ä‘á»ƒ ngÆ°á»i dÃ¹ng xÃ¡c nháº­n.
   Future<void> startRun() async {
+    _microTaskElapsedReady = false;
     final session = _session;
     if (session == null) return;
     final now = _clock.now();

@@ -18,6 +18,7 @@ import '../services/schedule_service.dart';
 import '../widgets/calendar_fallback.dart';
 import '../widgets/melbel_artwork.dart';
 import '../widgets/melbel_ui.dart';
+import 'calendar_connect_screen.dart';
 import 'candidate_review_screen.dart';
 import 'drafts_screen.dart';
 import 'uf2_screens.dart';
@@ -169,6 +170,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   List<CalendarFreeSlotSuggestion> _calendarSuggestions = const [];
   bool _calendarSuggestionsRequested = false;
   bool _loadingCalendarSuggestions = false;
+  bool _calendarNeedsReconnect = false;
+  String? _calendarSuggestionMessage;
   bool _isSubmitting = false;
   bool _editingTitle = false;
   String? _clarificationError;
@@ -176,6 +179,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   DateTime? _initialDeadline;
   int? _initialSummaryRevision;
   String? _suppressedInitialRecapKey;
+  String? _lastSyncedDraftId;
 
   // Giọng Melbel: đọc lại thông tin + nghe lệnh "Chỉnh sửa".
   PlanSpeaker? _speakerInstance;
@@ -469,11 +473,21 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     }
     if (task.isApiBusy) return;
     setState(() => _voiceBusy = true);
-    final spokenScope = PlanVoiceIntentParser.scopeFrom(transcript);
-    if (spokenScope != null) _scopeController.text = spokenScope;
+    final spokenScope = PlanVoiceIntentParser.scopeFrom(transcript)?.trim();
+    if (spokenScope != null && spokenScope.isNotEmpty) {
+      _scopeController.text = spokenScope;
+    }
     task.setScope(_scopeController.text.trim());
     try {
       await task.submitClarification(transcript.trim());
+      if (spokenScope != null &&
+          spokenScope.isNotEmpty &&
+          task.draft != null &&
+          task.scope.trim().isEmpty) {
+        _scopeController.text = spokenScope;
+        task.setScope(spokenScope);
+        await task.updateDraftOnBackend();
+      }
       if (mounted) _initialDeadline = task.deadline;
     } catch (_) {
       if (_canRespondToVoice(token)) {
@@ -526,6 +540,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     unawaited(task.refreshCalendarReviews());
     _initialDeadline = task.deadline;
     _initialSummaryRevision = task.draft?.summaryRevision;
+    _lastSyncedDraftId = task.draft?.draftId;
     if (widget.returnToReview && task.draft != null &&
         !task.draft!.clarificationIssues.any(
             (issue) => issue['blocking'] == true && isReviewRequiredIssue(issue))) {
@@ -574,21 +589,52 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       final windowEnd = (deadline != null && deadline.isAfter(now))
           ? deadline
           : now.add(const Duration(days: 7));
-      final items =
-          await (widget.calendarApi ?? CalendarApi()).loadFreeSlotSuggestions(
-        windowStart: now,
-        windowEnd: windowEnd,
-      );
+      final calApi = widget.calendarApi ?? CalendarApi();
+      final List<CalendarFreeSlotSuggestion> items;
+      var needsReconnect = false;
+      String? statusMessage;
+      if (widget.calendarApi == null) {
+        final result = await calApi.fetchFreeSlotSuggestionsWithStatus(
+          windowStart: now,
+          windowEnd: windowEnd,
+        );
+        items = result.suggestions;
+        needsReconnect =
+            result.status == CalendarFreeSlotSuggestionsStatus.needsReconnect;
+        statusMessage = needsReconnect ? result.message : null;
+      } else {
+        items = await calApi.loadFreeSlotSuggestions(
+          windowStart: now,
+          windowEnd: windowEnd,
+        );
+      }
       if (!mounted) {
         return;
       }
       setState(() {
         _calendarSuggestions = items;
+        _calendarNeedsReconnect = needsReconnect;
+        _calendarSuggestionMessage = statusMessage;
       });
-      if (userInitiated && items.isEmpty) {
+      if (userInitiated && items.isEmpty && !needsReconnect) {
         showMelbelSnackBar(
           context,
           'Hiện chưa có thêm khung rảnh gợi ý từ Google Calendar.',
+        );
+      }
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      final needsReconnect = error.requiresCalendarReconnect ||
+          error.code == 'CALENDAR_RECONNECT_REQUIRED' ||
+          error.message.toLowerCase().contains('kết nối lại');
+      setState(() {
+        _calendarNeedsReconnect = needsReconnect;
+        _calendarSuggestionMessage = needsReconnect ? error.message : null;
+      });
+      if (userInitiated && !needsReconnect) {
+        showMelbelSnackBar(
+          context,
+          'Không tải được gợi ý Google Calendar mới. Thử lại nhé.',
         );
       }
     } catch (_) {
@@ -658,11 +704,23 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     super.dispose();
   }
 
-  void _syncScopeFromBackend(String scope) {
+  void _syncScopeFromBackend(String scope, {String? draftId}) {
+    final draftChanged = draftId != _lastSyncedDraftId;
+    if (draftChanged) {
+      _lastSyncedDraftId = draftId;
+    } else if (_scopeController.text.trim().isNotEmpty && scope.trim().isEmpty) {
+      // Giữ phần Phạm vi người dùng đã gõ khi backend refresh bản nháp cũ chưa có scope (#194).
+      return;
+    }
     if (_scopeFocusNode.hasFocus || _scopeController.text == scope) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _scopeFocusNode.hasFocus) return;
       final latestScope = context.read<TaskProvider>().scope;
+      if (!draftChanged &&
+          _scopeController.text.trim().isNotEmpty &&
+          latestScope.trim().isEmpty) {
+        return;
+      }
       if (_scopeController.text == latestScope) return;
       _scopeController.value = TextEditingValue(
         text: latestScope,
@@ -960,7 +1018,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     }
     final hasFormChanges = draft != null &&
         (task.title.trim() != draft.title.trim() ||
-            scope != draft.scope ||
+            scope.trim() != draft.scope.trim() ||
             task.availability != null ||
             task.availabilityCleared ||
             task.deadline != _initialDeadline);
@@ -1177,7 +1235,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   @override
   Widget build(BuildContext context) {
     final task = context.watch<TaskProvider>();
-    _syncScopeFromBackend(task.scope);
+    _syncScopeFromBackend(task.scope, draftId: task.draft?.draftId);
     final title = task.title.trim();
     final original = task.inputText.trim();
     final firstSentence = original.split(RegExp(r'[.!?](?:\s|$)')).first.trim();
@@ -1830,6 +1888,62 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                               final hasExpiredSuggestions =
                                   _calendarSuggestions.any((sug) =>
                                       !sug.end.toUtc().isAfter(now.toUtc()));
+                              if (_calendarNeedsReconnect &&
+                                  resolvedSuggestions.isEmpty) {
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    const SizedBox(height: 10),
+                                    MelbelCard(
+                                      key: const ValueKey(
+                                        'summary-calendar-reconnect-card',
+                                      ),
+                                      tone: MelbelCardTone.amber,
+                                      elevated: false,
+                                      borderRadius: 14,
+                                      padding: const EdgeInsets.all(12),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            _calendarSuggestionMessage ??
+                                                'Google Calendar cần kết nối lại để đọc gợi ý khung rảnh.',
+                                            style: textTheme.bodySmall?.copyWith(
+                                              color: palette.onSurface,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 6),
+                                          FilledButton.tonalIcon(
+                                            key: const ValueKey(
+                                              'summary-calendar-reconnect',
+                                            ),
+                                            onPressed: () async {
+                                              await Navigator.of(context).push(
+                                                MaterialPageRoute<void>(
+                                                  builder: (_) =>
+                                                      const CalendarConnectScreen(),
+                                                ),
+                                              );
+                                              if (mounted) {
+                                                unawaited(
+                                                  _loadCalendarSuggestions(),
+                                                );
+                                              }
+                                            },
+                                            icon: const Icon(
+                                              Icons.link_rounded,
+                                              size: 16,
+                                            ),
+                                            label: const Text('Kết nối lại'),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              }
                               if (resolvedSuggestions.isNotEmpty) {
                                 return Column(
                                   crossAxisAlignment:
