@@ -54,6 +54,10 @@ from app.services.draft.availability_merge import (
     _summary_availability,
     _window_needs_clarification,
 )
+from app.services.draft.availability_starts import (
+    complete_fallback_window,
+    ground_availability_starts,
+)
 from app.services.draft.crud import get_draft_by_id
 from app.services.draft.evaluation import _assert_draft_not_confirmed, _evaluate_summary_for_user
 from app.services.draft.issue_dedup import (
@@ -834,6 +838,19 @@ async def _analyze_draft_impl(
                     "free_time_slots": [w.raw_phrase for w in default_windows_objs],
                 }
             )
+    if "availability" not in frozen_fields:
+        grounded_windows = ground_availability_starts(
+            normalized_latest, extracted.structured_free_windows,
+            now=datetime_cls().now(avail_tz), timezone=timezone_name,
+        )
+        if used_fallback and incomplete_avail_pending and has_followup_message:
+            grounded_windows = complete_fallback_window(
+                normalized_latest, grounded_windows,
+                now=datetime_cls().now(avail_tz), timezone=timezone_name,
+            )
+        if grounded_windows != extracted.structured_free_windows:
+            extracted = extracted.model_copy(update={"structured_free_windows": grounded_windows})
+
     dur_text = edit_text or latest_message
     dur = _extract_explicit_duration_minutes(normalize_vietnamese_transcript(dur_text))
     if dur is not None and extracted.availability_update_mode != "replace":
@@ -1349,6 +1366,12 @@ async def _analyze_draft_impl(
         if _uf1_question_mentions_abandoned(item.question, abandoned_terms):
             continue
         normalized_code = f"AI_{item.code.strip().upper().removeprefix('AI_')}"
+        if (
+            used_fallback and availability_resolved_cleanly
+            and normalized_code == "AI_AVAILABILITY_INCOMPLETE"
+            and item.question.strip() in prev_avail_issue_questions
+        ):
+            continue
         if normalized_code in {"AI_FALLBACK_REVIEW_REQUIRED", "AI_SCOPE_CHOICE_REQUIRED"}:
             continue
         canonical_fp = _canonical_uf1_issue_field_path(item, code=normalized_code)
