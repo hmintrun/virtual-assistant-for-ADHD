@@ -136,8 +136,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
         }
       }
     } catch (error) {
-      if (mounted && request == _request)
+      if (mounted && request == _request) {
         setState(() => _error = error.toString());
+      }
     } finally {
       if (mounted && request == _request) setState(() => _loading = false);
     }
@@ -223,6 +224,20 @@ class _CalendarScreenState extends State<CalendarScreen> {
     };
   }
 
+  String _titleOf(Map<String, dynamic> session) {
+    for (final key in ['step_title', 'title', 'task_title', 'session_goal']) {
+      final value = session[key];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+    return 'Phiên lúc ${_time(session['scheduled_start'])}';
+  }
+
+  bool _canStart(Map<String, dynamic> session) {
+    final end = _parseLocalDate(session['scheduled_end']);
+    return !_cached && session['status'] == 'scheduled' &&
+        (end == null || end.isAfter(DateTime.now()));
+  }
+
   Widget _buildTimelineSessionRow({
     required _CalendarSurfaceTokens surface,
     required ThemeData theme,
@@ -242,7 +257,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
             ? surface.goldInk
             : surface.accent.withValues(alpha: 0.35);
     final timing = CandidateTiming.session(session);
-    final stepTitle = session['step_title'] as String? ?? 'Phiên làm việc';
+    final stepTitle = _titleOf(session);
     final taskTitle = session['task_title'] as String?;
     final statusBadge = _sessionStatusBadge(session['status']);
 
@@ -339,7 +354,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
               ],
               if (showTaskTitle &&
                   taskTitle != null &&
-                  taskTitle.trim().isNotEmpty) ...[
+                  taskTitle.trim().isNotEmpty && taskTitle.trim() != stepTitle) ...[
                 const SizedBox(height: 2),
                 Text(
                   taskTitle,
@@ -356,7 +371,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
         if (isInteractive && onTap != null) ...[
           const SizedBox(width: 8),
           Icon(
-            Icons.chevron_right_rounded,
+            session['status'] == 'scheduled'
+                ? Icons.chevron_right_rounded
+                : Icons.info_outline_rounded,
             size: 20,
             color: surface.mutedInk,
           ),
@@ -443,6 +460,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
     final streakStatus = streak?.dayStatus(day);
     final streakMinutes = streak?.dayMinutes(day) ?? 0;
     final sessions = _onDate(day);
+    final past = cleanDay.isBefore(DateUtils.dateOnly(DateTime.now()));
     final dayLabel = _formatFullVietnameseDate(day);
     final surface = _CalendarSurfaceTokens.of(context);
     final selected = await showModalBottomSheet<Object>(
@@ -585,65 +603,61 @@ class _CalendarScreenState extends State<CalendarScreen> {
                             index: i,
                             totalCount: sessions.length,
                             showTaskTitle: true,
-                            showLeadPlayIcon: i == 0 &&
-                                !_cached &&
-                                sessions[i]['status'] == 'scheduled',
-                            isInteractive: !_cached &&
-                                sessions[i]['status'] == 'scheduled',
-                            onTap: !_cached &&
-                                    sessions[i]['status'] == 'scheduled'
-                                ? () async {
-                                    final session = sessions[i];
-                                    final hasTaskId =
-                                        session['task_id'] is String &&
-                                            (session['task_id'] as String)
-                                                .isNotEmpty;
-                                    final action = await _openSessionSheet(
-                                      context,
-                                      hasTaskId: hasTaskId,
-                                    );
-                                    if (action == null || !context.mounted) {
-                                      return;
-                                    }
-                                    switch (action) {
-                                      case _CalendarSessionAction.start:
-                                        Navigator.pop(
-                                          context,
-                                          FocusSessionInfo.fromJson(session),
-                                        );
-                                      case _CalendarSessionAction.reschedule:
-                                        Navigator.pop(
-                                          context,
-                                          _CalendarManageSessionRequest(
-                                            session: FocusSessionInfo.fromJson(
-                                              session,
-                                            ),
-                                          ),
-                                        );
-                                      case _CalendarSessionAction.delete:
-                                        Navigator.pop(
-                                          context,
-                                          _CalendarDeleteTaskRequest(
-                                            taskId:
-                                                session['task_id'] as String,
-                                            taskTitle:
-                                                (session['task_title']
-                                                        as String?) ??
-                                                    (session['step_title']
-                                                        as String?) ??
-                                                    'Công việc',
-                                            taskRevision:
-                                                (session['task_revision']
-                                                        as num?)
-                                                    ?.toInt(),
-                                          ),
-                                        );
-                                    }
-                                  }
-                                : null,
+                            showLeadPlayIcon: i == 0 && _canStart(sessions[i]),
+                            isInteractive: true,
+                            onTap: () async {
+                              final session = sessions[i];
+                              final hasTaskId =
+                                  session['task_id'] is String &&
+                                      (session['task_id'] as String)
+                                          .isNotEmpty;
+                              final action = await _openSessionSheet(
+                                context,
+                                session: session,
+                                hasTaskId: hasTaskId && !_cached,
+                              );
+                              if (action == null || !context.mounted) {
+                                return;
+                              }
+                              switch (action) {
+                                case _CalendarSessionAction.start:
+                                  Navigator.pop(
+                                    context,
+                                    FocusSessionInfo.fromJson(session),
+                                  );
+                                case _CalendarSessionAction.reschedule:
+                                  Navigator.pop(
+                                    context,
+                                    _CalendarManageSessionRequest(
+                                      session: FocusSessionInfo.fromJson(
+                                        session,
+                                      ),
+                                    ),
+                                  );
+                                case _CalendarSessionAction.delete:
+                                  Navigator.pop(
+                                    context,
+                                    _CalendarDeleteTaskRequest(
+                                      taskId:
+                                          session['task_id'] as String,
+                                      taskTitle:
+                                          (session['task_title']
+                                                  as String?) ??
+                                              (session['step_title']
+                                                  as String?) ??
+                                              'Công việc',
+                                      taskRevision:
+                                          (session['task_revision']
+                                                  as num?)
+                                              ?.toInt(),
+                                    ),
+                                  );
+                              }
+                            },
                           ),
                       ])),
-                  Padding(
+                  if (!past)
+                    Padding(
                     padding: const EdgeInsets.fromLTRB(18, 6, 18, 16),
                     child: PrimaryCta(
                       label: 'Thêm việc ngày này',
@@ -667,6 +681,12 @@ class _CalendarScreenState extends State<CalendarScreen> {
       return;
     }
     if (selected is _CalendarDeleteTaskRequest) {
+      final owner = _api.ownerId;
+      final sessionIds = _sessions
+          .where((s) => s['task_id'] == selected.taskId)
+          .map((s) => s['session_id'])
+          .whereType<String>()
+          .toList();
       scheduleTaskDeleteWithUndo(
         context,
         taskId: selected.taskId,
@@ -687,8 +707,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
             _rebuildSessionIndex();
           });
         },
-        onCommitted: () {
-          if (!mounted) return;
+        onCommitted: () async {
+          await ScheduleService.recordDeletedSessions(owner, sessionIds);
+          if (!mounted || owner != _api.ownerId) return;
           setState(() {
             _pendingDeleteTaskIds.remove(selected.taskId);
             _sessions.removeWhere((s) => s['task_id'] == selected.taskId);
@@ -722,6 +743,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
 
   Future<_CalendarSessionAction?> _openSessionSheet(
     BuildContext context, {
+    required Map<String, dynamic> session,
     required bool hasTaskId,
   }) {
     final surface = _CalendarSurfaceTokens.of(context);
@@ -731,27 +753,42 @@ class _CalendarScreenState extends State<CalendarScreen> {
         theme.brightness == Brightness.dark
             ? palette.softError
             : const Color(0xFFD94D56);
+    final canStart = _canStart(session);
+    final badge = _sessionStatusBadge(session['status']);
+    final taskTitle = (session['task_title'] as String?)?.trim();
     return showModalBottomSheet<_CalendarSessionAction>(
       context: context,
+      isScrollControlled: true,
       showDragHandle: true,
       backgroundColor: surface.canvasBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(25)),
       ),
       builder: (sheetContext) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(18, 4, 18, 18),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              PrimaryCta(
+              Text(_titleOf(session), style: theme.textTheme.titleMedium),
+              if (taskTitle != null && taskTitle.isNotEmpty && taskTitle != _titleOf(session))
+                Text(taskTitle),
+              Text([_timeRange(session), CandidateTiming.session(session).duration,
+                if (badge != null) badge.label else if (!canStart && !_cached) 'Đã qua giờ',
+              ].join(' · ')),
+              if (_cached)
+                const Text('Bạn đang xem bản lưu. Hãy kết nối mạng để cập nhật lịch.')
+              else if (!hasTaskId)
+                const Text('Không tìm thấy công việc gốc để xóa.'),
+              const SizedBox(height: 12),
+              if (canStart) PrimaryCta(
                 label: 'Bắt đầu phiên này',
                 icon: Icons.play_circle_outline_rounded,
                 height: 52,
                 onPressed: () =>
                     Navigator.pop(sheetContext, _CalendarSessionAction.start),
               ),
-              if (hasTaskId) ...[
+              if (hasTaskId && canStart) ...[
                 const SizedBox(height: 8),
                 Material(
                   type: MaterialType.transparency,
@@ -791,6 +828,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
                     ),
                   ),
                 ),
+              ],
+              if (hasTaskId) ...[
+                if (!canStart) const Text('Xóa công việc sẽ ảnh hưởng đến tất cả phiên của việc này.'),
                 Divider(height: 1, thickness: 1, color: surface.hairline),
                 Material(
                   type: MaterialType.transparency,
@@ -839,6 +879,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
   }
 
   Future<void> _addTaskForDay(DateTime day) async {
+    if (DateUtils.dateOnly(day).isBefore(DateUtils.dateOnly(DateTime.now()))) return;
     try {
       final task = context.read<TaskProvider>();
       await task.startNewDraft();

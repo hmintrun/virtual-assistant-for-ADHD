@@ -11,6 +11,7 @@ import '../models/focus_session_model.dart';
 import '../models/task_model.dart';
 import '../providers/focus_provider.dart';
 import '../providers/task_provider.dart';
+import '../services/candidate_timing.dart';
 import '../widgets/calendar_fallback.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/melbel_context_scene.dart';
@@ -830,6 +831,7 @@ class FeasibilityScreen extends StatefulWidget {
     this.deadlineUnavailableReason,
     this.breakdown,
     this.breakdownSummaryLines = const [],
+    this.constraintReason,
     this.earliestFeasibleEndAt,
     this.suggestedExtraFreeMinutesPerDay,
     this.canConfirmPartial = false,
@@ -848,6 +850,7 @@ class FeasibilityScreen extends StatefulWidget {
   final String? deadlineUnavailableReason;
   final Map<String, dynamic>? breakdown;
   final List<String> breakdownSummaryLines;
+  final String? constraintReason;
   final DateTime? earliestFeasibleEndAt;
   final int? suggestedExtraFreeMinutesPerDay;
   final bool canConfirmPartial;
@@ -902,29 +905,21 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
     final availSec = widget.availableSeconds ??
         (netSeconds is num ? netSeconds.toInt() : null);
     final defSec = widget.deficitSeconds;
-    final hasRoundingMismatch = reqSec != null &&
-        availSec != null &&
-        defSec != null &&
-        defSec > 0 &&
-        widget.requiredMinutes != null &&
-        available != null &&
-        deficit != null &&
-        (widget.requiredMinutes! - available != deficit);
-    final summary = hasRoundingMismatch
-        ? [
-            'Cần ${_formatExactDuration(reqSec)}',
-            'Rảnh ${_formatExactDuration(availSec)}',
-            'Thiếu ${_formatExactDuration(defSec)}',
-          ]
-        : [
-            if (widget.requiredMinutes != null) 'Cần ${widget.requiredMinutes} phút',
-            if (available != null) 'Rảnh $available phút',
-            if (deficit != null && deficit > 0) 'Thiếu $deficit phút',
-          ];
+    String? exact(int? seconds, int? minutes) => seconds != null
+        ? _formatExactDuration(seconds)
+        : minutes == null ? null : '$minutes phút';
+    final requiredLabel = exact(reqSec, widget.requiredMinutes);
+    final availableLabel = exact(availSec, available);
+    final missingLabel = (defSec ?? deficit ?? 0) > 0 ? exact(defSec, deficit) : null;
+    final summary = [
+      if (requiredLabel != null) 'Cần $requiredLabel',
+      if (availableLabel != null) 'Rảnh $availableLabel',
+      if (missingLabel != null) 'Thiếu $missingLabel',
+    ];
     final availabilityHints = [
       if (dailyExtra != null && dailyExtra > 0)
         'Thêm khoảng $dailyExtra phút rảnh/ngày',
-      if (deficit != null && deficit > 0) 'Tổng thiếu $deficit phút',
+      if (missingLabel != null) 'Tổng thiếu $missingLabel',
     ];
     final keepSubtitle = widget.canConfirmPartial
         ? (widget.scheduledSessionCount > 0
@@ -1007,6 +1002,8 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
                 ),
                 const SizedBox(height: 12),
               ],
+              if (widget.constraintReason case final reason?)
+                Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(reason)),
               const MelbelSectionHeader('Chọn cách điều chỉnh'),
               for (final (option, label, subtitle, icon) in options) ...[
                 Column(
@@ -1225,6 +1222,17 @@ class _ExtendTimeScreenState extends State<ExtendTimeScreen> {
 // D-26: PHƯƠNG ÁN CHƯA XÁC NHẬN ĐƯỢC GIỮ NGUYÊN (UNCONFIRMED PLAN KEPT)
 // ============================================================================
 
+String _unconfirmedReason(Map<String, dynamic> feasibility) {
+  final budget = CandidateBudget(feasibility);
+  final reason = budget.reason;
+  if (reason == null) return 'Chưa thể xếp lịch với giờ rảnh hiện tại';
+  if (budget.missing > 0 && feasibility['available_seconds'] == null &&
+      feasibility['blocking_reasons'] == null) {
+    return 'Còn thiếu ${CandidateTiming.label(budget.missing)} trước hạn — bạn có thể nới hạn hoặc giảm phạm vi sau.';
+  }
+  return reason;
+}
+
 class UnconfirmedPlanScreen extends StatelessWidget {
   const UnconfirmedPlanScreen({super.key});
 
@@ -1234,18 +1242,11 @@ class UnconfirmedPlanScreen extends StatelessWidget {
     final candidate = task.candidate;
     final displayTitle = task.title.isEmpty ? 'Công việc' : task.title;
     final sessionCount = candidate?.sessions.length ?? 0;
-    final deficit = candidate?.feasibility['deficit_seconds'] as int? ?? 0;
-    final unscheduled =
-        candidate?.feasibility['unscheduled_seconds'] as int? ?? 0;
     final feasibilityText = candidate == null
         ? 'Chưa có phương án'
         : candidate.isFeasible
             ? 'Có thể xếp lịch'
-            : deficit > 0
-                ? 'Còn thiếu ${(deficit / 60).ceil()} phút trước hạn — bạn có thể nới hạn hoặc giảm phạm vi sau.'
-                : unscheduled > 0
-                    ? 'Còn ${(unscheduled / 60).ceil()} phút chưa xếp vào giờ rảnh — lịch chính thức chưa thay đổi.'
-                    : 'Chưa thể xếp lịch với giờ rảnh hiện tại';
+            : _unconfirmedReason(candidate.feasibility);
 
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;

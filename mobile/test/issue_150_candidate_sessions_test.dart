@@ -109,7 +109,7 @@ void main() {
     expect(find.text('1 phiên · 35 phút'), findsOneWidget);
     expect(find.text('Đã xếp 35 phút trong tổng số 70 phút dự kiến.'),
         findsOneWidget);
-    expect(find.text('Còn thiếu 35 phút trước hạn chót.'), findsOneWidget);
+    expect(find.text('Còn thiếu khoảng 35 phút trước hạn chót.'), findsOneWidget);
     expect(find.textContaining('nghỉ giữa chặng'), findsNothing);
     expect(find.textContaining('Ước lượng toàn kế hoạch · 70 phút'),
         findsOneWidget);

@@ -17,6 +17,7 @@ class _VoiceSummaryTask extends TaskProvider {
 
   bool withDeadline = false;
   String? rawInput;
+  String? pendingAvailability;
 
   @override
   String get inputText => rawInput ?? super.inputText;
@@ -51,7 +52,11 @@ class _VoiceSummaryTask extends TaskProvider {
           'title': 'Ôn bài',
           'scope': 'Chương 1 và 2',
           'can_plan': readyToPlan,
-          'clarification_issues': const [],
+          'clarification_issues': [
+            if (pendingAvailability != null)
+              {'code': 'AI_AVAILABILITY_INCOMPLETE', 'field_path': 'availability',
+               'blocking': true, 'question': pendingAvailability},
+          ],
         },
         summaryRevision: revision,
         planningInputRevision: revision,
@@ -288,6 +293,24 @@ void main() {
   });
 
   group('TaskSummaryScreen — giọng Melbel', () {
+    for (final question in [
+      'Bạn rảnh từ 09:10 đến mấy giờ?',
+      'Tối nay bạn rảnh từ mấy giờ đến mấy giờ?',
+    ]) {
+      testWidgets('#206 chỉ hỏi phần thiếu · $question', (tester) async {
+        final task = _VoiceSummaryTask()
+          ..rawInput = question.startsWith('Tối') ? 'Mình rảnh tối nay' : '10 phút nữa mình rảnh'
+          ..pendingAvailability = question;
+        final speaker = _FakeSpeaker();
+        await _open(tester, task, speaker, _FakeListener());
+        final recap = speaker.spoken.single;
+        expect(recap.split(question).length, 2, reason: recap);
+        expect(recap, isNot(contains('thiếu giờ rảnh')));
+        expect(recap, isNot(contains('Đã đủ thông tin')));
+        expect(find.textContaining(question), findsWidgets);
+        expect(task.availabilitySlots, isEmpty);
+      });
+    }
     testWidgets('TN-06 chỉ gợi ý giờ bắt đầu, đợi chọn giờ kết thúc',
         (tester) async {
       final task = _VoiceSummaryTask()

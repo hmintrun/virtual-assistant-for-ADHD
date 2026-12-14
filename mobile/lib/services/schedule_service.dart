@@ -11,13 +11,42 @@ class ScheduleService {
   static const _storage = FlutterSecureStorage();
   bool usedCache = false;
 
+  // GET /schedule vẫn giữ lịch sử sau khi xóa việc. Chỉ ẩn các phiên
+  // đã xác định thuộc việc vừa được server xác nhận xóa trên máy này.
+  static String _removedKey(String owner) => 'proplan.calendar.removed.$owner';
+
+  static Future<Set<String>> _removed(String owner) async {
+    final value = await _storage.read(key: _removedKey(owner));
+    if (value == null) return {};
+    return (jsonDecode(value) as List).whereType<String>().toSet();
+  }
+
+  static Future<void> recordDeletedSessions(
+      String? owner, Iterable<String> sessionIds) async {
+    if (owner == null || sessionIds.isEmpty) return;
+    try {
+      final ids = await _removed(owner);
+      ids.addAll(sessionIds.where((id) => id.isNotEmpty));
+      await _storage.write(key: _removedKey(owner), value: jsonEncode(ids.toList()));
+    } catch (_) {
+      // Không báo xóa thất bại khi chỉ có bộ nhớ cục bộ không sẵn sàng.
+    }
+  }
+
   Future<List<Map<String, dynamic>>> loadCalendarMonth(
       DateTime from, DateTime to) async {
     usedCache = false;
     final owner = _api.ownerId;
     final key = 'proplan.calendar.$owner.${from.year}.${from.month}';
+    var hidden = <String>{};
+    if (owner != null) {
+      try {
+        hidden = await _removed(owner);
+      } catch (_) {}
+    }
     try {
       final items = await loadSessions(from, to, includeTitles: true);
+      items.removeWhere((row) => hidden.contains(row['session_id']));
       if (owner != null && owner == _api.ownerId) {
         try {
           await _storage.write(key: key, value: jsonEncode(items));
@@ -32,6 +61,7 @@ class ScheduleService {
       usedCache = true;
       return (jsonDecode(cached) as List)
           .whereType<Map<String, dynamic>>()
+          .where((row) => !hidden.contains(row['session_id']))
           .toList();
     }
   }

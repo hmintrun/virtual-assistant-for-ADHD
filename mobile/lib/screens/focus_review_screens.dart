@@ -428,7 +428,7 @@ class _UnfinishedReviewScreenState extends State<UnfinishedReviewScreen>
         if (widget.halfRemaining && _estimate == _half)
           const ReviewHeader(
             'Còn khoảng một nửa',
-            'Bạn có thể chỉnh lại trước khi ghi nhận.',
+            'Đã làm 50% · Còn 50%. Bạn có thể chỉnh lại trước khi ghi nhận.',
           )
         else
           const ReviewHeader(
@@ -1291,6 +1291,12 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
         _stopSummarySpeech();
         final updated = await _api.updateProposal(action, _proposal!);
         if (!mounted) return;
+        final savedPreferences = action == 'keepPreferences';
+        if (savedPreferences && (updated['status'] != 'rejected' ||
+            updated['requested_state'] != 'preferences_applied')) {
+          setState(() => _error = 'Chưa xác nhận được việc lưu cài đặt. Hãy tải lại để kiểm tra.');
+          return;
+        }
         if (action == 'approve' && updated['status'] != 'approved') {
           setState(() {
             _proposal = updated;
@@ -1364,12 +1370,16 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
           });
           return;
         }
+        if (savedPreferences) unawaited(PreSessionReminderSync.instance.sync());
         final messenger = ScaffoldMessenger.maybeOf(context);
         if (Navigator.of(context).canPop()) {
           Navigator.pop(context, true);
+        } else {
+          setState(() => _proposal = {...?_proposal, 'status': 'rejected'});
         }
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          showMelbelSnackBarWithMessenger(messenger, 'Đã giữ lịch hiện tại.');
+          showMelbelSnackBarWithMessenger(messenger, savedPreferences
+              ? 'Đã lưu cài đặt và giữ lịch hiện tại.' : 'Đã giữ lịch hiện tại.');
         });
       });
 
@@ -1990,6 +2000,8 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
         widget.session?.taskId;
     final settingsChange =
         (proposal?['trigger_reason'] ?? widget.trigger) == 'settings_change';
+    final keepPreferences = settingsChange && (targetTaskId ?? '').trim().isEmpty;
+    Future<void> keepCurrent() => _act(keepPreferences ? 'keepPreferences' : 'reject');
     final reviewSettings = settingsChange &&
         (blockers.hasClosedWindow || (targetTaskId ?? '').trim().isEmpty);
 
@@ -2136,7 +2148,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                   onPressed: _busy
                       ? null
                       : pending
-                          ? () => _act('reject')
+                          ? keepCurrent
                           : () => Navigator.pop(context),
                 ),
               ] else if (requestProblem != null) ...[
@@ -2157,7 +2169,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                 PrimaryCta(
                   label: 'Giữ lịch hiện tại',
                   icon: Icons.event_available_outlined,
-                  onPressed: _busy ? null : () => _act('reject'),
+                  onPressed: _busy ? null : keepCurrent,
                 ),
                 if (widget.session != null) ...[
                   const SizedBox(height: 8),
@@ -2178,7 +2190,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                 SecondaryCta(
                   label: 'Giữ lịch hiện tại',
                   height: 48,
-                  onPressed: _busy ? null : () => _act('reject'),
+                  onPressed: _busy ? null : keepCurrent,
                 ),
               ] else if (manualOverlap) ...[
                 PrimaryCta(
@@ -2191,13 +2203,13 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                 ),
                 SecondaryCta(
                   label: 'Giữ lịch hiện tại',
-                  onPressed: _busy ? null : () => _act('reject'),
+                  onPressed: _busy ? null : keepCurrent,
                 ),
               ] else if (needsAdjustment && reviewSettings) ...[
                 PrimaryCta(
                   label: 'Giữ lịch hiện tại',
                   icon: Icons.event_available_outlined,
-                  onPressed: _busy ? null : () => _act('reject'),
+                  onPressed: _busy ? null : keepCurrent,
                 ),
               ] else if (needsAdjustment) ...[
                 PrimaryCta(
@@ -2209,7 +2221,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                 SecondaryCta(
                   label: 'Giữ lịch hiện tại',
                   height: 48,
-                  onPressed: _busy ? null : () => _act('reject'),
+                  onPressed: _busy ? null : keepCurrent,
                 ),
               ] else if (pending) ...[
                 PrimaryCta(
@@ -2221,7 +2233,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                 SecondaryCta(
                   label: 'Giữ lịch hiện tại',
                   height: 48,
-                  onPressed: _busy ? null : () => _act('reject'),
+                  onPressed: _busy ? null : keepCurrent,
                 ),
               ] else ...[
                 if (widget.session == null &&
@@ -2274,7 +2286,9 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
         else if (widget.session case final session?)
           ReviewSessionCard(session: session, showSchedule: true),
         if (pending && settingsChange)
-          const Text('Chọn “Giữ lịch hiện tại” cũng sẽ hủy thay đổi cài đặt đang chờ duyệt.'),
+          Text(keepPreferences
+              ? 'Giữ lịch hiện tại sẽ lưu cài đặt mới. Các phiên đã chốt không đổi.'
+              : 'Giữ lịch hiện tại sẽ bỏ thay đổi giờ rảnh của công việc này.'),
         if (needsAdjustment && !manualOverlap &&
             (feasibility?['breakdown'] is Map ||
                 feasibility?['earliest_feasible_end_at'] is String ||

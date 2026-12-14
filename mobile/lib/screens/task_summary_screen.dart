@@ -735,6 +735,24 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     unawaited(_hush());
   }
 
+  // #206 Dùng mốc đã neo khi server nhận câu, không cộng lại độ trễ
+  // theo đồng hồ mỗi lần dựng màn hình. Chỉ hỗ trợ hiển thị, không ghi khung.
+  String? _pendingAvailabilityQuestion(TaskProvider task) {
+    if (task.hasAvailability || task.availabilityCleared || task.hasConflict) {
+      return null;
+    }
+    final pending = task.draft?.clarificationIssues.where((issue) =>
+        issue['blocking'] == true && issue['field_path'] == 'availability');
+    if (pending == null || pending.length != 1) return null;
+    final question = pending.single['question']?.toString().trim() ?? '';
+    if (RegExp(r'^Bạn rảnh từ \d{1,2}:\d{2}(?: ngày \d{1,2}/\d{1,2})? đến mấy giờ\?$')
+            .hasMatch(question) ||
+        question == 'Tối nay bạn rảnh từ mấy giờ đến mấy giờ?') {
+      return question;
+    }
+    return null;
+  }
+
   DateTime? _suggestedStart(TaskProvider task) =>
       task.hasAvailability || task.availabilityCleared || task.hasConflict
           ? null
@@ -1315,7 +1333,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final editableSlots = task.editableAvailabilitySlots;
     final startHint = editableSlots.isEmpty ? _suggestedStart(task) : null;
     final startQuestion = startHint == null
-        ? null
+        ? _pendingAvailabilityQuestion(task)
         : 'Bạn muốn bắt đầu lúc ${PlanVoiceSummary.spokenMoment(startHint, _currentNow())}. Bạn rảnh đến mấy giờ?';
     final conflictIndex = editableSlots.indexWhere(task.hasCalendarConflict);
     final canUseQuickDefaults = !task.canPlan &&
@@ -1338,10 +1356,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
           for (final slot in editableSlots) (start: slot.start, end: slot.end),
         ],
         hasAvailability: task.hasAvailability,
-        reviewQuestions: [
-          if (startQuestion != null) startQuestion,
-          ...clarificationPlan.spokenQuestions,
-        ],
+        availabilityQuestion: startQuestion,
+        reviewQuestions: clarificationPlan.spokenQuestions,
         now: _currentNow(),
         isFeasibilityAdjustment: isFeasibilityAdjustment,
         hasPendingChanges: hasAdjustmentChanges,

@@ -55,6 +55,16 @@ final _notYetCheckIn = RegExp(
   '^$_speakerPrefix$_unfinishedPhrase(?: ạ| nha| nhé| đâu)?\$',
 );
 
+// Nhận dạng trên máy không có checkin_hint. Chỉ điền trước khi cả câu
+// diễn tả một nửa khối lượng. Không tự gửi hoặc suy đoán từ số phút.
+bool isExplicitHalfProgress(String transcript) => RegExp(
+  r'^(?:(?:mình|tôi|em|con|tớ|tui|anh|chị) )?(?:(?:đã|mới|chỉ|vừa) )*'
+  r'(?:(?:làm được|làm xong|hoàn thành|xong|còn lại|còn) )?'
+  r'(?:một nửa|1 nửa|một phần hai|1/2|(?:50|năm mươi) *(?:%|phần trăm))'
+  r'(?: (?:công việc|bài tập|bước này|phần việc|rồi|ạ|nhé|thôi))*[.!]?$',
+  caseSensitive: false,
+).hasMatch(transcript.trim().replaceAll(RegExp(r'\s+'), ' '));
+
 /// Phán đoán lựa chọn Check-in UF5 từ lời nói tiếng Việt.
 String? parseCheckInVoiceOutcome(String transcript) {
   // Một số bộ nhận dạng xuất thẳng “½”, “¾” hoặc dấu chia Unicode.
@@ -721,7 +731,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             'Chưa nghe rõ. Bạn nói lại hoặc chọn thẻ nhé.');
         return;
       }
-      await _handleCheckInTranscript(focus, session, result.text);
+      await _handleCheckInTranscript(focus, session, result.text, halfHint: result.halfComplete);
     } on SttCancelled {
       if (current()) setState(() => _checkInVoiceHint = null);
     } on SttNeedsOnDeviceFallback catch (e) {
@@ -749,10 +759,12 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   Future<void> _handleCheckInTranscript(
     FocusProvider focus,
     FocusSessionInfo session,
-    String transcript,
-  ) async {
+    String transcript, {
+    bool halfHint = false,
+  }) async {
     if (ModalRoute.isCurrentOf(context) == false || focus.runCommandBusy) return;
-    final outcome = parseCheckInVoiceOutcome(transcript);
+    final half = halfHint || isExplicitHalfProgress(transcript);
+    final outcome = half ? 'incomplete' : parseCheckInVoiceOutcome(transcript);
     if (outcome == null) {
       setState(() {
         _checkInVoiceHint =
@@ -768,8 +780,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         focus,
         session,
         outcome,
-        halfRemaining: outcome == 'incomplete' &&
-            _halfCheckIn.hasMatch(_checkInWords(transcript)),
+        halfRemaining: half || (outcome == 'incomplete' &&
+            _halfCheckIn.hasMatch(_checkInWords(transcript))),
       );
     }
   }
@@ -3010,7 +3022,13 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         return;
       }
     }
-    await focus.answerCheckIn(outcome, remainingNote: note);
+    // Chỉ ghi nhận phần đã làm sau khi bấm xác nhận và còn chọn một nửa.
+    final confirmedHalf = halfRemaining &&
+        (note == 'Còn khoảng nửa' || (note?.startsWith('Còn khoảng nửa · ') ?? false));
+    if (confirmedHalf) {
+      note = note!.replaceFirst('Còn khoảng nửa', 'Còn 50% công việc.');
+    }
+    await focus.answerCheckIn(confirmedHalf ? 'partial' : outcome, remainingNote: note);
     if (!mounted) return;
     if (focus.runError != null) {
       showMelbelSnackBar(context, focus.runError!);
