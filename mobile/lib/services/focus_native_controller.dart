@@ -23,7 +23,7 @@ class FocusStartResult {
     required this.wakelockOn,
   });
 
-  /// Mốc kết thúc đã làm tròn lên giây chẵn — dùng chung cho timer và chuông.
+  /// Mốc tuyệt đối dùng chung cho bộ đếm và chuông.
   final DateTime endsAt;
 
   /// false → thiếu quyền báo thức chính xác: UI nên nhắc nhẹ, phiên vẫn chạy.
@@ -117,6 +117,9 @@ class FocusNativeController {
 
   /// Gọi khi user bấm "Bắt đầu đếm giờ [X]p".
   ///
+  /// [deadline] là giờ hết phiên do máy chủ ấn định. Nếu thiếu, tính từ
+  /// [duration] như các phiên cục bộ trước đây.
+  ///
   /// [phases]: các đoạn Work/Rest của lượt (cùng thứ tự, cùng thời lượng với
   /// `FocusSegment` trong FocusProvider, tính từ đoạn work đầu tiên). Khi truyền,
   /// mỗi ranh giới Work ↔ Rest có 1 chuông riêng. Tổng thời lượng phải bằng
@@ -124,12 +127,14 @@ class FocusNativeController {
   Future<FocusStartResult> start({
     required String runId,
     required Duration duration,
+    DateTime? deadline,
     required String stepTitle,
     List<FocusPhase> phases = const [],
   }) {
     return _beginRun(
       runId: runId,
       duration: duration,
+      deadline: deadline,
       stepTitle: stepTitle,
       phases: phases,
     );
@@ -141,6 +146,7 @@ class FocusNativeController {
     required String previousRunId,
     required String runId,
     required Duration duration,
+    DateTime? deadline,
     required String stepTitle,
     List<FocusPhase> phases = const [],
   }) async {
@@ -154,6 +160,7 @@ class FocusNativeController {
     return _beginRun(
       runId: runId,
       duration: duration,
+      deadline: deadline,
       stepTitle: stepTitle,
       phases: phases,
       dndAlreadyHeld: handedOver,
@@ -303,11 +310,15 @@ class FocusNativeController {
   Future<FocusStartResult> _beginRun({
     required String runId,
     required Duration duration,
+    DateTime? deadline,
     required String stepTitle,
     List<FocusPhase> phases = const [],
     bool dndAlreadyHeld = false,
   }) async {
-    final endsAt = AlarmService.alignToSecond(DateTime.now().add(duration));
+    // Khi chuyển phiên, hủy báo thức cũ và bàn giao DND có thể mất thời gian.
+    // Giữ nguyên mốc của máy chủ, kể cả phần mili giây (#203).
+    final endsAt =
+        deadline ?? AlarmService.alignToSecond(DateTime.now().add(duration));
     final validPhases =
         phasesMatchDuration(phases, duration) ? phases : const <FocusPhase>[];
 

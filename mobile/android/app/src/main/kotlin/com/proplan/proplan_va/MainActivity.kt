@@ -28,7 +28,6 @@ class MainActivity : FlutterActivity() {
         private const val LOCK_TASK_PREFS = "proplan_focus_pin_prefs"
         private const val LOCK_TASK_EXPIRES_AT_KEY = "lock_task_expires_at_ms"
         private const val LOCK_SCREEN_EXPIRES_AT_KEY = "lock_screen_expires_at_ms"
-        private const val FOCUS_END_NOTIFICATION_ID = 9001
         private const val WAKE_LOCK_TIMEOUT_MS = 10_000L
         private const val WAKE_LOCK_TAG = "ProPlanVA:FocusWake"
     }
@@ -37,7 +36,6 @@ class MainActivity : FlutterActivity() {
     // Báo thức nền (isolate riêng) trả DND được nhưng không chạm được Activity →
     // tự kiểm tra hạn mỗi lần Activity hiện lại để không dính màn khóa sau phiên.
     private var lockScreenExpiresAtMs = 0L
-    private var pendingAlarmChimeRunId: String? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onStart() {
@@ -109,26 +107,18 @@ class MainActivity : FlutterActivity() {
         val payload = intent.getStringExtra(PAYLOAD_EXTRA) ?: return
         if (payload.startsWith(FOCUS_END_PREFIX)) {
             val runId = payload.removePrefix(FOCUS_END_PREFIX).trim()
+            // A notification tap only opens check-in. The private alarm service
+            // already owns playback, even if Android did not grant full-screen UI.
+            if (!SessionEndAlarm.validLaunch(this, runId, intent)) {
+                // Do not forward stale alarms to Flutter after switching runs.
+                if (intent.hasExtra("due")) intent.removeExtra(PAYLOAD_EXTRA)
+                return
+            }
             setLockScreenFlags(
                 visible = true,
                 turnScreenOn = true,
                 expiresAtMs = System.currentTimeMillis() + ALARM_LAUNCH_WINDOW_MS,
             )
-            val chime = sessionChime
-            if (chime != null) {
-                if (chime.ringFromAlarmLaunch(runId)) {
-                    cancelFocusEndNotification()
-                }
-            } else {
-                pendingAlarmChimeRunId = runId
-            }
-        }
-    }
-
-    private fun cancelFocusEndNotification() {
-        try {
-            getSystemService(NotificationManager::class.java)?.cancel(FOCUS_END_NOTIFICATION_ID)
-        } catch (_: Exception) {
         }
     }
 
@@ -231,13 +221,13 @@ class MainActivity : FlutterActivity() {
 
     // Phát giọng Gemini TTS dạng stream (thay plugin flutter_pcm_sound bị rè).
     private var pcmPlayer: PcmStreamPlayer? = null
-    private var sessionChime: SessionEndChimePlayer? = null
+    private var sessionChime: MethodChannel? = null
 
     override fun onDestroy() {
         releaseWakeLock()
         pcmPlayer?.release()
         pcmPlayer = null
-        sessionChime?.dispose()
+        sessionChime?.setMethodCallHandler(null)
         sessionChime = null
         super.onDestroy()
     }
@@ -246,14 +236,8 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         pcmPlayer?.release() // Engine gắn lại: nhả loa cũ trước khi tạo mới.
         pcmPlayer = PcmStreamPlayer(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
-        sessionChime?.dispose()
-        sessionChime = SessionEndChimePlayer(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
-        pendingAlarmChimeRunId?.let { runId ->
-            pendingAlarmChimeRunId = null
-            if (sessionChime?.ringFromAlarmLaunch(runId) == true) {
-                cancelFocusEndNotification()
-            }
-        }
+        sessionChime?.setMethodCallHandler(null)
+        sessionChime = SessionEndChimePlayer.bind(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "proplan/device_state")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

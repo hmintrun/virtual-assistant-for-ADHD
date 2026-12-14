@@ -52,11 +52,12 @@ class SessionEndChime {
     final interrupted = _interruption = Completer<bool>();
     try {
       final done = await Future.any<bool?>([
-        _channel.invokeMethod<bool>('ring', {'asset': asset}),
+        _channel.invokeMethod<bool>('ring', {'asset': asset, 'runId': runId}),
         interrupted.future,
       ]).timeout(maxWait);
       return done ?? false;
     } on TimeoutException {
+      if (identical(_interruption, interrupted)) await stop(runId: runId);
       return false;
     } catch (_) {
       // MissingPluginException trong test, iOS hoặc máy không phát được.
@@ -67,13 +68,20 @@ class SessionEndChime {
   }
 
   /// Dừng chuông (vd. người dùng bấm Nói ngay khi chuông đang kêu).
-  Future<void> stop() async {
+  Future<void> stop({String? runId}) async {
+    if (runId != null &&
+        _lastRunId != null &&
+        _lastRunId != runId &&
+        _interruption != null) {
+      return;
+    }
+    if (runId != null) _lastRunId = runId;
     _interruption?.complete(false);
     _interruption = null;
     try {
       await _channel
-          .invokeMethod<bool>('stop')
-          .timeout(const Duration(milliseconds: 300));
+          .invokeMethod<bool>('stop', {'runId': runId ?? _lastRunId}).timeout(
+              const Duration(milliseconds: 300));
     } catch (_) {}
   }
 }

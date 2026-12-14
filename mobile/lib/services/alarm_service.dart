@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/timezone.dart' as tz;
@@ -256,48 +257,91 @@ class AlarmService {
     return time.add(Duration(microseconds: 1000000 - extraMicros));
   }
 
-  /// Đặt chuông kết thúc phiên. Trả về mốc thực sự đã đặt (đã làm tròn giây).
-  ///
-  /// [runId] có giá trị → gắn payload [focusEndPayload] để chuông mở thẳng màn
-  /// Check-in. Chuông KHÔNG tự đánh dấu hoàn thành gì cả (AGENTS.md §2.1).
+  static const _endChannel = MethodChannel('proplan/session_chime');
+  bool get _nativeEnd =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  // Do not put the session deadline behind a batch of calendar reminders.
+  Future<void> _endQueue = Future<void>.value();
+  Future<T> _endOperation<T>(Future<T> Function() task) {
+    final result = _endQueue.then((_) => task());
+    _endQueue = result.then<void>((_) {}, onError: (_) {});
+    return result;
+  }
+
+  /// Android uses the absolute deadline in milliseconds. The notification
+  /// plugin remains the fallback for platforms without the native receiver.
   Future<DateTime> scheduleEnd(
     DateTime endsAt, {
     required String stepTitle,
     String? runId,
-  }) async {
-    final aligned = alignToSecond(endsAt);
-    final when = tz.TZDateTime.from(aligned.toUtc(), tz.UTC);
+  }) =>
+      _endOperation(() async {
+        if (_nativeEnd && runId != null && runId.trim().isNotEmpty) {
+          try {
+            final ok = await _endChannel.invokeMethod<bool>('scheduleEnd', {
+              'endsAtMs': endsAt.millisecondsSinceEpoch +
+                  (endsAt.microsecond > 0 ? 1 : 0),
+              'stepTitle': stepTitle,
+              'runId': runId,
+            });
+            if (ok == true) {
+              // Cancel any legacy flutter_local_notifications alarm on upgrade.
+              try {
+                await _plugin.cancel(_endAlarmId);
+              } catch (_) {}
+              return endsAt;
+            }
+          } on MissingPluginException {
+            // Background Flutter engines may not have an Activity.
+          } on PlatformException {
+            // Use the existing notification scheduling path below.
+          }
+        }
+        final aligned = alignToSecond(endsAt);
+        final when = tz.TZDateTime.from(aligned.toUtc(), tz.UTC);
 
-    await _plugin.zonedSchedule(
-      _endAlarmId,
-      'Hết phiên tập trung',
-      'Bạn làm "$stepTitle" tới đâu rồi?',
-      when,
-      const NotificationDetails(
-        android: AndroidNotificationDetails(
-          _channelId,
-          _channelName,
-          importance: Importance.max,
-          priority: Priority.high,
-          category: AndroidNotificationCategory.alarm,
-          audioAttributesUsage: AudioAttributesUsage.alarm,
-          playSound: true,
-          // Máy đang khóa/tắt màn hình → phủ toàn màn hình như đồng hồ báo thức.
-          // Chỉ chuông hết phiên được bật; nhắc trước phiên 15/10/5p thì không
-          // (AGENTS.md cấm pop-up bất ngờ).
-          fullScreenIntent: true,
-          visibility: NotificationVisibility.public,
-        ),
-      ),
-      androidScheduleMode: AndroidScheduleMode.alarmClock,
-      uiLocalNotificationDateInterpretation:
-          UILocalNotificationDateInterpretation.absoluteTime,
-      payload: runId == null ? null : focusEndPayload(runId),
-    );
-    return aligned;
-  }
+        await _plugin.zonedSchedule(
+          _endAlarmId,
+          'Hết phiên tập trung',
+          'Bạn làm "$stepTitle" tới đâu rồi?',
+          when,
+          const NotificationDetails(
+            android: AndroidNotificationDetails(
+              _channelId,
+              _channelName,
+              importance: Importance.max,
+              priority: Priority.high,
+              category: AndroidNotificationCategory.alarm,
+              audioAttributesUsage: AudioAttributesUsage.alarm,
+              playSound: true,
+              // Máy đang khóa/tắt màn hình → phủ toàn màn hình như đồng hồ báo thức.
+              // Chỉ chuông hết phiên được bật; nhắc trước phiên 15/10/5p thì không
+              // (AGENTS.md cấm pop-up bất ngờ).
+              fullScreenIntent: true,
+              visibility: NotificationVisibility.public,
+            ),
+          ),
+          androidScheduleMode: AndroidScheduleMode.alarmClock,
+          uiLocalNotificationDateInterpretation:
+              UILocalNotificationDateInterpretation.absoluteTime,
+          payload: runId == null ? null : focusEndPayload(runId),
+        );
+        return aligned;
+      });
 
-  Future<void> cancelEnd() => _plugin.cancel(_endAlarmId);
+  Future<void> cancelEnd() => _endOperation(() async {
+        if (_nativeEnd) {
+          try {
+            await _endChannel.invokeMethod<bool>('cancelEnd');
+          } on MissingPluginException {
+            // Legacy engine.
+          } on PlatformException {
+            // Still cancel any legacy notification.
+          }
+        }
+        await _plugin.cancel(_endAlarmId);
+      });
 
   // ---------------------------------------------------------------------------
   // Chuông chuyển pha Work ↔ Rest (UF3, MOB-06)
@@ -645,7 +689,8 @@ class AlarmService {
     return _applyPreSessionReminderPlan(plan);
   }
 
-  Future<int> _applyPreSessionReminderPlan(List<PreSessionReminder> plan) async {
+  Future<int> _applyPreSessionReminderPlan(
+      List<PreSessionReminder> plan) async {
     await _cancelPreSessionReminders();
     final entries = <String>[];
     for (final reminder in plan) {

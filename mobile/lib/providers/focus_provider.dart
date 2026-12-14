@@ -1602,6 +1602,7 @@ class FocusProvider extends ChangeNotifier {
             previousRunId: previousRunId,
             runId: _focusOwnerId!,
             duration: effectiveDuration,
+            deadline: serverPlannedEndsAt,
             stepTitle: _session!.stepTitle,
             phases: phases,
           );
@@ -1609,6 +1610,7 @@ class FocusProvider extends ChangeNotifier {
           result = await FocusNativeController.instance.start(
             runId: _focusOwnerId!,
             duration: effectiveDuration,
+            deadline: serverPlannedEndsAt,
             stepTitle: _session!.stepTitle,
             phases: phases,
           );

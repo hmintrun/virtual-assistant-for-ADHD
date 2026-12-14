@@ -87,7 +87,11 @@ void main() {
       expect(await chime.ring(runId: 'run-1'), isFalse);
       expect(await chime.ring(runId: 'run-2'), isTrue);
       expect(calls.map((c) => c.method), ['ring', 'ring']);
-      expect(calls.first.arguments, {'asset': SessionEndChime.asset});
+      expect(calls.first.arguments, {
+        'asset': SessionEndChime.asset,
+        'runId': 'run-1',
+      });
+      expect(calls.last.arguments['runId'], 'run-2');
     });
 
     test('máy không có kênh chuông thì không chặn check-in', () async {

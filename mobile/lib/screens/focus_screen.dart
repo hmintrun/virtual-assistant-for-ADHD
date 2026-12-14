@@ -36,7 +36,7 @@ import '../widgets/hold_to_end_button.dart';
 
 String _checkInWords(String transcript) => transcript
     .toLowerCase()
-    .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true), ' ')
+    .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}%％]+', unicode: true), ' ')
     .replaceAll(RegExp(r'\s+'), ' ')
     .trim();
 
@@ -52,32 +52,67 @@ final _halfCheckIn = RegExp(
   '^$_speakerPrefix(?:$_halfPhrase(?: (?:nên |nhưng )?$_speakerPrefix$_unfinishedPhrase)?'
   '|$_unfinishedPhrase $_speakerPrefix$_halfPhrase)(?: ạ| nha| nhé)?\$',
 );
+
+// Chỉ tự ghi khi *toàn bộ* câu nói mô tả kết quả phiên hiện tại.
+// Tìm từ khóa rời rạc làm “bạn An đã xong rồi” thành kết quả của người nói.
+// Giữ dấu % để không nhầm số lượng, tỉ lệ hoặc hai kết quả trong cùng câu.
+const _responseEnding = r'(?: rồi)?(?: ạ| nha| nhé)?$';
+const _numberedWork =
+    r'(?:bước|bài) (?:số )?(?:[1-9]\d*|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)';
+const _currentWork =
+    r'(?:phiên(?: tập trung)?|bước|bài(?: tập)?|việc|công việc|nhiệm vụ)'
+    r'(?: này| hiện tại)?';
+const _workActivity =
+    r'(?:nấu cơm|ăn cơm|dọn nhà|rửa bát|làm bài(?: tập)?|đọc sách|ôn bài|'
+    r'(?:viết|làm|soạn) (?:báo cáo|tài liệu|bài viết)|học bài)';
+final _completedCheckIn = RegExp(
+  '^$_speakerPrefix(?:chọn |đã |vừa |vừa mới )?'
+  '(?:(?:$_workActivity |làm )?xong|hoàn thành)'
+  '(?: hết| toàn bộ| luôn)?'
+  '(?: $_currentWork| $_numberedWork| báo cáo| tài liệu)?'
+  r'(?: 100 ?[%％]| một trăm phần trăm)?'
+  r'(?: đúng giờ| (?:sớm|trễ|muộn) \d+ phút)?'
+  '$_responseEnding',
+);
+final _skipCheckIn = RegExp(
+  '^(?:cho )?$_speakerPrefix(?:chọn )?(?:bỏ qua|hoãn(?: lại)?)'
+  r'(?: phiên(?: tập trung)?(?: này| hiện tại)?)?'
+  r'(?: lát làm tiếp| đi| giúp mình| giúp tôi)?'
+  '$_responseEnding',
+);
 final _notYetCheckIn = RegExp(
-  '^$_speakerPrefix$_unfinishedPhrase(?: ạ| nha| nhé| đâu)?\$',
+  '^$_speakerPrefix(?:(?:bị )?(?:cúp điện|mất điện|mất (?:kết nối )?mạng) (?:nên )?)?'
+  '(?:$_unfinishedPhrase|chưa làm hết|chưa (?:kịp|thể)(?: làm)?(?: xong| hoàn thành)?'
+  '|(?:vẫn )?(?:còn dang dở|dang dở|còn thiếu))'
+  '(?: $_currentWork| $_numberedWork| phần (?:[1-9]\\d*|một|hai|ba|bốn|năm))?'
+  '(?: còn dang dở| đâu)?$_responseEnding',
 );
 
-// #201: câu kể việc đột xuất trọn vẹn, vd. "Mình có việc đột xuất phải đi,
-// chưa làm xong" hay "Có việc gấp nên phải dừng". Đột xuất vốn là chưa xong
-// nên phần "chưa xong" phía sau không làm câu thành hai lựa chọn.
+// “Đột xuất, chưa xong” là một kết quả. Chỉ cho phép vế chưa xong
+// đi kèm nguyên nhân cụ thể, không suy từ “gấp” hay “phải đi” riêng lẻ.
 const _interruptCause =
     r'(?:(?:có |bị |đang có |gặp |bận )?'
     r'(?:(?:việc |chuyện )?(?:đột xuất|bận đột xuất|bận gấp)|'
     r'(?:việc|chuyện) gấp)(?: rồi)?)';
 const _urgentEventCause =
-    r'(?:(?:có )?(?:cuộc gọi|điện thoại) (?:khẩn|gấp)|'
+    r'(?:(?:có )?(?:cuộc gọi|điện thoại) (?:khẩn(?: cấp)?|gấp)|'
     r'(?:nhà|gia đình) có việc(?: gấp| đột xuất)?|'
-    r'(?:có )?(?:cuộc )?họp (?:khẩn|gấp|đột xuất))';
+    r'(?:có )?(?:cuộc )?họp (?:khẩn(?: cấp)?|gấp|đột xuất))';
 const _leaveAction =
     r'(?:(?:nên |và |giờ |bây giờ )?'
     '$_speakerPrefix'
     r'(?:phải |cần )?'
     r'(?:đi|ra ngoài|về|dừng lại|dừng|nghỉ|ngưng)'
     r'(?: (?:gấp|ngay|liền|trước|rồi|đây))*)';
+const _busyPhrase =
+    r'(?:đang )?bận(?: việc(?: khác| đột xuất)?| quá)?(?: mất)?';
 final _interruptedCheckIn = RegExp(
   '^$_speakerPrefix(?:$_interruptCause(?: $_leaveAction)?'
   '|$_urgentEventCause $_leaveAction'
-  '|(?:phải |cần )(?:đi|ra ngoài|về)(?: (?:gấp|ngay|liền))+)'
-  '(?: (?:nên |và |mà )?$_speakerPrefix$_unfinishedPhrase)?(?: ạ| nha| nhé)?\$',
+  '|$_busyPhrase'
+  '|(?:phải |cần )(?:đi|ra ngoài|về)(?: (?:gấp|ngay|liền))+'
+  '|(?:phải |cần )(?:đi|ra ngoài|về|dừng lại) (?:vì )?$_interruptCause)'
+  '(?: (?:nên |và |mà )?$_speakerPrefix$_unfinishedPhrase)?$_responseEnding',
 );
 
 // Nhận dạng trên máy không có checkin_hint. Chỉ điền trước khi cả câu
@@ -94,126 +129,21 @@ bool isExplicitHalfProgress(String transcript) => RegExp(
 const checkInVoiceRetryPrompt =
     'Mình chưa rõ. Bạn nói hoàn thành, chưa xong, đột xuất hoặc bỏ qua nhé.';
 
-/// Phán đoán lựa chọn Check-in UF5 từ lời nói tiếng Việt.
+/// Chỉ xử lý một ý định trọn vẹn. Câu ngoài mẫu được Melbel hỏi lại.
 String? parseCheckInVoiceOutcome(String transcript) {
-  // Một số bộ nhận dạng xuất thẳng “½”, “¾” hoặc dấu chia Unicode.
+  // Giữ thông tin về câu hỏi, trích dẫn và phân số trước khi bỏ dấu câu.
   if (RegExp(r'[?？/⁄∕／¼-¾⅐-⅞"“”‘’«»]').hasMatch(transcript) ||
       transcript.contains("'")) {
     return null;
   }
-  var normalizedRaw = transcript;
-  // Chấp nhận "hoàn thành 100%" / "xong 100%", nhưng vẫn chặn % khác (vd "50%").
-  final hasPercent = RegExp(r'[%％]').hasMatch(normalizedRaw);
-  if (hasPercent) {
-    final cleaned100 = normalizedRaw.replaceAll(
-      RegExp(r'(?:^|\s)100\s*[%％](?=\s|$|[,.!])'),
-      ' ',
-    );
-    if (cleaned100 == normalizedRaw || RegExp(r'[%％]').hasMatch(cleaned100)) {
-      return null;
-    }
-    normalizedRaw = cleaned100;
-  }
-  var q = _checkInWords(normalizedRaw);
-  if (q.isEmpty) {
-    return null;
-  }
-  final earlyPadded = ' $q ';
-  bool hasEarly(String pattern) =>
-      RegExp(' (?:$pattern) ').hasMatch(earlyPadded);
-  // #201: bỏ qua câu nói về người khác, mốc ngày khác, hoàn thành một phần đầu,
-  // hoặc "bỏ qua câu hỏi" trong khi vẫn làm tiếp — phải hỏi lại.
-  if (hasEarly(
-    'người khác|có người|bạn cùng nhóm|bạn học|bạn làm|bạn thân|'
-    'bạn mình|bạn tôi|bạn em|bạn ấy|bạn đó|'
-    'anh ấy|chị ấy|cô ấy|chú ấy|cậu ấy|người ta|đồng nghiệp|thành viên khác|nhóm khác|ai đó|'
-    'hôm qua|hôm kia|hôm trước|hôm nọ|tuần trước|tháng trước|'
-    'sáng qua|chiều qua|tối qua|đêm qua|'
-    'ngày mai|sáng mai|trưa mai|chiều mai|tối mai|ngày kia|tuần sau|tháng sau|hôm sau|'
-    'vẫn thiếu|trang đầu|chương đầu|câu đầu|mục đầu|đoạn đầu|bài đầu|bước đầu|'
-    'bỏ qua (?:câu hỏi|câu này|lời hỏi|lời nhắc|thông báo|chuyện này|chuyện đó|phần hỏi)|'
-    'vẫn làm tiếp',
-  )) {
-    return null;
-  }
-  if (!hasPercent && _interruptedCheckIn.hasMatch(q)) return 'busy';
-  // "Gấp" cũng có thể chỉ mức độ ưu tiên. Không lấy riêng vế "chưa
-  // xong" để gửi kết quả khi cả câu chưa rõ có phải dừng hay không.
-  if (RegExp(r'(?:^| )gấp(?: |$)').hasMatch(q)) return null;
-  if (!hasPercent && (_halfCheckIn.hasMatch(q) || _notYetCheckIn.hasMatch(q))) {
+  final words = _checkInWords(transcript);
+  if (_interruptedCheckIn.hasMatch(words)) return 'busy';
+  if (_halfCheckIn.hasMatch(words) || _notYetCheckIn.hasMatch(words)) {
     return 'incomplete';
   }
-  if (RegExp(r'(hoàn thành|xong)').hasMatch(q)) {
-    q = q
-        .replaceAll(RegExp(r'(?:^|\s)đúng giờ(?=\s|$)'), ' ')
-        .replaceAll(RegExp(r'(?:^|\s)sớm \d+ phút(?=\s|$)'), ' ')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-  }
-  q = q
-      .replaceAll(
-          RegExp(r'(?:^|\s)đang có việc đột xuất(?=\s|$)'), ' có việc đột xuất ')
-      .replaceAll(RegExp(r'(?:^|\s)đang bận(?=\s|$)'), ' bận rồi ')
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
-  final padded = ' $q ';
-  bool has(String pattern) => RegExp(' (?:$pattern) ').hasMatch(padded);
-
-  // STT có thể viết phân số bằng chữ và bỏ dấu hỏi ở cuối câu.
-  const number =
-      r'(?:\d+|một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|mươi|trăm)';
-  if (has('$number (?:\\S+ ){0,2}'
-      '(?:trên|trong|phần) (?:tổng (?:số |cộng )?|số )?$number|'
-      'còn (?:lại |đến |tới )?$number')) {
-    return null;
-  }
-
-  // Không ghi kết quả từ câu hỏi, câu phủ định, câu bỏ lửng hoặc nhiều lựa chọn.
-  if (has('không|ko|khum|hông|hong|chẳng|đừng|đâu có|ở đâu|đâu rồi|đâu phải|đâu được|'
-          'chớ|chả|khoan|hay|hoặc|nếu|liệu|'
-          'nghe nói|coi như|xem như|có vẻ|hình như|dường như|nói thử|'
-          'đọc lại|vừa nói|hãy nói|bạn chọn|bạn nói|hãy chọn|'
-          'một chút|một số|vài|phần lớn|hầu hết|đa số|'
-          'tí nữa|lát nữa|chút nữa|mục tiêu|'
-          '(?:phải|cần|mong|để) (?:làm )?(?:hoàn thành|xong|bỏ qua|hoãn)|'
-          'sắp|gần|suýt|muốn|có lẽ|chắc là|nhầm|à|hả|hở|nhỉ|ư|chứ|sao|một phần|'
-          'phần đầu|phần cuối|nửa|chỉ|chờ đã|đợi đã|phút|giờ|tiếng|'
-          'nhưng|sẽ|giả sử|ví dụ|chỉ mới|có thể|định|đang|cần phải|'
-          'bao giờ|nào|bao lâu|bao nhiêu|gì|mấy|nút|nhấn|bấm|'
-          'còn lâu|còn bài|còn bước|còn phần|còn việc|còn câu|còn mục|'
-          'mới xong|mới hoàn thành|một nửa|phần trăm|một ít|thì|'
-          'có nên|nên bỏ qua|nên hoãn|chắc|vẫn còn|chỉ xong|nữa mới|chưa chắc|nửa chừng|'
-          'xong chưa|hoàn thành chưa|đột xuất chưa|bỏ qua chưa|chưa từng|chưa hề') ||
-      q.endsWith(' chưa')) {
-    return null;
-  }
-  const unfinished =
-      'chưa (?:(?:làm|thể|kịp) )*(?:xong|hoàn thành)(?: rồi| hết| đâu)?|'
-      'chưa làm hết';
-  final remaining = padded.replaceAll(RegExp(' (?:$unfinished) '), ' ');
-  // “Xong, bỏ qua” có hai kết quả, dù riêng chữ “xong” nằm giữa
-  // câu không đủ để khẳng định hoàn thành. Hỏi lại thay vì tự bỏ phiên.
-  if (remaining.contains(' xong ') &&
-      has('bỏ qua|hoãn|đột xuất|bận|$unfinished|dang dở|còn thiếu')) {
-    return null;
-  }
-  final standaloneXong = RegExp(
-    r'^(?:(?:tôi|mình|em|con|anh|chị)\s+)?(?:đã\s+)?xong(?:\s+(?:rồi|hết|ạ|nha|nhé|luôn|ngay))*$',
-  ).hasMatch(q);
-  final choices = {
-    if (has('$unfinished|dang dở|còn thiếu|chưa kịp')) 'incomplete',
-    if (has('đột xuất|việc bận|bận rồi|bận việc|bận quá|bận mất rồi|'
-        '(?:mình|tôi|em|anh|chị) bận'))
-      'busy',
-    if (has('bỏ qua|hoãn')) 'skipped',
-    if (!remaining.contains(' chưa ') &&
-        (standaloneXong ||
-            RegExp(' (?:hoàn thành|xong rồi|đã xong|xong hết) ')
-                .hasMatch(remaining)))
-      'completed',
-  };
-  if (remaining.contains(' chưa ') && !has('chưa kịp')) return null;
-  return choices.length == 1 ? choices.single : null;
+  if (_completedCheckIn.hasMatch(words)) return 'completed';
+  if (_skipCheckIn.hasMatch(words)) return 'skipped';
+  return null;
 }
 
 /// Chuyển lỗi kỹ thuật từ Backend lúc bắt đầu phiên sang câu tự nhiên, dễ hiểu (A6).
@@ -575,9 +505,9 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     FocusProvider focus,
     FocusSessionInfo? session,
   ) async {
-    if (_pendingChime != null) {
+    if (_pendingChime != null || focus.serverRunId != null) {
       _checkInSpeakTurn++;
-      await SessionEndChime.instance.stop();
+      await SessionEndChime.instance.stop(runId: focus.serverRunId);
       if (!mounted || !focus.canAnswerCheckIn || _checkInStarting) return;
     }
     if (_speakingCheckIn ||
@@ -640,8 +570,9 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       if (!stopping) {
         await _checkInCleanup;
         if (!current()) return;
-        if (_pendingChime != null) {
-          await SessionEndChime.instance.stop();
+        // The Android alarm can precede the first Flutter frame.
+        if (_pendingChime != null || runId != null) {
+          await SessionEndChime.instance.stop(runId: runId);
           if (!current()) return;
         }
         await focus.stopVoicePlayback();

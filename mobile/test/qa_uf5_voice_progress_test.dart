@@ -102,6 +102,110 @@ Future<(_Focus, _Speech)> _show(WidgetTester tester, [_Playback? playback]) asyn
 }
 
 void main() {
+  group('#201 · kết quả phải nói về chính phiên này', () {
+    for (final context in [
+      'Trưởng nhóm',
+      'Bạn An',
+      'Người ngồi cạnh mình',
+      'Thứ hai tới mình',
+      'Tối hôm trước mình',
+      'Ban nãy bạn nhắn là mình',
+      'Trong ví dụ trên mình',
+      'Ở phiên sau mình',
+      'Giả dụ mình',
+    ]) {
+      test('hỏi lại cho mọi kết quả có ngữ cảnh “$context”', () {
+        for (final answer in [
+          'đã xong rồi',
+          'đã hoàn thành phiên này',
+          'chưa xong',
+          'đang bận việc',
+          'có việc đột xuất',
+          'bỏ qua phiên này',
+          'làm được 50%',
+        ]) {
+          final words = '$context $answer';
+          expect(parseCheckInVoiceOutcome(words), isNull, reason: words);
+          expect(isExplicitHalfProgress(words), isFalse, reason: words);
+        }
+      });
+    }
+
+    for (final words in [
+      'Mình đã hoàn thành trang 1, đang viết trang 2',
+      'Tôi đã hoàn thành nội dung, còn chỉnh sửa',
+      'Mình đã xong bước 2, bước 3 còn thiếu',
+      'Mình vừa xong rồi mà chưa gửi bài',
+      'Mình đã hoàn thành 100% một chương',
+      'Mình đã hoàn thành 10% chứ đâu phải 100%',
+      'Hôm kia lúc mình bận, bạn gửi tin nhắn',
+      'Mình có việc đột xuất vào thứ sáu',
+      'Mình bận từ ngày 15',
+      'Mình bận, nói thế thôi',
+      'Tôi tính hoãn cuộc hẹn với khách',
+      'Bỏ qua tin nhắn này giúp tôi',
+      'Bỏ qua lời cuối của mình, làm tiếp đi',
+      'Hoãn lại là nút nào',
+    ]) {
+      test('không tự quyết “$words”', () {
+        expect(parseCheckInVoiceOutcome(words), isNull);
+      });
+    }
+
+    for (final entry in {
+      'Tui vừa làm xong bài tập này rồi nha!': 'completed',
+      'Tớ đã xong công việc 100％': 'completed',
+      'Em đã hoàn thành phiên tập trung đúng giờ.': 'completed',
+      'Tôi vẫn còn dang dở': 'incomplete',
+      'Tôi bị mất kết nối mạng nên chưa làm xong': 'incomplete',
+      'Mình có cuộc gọi khẩn cấp, phải dừng lại': 'busy',
+      'Tớ phải về vì có việc gấp': 'busy',
+      'Cho mình hoãn phiên hiện tại nhé': 'skipped',
+    }.entries) {
+      test('giữ kết quả rõ “${entry.key}”', () {
+        expect(parseCheckInVoiceOutcome(entry.key), entry.value);
+      });
+    }
+
+    for (final words in [
+      'Đồng đội vừa nhắn là đã xong rồi',
+      'Mình đã hoàn thành gần hết báo cáo',
+      'Chủ nhật tới mình bận việc',
+      'Bỏ qua cuộc gọi đó giúp mình',
+    ]) {
+      testWidgets('hỏi lại một lần và nhận câu sửa cho “$words”', (tester) async {
+        final playback = _Playback();
+        final (focus, speech) = await _show(tester, playback);
+        await tester.tap(find.text('Nói'));
+        await tester.pumpAndSettle();
+        final firstTurn = speech.emit;
+        firstTurn('Mình đã hoàn thành', false);
+        await tester.pump();
+        expect(focus.answers, isEmpty);
+        expect(playback.spoken, isEmpty);
+
+        firstTurn(words, true);
+        await tester.pumpAndSettle();
+        expect(focus.answers, isEmpty);
+        expect(playback.spoken, [checkInVoiceRetryPrompt]);
+        expect(find.textContaining(words), findsOneWidget);
+        expect(find.text('Bạn muốn bỏ qua thế nào?'), findsNothing);
+
+        await tester.tap(find.text('Nói'));
+        await tester.pumpAndSettle();
+        firstTurn('Mình có việc đột xuất', true);
+        await tester.pump();
+        expect(focus.answers, isEmpty);
+        speech.emit('Tôi đã hoàn thành', true);
+        speech.emit('Tôi đã hoàn thành', true);
+        await tester.pumpAndSettle();
+        expect(focus.answers, [('completed', null, null)]);
+        expect(playback.spoken, [checkInVoiceRetryPrompt]);
+      });
+    }
+  });
+
+
   testWidgets('#201 ambiguous final transcript asks once and never submits',
       (tester) async {
     final playback = _Playback();
