@@ -485,6 +485,9 @@ class RejectProposalRequest(ApiModel):
 
     expected_proposal_revision: int = Field(ge=1)
     reason: str | None = None
+    save_preferences: bool = Field(
+        default=False, strict=True, description="Giữ lịch đã chốt và lưu cài đặt UF7 đang chờ."
+    )
 
 
 class RejectProposalData(ApiModel):
@@ -492,4 +495,4 @@ class RejectProposalData(ApiModel):
 
     proposal_id: str = Field(min_length=1)
     status: Literal["rejected"] = "rejected"
-    requested_state: Literal["unchanged"] = "unchanged"
+    requested_state: Literal["unchanged", "preferences_applied"] = "unchanged"

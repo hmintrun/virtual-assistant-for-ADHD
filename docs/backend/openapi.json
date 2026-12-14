@@ -12931,7 +12931,10 @@
           },
           "requested_state": {
             "type": "string",
-            "const": "unchanged",
+            "enum": [
+              "unchanged",
+              "preferences_applied"
+            ],
             "title": "Requested State",
             "default": "unchanged"
           }
@@ -12961,6 +12964,12 @@
               }
             ],
             "title": "Reason"
+          },
+          "save_preferences": {
+            "type": "boolean",
+            "title": "Save Preferences",
+            "description": "Giữ lịch đã chốt và lưu cài đặt UF7 đang chờ.",
+            "default": false
           }
         },
         "additionalProperties": false,

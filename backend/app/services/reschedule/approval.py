@@ -1882,7 +1882,82 @@ async def approve_proposal(
     row.status = "approved"
     row.updated_at = approve_now
 
-    # 9. Nếu có SettingChangeRequest / UserPreference.pending_proposal_id liên kết (UF7 -> UF6)
+    await apply_linked_settings(
+        db, owner=owner, row=row, pref_row=pref_row, approve_now=approve_now,
+        handled_session_ids={s.id for s in [*added_rows, *moved_rows, *cancelled_rows]},
+    )
+
+    # 10. Chuẩn bị danh sách SessionData đầu ra
+    output_session_rows = [*added_rows, *moved_rows]
+    if not output_session_rows:
+        output_session_rows = list(
+            (
+                await db.scalars(
+                    select(SessionRow)
+                    .where(
+                        SessionRow.user_id == owner,
+                        SessionRow.status.in_(("scheduled", "in_progress")),
+                    )
+                    .order_by(SessionRow.scheduled_start.asc())
+                )
+            ).all()
+        )
+    output_session_rows.sort(key=lambda s: _ensure_aware(s.scheduled_start))
+
+    sess_ids = [s.id for s in output_session_rows]
+    link_map: dict[UUID, str] = {}
+    if sess_ids:
+        links = (
+            await db.scalars(
+                select(CalendarEventLink).where(
+                    CalendarEventLink.user_id == owner,
+                    CalendarEventLink.session_id.in_(sess_ids),
+                    CalendarEventLink.is_current.is_(True),
+                )
+            )
+        ).all()
+        link_map = {lk.session_id: str(lk.id) for lk in links}
+
+    return ApproveProposalData(
+        proposal_id=str(row.id),
+        status="approved",
+        schedule_version=ScheduleVersionData(
+            version_number=next_version,
+            base_version=row.base_schedule_revision,
+            approved_at=approve_now,
+            affected_task_ids=[str(x) for x in (row.affected_task_ids or [])],
+            min_inter_session_gap_seconds=STANDARD_INTER_SESSION_GAP_SECONDS,
+            alarm_sync_state="pending",
+            calendar_sync_summary=cal_summary,
+        ),
+        updated_schedule_revision=next_version,
+        sessions=[_session_row_to_schema(s, link_map.get(s.id)) for s in output_session_rows],
+        continuation_session_id=str(continuation_session_row.id)
+        if continuation_session_row is not None
+        else None,
+        continuation_run=cont_run_schema,
+        calendar_sync_job_enqueued=job_enqueued,
+    )
+
+
+async def apply_linked_settings(
+    db: AsyncSession,
+    *,
+    owner: UUID,
+    row: RescheduleProposal,
+    pref_row: UserPreferenceRow | None,
+    approve_now: datetime,
+    handled_session_ids: set[UUID],
+) -> None:
+    """Áp dụng UF7 và đồng bộ nhắc nhở. Không sửa lịch hay snapshot của lượt đang chạy."""
+    pending = (
+        pref_row.requested_changes
+        if pref_row is not None and pref_row.pending_proposal_id == row.id
+        and isinstance(pref_row.requested_changes, dict)
+        else {}
+    )
+    pending_req_offsets = pending.get("reminder_offsets")
+    has_pending_buffer_change = pending.get("buffer_multiplier") is not None
     if pref_row is not None and pref_row.pending_proposal_id == row.id:
         req_changes = pref_row.requested_changes or {}
         if isinstance(req_changes, dict):
@@ -1908,11 +1983,7 @@ async def approve_proposal(
 
     # H1-07: Khi duyệt đổi reminder_offsets qua UF7->UF6, tái tạo Reminder cho các phiên tương lai chưa được động tới
     if pending_req_offsets is not None and pref_row is not None:
-        handled_session_ids = (
-            {s.id for s in added_rows}
-            | {s.id for s in moved_rows}
-            | {s.id for s in cancelled_rows}
-        )
+        reminder_offsets = pref_row.reminder_offsets
         untouched_stmt = select(SessionRow).where(
             SessionRow.user_id == owner,
             SessionRow.status == "scheduled",
@@ -2032,9 +2103,9 @@ async def approve_proposal(
             sugg_row.revision += 1
             sugg_row.updated_at = approve_now
 
-    if has_pending_buffer_change:
+    if has_pending_buffer_change and pref_row is not None:
         await sync_active_steps_buffer_multiplier(
-            db, owner=owner, new_buffer=eff_buf, now=approve_now
+            db, owner=owner, new_buffer=float(pref_row.buffer_multiplier), now=approve_now
         )
         other_pending_stmt = select(AdaptationSuggestion).where(
             AdaptationSuggestion.user_id == owner,
@@ -2052,55 +2123,3 @@ async def approve_proposal(
             other_sugg.updated_at = approve_now
 
     await db.flush()
-
-    # 10. Chuẩn bị danh sách SessionData đầu ra
-    output_session_rows = [*added_rows, *moved_rows]
-    if not output_session_rows:
-        output_session_rows = list(
-            (
-                await db.scalars(
-                    select(SessionRow)
-                    .where(
-                        SessionRow.user_id == owner,
-                        SessionRow.status.in_(("scheduled", "in_progress")),
-                    )
-                    .order_by(SessionRow.scheduled_start.asc())
-                )
-            ).all()
-        )
-    output_session_rows.sort(key=lambda s: _ensure_aware(s.scheduled_start))
-
-    sess_ids = [s.id for s in output_session_rows]
-    link_map: dict[UUID, str] = {}
-    if sess_ids:
-        links = (
-            await db.scalars(
-                select(CalendarEventLink).where(
-                    CalendarEventLink.user_id == owner,
-                    CalendarEventLink.session_id.in_(sess_ids),
-                    CalendarEventLink.is_current.is_(True),
-                )
-            )
-        ).all()
-        link_map = {lk.session_id: str(lk.id) for lk in links}
-
-    return ApproveProposalData(
-        proposal_id=str(row.id),
-        status="approved",
-        schedule_version=ScheduleVersionData(
-            version_number=next_version,
-            base_version=row.base_schedule_revision,
-            approved_at=approve_now,
-            affected_task_ids=[str(x) for x in (row.affected_task_ids or [])],
-            min_inter_session_gap_seconds=STANDARD_INTER_SESSION_GAP_SECONDS,
-            alarm_sync_state="pending",
-            calendar_sync_summary=cal_summary,
-        ),
-        updated_schedule_revision=next_version,
-        sessions=[_session_row_to_schema(s, link_map.get(s.id)) for s in output_session_rows],
-        continuation_session_id=str(continuation_session_row.id)
-        if continuation_session_row is not None
-        else None,
-        continuation_run=cont_run_schema,
-        calendar_sync_job_enqueued=job_enqueued,
-    )

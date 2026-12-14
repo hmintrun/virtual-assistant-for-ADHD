@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError
 from app.models.execution import SessionRun
 from app.models.schedule_proposal import RescheduleProposal
+from app.models.settings import SettingChangeRequest
 from app.models.user import UserPreference as UserPreferenceRow
 from app.schemas.reschedule import (
     CreateProposalRequest,
@@ -23,6 +24,7 @@ from app.schemas.reschedule import (
 )
 from app.services import command_service, draft_service
 from app.services.reschedule._facade import current_utc_now, get_call_uf6_fn
+from app.services.reschedule.approval import apply_linked_settings
 from app.services.reschedule.availability import (
     _compute_db_source_revisions,
     _get_current_schedule_revision,
@@ -748,13 +750,49 @@ async def reject_proposal(
             next_action="reload_and_review",
         )
 
+    pref_row = await db.scalar(
+        select(UserPreferenceRow).where(UserPreferenceRow.user_id == owner).with_for_update()
+    )
+    if payload.save_preferences:
+        # Chỉ chấp nhận cài đặt chung của đúng đề xuất đang chờ. Không áp dụng
+        # giờ rảnh riêng của một việc khi người dùng yêu cầu giữ lịch cũ.
+        change = await db.scalar(select(SettingChangeRequest).where(
+            SettingChangeRequest.user_id == owner,
+            SettingChangeRequest.pending_proposal_id == row.id,
+            SettingChangeRequest.application_state.in_(("pending_review", "pending_proposal")),
+        ))
+        if (
+            row.trigger_reason != "settings_change"
+            or row.target_task_id is not None
+            or change is None
+            or not isinstance(change.requested_changes, dict)
+            or change.requested_changes.get("availability") is not None
+            or pref_row is None
+            or pref_row.pending_proposal_id != row.id
+            or not pref_row.requested_changes
+            or pref_row.requested_revision is None
+            or pref_row.requested_revision != change.requested_revision
+            or pref_row.effective_revision != change.effective_revision
+            or (row.source_revisions or {}).get("settings") != pref_row.effective_revision
+        ):
+            raise AppError(
+                status_code=409, code="PROPOSAL_CHANGED",
+                message="Cài đặt chờ lưu đã thay đổi. Hãy tải lại trước khi giữ lịch.",
+                next_action="reload_and_review",
+            )
+        row.status = "rejected"
+        row.updated_at = reject_now
+        await apply_linked_settings(
+            db, owner=owner, row=row, pref_row=pref_row, approve_now=reject_now,
+            handled_session_ids=set(),
+        )
+        return RejectProposalData(
+            proposal_id=str(row.id), requested_state="preferences_applied",
+        )
+
+    # Phiên bản cũ và lựa chọn hủy vẫn bỏ cả yêu cầu UF7.
     row.status = "rejected"
     row.updated_at = reject_now
-
-    # Nếu có cài đặt UF7 đang treo chờ duyệt qua proposal này thì hủy yêu cầu đổi cài đặt, giữ nguyên cấu hình cũ
-    pref_row = await db.scalar(
-        select(UserPreferenceRow).where(UserPreferenceRow.user_id == owner)
-    )
     if pref_row is not None and pref_row.pending_proposal_id == row.id:
         pref_row.requested_revision = None
         pref_row.requested_changes = None
