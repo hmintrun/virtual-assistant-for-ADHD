@@ -75,7 +75,11 @@ from app.services.planning.adaptation import (
     evaluate_pace_and_buffer,
 )
 from app.services.planning.complexity import classify_task_complexity
-from app.services.planning.scheduling import _resolve_tz, parse_extra_requirements
+from app.services.planning.scheduling import (
+    _candidate_duration_line,
+    _resolve_tz,
+    parse_extra_requirements,
+)
 from app.services.scheduler_engine import (
     calculate_buffered_work,
     compute_effective_free_intervals,
@@ -574,6 +578,7 @@ def _reschedule(
                 local_tz=local_tz,
                 base_work_seconds=slice_base,
                 buffered_work_seconds=slice_buffered,
+                scheduled_rest_seconds=sum(item.rest_seconds for item in visible_sessions),
                 buffer_multiplier=source.preferences.buffer_multiplier,
                 deficit_seconds=0,
                 unscheduled_seconds=0,
@@ -638,6 +643,7 @@ def _reschedule(
                     local_tz=local_tz,
                     base_work_seconds=step1_base,
                     buffered_work_seconds=step1_buffered,
+                    scheduled_rest_seconds=0,
                     buffer_multiplier=source.preferences.buffer_multiplier,
                     deficit_seconds=0,
                     unscheduled_seconds=fallback_unscheduled or 0,
@@ -1311,8 +1317,7 @@ def _review_feasibility(candidate: PlanCandidate, source: PlanningSources) -> Pl
                             "status": preserved_status,
                             "fully_scheduled": False,
                             "blocking_reasons": global_reasons,
-                            "required_seconds": candidate.feasibility.required_seconds
-                            or sum(item.duration_seconds for item in candidate.sessions),
+                            "required_seconds": None,
                             "deficit_seconds": candidate.feasibility.deficit_seconds or 0,
                             "unscheduled_seconds": candidate.feasibility.unscheduled_seconds or 0,
                             "breakdown": reviewed_breakdown,
@@ -1322,8 +1327,20 @@ def _review_feasibility(candidate: PlanCandidate, source: PlanningSources) -> Pl
             )
 
         reviewed_breakdown = candidate.feasibility.breakdown
-        if reviewed_breakdown is not None and candidate.feasibility.status != "feasible":
+        if reviewed_breakdown is not None and (
+            candidate.feasibility.status != "feasible"
+            or candidate.feasibility.required_seconds != sum(s.duration_seconds for s in candidate.sessions)
+        ):
             base_lines = _clean_summary_lines(reviewed_breakdown.summary_lines, old_blocking_msgs)
+            base_lines = [
+                line for line in base_lines
+                if not line.startswith(("Tổng thời lượng các phiên", "Tổng khối lượng cần xếp"))
+                and "chưa tính nghỉ trong phiên" not in line
+            ]
+            base_lines.insert(0, _candidate_duration_line(
+                sum(s.work_seconds for s in candidate.sessions),
+                sum(s.rest_seconds for s in candidate.sessions),
+            ))
             base_lines.append("Quỹ giờ rảnh hiện tại đáp ứng đủ toàn bộ các phiên dự kiến.")
             reviewed_breakdown = reviewed_breakdown.model_copy(
                 update={"summary_lines": base_lines}
