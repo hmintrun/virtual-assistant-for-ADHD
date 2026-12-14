@@ -91,3 +91,4 @@ async def test_no_implicit_half_hour_shift(scenario):
     )
     p = await request(ids, "proposals", payload)
     assert not p["proposed_changes"]["sessions_to_move"]
+    assert not p["feasibility"]["confirmable"]

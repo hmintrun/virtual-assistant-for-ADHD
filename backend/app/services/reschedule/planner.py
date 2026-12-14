@@ -2503,6 +2503,10 @@ async def _build_normal_proposal_plan(
             task_free, t_deadline = _task_free_windows(task_row, window_end_override=target_end)
             avail_for_existing = _subtract_blocked_from_free(task_free, fixed_intervals)
             existing_valid = any(fs <= s_start and s_end <= fe for fs, fe in avail_for_existing)
+            if trigger_reason == "user_reschedule" and existing_valid:
+                existing_valid = _fits_daily_cap(
+                    s_start, s_end, sess.work_seconds, constraints.max_daily_work_seconds, t_daily_used
+                )
 
             is_targeted_reschedule = trigger_reason in (
                 "checkin_incomplete",
@@ -2514,8 +2518,11 @@ async def _build_normal_proposal_plan(
             if (
                 t_uuid in tasks_with_postponed_replacements
                 or (trigger_reason == "missed_start" and t_uuid in task_cursors)
-                or (trigger_reason == "user_reschedule" and not (request_text or "").strip()
-                    and manual_edits is None)
+                or (
+                    trigger_reason == "user_reschedule"
+                    and manual_edits is None
+                    and (not (request_text or "").strip() or t_uuid in task_cursors)
+                )
             ):
                 is_targeted_reschedule = False
             is_pull_forward = trigger_reason == "early_completion_pull_forward" and (
@@ -2655,8 +2662,18 @@ async def _build_normal_proposal_plan(
                         s_end + timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS),
                     )
                     continue
-                # Không ngầm hiểu yêu cầu trống là dời từng phiên thêm 30 phút.
                 candidate_earliest = task_cursor
+                # Khi yêu cầu dời không chỉ định giờ, tìm khe khác sau phiên đích.
+                # Các phiên tiếp theo chỉ cần dịch nếu không còn vừa lịch.
+                if (
+                    is_targeted_reschedule
+                    and trigger_reason in ("user_reschedule", "checkin_busy")
+                    and parsed_req_cursor is None
+                    and t_uuid not in task_cursors
+                    and existing_valid
+                    and s_start >= task_cursor
+                ):
+                    candidate_earliest = s_end
 
             if slot is None:
                 slot = _find_free_slot_with_constraints(
@@ -3547,9 +3564,10 @@ async def _build_normal_proposal_plan(
             "Mình giữ nguyên lịch cũ để bạn điều chỉnh lại khung giờ hoặc hạn chót."
         )
     else:
+        unchanged = trigger_reason == "user_reschedule" and not _has_schedule_diff(changes)
         feasibility = FeasibilityData(
             status="feasible",
-            confirmable=True,
+            confirmable=not unchanged,
             deficit_seconds=0,
             required_seconds=scope_buffered_secs,
             blocking_reasons=[],
@@ -3558,7 +3576,9 @@ async def _build_normal_proposal_plan(
             earliest_feasible_end_at=None,
             suggested_extra_free_seconds_per_day=None,
         )
-        if trigger_reason == "settings_change" and not _has_schedule_diff(changes):
+        if unchanged:
+            explanation = "Lịch hiện tại đã phù hợp. Hãy chọn giờ khác nếu bạn muốn dời phiên."
+        elif trigger_reason == "settings_change" and not _has_schedule_diff(changes):
             explanation = (
                 "Các phiên đã xếp hiện tại đều phù hợp với cài đặt mới nên không cần thay đổi giờ. "
                 "Bạn có thể áp dụng để lưu cấu hình mới cho các phiên tiếp theo."

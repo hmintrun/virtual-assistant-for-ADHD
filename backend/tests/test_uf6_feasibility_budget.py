@@ -129,7 +129,8 @@ async def test_current_session_fits_until_explicit_shift():
     # #199 Giữ nguyên 18:00–18:35 nếu người dùng chưa yêu cầu giờ khác.
     windows = [(0, "18:00", "18:40")]
     unchanged = await plan(2100, windows, start_in=72)
-    assert unchanged.confirmable and unchanged.deficit_seconds == 0
+    assert unchanged.status == "feasible" and unchanged.deficit_seconds == 0
+    assert not unchanged.confirmable
     result = await plan(2100, windows, start_in=72, request_text="từ 18:30 hôm nay")
     # Người dùng chỉ định giờ cụ thể có thể chọn ngoài khung thường lệ (#168).
     assert result.confirmable and result.deficit_seconds == 0

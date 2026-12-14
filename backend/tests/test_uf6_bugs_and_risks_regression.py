@@ -905,6 +905,7 @@ async def test_p2_rg06_relink_after_external_delete_generates_v2_v3_and_syncs(
                 "/api/v1/proposals",
                 headers=_auth_headers(ids["user_id"], "rg06-p1"),
                 json={
+                    "request_text": "Dời sang 16:30 hôm nay",
                     "trigger_reason": "user_reschedule",
                     "target_task_id": str(ids["task_a_id"]),
                     "allowed_task_ids": [str(ids["task_a_id"])],
@@ -975,6 +976,7 @@ async def test_p2_rg06_relink_after_external_delete_generates_v2_v3_and_syncs(
                 "/api/v1/proposals",
                 headers=_auth_headers(ids["user_id"], "rg06-p2"),
                 json={
+                    "request_text": "Dời sang 17:00 hôm nay",
                     "trigger_reason": "user_reschedule",
                     "target_task_id": str(ids["task_a_id"]),
                     "allowed_task_ids": [str(ids["task_a_id"])],
@@ -1075,6 +1077,7 @@ async def test_p2_rg06_moved_session_switches_write_calendar_deletes_old_and_cre
                 "/api/v1/proposals",
                 headers=_auth_headers(ids["user_id"], "rg06-switch-p1"),
                 json={
+                    "request_text": "Dời sang 16:30 hôm nay",
                     "trigger_reason": "user_reschedule",
                     "target_task_id": str(ids["task_a_id"]),
                     "allowed_task_ids": [str(ids["task_a_id"])],
@@ -1902,6 +1905,7 @@ async def test_p3_bug09_normal_proposal_uses_task_availability_when_global_uncon
                     headers=_auth_headers(user_id, f"bug09-case-{idx}"),
                     json={
                         "trigger_reason": reason,
+                        "request_text": "Dời lịch giúp tôi" if reason == "user_reschedule" else None,
                         "target_task_id": None,
                         "allowed_task_ids": allowed,
                         "expected_base_schedule_revision": 1,
@@ -2231,6 +2235,7 @@ async def test_pr2_calendar_sync_worker_deletes_old_calendar_on_write_switch_and
                     "/api/v1/proposals",
                     headers=_auth_headers(ids1["user_id"], "pr2-move-p1"),
                     json={
+                        "request_text": "Dời sang 16:30 hôm nay",
                         "trigger_reason": "user_reschedule",
                         "target_task_id": str(ids1["task_a_id"]),
                         "allowed_task_ids": [str(ids1["task_a_id"])],
@@ -2363,6 +2368,7 @@ async def test_pr2_calendar_sync_worker_deletes_old_calendar_on_write_switch_and
                     "/api/v1/proposals",
                     headers=_auth_headers(ids2["user_id"], "pr2-keep-p2"),
                     json={
+                        "request_text": "Dời sang 16:30 hôm nay",
                         "trigger_reason": "user_reschedule",
                         "target_task_id": str(ids2["task_a_id"]),
                         "allowed_task_ids": [str(ids2["task_a_id"])],

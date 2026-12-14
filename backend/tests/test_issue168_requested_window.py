@@ -141,7 +141,7 @@ async def test_exact_noop(monkeypatch):
     ("text", "offset"),
     [
         ("Dời sang 10:00 ngày 15/12/2026", 60),
-        ("Dời lịch giúp tôi", 30),
+        ("Dời lịch giúp tôi", 35),  # Khe tiếp theo ngay sau phiên 09:00–09:35.
     ],
 )
 async def test_controls(monkeypatch, text, offset):
