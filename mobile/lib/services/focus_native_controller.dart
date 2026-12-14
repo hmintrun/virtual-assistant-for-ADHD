@@ -186,6 +186,9 @@ class FocusNativeController {
     try {
       await _lockScreen.stopFocusPinning();
     } catch (_) {}
+    try {
+      await _lockScreen.setVisible(true, expiresAt: end.add(checkInDndTimeout));
+    } catch (_) {}
     // Cùng ID báo thức để thay mốc cũ. Nếu Android không thể đặt lại,
     // bên gọi sẽ trả DND ngay thay vì để thiết bị im lặng ngoài ý muốn.
     return _scheduleCheckInRelease(runId, end);
@@ -372,11 +375,12 @@ class FocusNativeController {
 
   Future<bool> _scheduleCheckInRelease(String runId, DateTime endsAt) async {
     try {
+      final exact = await _alarm.canScheduleExactAlarms();
       return await AndroidAlarmManager.oneShotAt(
         endsAt.add(checkInDndTimeout),
         _checkInTimeoutAlarmId,
         releaseDndAfterCheckInTimeout,
-        exact: true,
+        exact: exact,
         wakeup: true,
         allowWhileIdle: true,
         rescheduleOnReboot: true,

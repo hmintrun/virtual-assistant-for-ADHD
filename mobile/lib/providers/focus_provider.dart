@@ -1088,7 +1088,12 @@ class FocusProvider extends ChangeNotifier {
           await refreshRunCheckIn();
           if (_disposed || generation != _restoreGeneration) return;
         }
-        if (_checkIn?['response_state'] == 'answered') return;
+        if (_checkIn?['response_state'] == 'answered') {
+          await _restoreFocusMode();
+          await _repository.clearActiveRun();
+          _notify();
+          return;
+        }
         final isNativeExpired =
             currentNative?.state == FocusRecoveryState.checkInExpired;
         final secondsSinceEnd = runEndsAt != null
