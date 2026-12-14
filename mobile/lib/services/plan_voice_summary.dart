@@ -108,7 +108,7 @@ class PlanVoiceSummary {
           ? 'Còn thiếu khoảng $deficit phút trước hạn, mình nới hạn hoặc thêm giờ rảnh nhé?'
           : 'Mình chưa chắc lịch này vừa trước hạn, mình cùng kiểm tra lại nhé?');
     }
-    return parts.join(' ');
+    return _capForTts(parts.join(' '));
   }
 
   /// Màn "Tóm tắt công việc" (UF1): Melbel đọc lại những gì đã ghi nhận,
@@ -181,7 +181,7 @@ class PlanVoiceSummary {
     parts.add(missing.isEmpty && questions.isEmpty
         ? readyPrompt
         : 'Bạn sửa tay ở trên, hoặc chạm Chỉnh sửa rồi nói với mình nhé.');
-    return parts.join(' ');
+    return _capForTts(parts.join(' '));
   }
 
   static List<String> _dedupeRecapQuestions(
@@ -388,7 +388,38 @@ class PlanVoiceSummary {
           ? 'Còn thiếu khoảng $deficit phút trước hạn, mình nới hạn hoặc thêm giờ rảnh nhé?'
           : 'Mình chưa chắc lịch này vừa trước hạn, mình cùng kiểm tra lại nhé?');
     }
-    return parts.join(' ');
+    return _capForTts(parts.join(' '));
+  }
+
+  static String _capForTts(String text, {int maxChars = 580}) {
+    final cleaned = text.trim();
+    if (cleaned.length <= maxChars) return cleaned;
+    final sentences = cleaned
+        .split(RegExp(r'(?<=[.?!])\s+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (sentences.length >= 2) {
+      final tail = sentences.last;
+      if (tail.length < maxChars - 20) {
+        final kept = StringBuffer();
+        for (var i = 0; i < sentences.length - 1; i++) {
+          final next = sentences[i];
+          final addedLen = (kept.isEmpty ? 0 : 1) + next.length;
+          if (kept.length + addedLen + 1 + tail.length <= maxChars) {
+            if (kept.isNotEmpty) kept.write(' ');
+            kept.write(next);
+          } else {
+            break;
+          }
+        }
+        if (kept.isNotEmpty) return '${kept.toString()} $tail';
+      }
+    }
+    final slice = cleaned.substring(0, maxChars - 1);
+    final lastSpace = slice.lastIndexOf(' ');
+    final head = lastSpace > maxChars ~/ 2 ? slice.substring(0, lastSpace) : slice;
+    return '${head.replaceFirst(RegExp(r'[,;:\s]+$'), '')}.';
   }
 
   /// Bước đầu đọc kèm ngày; các bước sau chỉ thêm ngày khi khác ngày bước đầu.

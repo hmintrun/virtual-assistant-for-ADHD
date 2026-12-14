@@ -843,6 +843,7 @@ class _CalendarVoiceQuestionScreenState
       VoicePlaybackService(cache: kIsWeb ? MemoryTtsAudioCache() : null);
 
   int _micTurn = 0;
+  int _speakTurn = 0;
 
   @override
   void initState() {
@@ -887,6 +888,7 @@ class _CalendarVoiceQuestionScreenState
   }
 
   Future<void> _stopPlaybackIfAny() async {
+    _speakTurn++;
     if (_voice != null) {
       await _voice!.stop();
     }
@@ -931,6 +933,7 @@ class _CalendarVoiceQuestionScreenState
         });
       };
       if (_listening) {
+        if (recorder.isFinalizing) return;
         setState(() {
           _starting = true;
           _listening = false;
@@ -1003,11 +1006,19 @@ class _CalendarVoiceQuestionScreenState
     }
 
     if (_listening) {
-      setState(() => _listening = false);
+      setState(() {
+        _starting = true;
+        _listening = false;
+      });
       try {
         await _speech.stop();
+        if (mounted && _controller.text.trim().isNotEmpty) {
+          _lookup();
+        }
       } catch (_) {
         if (mounted) setState(() => _hint = 'Bạn có thể nhập bằng chữ.');
+      } finally {
+        if (mounted) setState(() => _starting = false);
       }
       return;
     }
@@ -1038,7 +1049,12 @@ class _CalendarVoiceQuestionScreenState
             done('Chưa nhận được giọng nói. Bạn có thể nhập bằng chữ.'),
         onDone: () {
           if (!current() || !_listening) return;
-          done('Chưa nghe rõ. Kiểm tra câu hỏi rồi bấm gửi nhé.');
+          if (_controller.text.trim().isNotEmpty) {
+            done();
+            _lookup();
+          } else {
+            done('Chưa nghe rõ. Kiểm tra câu hỏi rồi bấm gửi nhé.');
+          }
         },
       );
       if (!started) done('Chưa bật được mic. Bạn có thể nhập bằng chữ.');
@@ -1112,15 +1128,19 @@ class _CalendarVoiceQuestionScreenState
     final firstStart = _time(context, first['scheduled_start']);
     final summary =
         'Ngày này bạn có ${sessions.length} phiên trong lịch. Phiên đầu tiên là $firstTitle lúc $firstStart.';
+    final speakTurn = ++_speakTurn;
     setState(() => _speaking = true);
     try {
       await _ensureVoice().speakText(summary);
     } finally {
-      if (mounted) setState(() => _speaking = false);
+      if (mounted && speakTurn == _speakTurn) {
+        setState(() => _speaking = false);
+      }
     }
   }
 
   void _lookup() {
+    unawaited(_stopPlaybackIfAny());
     final query = _controller.text.toLowerCase();
     final now = DateTime.now();
     final offset = query.contains('ngày kia')
@@ -1296,6 +1316,7 @@ class _CalendarVoiceQuestionScreenState
                             onPressed: _listening || _transcribing
                                 ? null
                                 : () async {
+                                    unawaited(_stopPlaybackIfAny());
                                     final now = DateTime.now();
                                     final firstDate = DateUtils.dateOnly(now)
                                         .subtract(const Duration(days: 30));
@@ -1327,6 +1348,7 @@ class _CalendarVoiceQuestionScreenState
                       const SizedBox(height: 12),
                       TextField(
                         controller: _controller,
+                        enabled: !_listening && !_transcribing,
                         decoration: const InputDecoration(
                           labelText: 'Hỏi lịch theo ngày',
                           hintText: 'Ngày mai tôi có lịch lúc mấy giờ?',
@@ -1334,6 +1356,7 @@ class _CalendarVoiceQuestionScreenState
                         textInputAction: TextInputAction.search,
                         onSubmitted: (_) {
                           if (!_listening &&
+                              !_transcribing &&
                               _controller.text.trim().isNotEmpty) {
                             _lookup();
                           }
@@ -1347,7 +1370,9 @@ class _CalendarVoiceQuestionScreenState
                       const SizedBox(height: 14),
                       PrimaryCta(
                         label: 'Xem lịch ngày này',
-                        onPressed: _listening || _controller.text.trim().isEmpty
+                        onPressed: _listening ||
+                                _transcribing ||
+                                _controller.text.trim().isEmpty
                             ? null
                             : _lookup,
                       ),

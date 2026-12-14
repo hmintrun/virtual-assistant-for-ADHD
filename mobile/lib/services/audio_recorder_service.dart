@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
 import 'voice_endpointing.dart';
+import 'voice_playback_service.dart';
 
 /// Kết quả một lần "Cất suy nghĩ" đã lưu thành công.
 class ThoughtRecording {
@@ -80,12 +81,14 @@ class AudioRecorderService {
 
   AudioRecorder _recorder;
   bool _finalizing = false;
+  Future<ThoughtRecording>? _finalization;
   int _captureTurn = 0;
   bool _starting = false;
 
   String? _currentPath;
   DateTime? _startedAt;
   Timer? _maxDurationTimer;
+  StreamSubscription<RecordState>? _stateSub;
   int _failedAttempts = 0;
 
   /// Gọi khi bản thu tự dừng vì chạm giới hạn thời lượng.
@@ -127,20 +130,37 @@ class AudioRecorderService {
 
   /// Bắt đầu thu (khi user bấm nút "Cất suy nghĩ").
   Future<void> start({Duration maxDuration = defaultMaxDuration}) async {
-    if (isRecording || _starting || _finalizing) return;
+    if (isRecording) return;
+    if (_starting || _finalizing) {
+      throw const RecorderException(
+        'Micro đang bận, chạm lại sau một chút nhé.',
+        countsAsFailure: false,
+        errorCode: 'MIC_BUSY',
+      );
+    }
     _starting = true;
     final turn = ++_captureTurn;
     String? path;
     var started = false;
     try {
+      if (VoicePlaybackService.isAnySpeaking) {
+        await VoicePlaybackService.stopAny();
+      }
+      if (turn != _captureTurn) {
+        throw const RecorderException('Đã dừng thu âm.', countsAsFailure: false);
+      }
       if (!await hasPermission().timeout(kVoicePermissionPromptTimeout)) {
         throw const RecorderException(
           'Chưa có quyền dùng micro.',
           errorCode: 'MIC_PERMISSION_DENIED',
         );
       }
-      if (await _recorder.isRecording().timeout(startTimeout)) {
-        await _cancelNative();
+      try {
+        if (await _recorder.isRecording().timeout(startTimeout)) {
+          await _cancelNative();
+        }
+      } on UnimplementedError {
+        // Test fake không cài isRecording().
       }
       path = await _newRecordingPath();
       if (turn != _captureTurn) {
@@ -159,16 +179,52 @@ class AudioRecorderService {
           // Không xin audio focus, không tự pause khi có âm thanh khác (chuông
           // hết phiên) → không mất nửa sau của suy nghĩ, chuông vẫn kêu đúng giờ.
           audioInterruption: AudioInterruptionMode.none,
+          androidConfig: const AndroidRecordConfig(manageBluetooth: false),
         ),
         path: path,
       ).timeout(startTimeout);
       if (turn != _captureTurn) {
         throw const RecorderException('Đã dừng thu âm.', countsAsFailure: false);
       }
+      try {
+        final active = await _recorder.isRecording().timeout(startTimeout);
+        if (!active) {
+          throw const RecorderException(
+            'Chưa bắt đầu thu được.',
+            errorCode: 'MIC_START_FAILED',
+          );
+        }
+      } on UnimplementedError {
+        // Test fake không cài isRecording().
+      }
       _currentPath = path;
       _startedAt = DateTime.now();
+      await _stateSub?.cancel();
+      _stateSub = null;
+      try {
+        _stateSub = _recorder.onStateChanged().listen(
+          (state) {
+            if (state == RecordState.stop &&
+                turn == _captureTurn &&
+                isRecording &&
+                !_finalizing) {
+              unawaited(_autoStop());
+            }
+          },
+          onError: (Object _, StackTrace __) {
+            if (turn == _captureTurn && isRecording && !_finalizing) {
+              unawaited(_autoStop());
+            }
+          },
+        );
+      } on UnimplementedError {
+        // Test fake không cài onStateChanged().
+      }
       _maxDurationTimer = Timer(maxDuration, _autoStop);
     } catch (error) {
+      final stateSub = _stateSub;
+      _stateSub = null;
+      await stateSub?.cancel();
       if (started) await _cancelNative();
       if (path != null) await _deleteIfExists(path);
       throw _recordFailure(
@@ -188,11 +244,15 @@ class AudioRecorderService {
   }
 
   /// Dừng và kiểm tra file (khi user NHẢ nút). Chỉ trả về khi file đã lưu
-  /// thật sự — lúc đó UI mới được báo "Đã cất".
-  Future<ThoughtRecording> stopAndFinalize() async {
+  /// thật sự — lúc đó UI mới được báo "Đã cất". Gọi đồng thời với auto-stop
+  /// dùng chung một lượt đóng tệp.
+  Future<ThoughtRecording> stopAndFinalize() => _finalization ??=
+      _finalizeRecording().whenComplete(() => _finalization = null);
+
+  Future<ThoughtRecording> _finalizeRecording() async {
     final expectedPath = _currentPath;
     final startedAt = _startedAt;
-    if (expectedPath == null || startedAt == null) {
+    if (_finalizing || expectedPath == null || startedAt == null) {
       throw const RecorderException(
         'Không có bản thu nào đang chạy.',
         countsAsFailure: false,
@@ -202,8 +262,11 @@ class AudioRecorderService {
     _maxDurationTimer?.cancel();
     _currentPath = null;
     _startedAt = null;
+    final stateSub = _stateSub;
+    _stateSub = null;
 
     try {
+      await stateSub?.cancel().timeout(startTimeout);
       final path = await _recorder.stop().timeout(startTimeout) ?? expectedPath;
       final duration = DateTime.now().difference(startedAt);
       if (duration < minDuration) {
@@ -250,6 +313,9 @@ class AudioRecorderService {
     _maxDurationTimer?.cancel();
     _currentPath = null;
     _startedAt = null;
+    final stateSub = _stateSub;
+    _stateSub = null;
+    await stateSub?.cancel();
     if (path == null) return;
     await _cancelNative();
     await _deleteIfExists(path);

@@ -12,6 +12,7 @@ import 'package:speech_to_text/speech_to_text.dart';
 import '../core/api_client.dart';
 import 'audio_recorder_service.dart';
 import 'voice_endpointing.dart';
+import 'voice_playback_service.dart';
 
 export 'voice_endpointing.dart';
 
@@ -74,6 +75,7 @@ class Uf1VoiceRecorderService {
   Timer? _maxDurationTimer;
   StreamSubscription<Amplitude>? _amplitudeSub;
   StreamSubscription<Amplitude>? _rawAmplitudeSub;
+  StreamSubscription<RecordState>? _stateSub;
   Stream<Amplitude>? _broadcastAmplitudeStream;
   bool _finalizing = false;
   Future<ThoughtRecording>? _finalization;
@@ -93,12 +95,26 @@ class Uf1VoiceRecorderService {
   Future<bool> hasPermission() => _recorder.hasPermission();
 
   Future<void> start({Duration maxDuration = defaultMaxDuration}) async {
-    if (isRecording || _finalizing || _starting) return;
+    if (isRecording) return;
+    if (_finalizing || _starting) {
+      throw const RecorderException(
+        'Micro đang bận, chạm lại sau một chút nhé.',
+        countsAsFailure: false,
+        errorCode: 'MIC_BUSY',
+      );
+    }
     _starting = true;
     final turn = ++_captureTurn;
     String? path;
     var nativeStarted = false;
     try {
+      if (VoicePlaybackService.isAnySpeaking) {
+        await VoicePlaybackService.stopAny();
+      }
+      if (turn != _captureTurn) {
+        throw const RecorderException('Đã dừng thu âm.',
+            countsAsFailure: false);
+      }
       if (!await hasPermission().timeout(kVoicePermissionPromptTimeout)) {
         throw const RecorderException(
           'Chưa có quyền dùng micro.',
@@ -126,6 +142,7 @@ class Uf1VoiceRecorderService {
               echoCancel: true,
               noiseSuppress: true,
               audioInterruption: AudioInterruptionMode.pauseResume,
+              androidConfig: AndroidRecordConfig(manageBluetooth: false),
             ),
             path: path,
           )
@@ -134,8 +151,40 @@ class Uf1VoiceRecorderService {
         throw const RecorderException('Đã dừng thu âm.',
             countsAsFailure: false);
       }
+      try {
+        final active = await _recorder.isRecording().timeout(startTimeout);
+        if (!active) {
+          throw const RecorderException(
+            'Chưa bắt đầu thu được.',
+            errorCode: 'MIC_START_FAILED',
+          );
+        }
+      } on UnimplementedError {
+        // Test fake chỉ giả lập start/stop không cài isRecording().
+      }
       _currentPath = path;
       _startedAt = DateTime.now();
+      await _stateSub?.cancel();
+      _stateSub = null;
+      try {
+        _stateSub = _recorder.onStateChanged().listen(
+          (state) {
+            if (state == RecordState.stop &&
+                turn == _captureTurn &&
+                isRecording &&
+                !_finalizing) {
+              unawaited(_autoStop());
+            }
+          },
+          onError: (Object _, StackTrace __) {
+            if (turn == _captureTurn && isRecording && !_finalizing) {
+              unawaited(_autoStop());
+            }
+          },
+        );
+      } on UnimplementedError {
+        // Test fake không cài onStateChanged().
+      }
       await _amplitudeSub?.cancel();
       final rawStream = _recorder.onAmplitudeChanged(amplitudeInterval);
       if (rawStream.isBroadcast) {
@@ -173,6 +222,9 @@ class Uf1VoiceRecorderService {
       );
       _maxDurationTimer = Timer(maxDuration, () => unawaited(_autoStop()));
     } catch (error) {
+      final stateSub = _stateSub;
+      _stateSub = null;
+      await stateSub?.cancel();
       final sub = _amplitudeSub;
       _amplitudeSub = null;
       await sub?.cancel();
@@ -213,9 +265,12 @@ class Uf1VoiceRecorderService {
     _maxDurationTimer = null;
     _currentPath = null;
     _startedAt = null;
+    final stateSub = _stateSub;
+    _stateSub = null;
     final sub = _amplitudeSub;
     _amplitudeSub = null;
     try {
+      await stateSub?.cancel().timeout(startTimeout);
       await sub?.cancel().timeout(startTimeout);
       final path = await _recorder.stop().timeout(startTimeout) ?? expectedPath;
       final duration = DateTime.now().difference(startedAt);
@@ -266,6 +321,9 @@ class Uf1VoiceRecorderService {
     _currentPath = null;
     _startedAt = null;
     _silenceTracker.reset();
+    final stateSub = _stateSub;
+    _stateSub = null;
+    await stateSub?.cancel();
     final sub = _amplitudeSub;
     _amplitudeSub = null;
     await sub?.cancel();
@@ -614,6 +672,11 @@ class OnDeviceSpeechService {
     _onError = onError;
     _onDone = onDone;
 
+    if (VoicePlaybackService.isAnySpeaking) {
+      await VoicePlaybackService.stopAny();
+      if (_disposed || generation != _generation || !_ownsMic) return false;
+    }
+
     // Lần đầu dùng, khởi tạo sẽ hiện hộp thoại xin quyền micro: cho người
     // dùng đủ thời gian bấm thay vì coi là treo.
     final granted = await hasMicPermission()
@@ -670,20 +733,24 @@ class OnDeviceSpeechService {
       if (generation != _generation || !_ownsMic) return null;
     }
 
-    // On web, locales() returns the current recognizer language, which may be unset.
+    // Android 13+: locales() chỉ liệt kê gói offline (và một số máy bị treo),
+    // trong khi nhận diện online vi-VN vẫn chạy bình thường → luôn fallback về 'vi-VN'.
     var localeId = 'vi-VN';
     if (!kIsWeb) {
-      final locales = await _speech.locales();
+      List<LocaleName> locales = const <LocaleName>[];
+      try {
+        locales = await _speech.locales().timeout(const Duration(seconds: 2));
+      } catch (_) {
+        locales = const <LocaleName>[];
+      }
       if (generation != _generation || !_ownsMic) return null;
       if (locales.isNotEmpty) {
         final vietnamese = locales.where(
           (locale) => locale.localeId.toLowerCase().startsWith('vi'),
         );
-        if (vietnamese.isEmpty) {
-          onError('Thiết bị chưa có dịch vụ nhận diện tiếng Việt.');
-          return null;
+        if (vietnamese.isNotEmpty) {
+          localeId = vietnamese.first.localeId;
         }
-        localeId = vietnamese.first.localeId;
       }
     }
 

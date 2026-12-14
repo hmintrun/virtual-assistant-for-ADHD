@@ -50,6 +50,7 @@ class SilenceEndpointTracker {
   static const Duration speechWindow = Duration(seconds: 1);
 
   bool _heardSpeech = false;
+  bool _hasNonZeroSample = false;
   DateTime? _firstSampleAt;
   double _peakDb = -160;
   double? _noiseDb;
@@ -59,11 +60,12 @@ class SilenceEndpointTracker {
 
   bool get hasDetectedSpeech => _heardSpeech;
 
-  /// Đã nhận ít nhất một mẫu âm lượng (máy có báo mức âm).
-  bool get hasSamples => _firstSampleAt != null;
+  /// Đã nhận ít nhất một mẫu âm lượng thật sự (loại trường hợp micro luôn trả 0.0 dB).
+  bool get hasSamples => _firstSampleAt != null && _hasNonZeroSample;
 
   void reset() {
     _heardSpeech = false;
+    _hasNonZeroSample = false;
     _firstSampleAt = null;
     _peakDb = -160;
     _noiseDb = null;
@@ -84,6 +86,7 @@ class SilenceEndpointTracker {
     // Lọc ồn làm khoảng lặng thành im tuyệt đối: micro báo -Infinity. Đó là
     // im lặng thật, phải được đếm, nếu không phòng yên tĩnh sẽ không tự dừng.
     if (db == double.negativeInfinity) db = -160;
+    if (db != 0.0) _hasNonZeroSample = true;
 
     if (!_heardSpeech) {
       final firstAt = _firstSampleAt ??= timestamp;
@@ -112,13 +115,17 @@ class SilenceEndpointTracker {
         final noise = _noiseDb!;
         _noiseDb = noise * 0.8 + db * 0.2;
       }
+      if (!_hasNonZeroSample) return false;
       final limit = noSpeechTimeout;
       return limit != null && timestamp.difference(firstAt) >= limit;
     }
 
     if (db > _peakDb) _peakDb = db;
+    final adaptiveCeil = (_noiseDb != null && _noiseDb! > maxSilenceDb)
+        ? (_noiseDb! + 2).clamp(maxSilenceDb, -15.0)
+        : maxSilenceDb;
     final silenceDb =
-        (_peakDb - dropFromPeakDb).clamp(minSilenceDb, maxSilenceDb);
+        (_peakDb - dropFromPeakDb).clamp(minSilenceDb, adaptiveCeil);
     if (db <= silenceDb) {
       _silenceStartedAt ??= timestamp;
       return timestamp.difference(_silenceStartedAt!) >= silenceTimeout;

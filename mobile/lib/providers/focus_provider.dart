@@ -1641,6 +1641,19 @@ class FocusProvider extends ChangeNotifier {
       await _finishLocalRun(awaitCheckIn: true);
       return;
     }
+    final nextSegment = currentSegment;
+    if (_isRecording && nextSegment?.kind == 'rest') {
+      if (_usesNativeFocus) {
+        await stopAndSaveThought();
+      } else {
+        _stopFocusSilenceWatch();
+        try {
+          await recorder.cancel();
+        } catch (_) {}
+        _isRecording = false;
+      }
+      if (!isActiveRun) return;
+    }
     await _startCurrentSegment();
   }
 
@@ -1657,15 +1670,24 @@ class FocusProvider extends ChangeNotifier {
     timer.stop();
     _stopOfflineProbe();
     _cancelPendingFocusStart();
-    if (awaitCheckIn && _usesNativeFocus && _isRecording) {
+    if (_isRecording) {
       _stopFocusSilenceWatch();
-      try {
-        final saved = await recorder.stopAndFinalize();
-        _isRecording = false;
-        await _saveFinalizedRecording(saved);
-      } catch (error) {
-        _isRecording = false;
-        _lastError = error.toString();
+      if (awaitCheckIn && _usesNativeFocus) {
+        try {
+          final saved = await recorder.stopAndFinalize();
+          await _saveFinalizedRecording(saved);
+        } catch (error) {
+          _lastError = error.toString();
+        } finally {
+          _isRecording = false;
+        }
+      } else {
+        try {
+          await recorder.cancel();
+        } catch (_) {
+        } finally {
+          _isRecording = false;
+        }
       }
     }
     _stage = FocusStage.ended;
@@ -2671,6 +2693,10 @@ class FocusProvider extends ChangeNotifier {
       _notify();
     } catch (error) {
       _isRecording = false;
+      if (!isActiveRun) {
+        _notify();
+        return;
+      }
       _lastError = error.toString();
       if (error is RecorderException) {
         _lastRecorderErrorCode = error.errorCode;
@@ -2930,6 +2956,10 @@ class FocusProvider extends ChangeNotifier {
   Future<void> _recordingFailed() async {
     _stopFocusSilenceWatch();
     _isRecording = false;
+    if (!isActiveRun) {
+      _notify();
+      return;
+    }
     _recordingAttempts++;
     final fallbackNow = recorder.shouldFallbackToText || _recordingAttempts >= 3;
     if (fallbackNow) {
@@ -3984,9 +4014,9 @@ class FocusProvider extends ChangeNotifier {
           _dndRestoreState = result.dndRestoreState;
         }
         final saved = result.savedRecording;
+        _stopFocusSilenceWatch();
+        _isRecording = false;
         if (saved != null) {
-          _stopFocusSilenceWatch();
-          _isRecording = false;
           await _saveFinalizedRecording(saved);
         }
       } catch (_) {

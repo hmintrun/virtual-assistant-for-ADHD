@@ -181,6 +181,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   PlanCommandListener? _listenerInstance;
   bool _listening = false;
   bool _openingMic = false;
+  bool _startingMicNative = false;
   bool _voiceBusy = false;
   String _heard = '';
   VoidCallback? _finishListening;
@@ -221,6 +222,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         _saveClarificationCache(task, _clarificationController.text);
       }
     }
+    if (state == AppLifecycleState.inactive && _startingMicNative) return;
     if (state != AppLifecycleState.resumed) {
       _pauseVoiceForOverlay();
       return;
@@ -329,6 +331,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
 
     _finishListening = finishWithoutFinal;
     bool started;
+    _startingMicNative = true;
     try {
       final starting = _listener.start(
         onWords: (words, isFinal) {
@@ -356,6 +359,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       );
     } catch (_) {
       started = false;
+    } finally {
+      _startingMicNative = false;
     }
     if (!started && !finished && !stale()) {
       finish(process: false);
@@ -769,6 +774,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     bool keepAll = false,
   }) async {
     if (_isSubmitting || task.isApiBusy) return;
+    _pauseVoiceForOverlay();
     _clearPendingUndo();
     setState(() {
       _clarificationError = null;
@@ -800,6 +806,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     String message,
   ) async {
     if (_isSubmitting || task.isApiBusy) return;
+    _pauseVoiceForOverlay();
     _clearPendingUndo();
     setState(() {
       _clarificationError = null;

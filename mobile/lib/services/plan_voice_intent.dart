@@ -59,13 +59,20 @@ abstract final class PlanVoiceIntentParser {
           : PlanVoiceIntent.unclear;
     }
     if (hasChange && words.length >= 2) return PlanVoiceIntent.adjust;
-    if (has(_negations) || _negatedAction.hasMatch(padded) || text == 'thoi') {
+    if (has(_negations) ||
+        _negatedAction.hasMatch(padded) ||
+        _dismissiveRefusal.hasMatch(padded) ||
+        text == 'thoi') {
       return PlanVoiceIntent.needsDetail;
     }
     if (has(_hesitation)) return PlanVoiceIntent.unclear;
     final later = has(_later);
     if (later || has(_proceed) || has(_confirm)) {
-      final glue = remainder.replaceAll(' bay gio ', ' ').trim();
+      var glue = remainder.replaceAll(' bay gio ', ' ');
+      if (_allowedLeadingThoi.hasMatch(padded)) {
+        glue = glue.replaceFirst(' thoi ', ' ');
+      }
+      glue = glue.trim();
       final allowedGlue = later ? _laterGlue : _confirmGlue;
       final onlyGlue = glue.split(' ').where((word) => word.isNotEmpty).every(
             (word) =>
@@ -95,7 +102,6 @@ abstract final class PlanVoiceIntentParser {
     'đúng',
     'dung',
     'roi',
-    'thoi',
     'luon',
     'ngay',
     'lien',
@@ -277,11 +283,27 @@ abstract final class PlanVoiceIntentParser {
     '(?:${_intentPhrases.where((phrase) => phrase.length > 2).join('|')}) ',
   );
 
+  static final _dismissiveRefusal = RegExp(
+    r' (?:(?:da|dạ|vang|u|uh|um|ok|oke|okay|oki|duoc|on) thoi|'
+    r'thoi (?:da|dạ|vang|u|uh|um|ok|oke|okay|oki|duoc|on)) ',
+  );
+  static final _allowedLeadingThoi = RegExp(
+    r' thoi (?:chot(?: luon)?|de sau) (?:di|nha|nhe) ',
+  );
+
   static const _hesitation = [
     'de minh xem',
     'can nhac',
     'xem da',
     'suy nghi',
+    'chờ',
+    'chờ đã',
+    'đợi đã',
+    'doi đã',
+    'chờ chút',
+    'cho chut',
+    'đợi chút',
+    'doi chut',
   ];
 
   /// "Phạm vi là chương 1 và 2, hạn chót…" → "chương 1 và 2". Đọc ngay trên
@@ -395,6 +417,7 @@ abstract final class PlanVoiceIntentParser {
     'um',
     'vang',
     'da',
+    'dạ',
     'oki',
   ];
 
@@ -445,7 +468,7 @@ abstract final class PlanVoiceIntentParser {
       RegExp(r'[\p{L}\p{M}\p{N}]+', unicode: true);
 
   // Giữ những dấu quyết định ý định: "ạ" lịch sự, "à" là câu hỏi, còn
-  // "đúng" và "đừng" trái nghĩa dù cùng bỏ dấu thành "dung".
+  // "đúng"/"đừng" và "dạ"/"đã"/"chờ" trái ý dù cùng bỏ dấu.
   static const _intentWordsWithAccents = {
     'ạ',
     'à',
@@ -456,6 +479,9 @@ abstract final class PlanVoiceIntentParser {
     'đúng',
     'đừng',
     'chớ',
+    'đã',
+    'dạ',
+    'chờ',
   };
 
   static String _fold(String input, {bool keepIntentAccents = false}) =>

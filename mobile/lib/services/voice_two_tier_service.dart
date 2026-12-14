@@ -107,6 +107,11 @@ class TwoTierSttService {
     'STT_RATE_LIMITED',
     'STT_TIMEOUT',
     'STT_PROVIDER_ERROR',
+    'RATE_LIMITED',
+    'INTERNAL_ERROR',
+    'SERVICE_UNAVAILABLE',
+    'BAD_GATEWAY',
+    'GATEWAY_TIMEOUT',
   };
 
   /// Chép file [path].
@@ -181,11 +186,10 @@ class TwoTierSttService {
     if (error is TimeoutException) return 'timeout';
     if (error is! ApiException) return 'network';
     final code = error.code;
-    // Có mã lỗi nghiệp vụ → chỉ fallback với lỗi hạ tầng STT_*.
-    if (code != null) return fallbackCodes.contains(code) ? code : null;
+    if (code != null && fallbackCodes.contains(code)) return code;
     final status = error.statusCode;
-    if (status == null) return 'network'; // Dio không có phản hồi
-    if (status == 429 || status >= 500) return 'http_$status';
+    if (status == null) return code == null ? 'network' : null;
+    if (status == 429 || status >= 500) return code ?? 'http_$status';
     return null;
   }
 }

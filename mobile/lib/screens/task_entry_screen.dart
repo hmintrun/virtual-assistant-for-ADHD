@@ -54,19 +54,8 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
           : null);
   late final VoiceTranscriptionService _transcription =
       widget.transcriptionService ?? VoiceTranscriptionService();
-  late final TwoTierSttService _stt = TwoTierSttService(
-    backend: (path, {required recordingId, thoughtId}) async {
-      final result = await _transcription.transcribeM4aWithMetadata(
-        path,
-        recordingId: recordingId,
-        thoughtId: thoughtId,
-      );
-      return TwoTierTranscript(
-        text: result.text,
-        lowConfidence: result.lowConfidence,
-      );
-    },
-  );
+  late final TwoTierSttService _stt =
+      TwoTierSttService.fromVoiceService(_transcription);
   bool _useOnDevice = false;
   Future<void>? _recordingStart;
   int _voiceTurn = 0;
@@ -74,6 +63,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
   bool _showEditor = false;
   String? _voiceHint;
   final String _melbelHint = 'Làm gì nào?';
+  late final _routeCover = MelbelRouteCoverSubscription(_pauseVoiceForOverlay);
 
   static const List<(String prompt, String title, String badge, IconData icon)>
       _quickPresets = [
@@ -101,6 +91,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
       _quickPresets.map((preset) => preset.$1).toList(growable: false);
 
   void _applySample(TaskProvider task, String sample) {
+    _pauseVoiceForOverlay();
     _titleController.text = sample;
     _titleController.selection = TextSelection.collapsed(
       offset: sample.length,
@@ -157,7 +148,30 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _routeCover.bind(ModalRoute.of(context));
     _taskProvider = context.read<TaskProvider>();
+  }
+
+  void _pauseVoiceForOverlay() {
+    if (!_isListening && !_startingSpeech && !_isTranscribing) return;
+    ++_voiceTurn;
+    _stopRecordingFeedback();
+    if ((_isListening || _startingSpeech) && !_isTranscribing) {
+      final recorder = _recorder;
+      if (_useOnDevice || recorder == null) {
+        unawaited(_speechService.cancel());
+      } else {
+        unawaited(recorder.cancel());
+      }
+    }
+    if (_isTranscribing) _stt.cancel();
+    if (mounted) {
+      setState(() {
+        _isListening = false;
+        _startingSpeech = false;
+        _isTranscribing = false;
+      });
+    }
   }
 
   void _persistInProgressInput() {
@@ -210,6 +224,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
 
   @override
   void dispose() {
+    _routeCover.dispose();
     ++_voiceTurn;
     _persistInProgressInput();
     WidgetsBinding.instance.removeObserver(this);
@@ -996,7 +1011,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
                         clipBehavior: Clip.antiAlias,
                         child: InkWell(
                           customBorder: const StadiumBorder(),
-                          onTap: busy
+                          onTap: busy || _isListening || _startingSpeech || _isTranscribing
                               ? null
                               : () => _applySample(task, preset.$1),
                           child: ConstrainedBox(

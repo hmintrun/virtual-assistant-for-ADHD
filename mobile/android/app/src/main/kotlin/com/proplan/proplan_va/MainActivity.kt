@@ -157,7 +157,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         pcmPlayer?.release() // Engine gắn lại: nhả loa cũ trước khi tạo mới.
-        pcmPlayer = PcmStreamPlayer(flutterEngine.dartExecutor.binaryMessenger)
+        pcmPlayer = PcmStreamPlayer(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "proplan/device_state")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

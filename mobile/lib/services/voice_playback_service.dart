@@ -313,6 +313,7 @@ class VoicePlaybackService {
         _post = post ??
             ((path, body) => (api ?? ApiClient())
                 .postData(path, data: body, idempotent: false)),
+        _ownsSink = audioSink == null,
         _sink = audioSink ?? AudioPlayersSink(),
         _device = deviceSpeaker ?? FlutterTtsSpeaker(),
         _cache = cache ?? FileTtsAudioCache();
@@ -342,6 +343,7 @@ class VoicePlaybackService {
   /// Giọng chính Gemini (null trên web/iOS/test → bắt đầu từ Edge-TTS).
   final StreamingTtsPlayer? _streaming;
   final VoicePost _post;
+  final bool _ownsSink;
   final VoiceAudioSink _sink;
   final DeviceSpeaker _device;
   final TtsAudioCache _cache;
@@ -396,7 +398,9 @@ class VoicePlaybackService {
       if (cached != null) {
         return await _playAudio(generation, cleaned, cached, fromCache: true);
       }
-      final remaining = backendTimeout - elapsed.elapsed;
+      final remaining = (_streaming?.lastFailureWasAfterStart == true)
+          ? backendTimeout
+          : backendTimeout - elapsed.elapsed;
       if (remaining <= Duration.zero || _retry.paused) {
         return await _speakOnDevice(generation, cleaned,
             reason: _retry.paused ? 'cooldown' : 'timeout');
@@ -541,7 +545,9 @@ class VoicePlaybackService {
         return CheckInPromptPlayback(prompt: entry.prompt, playback: gemini);
       }
       var cached = await _cache.get(cacheKey(entry.text, voice: voice));
-      final remaining = backendTimeout - elapsed.elapsed;
+      final remaining = (_streaming?.lastFailureWasAfterStart == true)
+          ? backendTimeout
+          : backendTimeout - elapsed.elapsed;
       if (cached == null &&
           _streaming != null &&
           generation == _generation &&
@@ -590,7 +596,12 @@ class VoicePlaybackService {
     await _stopOutputs();
   }
 
-  Future<void> dispose() => stop();
+  Future<void> dispose() async {
+    await stop();
+    if (_ownsSink && _sink is AudioPlayersSink) {
+      await _sink.dispose();
+    }
+  }
 
   // ---------------------------------------------------------------------------
 
@@ -611,6 +622,8 @@ class VoicePlaybackService {
   }
 
   static VoicePlaybackService? _active;
+  static bool get isAnySpeaking => _active?.isSpeaking == true;
+  static Future<void> stopAny() => _active?.stop() ?? Future<void>.value();
   Completer<bool>? _deviceStop;
 
   Future<void> _stopOutputs() async {
@@ -696,8 +709,12 @@ class VoicePlaybackService {
           deviceOnly: data['fallback_to_device_tts'] == true && audio == null,
           fetchedAt: DateTime.now(),
         );
-        // Chỉ nhớ câu hỏi khi đã có audio, để lần sau không phải gọi lại.
-        if (audio != null) _promptCache[key] = entry;
+        // Nhớ câu hỏi khi đã có audio, hoặc khi client dùng Gemini stream
+        // (include_audio=false) và không phải câu chỉ đọc bằng giọng máy.
+        if (audio != null ||
+            (body['include_audio'] == false && !entry.deviceOnly)) {
+          _promptCache[key] = entry;
+        }
         return entry;
       } finally {
         _promptInFlight.remove(key);
@@ -840,14 +857,37 @@ class AudioPlayersSink implements VoiceAudioSink {
   AudioPlayersSink({
     AudioPlayer? player,
     this.maxPlayback = const Duration(seconds: 90),
-  }) : _player = player;
+  })  : _ownsPlayer = player == null,
+        _player = player;
 
   // Tải trước câu đọc không cần kết nối với plugin loa.
+  final bool _ownsPlayer;
   AudioPlayer? _player;
+  bool _audioContextConfigured = false;
   final Duration maxPlayback;
   int _turn = 0;
   Completer<void>? _done;
   final List<StreamSubscription<Object?>> _subs = [];
+
+  Future<void> _ensureAudioContext(AudioPlayer player) async {
+    if (_audioContextConfigured) return;
+    _audioContextConfigured = true;
+    try {
+      await player.setAudioContext(AudioContext(
+        android: const AudioContextAndroid(
+          contentType: AndroidContentType.speech,
+          usageType: AndroidUsageType.media,
+          audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+        ),
+        iOS: AudioContextIOS(
+          category: AVAudioSessionCategory.playback,
+          options: const {AVAudioSessionOptions.duckOthers},
+        ),
+      ));
+    } catch (_) {
+      // Bỏ qua trên test hoặc nền tảng chưa hỗ trợ AudioContext.
+    }
+  }
 
   @override
   Future<void> playBytes(Uint8List bytes, {String? mimeType}) async {
@@ -855,20 +895,31 @@ class AudioPlayersSink implements VoiceAudioSink {
     await _stopPlayer(turn);
     if (turn != _turn) return;
     final player = _player ??= AudioPlayer();
+    await _ensureAudioContext(player);
+    if (turn != _turn) return;
     final done = Completer<void>();
     _done = done;
     void finish() {
       if (!done.isCompleted) done.complete();
     }
 
+    void finishError(Object error, [StackTrace? stack]) {
+      if (!done.isCompleted) done.completeError(error, stack);
+    }
+
     // Listener riêng từng lượt: finally của lượt cũ không được hủy listener lượt mới.
     final subs = <StreamSubscription<Object?>>[
-      player.onPlayerComplete.listen((_) => finish()),
-      player.onPlayerStateChanged.listen((state) {
-        if (state == PlayerState.stopped || state == PlayerState.disposed) {
-          finish();
-        }
-      }),
+      player.onPlayerComplete.listen((_) => finish(), onError: finishError),
+      player.onPlayerStateChanged.listen(
+        (state) {
+          if (state == PlayerState.stopped ||
+              state == PlayerState.disposed ||
+              state == PlayerState.paused) {
+            finish();
+          }
+        },
+        onError: finishError,
+      ),
     ];
     _subs.addAll(subs);
     try {
@@ -900,6 +951,15 @@ class AudioPlayersSink implements VoiceAudioSink {
   @override
   Future<void> stop() => _stopPlayer(++_turn);
 
+  Future<void> dispose() async {
+    await stop();
+    final player = _player;
+    _player = null;
+    if (_ownsPlayer && player != null) {
+      await player.dispose().catchError((_) {});
+    }
+  }
+
   Future<void> _stopPlayer(int turn) async {
     final player = _player;
     if (player == null) return;
@@ -907,40 +967,86 @@ class AudioPlayersSink implements VoiceAudioSink {
     if (done != null && !done.isCompleted) done.complete();
     _done = null;
     await _cancelSubs();
-    if (turn == _turn) await player.stop().timeout(const Duration(seconds: 2));
+    if (turn == _turn) {
+      await player.stop().timeout(const Duration(seconds: 2)).catchError((_) {});
+    }
   }
 }
 
 /// Giọng đọc trên máy bằng flutter_tts, cố định tiếng Việt.
 class FlutterTtsSpeaker implements DeviceSpeaker {
-  FlutterTtsSpeaker({FlutterTts? tts}) : _tts = tts ?? FlutterTts();
+  FlutterTtsSpeaker({FlutterTts? tts})
+      : _customTts = tts != null,
+        _tts = tts ?? FlutterTts();
 
   static const String language = 'vi-VN';
+  static bool _anySpoke = false;
 
+  final bool _customTts;
   final FlutterTts _tts;
   int _turn = 0;
   bool _configured = false;
+  Completer<bool>? _speakCompleter;
+
+  void _completeTurn(Completer<bool> completer, bool spoke) {
+    if (identical(_speakCompleter, completer)) _speakCompleter = null;
+    if (!completer.isCompleted) completer.complete(spoke);
+  }
 
   @override
   Future<bool> speak(String text) async {
     final turn = ++_turn;
+    final prev = _speakCompleter;
+    _speakCompleter = null;
+    if (prev != null && !prev.isCompleted) prev.complete(false);
+
     // Hỏi lại mỗi lần khi chưa có giọng: người dùng có thể vừa cài gói vi-VN.
     if (!_configured) {
       if (await _tts.isLanguageAvailable(language) != true) return false;
+      if (turn != _turn) return false;
       await _tts.setLanguage(language);
-      await _tts.awaitSpeakCompletion(true);
-      // flutter_tts: 0,5 = tốc độ thường → cùng nhịp với giọng Gemini/Edge.
-      await _tts.setSpeechRate(0.5 * kMelbelSpeechSpeed);
+      await _tts.awaitSpeakCompletion(false);
+      // Android/iOS dùng thang 0,5 = tốc độ thường; Web dùng thang 1,0.
+      await _tts.setSpeechRate(
+        kIsWeb ? kMelbelSpeechSpeed : 0.5 * kMelbelSpeechSpeed,
+      );
+      _tts.setCompletionHandler(() {
+        final active = _speakCompleter;
+        if (active != null) _completeTurn(active, true);
+      });
+      _tts.setCancelHandler(() {
+        final active = _speakCompleter;
+        if (active != null) _completeTurn(active, false);
+      });
+      _tts.setErrorHandler((_) {
+        final active = _speakCompleter;
+        if (active != null) _completeTurn(active, false);
+      });
       _configured = true;
     }
     if (turn != _turn) return false;
+    _anySpoke = true;
+    final completer = _speakCompleter = Completer<bool>();
     final result = await _tts.speak(text);
-    return result == 1 || result == true;
+    if (result == 0 || result == false) {
+      _completeTurn(completer, false);
+      return false;
+    }
+    if (turn != _turn) {
+      _completeTurn(completer, false);
+      return false;
+    }
+    return completer.future;
   }
 
   @override
   Future<void> stop() async {
     ++_turn;
-    if (_configured) await _tts.stop();
+    final completer = _speakCompleter;
+    _speakCompleter = null;
+    if (completer != null && !completer.isCompleted) completer.complete(false);
+    if (_configured || _anySpoke || _customTts) {
+      await _tts.stop().catchError((_) {});
+    }
   }
 }

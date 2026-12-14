@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../core/theme.dart';
 import '../core/responsive_layout.dart';
+import '../services/voice_playback_service.dart';
 import '../services/voice_service.dart';
 import '../models/focus_session_model.dart';
 import '../providers/focus_provider.dart';
@@ -336,7 +337,8 @@ class VoiceAssistantModal extends StatefulWidget {
   State<VoiceAssistantModal> createState() => _VoiceAssistantModalState();
 }
 
-class _VoiceAssistantModalState extends State<VoiceAssistantModal> {
+class _VoiceAssistantModalState extends State<VoiceAssistantModal>
+    with WidgetsBindingObserver {
   final _controller = TextEditingController();
   final _inputFocusNode = FocusNode();
   final _speech = OnDeviceSpeechService();
@@ -348,13 +350,30 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _speech.requestAndroidPermission();
     });
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    _speech.cancel();
+    if (mounted && (_listening || _starting)) {
+      setState(() {
+        _listening = false;
+        _starting = false;
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _speech.dispose();
     _inputFocusNode.dispose();
     _controller.dispose();
@@ -364,10 +383,16 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal> {
   Future<void> _toggleMic() async {
     if (_starting) return;
     if (_listening) {
+      setState(() => _starting = true);
       try {
         await _speech.stop();
       } finally {
-        if (mounted) setState(() => _listening = false);
+        if (mounted) {
+          setState(() {
+            _listening = false;
+            _starting = false;
+          });
+        }
       }
       return;
     }
@@ -386,14 +411,18 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal> {
     }
 
     try {
+      await VoicePlaybackService.stopAny();
       final started = await _speech.start(
         onWords: (words, isFinal) {
           if (!mounted || words.trim().isEmpty) return;
           setState(() => _controller.text = words);
           if (isFinal) stop();
         },
-        onError: (_) =>
-            stop('Chưa nhận được giọng nói. Bạn có thể gõ yêu cầu.'),
+        onError: (msg) => stop(
+          msg.trim().isNotEmpty && !msg.trim().startsWith('error_')
+              ? msg
+              : 'Chưa nhận được giọng nói. Bạn có thể gõ yêu cầu.',
+        ),
         onDone: stop,
         onSoundLevel: (level) {
           if (!mounted || !_listening) return;

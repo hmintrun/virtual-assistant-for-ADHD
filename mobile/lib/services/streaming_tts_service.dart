@@ -96,13 +96,16 @@ abstract class PcmSink {
 class NativePcmSink implements PcmSink {
   NativePcmSink() {
     _channel.setMethodCallHandler((call) async {
-      if (call.method != 'onDrained') return;
       final active = _active;
-      // Native gửi kèm mã lượt: "onDrained" của lượt cũ tới muộn không được kết thúc lượt mới.
-      final session = call.arguments;
       if (active == null) return;
+      // Native gửi kèm mã lượt: callback của lượt cũ tới muộn không được kết thúc lượt mới.
+      final session = call.arguments;
       if (session is int && session != active._session) return;
-      active._completeDrained();
+      if (call.method == 'onDrained') {
+        active._completeDrained();
+      } else if (call.method == 'onError') {
+        active._completeError(StateError('pcm_native_error'));
+      }
     });
   }
 
@@ -111,7 +114,8 @@ class NativePcmSink implements PcmSink {
   /// Chỉ 1 loa phát tại một thời điểm → callback "onDrained" về đúng sink đang mở.
   static NativePcmSink? _active;
 
-  Completer<void> _drained = Completer<void>();
+  Completer<void> _drained = Completer<void>()..future.ignore();
+  Object? _nativeError;
   int _fed = 0;
   int _session = 0;
 
@@ -119,10 +123,16 @@ class NativePcmSink implements PcmSink {
     if (!_drained.isCompleted) _drained.complete();
   }
 
+  void _completeError(Object error) {
+    _nativeError = error;
+    if (!_drained.isCompleted) _drained.completeError(error);
+  }
+
   @override
   Future<void> setup(int sampleRate) async {
     _active = this;
-    _drained = Completer<void>();
+    _nativeError = null;
+    _drained = Completer<void>()..future.ignore();
     _fed = 0;
     final session = await _channel.invokeMethod<Object?>('setup', {
       'sampleRate': sampleRate,
@@ -134,6 +144,7 @@ class NativePcmSink implements PcmSink {
 
   @override
   Future<void> feed(Uint8List pcm16le) async {
+    if (_nativeError != null) throw _nativeError!;
     if (pcm16le.isEmpty) return;
     _fed += pcm16le.length;
     final ok = await _channel.invokeMethod<bool>('feed', {'bytes': pcm16le});
@@ -284,6 +295,13 @@ class StreamingTtsPlayer {
   PcmSink? _sink;
   _PcmBuffer? _playing;
   int _turn = 0;
+  bool _lastFailureWasAfterStart = false;
+
+  /// `true` nếu lượt play gần nhất bị đứt/lỗi SAU khi đã nhận được mẩu đầu.
+  bool get lastFailureWasAfterStart => _lastFailureWasAfterStart;
+
+  static Duration _positiveTimeout(Duration remaining, Duration floor) =>
+      remaining > floor ? remaining : floor;
 
   /// Hoàn tất khi lượt phát hiện tại bị dừng → [play] thoát ngay, không treo.
   Completer<void> _cancelled = Completer<void>();
@@ -355,6 +373,7 @@ class StreamingTtsPlayer {
   Future<bool> play(String text, {Duration? startupBudget}) async {
     if (_key(text).isEmpty) return false;
     final turn = ++_turn;
+    _lastFailureWasAfterStart = false;
     _cancel();
     final cancelled = _cancelled = Completer<void>();
     final budget = startupBudget != null && startupBudget < firstChunkTimeout
@@ -388,26 +407,35 @@ class StreamingTtsPlayer {
     _sink = sink;
     try {
       await Future.any([
-        sink.setup(sampleRate).timeout(budget - elapsed.elapsed),
+        sink
+            .setup(sampleRate)
+            .timeout(_positiveTimeout(
+              budget - elapsed.elapsed,
+              const Duration(milliseconds: 500),
+            )),
         cancelled.future,
       ]);
       if (turn != _turn) return true; // Bị stop trong lúc mở loa.
       // Chống rè: mạng (hotspot/4G) đưa mẩu tới không đều → nếu feed từng mẩu
       // ~80ms ngay khi tới, loa hay cạn dữ liệu (underrun) và lách tách. Gom đủ
-      // [prebuffer] mới bắt đầu, sau đó feed theo khối ≥ [minFeedBlock].
+      // [prebuffer] mới bắt đầu, sau đó feed theo khối ≥ [minFeedBlock] và ≤ 0,5s.
       final bytesPerSecond = sampleRate * 2;
       final prebufferBytes =
           (bytesPerSecond * prebuffer.inMilliseconds / 1000).round();
       final minFeedBytes =
           (bytesPerSecond * minFeedBlock.inMilliseconds / 1000).round();
+      final maxFeedBytes = ((bytesPerSecond ~/ 2) & ~1).clamp(2048, bytesPerSecond);
       var fed = 0;
+      var fedChunkOffset = 0;
       var started = false;
       StreamSubscription<void>? sub;
       final caughtUp = Completer<void>();
       int pendingBytes() {
         var total = 0;
         for (var i = fed; i < buffer.chunks.length; i++) {
-          total += buffer.chunks[i].length;
+          total += i == fed
+              ? buffer.chunks[i].length - fedChunkOffset
+              : buffer.chunks[i].length;
         }
         return total;
       }
@@ -424,12 +452,41 @@ class StreamingTtsPlayer {
           if (!buffer.done && pending < threshold) return; // chờ thêm dữ liệu
           final block = BytesBuilder(copy: false);
           while (fed < buffer.chunks.length &&
+              block.length < maxFeedBytes &&
               (block.isEmpty || block.length < threshold || buffer.done)) {
-            block.add(buffer.chunks[fed++]);
+            final current = buffer.chunks[fed];
+            final remainingInChunk = current.length - fedChunkOffset;
+            final space = maxFeedBytes - block.length;
+            final take = remainingInChunk <= space
+                ? remainingInChunk
+                : (space & ~1);
+            if (take <= 0) break;
+            if (fedChunkOffset == 0 && take == current.length) {
+              block.add(current);
+            } else {
+              block.add(
+                Uint8List.sublistView(current, fedChunkOffset, fedChunkOffset + take),
+              );
+            }
+            fedChunkOffset += take;
+            if (fedChunkOffset >= current.length) {
+              fed++;
+              fedChunkOffset = 0;
+            }
           }
-          final wait = started ? chunkTimeout : budget - elapsed.elapsed;
+          if (block.isEmpty) break;
+          final wait = started
+              ? chunkTimeout
+              : _positiveTimeout(
+                  budget - elapsed.elapsed,
+                  const Duration(milliseconds: 500),
+                );
           await sink.feed(block.takeBytes()).timeout(wait);
           started = true;
+        }
+        if (buffer.error != null) {
+          if (!caughtUp.isCompleted) caughtUp.completeError(buffer.error!);
+          return;
         }
         if (buffer.done && !caughtUp.isCompleted) caughtUp.complete();
       }
@@ -446,6 +503,7 @@ class StreamingTtsPlayer {
         await Future.any([caughtUp.future, cancelled.future]);
       } catch (_) {
         await sub.cancel();
+        if (turn == _turn) _lastFailureWasAfterStart = true;
         return turn != _turn;
       }
       await sub.cancel();
@@ -459,12 +517,15 @@ class StreamingTtsPlayer {
       ]);
     } catch (_) {
       if (turn != _turn) return true;
+      _lastFailureWasAfterStart = true;
       return false; // Loa native lỗi → giọng dự phòng.
     } finally {
       if (identical(_sink, sink)) await _releaseSink();
     }
     // Đứt giữa câu: phần đã phát là cụt → đọc lại trọn câu bằng giọng dự phòng.
-    return buffer.error == null;
+    final ok = buffer.error == null;
+    if (!ok) _lastFailureWasAfterStart = true;
+    return ok;
   }
 
   Future<void> stop() async {

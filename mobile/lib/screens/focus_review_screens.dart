@@ -18,6 +18,7 @@ import '../services/calendar_api.dart';
 import '../services/lock_screen_service.dart';
 import '../services/pre_session_reminder_sync.dart';
 import '../services/schedule_service.dart';
+import '../services/voice_playback_service.dart';
 import '../services/voice_service.dart';
 import '../widgets/countdown_timer_widget.dart';
 import '../widgets/melbel_budget_breakdown.dart';
@@ -240,16 +241,48 @@ class UnfinishedReviewScreen extends StatefulWidget {
   State<UnfinishedReviewScreen> createState() => _UnfinishedReviewScreenState();
 }
 
-class _UnfinishedReviewScreenState extends State<UnfinishedReviewScreen> {
+class _UnfinishedReviewScreenState extends State<UnfinishedReviewScreen>
+    with WidgetsBindingObserver {
   final _note = TextEditingController();
   final _speech = OnDeviceSpeechService();
   bool _listening = false;
   bool _starting = false;
 
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    _speech.cancel();
+    if (mounted && (_listening || _starting)) {
+      setState(() {
+        _listening = false;
+        _starting = false;
+      });
+    }
+  }
+
   Future<void> _toggleVoice() async {
+    if (_starting) return;
     if (_listening) {
-      await _speech.stop();
-      if (mounted) setState(() => _listening = false);
+      setState(() => _starting = true);
+      try {
+        await _speech.stop();
+      } finally {
+        if (mounted) {
+          setState(() {
+            _listening = false;
+            _starting = false;
+          });
+        }
+      }
       return;
     }
     setState(() {
@@ -271,6 +304,7 @@ class _UnfinishedReviewScreenState extends State<UnfinishedReviewScreen> {
     }
 
     try {
+      await VoicePlaybackService.stopAny();
       try {
         await context.read<FocusProvider?>()?.stopVoicePlayback();
       } catch (_) {}
@@ -295,6 +329,7 @@ class _UnfinishedReviewScreenState extends State<UnfinishedReviewScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _speech.dispose();
     _note.dispose();
     super.dispose();
@@ -3322,7 +3357,8 @@ class _ReschedulePreferenceSheet extends StatefulWidget {
 }
 
 class _ReschedulePreferenceSheetState
-    extends State<_ReschedulePreferenceSheet> {
+    extends State<_ReschedulePreferenceSheet>
+    with WidgetsBindingObserver {
   late final _controller = TextEditingController(text: widget.initial);
   final OnDeviceSpeechService _speech = OnDeviceSpeechService();
   bool _listening = false;
@@ -3330,7 +3366,29 @@ class _ReschedulePreferenceSheetState
   String? _voiceError;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    _speech.cancel();
+    if (mounted && (_listening || _starting)) {
+      setState(() {
+        _listening = false;
+        _starting = false;
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_speech.dispose().catchError((_) {}));
     _controller.dispose();
     super.dispose();
@@ -3339,10 +3397,16 @@ class _ReschedulePreferenceSheetState
   Future<void> _toggleMic() async {
     if (_starting) return;
     if (_listening) {
-      setState(() => _listening = false);
+      setState(() {
+        _starting = true;
+        _listening = false;
+      });
       try {
         await _speech.stop();
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        if (mounted) setState(() => _starting = false);
+      }
       return;
     }
     setState(() {
@@ -3351,6 +3415,7 @@ class _ReschedulePreferenceSheetState
       _voiceError = null;
     });
     try {
+      await VoicePlaybackService.stopAny();
       final ok = await _speech.start(
         onWords: (words, isFinal) {
           if (!mounted) return;
@@ -3359,11 +3424,14 @@ class _ReschedulePreferenceSheetState
             if (isFinal) _listening = false;
           });
         },
-        onError: (_) {
+        onError: (msg) {
           if (!mounted) return;
           setState(() {
             _listening = false;
-            _voiceError = 'Chưa nghe rõ. Bạn có thể gõ bàn phím.';
+            _voiceError =
+                msg.trim().isNotEmpty && !msg.trim().startsWith('error_')
+                    ? msg
+                    : 'Chưa nghe rõ. Bạn có thể gõ bàn phím.';
           });
         },
         onDone: () {

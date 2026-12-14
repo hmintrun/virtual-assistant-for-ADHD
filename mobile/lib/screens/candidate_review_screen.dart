@@ -308,6 +308,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   PlanCommandListener? _commandListener;
   bool _listening = false;
   bool _openingMic = false;
+  bool _startingMicNative = false;
   bool _applyingVoice = false;
   String _heard = '';
   VoidCallback? _finishListening;
@@ -394,6 +395,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive && _startingMicNative) return;
     if (state != AppLifecycleState.resumed) _pauseVoiceForOverlay();
   }
 
@@ -549,6 +551,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
 
     _finishListening = finishWithoutFinal;
     bool started;
+    _startingMicNative = true;
     try {
       final starting = _listener.start(
         onWords: (words, isFinal) {
@@ -577,6 +580,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       );
     } catch (_) {
       started = false;
+    } finally {
+      _startingMicNative = false;
     }
     if (!started && !finished && !stale()) {
       finish(process: false);
@@ -704,26 +709,31 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   }
 
   static List<({String key, String title, DateTime? start, int minutes})>
-      _spokenSteps(PlanCandidateModel candidate) => [
-            for (final step in candidate.steps)
-              (
-                key: step['client_step_key'] as String? ?? '',
-                title: step['title'] as String? ?? '',
-                start: (candidate.sessions
-                        .where((s) =>
-                            s['client_step_key'] == step['client_step_key'])
-                        .map(_start)
-                        .whereType<DateTime>()
-                        .toList()
-                      ..sort())
-                    .firstOrNull,
-                minutes: CandidateReviewScreen._minutes(
-                  CandidateTiming.scheduled(candidate.sessions.where(
-                    (s) => s['client_step_key'] == step['client_step_key'],
-                  )).seconds,
-                ),
+      _spokenSteps(PlanCandidateModel candidate) =>
+          candidate.steps.map((step) {
+            final scheduledSeconds = CandidateTiming.scheduled(
+              candidate.sessions.where(
+                (s) => s['client_step_key'] == step['client_step_key'],
               ),
-          ];
+            ).seconds;
+            final fallbackSeconds = scheduledSeconds > 0
+                ? scheduledSeconds
+                : CandidateTiming.estimatedSeconds(step);
+            return (
+              key: step['client_step_key'] as String? ?? '',
+              title: step['title'] as String? ?? '',
+              start: (candidate.sessions
+                      .where(
+                        (s) => s['client_step_key'] == step['client_step_key'],
+                      )
+                      .map(_start)
+                      .whereType<DateTime>()
+                      .toList()
+                    ..sort())
+                  .firstOrNull,
+              minutes: CandidateReviewScreen._minutes(fallbackSeconds),
+            );
+          }).toList(growable: false);
 
   /// Sửa bằng giọng rồi CHỈ đọc phần thay đổi (không hiện thông báo — muốn
   /// đổi nữa thì nói tiếp).
