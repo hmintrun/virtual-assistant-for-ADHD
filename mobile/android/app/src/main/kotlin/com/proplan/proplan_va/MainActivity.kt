@@ -147,10 +147,13 @@ class MainActivity : FlutterActivity() {
 
     // Phát giọng Gemini TTS dạng stream (thay plugin flutter_pcm_sound bị rè).
     private var pcmPlayer: PcmStreamPlayer? = null
+    private var sessionChime: SessionEndChimePlayer? = null
 
     override fun onDestroy() {
         pcmPlayer?.release()
         pcmPlayer = null
+        sessionChime?.dispose()
+        sessionChime = null
         super.onDestroy()
     }
 
@@ -158,6 +161,8 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         pcmPlayer?.release() // Engine gắn lại: nhả loa cũ trước khi tạo mới.
         pcmPlayer = PcmStreamPlayer(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        sessionChime?.dispose()
+        sessionChime = SessionEndChimePlayer(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "proplan/device_state")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
