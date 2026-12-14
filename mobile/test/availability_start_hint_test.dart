@@ -53,4 +53,37 @@ void main() {
           availabilityStartHint(input, now: now, deadline: deadline), isNull);
     });
   }
+
+  test('#206 availabilityStartHintFromQuestion trích xuất giờ neo từ backend',
+      () {
+    expect(
+      availabilityStartHintFromQuestion(
+        'Bạn rảnh từ 09:10 đến mấy giờ?',
+        now: DateTime(2026, 12, 14, 9, 0),
+      ),
+      DateTime(2026, 12, 14, 9, 10),
+    );
+    expect(
+      availabilityStartHintFromQuestion(
+        'Bạn rảnh từ 00:05 ngày 19/11 đến mấy giờ?',
+        now: DateTime(2026, 11, 18, 23, 55),
+      ),
+      DateTime(2026, 11, 19, 0, 5),
+    );
+    expect(
+      availabilityStartHintFromQuestion(
+        'Tối nay bạn rảnh từ mấy giờ đến mấy giờ?',
+        now: DateTime(2026, 12, 14, 9, 0),
+      ),
+      isNull,
+    );
+    expect(
+      availabilityStartHintFromQuestion(
+        'Bạn rảnh từ 09:10 đến mấy giờ?',
+        now: DateTime(2026, 12, 14, 9, 0),
+        deadline: DateTime(2026, 12, 14, 9, 10),
+      ),
+      isNull,
+    );
+  });
 }

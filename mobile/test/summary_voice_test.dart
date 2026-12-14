@@ -311,6 +311,32 @@ void main() {
         expect(task.availabilitySlots, isEmpty);
       });
     }
+    testWidgets('#206 mở picker từ câu hỏi neo giờ tự điền sẵn 09:10',
+        (tester) async {
+      final task = _VoiceSummaryTask()
+        ..rawInput = '10 phút nữa mình rảnh'
+        ..pendingAvailability = 'Bạn rảnh từ 09:10 đến mấy giờ?';
+      final speaker = _FakeSpeaker();
+      await _open(tester, task, speaker, _FakeListener());
+      expect(speaker.spoken.single, contains('Bạn rảnh từ 09:10 đến mấy giờ?'));
+      await tester.tap(find.text('Thêm khung giờ'));
+      await tester.pumpAndSettle();
+      expect(find.text('09:10'), findsOneWidget);
+      expect(find.text('––:––'), findsOneWidget);
+      Navigator.pop(tester.element(find.text('09:10')));
+      await tester.pumpAndSettle();
+    });
+    testWidgets('#206 cho phép trả lời giọng nói ngắn "tối nay" khi còn thiếu thông tin',
+        (tester) async {
+      final task = _VoiceSummaryTask()
+        ..pendingAvailability = 'Bạn rảnh ngày nào, từ mấy giờ đến mấy giờ?';
+      final listener = _FakeListener();
+      await _open(tester, task, _FakeSpeaker(), listener);
+      await _startSummaryMic(tester);
+      listener.say('tối nay');
+      await tester.pumpAndSettle();
+      expect(task.messages, ['tối nay']);
+    });
     testWidgets('TN-06 chỉ gợi ý giờ bắt đầu, đợi chọn giờ kết thúc',
         (tester) async {
       final task = _VoiceSummaryTask()
