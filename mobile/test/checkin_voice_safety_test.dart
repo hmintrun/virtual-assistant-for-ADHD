@@ -79,16 +79,32 @@ void main() {
       'Mới hoàn thành 50%',
       'Đã hoàn thành năm mươi phần trăm',
       'Có việc đột xuất thì làm gì',
+      'Tôi hoàn thành 2 trên 5 mục',
+      'Hoàn thành được 2 trong 5 câu',
+      'Mình đã xong hai trong số năm câu',
+      'Tôi đã hoàn thành hai mục trên tổng số năm',
+      'Tôi hoàn thành được hai phần ba',
+      'Hoàn thành được 2/5 mục',
+      'Hoàn thành là nhấn nút nào',
+      'Bỏ qua bằng cách nào',
+      'Hoàn thành？',
     ]) {
       expect(parseCheckInVoiceOutcome(phrase), isNull, reason: phrase);
     }
     for (final phrase in [
       'Tôi chưa thể hoàn thành',
       'Chưa làm xong',
-      'Tôi chưa làm xong rồi'
+      'Tôi chưa làm xong rồi',
+      'Chưa hoàn thành phần 2',
     ]) {
       expect(parseCheckInVoiceOutcome(phrase), 'incomplete', reason: phrase);
     }
+  });
+  test('Check-in accepts clear outcomes even with a numbered step', () {
+    expect(parseCheckInVoiceOutcome('Tôi đã hoàn thành bước 2'), 'completed');
+    expect(parseCheckInVoiceOutcome('Mình đã xong hết rồi'), 'completed');
+    expect(parseCheckInVoiceOutcome('Có việc đột xuất'), 'busy');
+    expect(parseCheckInVoiceOutcome('Bỏ qua phiên này'), 'skipped');
   });
   test('A blocked stop releases the microphone and permits a retry', () async {
     final dir = await Directory.systemTemp.createTemp('voice_stop_');

@@ -1941,7 +1941,6 @@ class FocusProvider extends ChangeNotifier {
     String? skipScope,
     String? remainingNote,
     bool? stepCompleted,
-    bool preserveFocusMode = false,
   }) async {
     final checkIn = _checkIn;
     if (checkIn == null || !canAnswerCheckIn || _runCommandBusy || canUndoSkip)
@@ -1989,10 +1988,8 @@ class FocusProvider extends ChangeNotifier {
     }
 
     try {
-      await _persistRun();
-      if (!preserveFocusMode) {
-        await _restoreFocusMode();
-      }
+      // Kết quả cuối phiên đã được xác nhận, kể cả khi chưa chọn việc tiếp theo.
+      await Future.wait([_restoreFocusMode(), _persistRun()]);
       final response = await _api.putData(
         '/check-ins/${checkIn['checkin_id']}/response',
         data: pending,

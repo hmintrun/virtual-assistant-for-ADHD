@@ -248,10 +248,18 @@ void main() {
     expect(find.textContaining('gồm 5 phút nghỉ'), findsNothing);
     await tester.tap(find.byKey(const ValueKey('plan-estimation-rationale')));
     await tester.pumpAndSettle();
+    final overview = find.byKey(const ValueKey('plan-estimation-rationale'));
     expect(
-        find.textContaining(
-            'Tổng thời gian đã bao gồm 5 phút nghỉ trong các phiên học.'),
+        find.descendant(
+            of: overview,
+            matching: find.textContaining('Không tính khoảng trống giữa các phiên.')),
         findsOneWidget);
+    expect(find.textContaining('5 phút nghỉ'), findsNothing);
+    expect(find.textContaining('thời gian đệm'), findsNothing);
+    expect(
+        find.descendant(
+            of: overview, matching: find.textContaining('Đối chiếu chương 4')),
+        findsNothing);
     expect(find.textContaining('Dành 15 phút'), findsNothing);
     expect(find.textContaining('Đối chiếu chương 4 với 3 ví dụ phần a.'),
         findsOneWidget);

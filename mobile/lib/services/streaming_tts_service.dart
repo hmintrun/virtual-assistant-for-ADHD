@@ -8,6 +8,31 @@ import 'package:flutter/services.dart';
 import '../core/api_client.dart';
 import 'melbel_voice.dart';
 
+/// Chỉ tạm nghỉ nguồn đang lỗi. Dữ liệu đã tải vẫn được dùng bình thường.
+class TtsRetryWindow {
+  TtsRetryWindow(this.duration);
+
+  final Duration duration;
+  DateTime? _retryAt;
+
+  bool get paused => _retryAt?.isAfter(DateTime.now()) ?? false;
+
+  void record(Object error) {
+    if (error is DioException && error.type == DioExceptionType.cancel) return;
+    final status = switch (error) {
+      ApiException e => e.statusCode,
+      DioException e => e.response?.statusCode,
+      _ => null,
+    };
+    if (status != null && status < 500 && status != 408 && status != 429) {
+      return;
+    }
+    if (error is Exception) {
+      _retryAt = DateTime.now().add(duration);
+    }
+  }
+}
+
 /// Nguồn PCM: mở stream Gemini TTS ở Backend (`POST /voice/tts/stream`).
 /// Ném lỗi nếu Backend trả JSON lỗi (hết quota, tắt Gemini…) → người gọi đổi giọng dự phòng.
 abstract class PcmStreamSource {
@@ -138,9 +163,32 @@ class NativePcmSink implements PcmSink {
 /// Một lượt tải stream cho 1 câu: gom mẩu PCM, cho nhiều người nghe cùng lúc
 /// (tải sẵn lúc chuyển màn + phát khi màn hiện) mà chỉ gọi Backend 1 lần.
 class _PcmBuffer {
-  _PcmBuffer() {
+  _PcmBuffer(this.prebuffer, this.retry) {
     // Chỉ tải sẵn (chưa ai phát) mà Backend lỗi → không thành lỗi "unhandled".
     firstChunk.future.ignore();
+  }
+
+  final Duration prebuffer;
+  final TtsRetryWindow retry;
+  Timer? _startupTimer;
+  DateTime? _deadline;
+  int _received = 0;
+
+  bool get ready =>
+      done ||
+      (_received > 0 &&
+          _received >=
+              (sampleRate * 2 * prebuffer.inMilliseconds / 1000).round());
+
+  // Một vài byte chưa đủ phát cũng có thể bị treo. Chỉ chờ đến khi
+  // đủ bộ đệm ban đầu hoặc nhận trọn một câu ngắn.
+  void limitStartup(Duration wait) {
+    if (ready) return;
+    final deadline = DateTime.now().add(wait);
+    if (_deadline?.isBefore(deadline) == true) return;
+    _deadline = deadline;
+    _startupTimer?.cancel();
+    _startupTimer = Timer(wait, () => abort(TimeoutException('tts_startup')));
   }
 
   final List<Uint8List> chunks = [];
@@ -181,6 +229,8 @@ class _PcmBuffer {
     }
     if (bytes.isEmpty) return;
     chunks.add(bytes);
+    _received += bytes.length;
+    if (ready) _startupTimer?.cancel();
     if (!firstChunk.isCompleted) firstChunk.complete(sampleRate);
     _changes.add(null);
   }
@@ -188,6 +238,8 @@ class _PcmBuffer {
   void finish([Object? failure]) {
     if (done) return;
     done = true;
+    _startupTimer?.cancel();
+    if (failure != null) retry.record(failure);
     _finished.complete();
     error ??= failure;
     if (!firstChunk.isCompleted) {
@@ -202,17 +254,21 @@ class StreamingTtsPlayer {
   StreamingTtsPlayer({
     PcmStreamSource? source,
     PcmSink Function()? sinkFactory,
-    this.firstChunkTimeout = const Duration(seconds: 6),
+    this.firstChunkTimeout = const Duration(milliseconds: 2500),
+    Duration outageCooldown = const Duration(seconds: 30),
     this.chunkTimeout = const Duration(seconds: 12),
     this.maxCachedTexts = 8,
     this.prebuffer = const Duration(milliseconds: 400),
     this.minFeedBlock = const Duration(milliseconds: 200),
-  })  : _source = source ?? BackendPcmStreamSource(),
+  })  : _retry = TtsRetryWindow(outageCooldown),
+        _source = source ?? BackendPcmStreamSource(),
         _sinkFactory = sinkFactory ?? NativePcmSink.new;
 
+  final TtsRetryWindow _retry;
   final PcmStreamSource _source;
   final PcmSink Function() _sinkFactory;
   final Duration firstChunkTimeout;
+
   /// Giới hạn khoảng im giữa hai mẩu, không giới hạn tổng độ dài câu.
   final Duration chunkTimeout;
   final int maxCachedTexts;
@@ -226,6 +282,7 @@ class StreamingTtsPlayer {
   /// Câu → buffer (đang tải hoặc đã đủ). Câu đã đủ nghe lại không gọi Backend.
   final LinkedHashMap<String, _PcmBuffer> _buffers = LinkedHashMap();
   PcmSink? _sink;
+  _PcmBuffer? _playing;
   int _turn = 0;
 
   /// Hoàn tất khi lượt phát hiện tại bị dừng → [play] thoát ngay, không treo.
@@ -234,14 +291,21 @@ class StreamingTtsPlayer {
   static String _key(String text) =>
       text.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).join(' ');
 
-  _PcmBuffer _bufferFor(String text) {
+  _PcmBuffer? _bufferFor(String text, {Duration? budget}) {
     final key = _key(text);
     final existing = _buffers.remove(key);
     if (existing != null && existing.error == null) {
+      if (budget != null) existing.limitStartup(budget);
       _buffers[key] = existing; // LRU: đưa lên cuối.
       return existing;
     }
-    final buffer = _PcmBuffer();
+    if (_retry.paused || (budget != null && budget <= Duration.zero)) {
+      return null;
+    }
+    final buffer = _PcmBuffer(prebuffer, _retry)
+      ..limitStartup(budget != null && budget < firstChunkTimeout
+          ? budget
+          : firstChunkTimeout);
     _buffers[key] = buffer;
     while (_buffers.length > maxCachedTexts) {
       _buffers.remove(_buffers.keys.first);
@@ -262,12 +326,12 @@ class StreamingTtsPlayer {
       }
       buffer.sampleRate = opened.sampleRate;
       buffer._subscription = opened.chunks.timeout(chunkTimeout).listen(
-        buffer.add,
-        onError: (Object error) => buffer.abort(error),
-        onDone: () =>
-            buffer.finish(buffer.chunks.isEmpty ? StateError('no_audio') : null),
-        cancelOnError: true,
-      );
+            buffer.add,
+            onError: (Object error) => buffer.abort(error),
+            onDone: () => buffer
+                .finish(buffer.chunks.isEmpty ? StateError('no_audio') : null),
+            cancelOnError: true,
+          );
       // cancel() không gọi onDone, abort cũng phải đánh thức tác vụ tải.
       await buffer._finished.future;
     } catch (error) {
@@ -282,24 +346,27 @@ class StreamingTtsPlayer {
   }
 
   /// Bắt đầu tải (không phát) để lúc mở màn có sẵn mẩu đầu.
-  void prefetch(String text) {
-    if (_key(text).isEmpty) return;
-    _bufferFor(text);
-  }
+  bool prefetch(String text) =>
+      _key(text).isNotEmpty && _bufferFor(text) != null;
 
   /// Phát [text]. Trả `false` nếu không có mẩu đầu kịp [firstChunkTimeout]
   /// (hết quota, mất mạng…) hoặc stream đứt giữa câu → người gọi đọc lại
   /// bằng giọng dự phòng thay vì để câu bị cụt.
-  Future<bool> play(String text) async {
+  Future<bool> play(String text, {Duration? startupBudget}) async {
     if (_key(text).isEmpty) return false;
     final turn = ++_turn;
     _cancel();
     final cancelled = _cancelled = Completer<void>();
-    final buffer = _bufferFor(text);
+    final budget = startupBudget != null && startupBudget < firstChunkTimeout
+        ? startupBudget
+        : firstChunkTimeout;
+    final elapsed = Stopwatch()..start();
+    final buffer = _playing = _bufferFor(text, budget: budget);
+    if (buffer == null) return false;
     final int sampleRate;
     try {
       final first = await Future.any<int?>([
-        buffer.firstChunk.future.timeout(firstChunkTimeout),
+        buffer.firstChunk.future,
         cancelled.future.then((_) => null),
       ]);
       if (first == null) {
@@ -311,7 +378,7 @@ class StreamingTtsPlayer {
       buffer.abort(error);
       final key = _key(text);
       if (identical(_buffers[key], buffer)) _buffers.remove(key);
-      return false;
+      return turn != _turn;
     }
     if (turn != _turn) return true; // Đã bị stop/lượt mới thay thế.
 
@@ -321,7 +388,7 @@ class StreamingTtsPlayer {
     _sink = sink;
     try {
       await Future.any([
-        sink.setup(sampleRate).timeout(chunkTimeout),
+        sink.setup(sampleRate).timeout(budget - elapsed.elapsed),
         cancelled.future,
       ]);
       if (turn != _turn) return true; // Bị stop trong lúc mở loa.
@@ -347,17 +414,22 @@ class StreamingTtsPlayer {
 
       Future<void> pump() async {
         while (fed < buffer.chunks.length) {
-          if (turn != _turn) return;
+          if (turn != _turn || caughtUp.isCompleted) return;
+          if (buffer.error != null) {
+            caughtUp.completeError(buffer.error!);
+            return;
+          }
           final pending = pendingBytes();
           final threshold = started ? minFeedBytes : prebufferBytes;
           if (!buffer.done && pending < threshold) return; // chờ thêm dữ liệu
           final block = BytesBuilder(copy: false);
           while (fed < buffer.chunks.length &&
-              (block.length < threshold || buffer.done)) {
+              (block.isEmpty || block.length < threshold || buffer.done)) {
             block.add(buffer.chunks[fed++]);
           }
+          final wait = started ? chunkTimeout : budget - elapsed.elapsed;
+          await sink.feed(block.takeBytes()).timeout(wait);
           started = true;
-          await sink.feed(block.takeBytes()).timeout(chunkTimeout);
         }
         if (buffer.done && !caughtUp.isCompleted) caughtUp.complete();
       }
@@ -367,13 +439,14 @@ class StreamingTtsPlayer {
             if (!caughtUp.isCompleted) caughtUp.completeError(error);
           });
       var pumping = Future<void>.value();
-      sub = buffer.changes.listen((_) => pumping = pumping.then((_) => safePump()));
+      sub = buffer.changes
+          .listen((_) => pumping = pumping.then((_) => safePump()));
       pumping = pumping.then((_) => safePump());
       try {
         await Future.any([caughtUp.future, cancelled.future]);
       } catch (_) {
         await sub.cancel();
-        return false;
+        return turn != _turn;
       }
       await sub.cancel();
       if (turn != _turn) return true;
@@ -402,6 +475,11 @@ class StreamingTtsPlayer {
 
   void _cancel() {
     if (!_cancelled.isCompleted) _cancelled.complete();
+    final buffer = _playing;
+    _playing = null;
+    if (buffer != null && !buffer.ready) {
+      buffer.abort(StateError('stopped'));
+    }
   }
 
   Future<void> _releaseSink() async {

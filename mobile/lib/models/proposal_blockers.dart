@@ -44,7 +44,17 @@ class ProposalBlockers {
       .whereType<String>()
       .toSet();
 
-  bool get hasConstraint => codes.isNotEmpty;
+  DateTime? _date(Object? value) =>
+      value is String ? DateTime.tryParse(value)?.toLocal() : null;
+
+  bool _closedWindow(Map detail) {
+    final from = _date(detail['earliest_start']);
+    final until = _date(detail['deadline']);
+    return from != null && until != null && !from.isBefore(until);
+  }
+
+  bool get hasClosedWindow => _details.any(_closedWindow);
+  bool get hasConstraint => codes.isNotEmpty || hasClosedWindow;
   bool get canConfirm =>
       _data?['confirmable'] == true &&
       const {null, 'valid', 'feasible'}.contains(_data?['status']) &&
@@ -131,17 +141,21 @@ class ProposalBlockers {
       FocusSessionInfo? session}) {
     final lines = <String>{...messages};
     for (final item in _details) {
-      final from =
-          DateTime.tryParse(item['earliest_start'] as String? ?? '')?.toLocal();
-      final until =
-          DateTime.tryParse(item['deadline'] as String? ?? '')?.toLocal();
+      final from = _date(item['earliest_start']);
+      final until = _date(item['deadline']);
       final need = item['required_slot_seconds'];
       final longest = item['longest_slot_seconds'];
       final parts = [
         if (session != null && item['session_id'] == session.sessionId)
           session.stepTitle,
-        if (from != null) 'Từ ${formatTime(from)}',
-        if (until != null) 'đến ${formatTime(until)}',
+        if (until != null && _closedWindow(item))
+          until.isAfter(DateTime.now())
+              ? 'Không còn khung giờ trước hạn chót ${formatTime(until)}'
+              : 'Đã qua hạn chót ${formatTime(until)}'
+        else ...[
+          if (from != null) 'Từ ${formatTime(from)}',
+          if (until != null) 'đến ${formatTime(until)}',
+        ],
         if (need is num) 'cần ${(need / 60).ceil()} phút liên tục',
         if (longest is num) 'khung dài nhất ${(longest / 60).floor()} phút',
       ];

@@ -306,8 +306,10 @@ class VoicePlaybackService {
     TtsAudioCache? cache,
     StreamingTtsPlayer? streaming,
     this.backendTimeout = const Duration(milliseconds: 2500),
+    Duration outageCooldown = const Duration(seconds: 30),
     this.promptCacheTtl = const Duration(minutes: 30),
-  })  : _streaming = streaming ?? MelbelVoice.sharedStreaming,
+  })  : _retry = TtsRetryWindow(outageCooldown),
+        _streaming = streaming ?? MelbelVoice.sharedStreaming,
         _post = post ??
             ((path, body) => (api ?? ApiClient())
                 .postData(path, data: body, idempotent: false)),
@@ -319,6 +321,17 @@ class VoicePlaybackService {
   /// khỏi chờ. Edge-TTS ~0,6s/câu (+ mạng) → 2,5s là dư; khi Edge vào đợt chậm
   /// (4–10s) app đọc bằng máy, request chạy tiếp và lưu cache cho lần sau.
   final Duration backendTimeout;
+  final TtsRetryWindow _retry;
+
+  // UF5, Gemini và Edge dùng chung thời gian chờ. Không giới hạn độ dài phát.
+  Future<T> _waitForBackend<T>(Future<T> request, Duration remaining) async {
+    try {
+      return await request.timeout(remaining);
+    } catch (error) {
+      _retry.record(error);
+      rethrow;
+    }
+  }
 
   /// Câu hỏi Check-in tải sẵn còn dùng được trong khoảng này.
   final Duration promptCacheTtl;
@@ -375,15 +388,23 @@ class VoicePlaybackService {
     }
     final generation = await _beginTurn();
     try {
-      final gemini = await _speakGemini(generation, cleaned);
+      final elapsed = Stopwatch()..start();
+      final gemini = await _speakGemini(generation, cleaned, backendTimeout);
       if (gemini != null) return gemini;
       final cached = await _cache.get(cacheKey(cleaned, voice: voice));
       if (generation != _generation) return _cancelled(cleaned);
       if (cached != null) {
         return await _playAudio(generation, cleaned, cached, fromCache: true);
       }
-      final audio =
-          await _fetchTts(cleaned, voice: voice).timeout(backendTimeout);
+      final remaining = backendTimeout - elapsed.elapsed;
+      if (remaining <= Duration.zero || _retry.paused) {
+        return await _speakOnDevice(generation, cleaned,
+            reason: _retry.paused ? 'cooldown' : 'timeout');
+      }
+      final audio = await _waitForBackend(
+        _fetchTts(cleaned, voice: voice),
+        remaining,
+      );
       if (generation != _generation) return _cancelled(cleaned);
       if (audio == null) {
         return await _speakOnDevice(generation, cleaned, reason: 'empty_audio');
@@ -405,12 +426,16 @@ class VoicePlaybackService {
     final streaming = _streaming;
     if (streaming != null) {
       // Gemini là giọng chính → chỉ tải sẵn Gemini, không đốt thêm lượt Edge.
-      streaming.prefetch(cleaned);
-      return true;
+      return streaming.prefetch(cleaned);
     }
     if (await _cache.get(cacheKey(cleaned, voice: voice)) != null) return true;
     try {
-      return await _fetchTts(cleaned, voice: voice) != null;
+      if (_retry.paused) return false;
+      return await _waitForBackend(
+            _fetchTts(cleaned, voice: voice),
+            backendTimeout,
+          ) !=
+          null;
     } catch (_) {
       return false;
     }
@@ -441,9 +466,8 @@ class VoicePlaybackService {
       includeAudio: _streaming == null,
     );
     try {
-      final entry = await _fetchPrompt(body);
+      final entry = await _waitForBackend(_fetchPrompt(body), backendTimeout);
       if (entry == null) return false;
-      _streaming?.prefetch(entry.text);
       if (entry.deviceOnly) return true;
       return await _cache.get(cacheKey(entry.text, voice: voice)) != null ||
           await prefetchText(entry.text, voice: voice);
@@ -483,7 +507,8 @@ class VoicePlaybackService {
           playback: _cancelled(fallback),
         );
       }
-      final entry = await _fetchPrompt(body).timeout(backendTimeout);
+      final elapsed = Stopwatch()..start();
+      final entry = await _waitForBackend(_fetchPrompt(body), backendTimeout);
       if (generation != _generation) {
         return CheckInPromptPlayback(
           prompt: entry?.prompt ?? const {},
@@ -493,14 +518,9 @@ class VoicePlaybackService {
       if (entry == null) {
         return CheckInPromptPlayback(
           prompt: const {},
-          playback: await _speakGemini(generation, fallback) ??
-              await _speakOnDevice(generation, fallback,
-                  reason: 'empty_prompt'),
+          playback: await _speakOnDevice(generation, fallback,
+              reason: _retry.paused ? 'cooldown' : 'empty_prompt'),
         );
-      }
-      final gemini = await _speakGemini(generation, entry.text);
-      if (gemini != null) {
-        return CheckInPromptPlayback(prompt: entry.prompt, playback: gemini);
       }
       if (entry.deviceOnly) {
         return CheckInPromptPlayback(
@@ -512,12 +532,26 @@ class VoicePlaybackService {
           ),
         );
       }
+      final gemini = await _speakGemini(
+        generation,
+        entry.text,
+        backendTimeout - elapsed.elapsed,
+      );
+      if (gemini != null) {
+        return CheckInPromptPlayback(prompt: entry.prompt, playback: gemini);
+      }
       var cached = await _cache.get(cacheKey(entry.text, voice: voice));
-      if (cached == null && _streaming != null) {
-        // Gemini hỏng (thường do hết quota) → Edge riêng, rồi mới tới giọng máy.
+      final remaining = backendTimeout - elapsed.elapsed;
+      if (cached == null &&
+          _streaming != null &&
+          generation == _generation &&
+          !_retry.paused &&
+          remaining > Duration.zero) {
         try {
-          cached = await _fetchTts(entry.text, voice: voice)
-              .timeout(backendTimeout);
+          cached = await _waitForBackend(
+            _fetchTts(entry.text, voice: voice),
+            remaining,
+          );
         } catch (_) {}
       }
       if (generation != _generation) {
@@ -538,12 +572,8 @@ class VoicePlaybackService {
     } catch (error) {
       final playback = generation != _generation
           ? _cancelled(fallback)
-          : await _speakGemini(generation, fallback) ??
-              await _speakOnDevice(
-                generation,
-                fallback,
-                reason: _reasonOf(error),
-              );
+          : await _speakOnDevice(generation, fallback,
+              reason: _reasonOf(error));
       return CheckInPromptPlayback(prompt: const {}, playback: playback);
     } finally {
       if (generation == _generation) _speaking = false;
@@ -572,9 +602,8 @@ class VoicePlaybackService {
     // Cả app chỉ 1 giọng Melbel tại một thời điểm: màn khác đang đọc thì dừng.
     final previous = _active;
     // stop() gỡ quyền phát đồng bộ, trước lần await đầu tiên.
-    final stopping = previous != null && !identical(previous, this)
-        ? previous.stop()
-        : null;
+    final stopping =
+        previous != null && !identical(previous, this) ? previous.stop() : null;
     _active = this;
     if (stopping != null) await stopping;
     if (generation == _generation) await _stopOutputs();
@@ -598,13 +627,17 @@ class VoicePlaybackService {
 
   /// Đọc bằng Gemini (giọng chính). null → Gemini không kịp/không có, người gọi
   /// rơi xuống Edge-TTS → giọng máy.
-  Future<VoicePlaybackResult?> _speakGemini(int generation, String text) async {
+  Future<VoicePlaybackResult?> _speakGemini(
+    int generation,
+    String text,
+    Duration remaining,
+  ) async {
     if (generation != _generation) return _cancelled(text);
     final streaming = _streaming;
     if (streaming == null || text.isEmpty) return null;
     bool played;
     try {
-      played = await streaming.play(text);
+      played = await streaming.play(text, startupBudget: remaining);
     } catch (_) {
       played = false;
     }
@@ -643,6 +676,7 @@ class VoicePlaybackService {
         DateTime.now().difference(cached.fetchedAt) < promptCacheTtl) {
       return Future.value(cached.asPrefetched());
     }
+    if (_retry.paused) return Future.value(null);
     return _promptInFlight[key] ??= () async {
       try {
         final data = await _post('/voice/uf5-checkin-prompt', body);
@@ -838,7 +872,8 @@ class AudioPlayersSink implements VoiceAudioSink {
     ];
     _subs.addAll(subs);
     try {
-      await player.play(BytesSource(bytes, mimeType: mimeType))
+      await player
+          .play(BytesSource(bytes, mimeType: mimeType))
           .timeout(maxPlayback);
       await done.future.timeout(maxPlayback);
     } on TimeoutException {

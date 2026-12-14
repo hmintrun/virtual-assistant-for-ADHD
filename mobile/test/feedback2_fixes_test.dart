@@ -597,10 +597,9 @@ void main() {
 
     expect(find.byKey(const ValueKey('feasibility-rationale-card')),
         findsOneWidget);
-    expect(find.textContaining('Tổng thời gian cần (gồm đệm ADHD): 90 phút'),
+    expect(find.text('Cần 90 phút · Rảnh 60 phút · Thiếu 30 phút'),
         findsOneWidget);
-    expect(find.textContaining('Giờ rảnh hiện có trước 18:00 hôm nay: 60 phút'),
-        findsOneWidget);
+    expect(find.textContaining('18:00 hôm nay'), findsOneWidget);
     expect(find.textContaining('Gấp quần áo'), findsOneWidget);
     expect(find.text('Nới hạn chót'), findsOneWidget);
   });
@@ -900,7 +899,7 @@ void main() {
   });
 
   testWidgets(
-      'FeasibilityScreen renders MelbelBudgetBar waterfall from breakdown alongside Nới hạn chót',
+      'FeasibilityScreen keeps the budget summary concise with a full breakdown',
       (tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -922,12 +921,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byType(MelbelBudgetBar), findsNWidgets(6));
-    expect(find.text('Giờ rảnh ban đầu'), findsOneWidget);
-    expect(find.text('Trừ lịch bận'), findsOneWidget);
-    expect(find.text('Trừ việc đã chốt'), findsOneWidget);
-    expect(find.text('Khoảng vụn khó dùng'), findsOneWidget);
-    expect(find.text('Còn dùng được'), findsOneWidget);
+    expect(find.text('Cần 90 phút · Rảnh 65 phút · Thiếu 25 phút'),
+        findsOneWidget);
+    expect(find.byType(MelbelBudgetBar), findsNothing);
+    expect(find.textContaining('Còn dùng được 65p'), findsNothing);
     expect(find.text('Nới hạn chót'), findsOneWidget);
   });
 
@@ -1079,7 +1076,7 @@ void main() {
   testWidgets(
       'FeasibilityScreen displays quantitative earliestFeasibleEndAt & suggestedExtraFreeMinutesPerDay hints with Nới hạn chót option',
       (tester) async {
-    final earliestEnd = DateTime(2026, 12, 11, 17, 30);
+    final earliestEnd = DateTime(DateTime.now().year + 1, 12, 11, 17, 30);
     await tester.pumpWidget(
       MaterialApp(
         theme: MelbelTheme.themeFor(isDark: false),
@@ -1094,11 +1091,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('• Mốc sớm nhất đủ chỗ: 17:30 11/12'), findsOneWidget);
-    expect(
-      find.text('• Hoặc mở thêm khoảng 25 phút rảnh/ngày'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('Gợi ý đủ giờ · 17:30 11/12/'), findsOneWidget);
+    expect(find.textContaining('25 phút rảnh/ngày'), findsOneWidget);
     expect(find.text('Nới hạn chót'), findsOneWidget);
   });
 
@@ -1382,7 +1376,7 @@ void main() {
     final suggestedBtn =
         find.byKey(const ValueKey('feasibility-apply-suggested-deadline'));
     expect(suggestedBtn, findsOneWidget);
-    expect(find.textContaining('Áp dụng mốc gợi ý'), findsOneWidget);
+    expect(find.textContaining('Gợi ý đủ giờ'), findsOneWidget);
 
     await tester.tap(suggestedBtn);
     await tester.pumpAndSettle();

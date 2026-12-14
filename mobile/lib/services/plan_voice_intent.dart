@@ -19,6 +19,17 @@ enum PlanVoiceIntent {
 }
 
 abstract final class PlanVoiceIntentParser {
+  // Một số máy nhận “chỉnh bước một” thành “chỉnh buốt một”.
+  // Chỉ sửa khi có động từ sửa bước và số thứ tự, giữ nguyên nội dung khác.
+  static String stepInstruction(String transcript) =>
+      transcript.trim().replaceFirstMapped(
+            RegExp(
+                r'^(chỉnh|sửa|đổi)\s+buốt\s+(?=(?:\d+|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)(?:\s|$))',
+                caseSensitive: false,
+                unicode: true),
+            (m) => '${m[1]} bước ',
+          );
+
   static PlanVoiceIntent classify(String transcript) {
     final text = _fold(transcript, keepIntentAccents: true);
     if (text.isEmpty) return PlanVoiceIntent.unclear;

@@ -282,8 +282,10 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('plan-estimation-rationale')));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('đã bao gồm 15 phút nghỉ'), findsOneWidget);
-    expect(find.textContaining('thời gian đệm'), findsOneWidget);
+    expect(find.textContaining('Tổng đã tính cả thời gian nghỉ trong phiên.'),
+        findsOneWidget);
+    expect(find.textContaining('15 phút nghỉ'), findsNothing);
+    expect(find.textContaining('thời gian đệm'), findsNothing);
     expect(find.textContaining('phút gốc'), findsNothing);
     expect(find.textContaining('Nghỉ ngắn xen kẽ'), findsNothing);
     expect(find.textContaining(longRationale1), findsOneWidget);

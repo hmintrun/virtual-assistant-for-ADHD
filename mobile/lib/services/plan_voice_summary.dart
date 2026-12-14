@@ -131,12 +131,16 @@ class PlanVoiceSummary {
     if (cleanTitle.isNotEmpty) parts.add('Việc $cleanTitle.');
     final cleanScope = scope.trim();
     if (cleanScope.isNotEmpty) parts.add('Phạm vi, $cleanScope.');
-    if (deadline != null) parts.add('Hạn chót ${spokenMoment(deadline, clock)}.');
+    if (deadline != null) {
+      parts.add('Hạn chót ${spokenMoment(deadline, clock)}.');
+    }
     if (slots.isNotEmpty) {
       const maxSlots = 3;
       final spoken = [
         for (final slot in slots.take(maxSlots))
-          '${spokenTime(slot.start)} đến ${spokenTime(slot.end)} ${spokenDay(slot.start, clock)}',
+          spokenDay(slot.start, clock) == spokenDay(slot.end, clock)
+              ? '${spokenTime(slot.start)} đến ${spokenTime(slot.end)} ${spokenDay(slot.start, clock)}'
+              : '${spokenMoment(slot.start, clock)} đến ${spokenMoment(slot.end, clock)}',
       ];
       final more = slots.length > maxSlots
           ? ', và ${slots.length - maxSlots} khung nữa'
@@ -222,9 +226,8 @@ class PlanVoiceSummary {
     String sentence,
     Set<String> missingFields,
   ) {
-    final lower = sentence
-        .toLowerCase()
-        .replaceAll('kết quả hoặc sản phẩm', '');
+    final lower =
+        sentence.toLowerCase().replaceAll('kết quả hoặc sản phẩm', '');
     const keepKeywords = [
       'trùng',
       'xung đột',
@@ -333,9 +336,8 @@ class PlanVoiceSummary {
       final label = i < _ordinals.length ? _ordinals[i] : '${i + 1}';
       final title =
           step.title.trim().isEmpty ? 'bước chưa có tên' : step.title.trim();
-      final at = step.start == null
-          ? ''
-          : ', lúc ${spokenMoment(step.start!, clock)}';
+      final at =
+          step.start == null ? '' : ', lúc ${spokenMoment(step.start!, clock)}';
       final previous = old[step.key] ?? oldByTitle[norm(step.title)];
       if (previous == null) {
         changed.add('Thêm bước $label, $title$at.');
@@ -352,8 +354,8 @@ class PlanVoiceSummary {
       changed.add(detail.toString());
     }
     final removed = before
-        .where((s) => !after.any(
-            (n) => n.key == s.key || norm(n.title) == norm(s.title)))
+        .where((s) =>
+            !after.any((n) => n.key == s.key || norm(n.title) == norm(s.title)))
         .length;
     final deadlineMoved = deadline != null &&
         previousDeadline != null &&

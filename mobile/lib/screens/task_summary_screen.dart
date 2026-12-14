@@ -180,6 +180,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   PlanSpeaker? _speakerInstance;
   PlanCommandListener? _listenerInstance;
   bool _listening = false;
+  bool _openingMic = false;
   bool _voiceBusy = false;
   String _heard = '';
   VoidCallback? _finishListening;
@@ -197,6 +198,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
 
   void _invalidateVoice() {
     _voiceToken++;
+    _openingMic = false;
     final wasListening = _listening || _finishListening != null;
     _finishListening = null;
     if (!wasListening) return;
@@ -238,6 +240,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       _listenerInstance ??= widget.listener ?? OnDevicePlanCommandListener();
 
   Future<void> _say(String text) async {
+    if (!mounted || _listening || _openingMic || !_isCurrentRoute) return;
     try {
       await _speaker.speak(text);
     } catch (_) {}
@@ -284,10 +287,12 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       finish?.call();
       return;
     }
-    if (_voiceBusy) return;
+    if (_voiceBusy || _openingMic) return;
+    _openingMic = true;
     // Token lấy trước khi chờ loa dừng: vào nền giữa chừng → không bật mic.
     final token = ++_voiceToken;
     await _hush();
+    if (token == _voiceToken) _openingMic = false;
     if (!_canRespondToVoice(token)) return;
     setState(() {
       _listening = true;
@@ -303,8 +308,26 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       if (process) unawaited(_handleVoice(_heard, token: token));
     }
 
-    // Chạm dừng là thao tác chủ động, khác với mic tự lỗi giữa câu.
-    _finishListening = finish;
+    void interrupted() {
+      if (finished || stale()) return;
+      finish(process: false);
+      if (_isCurrentRoute) {
+        showMelbelSnackBar(context,
+            'Chưa nghe trọn câu. Bấm Chỉnh sửa để nói lại hoặc sửa trực tiếp.');
+      }
+    }
+
+    // Chạm dừng chỉ có thể gửi câu sửa. Lệnh chốt / để sau phải có
+    // kết quả cuối, kể cả khi nhận phần đầu của câu hỏi "chốt được chưa?".
+    void finishWithoutFinal() {
+      if (PlanVoiceIntentParser.classify(_heard) == PlanVoiceIntent.adjust) {
+        finish();
+      } else {
+        interrupted();
+      }
+    }
+
+    _finishListening = finishWithoutFinal;
     bool started;
     try {
       final starting = _listener.start(
@@ -317,14 +340,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
           setState(() => _heard = words);
           if (isFinal) finish();
         },
-        onError: (_) {
-          if (finished || stale()) return;
-          finish(process: false);
-          if (_isCurrentRoute) unawaited(_say(PlanVoiceSummary.unclearPrompt));
-        },
-        onDone: () => finish(
-          process: PlanVoiceIntentParser.classify(_heard) == PlanVoiceIntent.adjust,
-        ),
+        onError: (_) => interrupted(),
+        onDone: finishWithoutFinal,
       );
       // #142: bật mic không trả lời thì tự thoát "Đang nghe…". Chờ lâu hơn
       // mức hộp thoại xin quyền micro lần đầu để không cắt ngang người dùng.
@@ -1730,12 +1747,13 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                   resolvedSuggestions.add(resolved);
                                 }
                               }
-                              final hasExpiredSuggestions = _calendarSuggestions
-                                  .any((sug) =>
+                              final hasExpiredSuggestions =
+                                  _calendarSuggestions.any((sug) =>
                                       !sug.end.toUtc().isAfter(now.toUtc()));
                               if (resolvedSuggestions.isNotEmpty) {
                                 return Column(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
                                   children: [
                                     const SizedBox(height: 10),
                                     Container(
@@ -1815,7 +1833,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                           const SizedBox(height: 4),
                                           Text(
                                             'Chưa áp dụng — chạm để thêm vào giờ rảnh của bạn',
-                                            style: textTheme.bodySmall?.copyWith(
+                                            style:
+                                                textTheme.bodySmall?.copyWith(
                                               color: palette.onSurfaceVariant,
                                             ),
                                           ),
@@ -1879,7 +1898,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                                             }
                                                             return;
                                                           }
-                                                          task.addAvailabilitySlot(fresh.toSlot());
+                                                          task.addAvailabilitySlot(
+                                                              fresh.toSlot());
                                                           showMelbelSnackBar(
                                                             context,
                                                             fresh.wasClipped
@@ -1898,7 +1918,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                               }
                               if (hasExpiredSuggestions) {
                                 return Column(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
                                   children: [
                                     const SizedBox(height: 10),
                                     Container(
@@ -3220,6 +3241,9 @@ class _TimeConflictScreenState extends State<TimeConflictScreen> {
       final newDeadline = await showMelbelExtendDeadlineSheet(
         context,
         currentDeadline: task.deadline,
+        suggestedDeadline: task.suggestedDeadline,
+        verifiedSuggestion: task.suggestedDeadline != null,
+        warningFor: task.deadlineWarningFor,
         formatDeadline: task.formatDeadline,
       );
       if (newDeadline == null || !mounted) return;

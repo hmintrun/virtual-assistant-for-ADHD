@@ -76,6 +76,7 @@ class Uf1VoiceRecorderService {
   StreamSubscription<Amplitude>? _rawAmplitudeSub;
   Stream<Amplitude>? _broadcastAmplitudeStream;
   bool _finalizing = false;
+  Future<ThoughtRecording>? _finalization;
 
   void Function(ThoughtRecording recording)? onAutoStopped;
   void Function(RecorderException error)? onAutoStopFailed;
@@ -107,7 +108,8 @@ class Uf1VoiceRecorderService {
       }
       path = await _newRecordingPath();
       if (turn != _captureTurn) {
-        throw const RecorderException('Đã dừng thu âm.', countsAsFailure: false);
+        throw const RecorderException('Đã dừng thu âm.',
+            countsAsFailure: false);
       }
       _silenceTracker.reset();
       // Coi như đã bật trước khi chờ: nếu treo quá [startTimeout] thì nhánh
@@ -129,7 +131,8 @@ class Uf1VoiceRecorderService {
           )
           .timeout(startTimeout);
       if (turn != _captureTurn) {
-        throw const RecorderException('Đã dừng thu âm.', countsAsFailure: false);
+        throw const RecorderException('Đã dừng thu âm.',
+            countsAsFailure: false);
       }
       _currentPath = path;
       _startedAt = DateTime.now();
@@ -191,7 +194,12 @@ class Uf1VoiceRecorderService {
     }
   }
 
-  Future<ThoughtRecording> stopAndFinalize() async {
+  // Nút dừng và bộ phát hiện im lặng có thể chạy trong cùng một frame.
+  // Cả hai phải chờ cùng một lần đóng tệp trên thiết bị.
+  Future<ThoughtRecording> stopAndFinalize() => _finalization ??=
+      _finalizeRecording().whenComplete(() => _finalization = null);
+
+  Future<ThoughtRecording> _finalizeRecording() async {
     final expectedPath = _currentPath;
     final startedAt = _startedAt;
     if (_finalizing || expectedPath == null || startedAt == null) {
@@ -289,7 +297,10 @@ class Uf1VoiceRecorderService {
     if (_silenceTracker.hasSamples && !_silenceTracker.hasDetectedSpeech) {
       // Bấm mic rồi không nói gì: bỏ bản thu, không gửi tệp im lặng đi nhận diện.
       // Máy không báo âm lượng (không có mẫu) thì vẫn gửi như cũ.
-      await cancel();
+      final cancelling = cancel();
+      final turn = _captureTurn;
+      await cancelling;
+      if (turn != _captureTurn) return;
       onAutoStopFailed?.call(const RecorderException(
         'Chưa nghe thấy bạn nói. Chạm mic để nói lại.',
         countsAsFailure: false,
@@ -535,7 +546,9 @@ class OnDeviceSpeechService {
   }
 
   Future<void> requestAndroidPermission() async {
-    if (_disposed || kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+    if (_disposed ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android) {
       return;
     }
     try {
@@ -566,6 +579,8 @@ class OnDeviceSpeechService {
     final current = channel.initializing;
     if (current != null) return current;
     final pending = _speech.initialize(
+      // Không để plugin tự nâng đoạn tạm thành lệnh cuối khi hết giờ.
+      finalTimeout: Duration.zero,
       onError: (error) => channel.error(error.errorMsg),
       onStatus: channel.status,
     );
@@ -625,7 +640,9 @@ class OnDeviceSpeechService {
       onError('Chưa bật được nhận diện giọng nói trên máy.');
       return false;
     }
-    if (localeId == null || generation != _generation || !_ownsMic) return false;
+    if (localeId == null || generation != _generation || !_ownsMic) {
+      return false;
+    }
     if (_doneFired) return true;
     _sessionActive = true;
     if (_hasRecognizedSpeech) {
@@ -679,8 +696,8 @@ class OnDeviceSpeechService {
         partialResults: true,
         cancelOnError: true,
         localeId: localeId,
-        listenFor: maxListen,
-        pauseFor: silenceTimeout,
+        // start() tự quản lý cả ba mốc: chưa có lời, ngừng nói và
+        // thời lượng tối đa. Timer thứ hai của plugin có thể dừng lượt mới.
       ),
       onSoundLevelChange: onSoundLevel == null
           ? null

@@ -98,6 +98,63 @@ void main() {
       expect(device.spoken, ['Nghỉ 5 phút nhé']);
     });
 
+    for (final status in [429, 503]) {
+      test('Lỗi $status khi tải trước tạm dừng cả đọc và tải trước', () async {
+        var calls = 0;
+        final svc = service((path, body) async {
+          calls++;
+          throw ApiException('TTS unavailable', statusCode: status);
+        });
+        expect(await svc.prefetchText('Câu A'), isFalse);
+        expect(await svc.prefetchText('Câu B'), isFalse);
+        expect(await svc.prefetchCheckInPrompt(), isFalse);
+        expect(
+            (await svc.speakText('Câu C')).source, VoicePlaybackSource.device);
+        await svc.speakCheckInPrompt(fallbackText: 'Câu D');
+        expect(calls, 1);
+        expect(device.spoken, ['Câu C', 'Câu D']);
+      });
+    }
+
+    test('Hết thời gian nghỉ tự thử lại, không phát lặp', () async {
+      var calls = 0;
+      final svc = VoicePlaybackService(
+        post: (_, __) async {
+          if (++calls == 1) throw const ApiException('down', statusCode: 503);
+          return {'audio_base64': _audio};
+        },
+        audioSink: sink,
+        deviceSpeaker: device,
+        cache: cache,
+        outageCooldown: const Duration(milliseconds: 30),
+      );
+      await svc.speakText('A');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect((await svc.speakText('B')).source, VoicePlaybackSource.backend);
+      expect(device.spoken, ['A']);
+      expect(sink.played, hasLength(1));
+    });
+
+    test('Tải trước UF5 chậm không chặn giọng máy và không phát muộn',
+        () async {
+      final gate = Completer<Map<String, dynamic>>();
+      var calls = 0;
+      final svc = service((_, __) {
+        calls++;
+        return gate.future;
+      });
+      expect(await svc.prefetchCheckInPrompt(), isFalse);
+      await svc.speakCheckInPrompt(fallbackText: 'Dự phòng');
+      gate.complete({
+        'prompt': {'prompt_text': 'Đến muộn'},
+        'audio_base64': _audio,
+      });
+      await pumpEventQueue();
+      expect(calls, 1);
+      expect(device.spoken, ['Dự phòng']);
+      expect(sink.played, isEmpty);
+    });
+
     test('Ca 2b — Backend chậm quá mốc hedge → đọc bằng máy ngay', () async {
       final never = Completer<Map<String, dynamic>>();
       final result =

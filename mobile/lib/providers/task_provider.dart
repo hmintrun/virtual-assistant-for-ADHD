@@ -103,6 +103,11 @@ class AvailabilitySlot {
   String get label {
     final localStart = _inVietnam(start);
     final localEnd = _inVietnam(end);
+    if (localStart.year != localEnd.year ||
+        localStart.month != localEnd.month ||
+        localStart.day != localEnd.day) {
+      return '${_dayLabel(localStart)}, ${_time(localStart)} – ${_dayLabel(localEnd)}, ${_time(localEnd)}';
+    }
     return '${_dayLabel(localStart)}, ${_time(localStart)}–${_time(localEnd)}';
   }
 
@@ -1223,7 +1228,8 @@ class TaskProvider extends ChangeNotifier {
     final candidate = _candidate, draft = _draft;
     if (candidate == null || draft == null)
       throw const ApiException('Chưa có phương án từ máy chủ để xác nhận.');
-    final canAcceptPartial = allowPartial && candidate.sessions.isNotEmpty;
+    final canAcceptPartial =
+        allowPartial && !candidate.stale && candidate.sessions.isNotEmpty;
     if (!candidate.isFeasible && !canAcceptPartial)
       throw const ApiException(
         'Phương án chưa khả thi hoặc đã cũ. Hãy tính lại.',
@@ -1275,37 +1281,195 @@ class TaskProvider extends ChangeNotifier {
     });
   }
 
-  Future<void> reviseDeadlineAndRegenerate(DateTime deadline) async {
-    if (!deadline.isAfter(DateTime.now())) {
-      throw const ApiException('Hãy chọn hạn chót trong tương lai.');
+  String? _invalidDeadlineSuggestionKey;
+
+  DateTime? get suggestedDeadline {
+    final current = candidate;
+    if (current == null ||
+        current.stale ||
+        _invalidDeadlineSuggestionKey == candidateAnnouncementKey(current)) {
+      return null;
     }
-    final previousDeadline = _deadline;
-    final previousCandidate = _candidate;
-    final previousConfirmed = _confirmed;
-    final previousDraftSaved = _draftSaved;
-    setDeadline(deadline);
-    final revision = _editRevision;
-    try {
-      await updateDraftOnBackend();
-    } catch (_) {
-      if (!_disposed && revision == _editRevision) {
-        _deadline = previousDeadline;
-        _candidate = previousCandidate;
-        _confirmed = previousConfirmed;
-        _draftSaved = previousDraftSaved;
-        await _persist();
-        if (!_disposed) notifyListeners();
+    final result = current.feasibility;
+    final reasons = result['blocking_reasons'] as List? ?? const [];
+    if (reasons
+        .whereType<Map>()
+        .any((r) => r['code'] == 'CALENDAR_UNAVAILABLE')) {
+      return null;
+    }
+    final value =
+        DateTime.tryParse(result['earliest_feasible_end_at'] as String? ?? '');
+    if (value == null ||
+        !value.isAfter(DateTime.now()) ||
+        (deadline != null && !value.isAfter(deadline!))) {
+      return null;
+    }
+    return value.toLocal();
+  }
+
+  /// Ước tính giới hạn trên của thời gian rảnh tăng thêm, chưa trừ lịch bận.
+  /// Ngày có ngoại lệ thay cả ngày lặp, kể cả khi không có khung nào.
+  String? deadlineWarningFor(DateTime value) {
+    final old = deadline;
+    if (old == null ||
+        !value.isAfter(old) ||
+        _availabilityCleared ||
+        value.isAtSameMomentAs(suggestedDeadline ?? old)) {
+      return null;
+    }
+    final availability = draft?.summary['availability'] as JsonMap?;
+    final timezone = availability?['timezone'];
+    if (draft?.summary['availability_ref'] != null ||
+        (timezone != null && timezone != PlanningApi.defaultTimezone)) {
+      return null;
+    }
+    final slots = editableAvailabilitySlots.toList();
+    final weekly =
+        ((availability?['weekly_rules'] ?? availability?['rules']) as List? ??
+                const [])
+            .whereType<JsonMap>()
+            .where((r) => r['weekday'] is int)
+            .toList();
+    if (weekly.isNotEmpty) {
+      DateTime vnDay(DateTime d) {
+        final t = d.toUtc().add(const Duration(hours: 7));
+        return DateTime.utc(t.year, t.month, t.day);
       }
-      rethrow;
+
+      final overrides = (availability?['date_overrides'] as List? ?? const [])
+          .whereType<JsonMap>()
+          .map((d) => d['date'])
+          .toSet();
+      final last = vnDay(value);
+      // Giới hạn dự báo theo khoảng 21 ngày của bộ xếp lịch.
+      if (last.difference(vnDay(old)).inDays > 21) return null;
+      for (var day = vnDay(old);
+          !day.isAfter(last);
+          day = day.add(const Duration(days: 1))) {
+        if (overrides.contains(day.toIso8601String().split('T').first)) {
+          continue;
+        }
+        for (final rule in weekly.where((r) => r['weekday'] == day.weekday)) {
+          final start = _localInstant(day, rule['start_local'] as String?);
+          final end = _localInstant(day, rule['end_local'] as String?);
+          if (start == null || end == null || !end.isAfter(start)) {
+            return null;
+          }
+          slots.add(AvailabilitySlot(start: start, end: end));
+        }
+      }
+    } else if (slots.isEmpty) {
+      return null;
     }
-    if (!canPlan) {
+    slots.sort((a, b) => a.start.compareTo(b.start));
+    final now = DateTime.now();
+    var cursor = old.isBefore(now) ? now : old;
+    var extra = 0;
+    for (final slot in slots) {
+      final from = cursor.isAfter(slot.start) ? cursor : slot.start;
+      final to = value.isBefore(slot.end) ? value : slot.end;
+      if (to.isAfter(from)) {
+        extra += to.difference(from).inSeconds;
+        cursor = to;
+      }
+    }
+    if (extra == 0) {
+      return 'Hạn mới không có thêm giờ rảnh. Bạn có thể thêm khung giờ hoặc chọn hạn khác.';
+    }
+    final missing = candidate?.feasibility['deficit_seconds'] as num?;
+    if (missing != null && extra < missing) {
+      return 'Hạn mới chỉ thêm tối đa ${extra ~/ 60} phút rảnh, trong khi còn thiếu ${(missing / 60).ceil()} phút. Hãy thêm giờ rảnh.';
+    }
+    return null;
+  }
+
+  Future<void> reviseDeadlineAndRegenerate(DateTime deadline) async {
+    final original = _draft;
+    final current = _candidate;
+    if (original == null ||
+        current == null ||
+        current.stale ||
+        current.draftId != original.draftId ||
+        current.sourceSummaryRevision != original.summaryRevision ||
+        current.sourcePlanningInputRevision != original.planningInputRevision) {
       throw const ApiException(
-        'Đã cập nhật hạn chót mới. Kiểm tra lại giờ rảnh trước khi xếp lịch.',
-        code: 'NEEDS_SUMMARY_REVIEW',
-      );
+          'Phương án đã thay đổi. Hãy xem lại bản tóm tắt.',
+          code: 'NEEDS_SUMMARY_REVIEW');
     }
-    await confirmDraftSummaryOnBackend();
-    await generateCandidateOnBackend();
+    if (!deadline.isAfter(DateTime.now()) ||
+        (_deadline != null && !deadline.isAfter(_deadline!))) {
+      throw const ApiException('Hãy chọn mốc sau hạn hiện tại và sau bây giờ.');
+    }
+    final suggested = suggestedDeadline;
+    final useSuggestion =
+        suggested != null && deadline.isAtSameMomentAs(suggested);
+    await _runApi((revision) async {
+      late final PlanCandidateModel updated;
+      try {
+        updated = await _accept(
+          _planningApi.applyCandidateDeadline(
+              candidate: current, deadline: useSuggestion ? null : deadline),
+          revision,
+        );
+      } on ApiException catch (error) {
+        if (const {
+              'SOURCE_CHANGED',
+              'REVISION_CONFLICT',
+              'NO_DEADLINE_SUGGESTION',
+              'CALENDAR_UNAVAILABLE'
+            }.contains(error.code) &&
+            revision == _editRevision &&
+            identical(current, _candidate)) {
+          _invalidDeadlineSuggestionKey = candidateAnnouncementKey(current);
+        }
+        rethrow;
+      }
+      if (!identical(current, _candidate) ||
+          !identical(original, _draft) ||
+          (updated.raw['candidate_id'] as String? ?? '').isEmpty ||
+          updated.raw['draft_id'] != original.draftId ||
+          updated.stale ||
+          updated.reviewRevision < 1 ||
+          (updated.candidateId == current.candidateId &&
+              updated.reviewRevision <= current.reviewRevision) ||
+          updated.sourceSummaryRevision != original.summaryRevision + 1 ||
+          updated.sourcePlanningInputRevision !=
+              original.planningInputRevision) {
+        throw const ApiException('Dữ liệu đã thay đổi. Hãy tải lại phương án.',
+            code: 'SOURCE_CHANGED');
+      }
+      final constraint = Map<String, dynamic>.from(
+          original.summary['time_constraint'] as Map? ?? {});
+      final key = constraint['kind'] == 'deadline' || constraint['kind'] == null
+          ? 'deadline_at'
+          : 'finish_by_at';
+      constraint[key] = deadline.toUtc().toIso8601String();
+      _draft = PlanningDraftModel(
+        draftId: original.draftId,
+        clientDraftId: original.clientDraftId,
+        stage: 'candidate_review',
+        summary: {...original.summary, 'time_constraint': constraint},
+        summaryRevision: updated.sourceSummaryRevision,
+        summaryConfirmedRevision: updated.sourceSummaryRevision,
+        planningInputRevision: updated.sourcePlanningInputRevision,
+        inputSource: original.inputSource,
+        rawInput: original.rawInput,
+        userStepProposal: original.userStepProposal,
+        candidateRef: {
+          ...?original.candidateRef,
+          'candidate_id': updated.candidateId,
+          'review_revision': updated.reviewRevision
+        },
+        sourceThoughtId: original.sourceThoughtId,
+        confirmedTaskId: original.confirmedTaskId,
+        calendarSelections: original.calendarSelections,
+        availabilityReviews: original.availabilityReviews,
+      );
+      _candidate = updated;
+      _deadline = deadline.toLocal();
+      _markCandidateFresh();
+      await _persist();
+    });
   }
 
   Future<void> _runApi(Future<void> Function(int revision) action) async {

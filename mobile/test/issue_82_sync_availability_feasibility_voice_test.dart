@@ -102,7 +102,7 @@ class _StubCandidateRevisionTask extends TaskProvider {
       draftId: 'draft-82',
       stage: 'summary_confirmed',
       summaryRevision: _rev,
-      planningInputRevision: _rev,
+      planningInputRevision: 1,
       summaryConfirmedRevision: _rev,
       inputSource: 'text',
       summary: {
@@ -116,14 +116,15 @@ class _StubCandidateRevisionTask extends TaskProvider {
         'availability': {
           'timezone': 'Asia/Ho_Chi_Minh',
           'weekly_rules': [
-            {'weekday': 1, 'start_local': '09:00', 'end_local': '11:00'},
+            for (var day = 1; day <= 7; day++)
+              {'weekday': day, 'start_local': '18:00', 'end_local': '19:00'},
           ],
         },
       },
     );
     _candidate = PlanCandidateModel.fromJson(_candidatePayload(
       candidateId: 'cand-$_rev',
-      reviewRevision: _rev,
+      reviewRevision: 1,
       summaryRevision: _rev,
       deadline: _deadline,
       feasible: feasible,
@@ -174,6 +175,7 @@ Map<String, dynamic> _candidatePayload({
   required String candidateId,
   required int reviewRevision,
   required int summaryRevision,
+  int planningInputRevision = 1,
   required DateTime deadline,
   required bool feasible,
   required int deficitSeconds,
@@ -184,7 +186,7 @@ Map<String, dynamic> _candidatePayload({
     'draft_id': 'draft-82',
     'source_draft_id': 'draft-82',
     'source_summary_revision': summaryRevision,
-    'source_planning_input_revision': summaryRevision,
+    'source_planning_input_revision': planningInputRevision,
     'summary_revision': summaryRevision,
     'review_revision': reviewRevision,
     'stale': false,
@@ -269,6 +271,7 @@ void main() {
       candidateId: 'cand-infeasible',
       reviewRevision: 1,
       summaryRevision: 2,
+      planningInputRevision: 2,
       deadline: futureDeadline,
       feasible: false,
       deficitSeconds: 2700,
@@ -514,205 +517,89 @@ void main() {
   });
 
   test(
-      'AC #1, #2 & #5: reviseDeadlineAndRegenerate rolls back on PATCH failure and regenerates candidate on new revision',
+      'Manual deadline changes keep the old candidate on failure and adopt the retry result',
       () async {
-    var summaryRev = 1;
-    var candidateRev = 0;
-    final rawNow = DateTime.now().add(const Duration(days: 2));
-    var currentDeadline = DateTime(
-      rawNow.year,
-      rawNow.month,
-      rawNow.day,
-      rawNow.hour,
-      rawNow.minute,
-    );
-    var failNextPatch = false;
-
+    final now = DateTime.now().add(const Duration(days: 2));
+    final initial = DateTime(now.year, now.month, now.day, now.hour);
+    final draft = {
+      'draft_id': 'draft-82',
+      'client_draft_id': 'client-82',
+      'stage': 'summary_confirmed',
+      'summary_revision': 1,
+      'planning_input_revision': 1,
+      'summary_confirmed_revision': 1,
+      'input_source': 'text',
+      'raw_input': 'Hoàn thành slide',
+      'summary': {
+        'title': 'Hoàn thành slide',
+        'scope': '12 slide',
+        'can_plan': true,
+        'time_constraint': {
+          'kind': 'deadline',
+          'deadline_at': initial.toUtc().toIso8601String(),
+        },
+        'availability': {
+          'timezone': 'Asia/Ho_Chi_Minh',
+          'weekly_rules': [
+            {'weekday': 1, 'start_local': '09:00', 'end_local': '11:00'},
+          ],
+        },
+      },
+    };
+    final calls = <RequestOptions>[];
+    var failNextApply = true;
     final dio = Dio();
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
-          if (options.method == 'GET' && options.path == '/calendar/connections') {
-            return handler.resolve(Response(
-              requestOptions: options,
-              statusCode: 200,
-              data: {'data': const <Object>[]},
-            ));
-          }
-          if (options.method == 'POST' && options.path == '/drafts') {
-            return handler.resolve(Response(
-              requestOptions: options,
-              statusCode: 201,
-              data: {
-                'data': {
-                  'draft_id': 'draft-82',
-                  'client_draft_id': 'client-82',
-                  'stage': 'summary_confirmed',
-                  'summary_revision': summaryRev,
-                  'planning_input_revision': summaryRev,
-                  'summary_confirmed_revision': summaryRev,
-                  'input_source': 'text',
-                  'raw_input': 'Hoàn thành slide',
-                  'summary': {
-                    'title': 'Hoàn thành slide',
-                    'scope': '12 slide',
-                    'can_plan': true,
-                    'time_constraint': {
-                      'kind': 'deadline',
-                      'deadline_at': currentDeadline.toUtc().toIso8601String(),
-                    },
-                    'availability': {
-                      'timezone': 'Asia/Ho_Chi_Minh',
-                      'weekly_rules': [
-                        {'weekday': 1, 'start_local': '09:00', 'end_local': '11:00'},
-                      ],
-                    },
-                  },
-                },
-              },
-            ));
-          }
-          if (options.method == 'POST' &&
-              options.path == '/drafts/draft-82/analyze') {
-            return handler.resolve(Response(
-              requestOptions: options,
-              statusCode: 200,
-              data: {
-                'data': {
-                  'draft_id': 'draft-82',
-                  'client_draft_id': 'client-82',
-                  'stage': 'summary_confirmed',
-                  'summary_revision': summaryRev,
-                  'planning_input_revision': summaryRev,
-                  'summary_confirmed_revision': summaryRev,
-                  'input_source': 'text',
-                  'raw_input': 'Hoàn thành slide',
-                  'summary': {
-                    'title': 'Hoàn thành slide',
-                    'scope': '12 slide',
-                    'can_plan': true,
-                    'time_constraint': {
-                      'kind': 'deadline',
-                      'deadline_at': currentDeadline.toUtc().toIso8601String(),
-                    },
-                    'availability': {
-                      'timezone': 'Asia/Ho_Chi_Minh',
-                      'weekly_rules': [
-                        {'weekday': 1, 'start_local': '09:00', 'end_local': '11:00'},
-                      ],
-                    },
-                  },
-                },
-              },
-            ));
-          }
-          if (options.method == 'PATCH' && options.path == '/drafts/draft-82') {
-            if (failNextPatch) {
+          calls.add(options);
+          void respond(Object data) => handler.resolve(Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: {'data': data},
+              ));
+
+          switch ('${options.method} ${options.path}') {
+            case 'GET /calendar/connections':
+              return respond(const <Object>[]);
+            case 'POST /drafts':
+            case 'POST /drafts/draft-82/analyze':
+              return respond(draft);
+            case 'POST /drafts/draft-82/candidates':
+              return respond(_candidatePayload(
+                candidateId: 'cand-1',
+                reviewRevision: 4,
+                summaryRevision: 1,
+                deadline: initial,
+                feasible: false,
+                deficitSeconds: 1800,
+              ));
+            case 'POST /candidates/cand-1/apply-deadline':
+              if (failNextApply) {
+                return handler.reject(DioException(
+                  requestOptions: options,
+                  type: DioExceptionType.badResponse,
+                  response: Response(
+                    requestOptions: options,
+                    statusCode: 500,
+                    data: {'message': 'Lỗi máy chủ khi lưu hạn mới'},
+                  ),
+                ));
+              }
+              return respond(_candidatePayload(
+                candidateId: 'cand-2',
+                reviewRevision: 1,
+                summaryRevision: 2,
+                deadline: DateTime.parse(options.data['deadline_at'] as String),
+                feasible: true,
+                deficitSeconds: 0,
+              ));
+            default:
               return handler.reject(DioException(
                 requestOptions: options,
-                type: DioExceptionType.badResponse,
-                response: Response(
-                  requestOptions: options,
-                  statusCode: 500,
-                  data: {'message': 'Lỗi máy chủ khi lưu hạn mới'},
-                ),
+                message: 'Unexpected ${options.method} ${options.path}',
               ));
-            }
-            summaryRev++;
-            final changes = Map<String, dynamic>.from(
-              options.data['changes']['summary'] as Map,
-            );
-            final tc = changes['time_constraint'] as Map<String, dynamic>?;
-            if (tc != null && tc['deadline_at'] is String) {
-              currentDeadline = DateTime.parse(tc['deadline_at'] as String);
-            }
-            return handler.resolve(Response(
-              requestOptions: options,
-              statusCode: 200,
-              data: {
-                'data': {
-                  'draft_id': 'draft-82',
-                  'client_draft_id': 'client-82',
-                  'stage': 'summary',
-                  'summary_revision': summaryRev,
-                  'planning_input_revision': summaryRev,
-                  'input_source': 'text',
-                  'raw_input': 'Hoàn thành slide',
-                  'summary': {
-                    'title': 'Hoàn thành slide',
-                    'scope': '12 slide',
-                    'can_plan': true,
-                    'time_constraint': {
-                      'kind': 'deadline',
-                      'deadline_at': currentDeadline.toUtc().toIso8601String(),
-                    },
-                    'availability': {
-                      'timezone': 'Asia/Ho_Chi_Minh',
-                      'weekly_rules': [
-                        {'weekday': 1, 'start_local': '09:00', 'end_local': '11:00'},
-                      ],
-                    },
-                  },
-                },
-              },
-            ));
           }
-          if (options.method == 'POST' &&
-              options.path == '/drafts/draft-82/confirm-summary') {
-            return handler.resolve(Response(
-              requestOptions: options,
-              statusCode: 200,
-              data: {
-                'data': {
-                  'draft_id': 'draft-82',
-                  'client_draft_id': 'client-82',
-                  'stage': 'summary_confirmed',
-                  'summary_revision': summaryRev,
-                  'planning_input_revision': summaryRev,
-                  'summary_confirmed_revision': summaryRev,
-                  'input_source': 'text',
-                  'raw_input': 'Hoàn thành slide',
-                  'summary': {
-                    'title': 'Hoàn thành slide',
-                    'scope': '12 slide',
-                    'can_plan': true,
-                    'time_constraint': {
-                      'kind': 'deadline',
-                      'deadline_at': currentDeadline.toUtc().toIso8601String(),
-                    },
-                    'availability': {
-                      'timezone': 'Asia/Ho_Chi_Minh',
-                      'weekly_rules': [
-                        {'weekday': 1, 'start_local': '09:00', 'end_local': '11:00'},
-                      ],
-                    },
-                  },
-                },
-              },
-            ));
-          }
-          if (options.method == 'POST' &&
-              options.path == '/drafts/draft-82/candidates') {
-            candidateRev++;
-            return handler.resolve(Response(
-              requestOptions: options,
-              statusCode: 201,
-              data: {
-                'data': _candidatePayload(
-                  candidateId: 'cand-$candidateRev',
-                  reviewRevision: candidateRev,
-                  summaryRevision: summaryRev,
-                  deadline: currentDeadline,
-                  feasible: true,
-                  deficitSeconds: 0,
-                ),
-              },
-            ));
-          }
-          return handler.reject(DioException(
-            requestOptions: options,
-            message: 'Unexpected ${options.method} ${options.path}',
-          ));
         },
       ),
     );
@@ -726,44 +613,50 @@ void main() {
     task.setTitle('Hoàn thành slide');
     await task.prepareDraftAndAnalyze();
     await task.generateCandidateOnBackend();
-    expect(task.candidate?.candidateId, 'cand-1');
+    final previous = task.candidate;
+    final revisedDeadline = initial.add(const Duration(hours: 3));
+    calls.clear();
 
-    final initialSavedDeadline = task.deadline!;
-    final revisedDeadline = initialSavedDeadline.add(const Duration(hours: 3));
-
-    // Verify atomic rollback first (AC #5).
-    failNextPatch = true;
     await expectLater(
       task.reviseDeadlineAndRegenerate(revisedDeadline),
       throwsA(isA<ApiException>()),
     );
-    expect(task.deadline!.isAtSameMomentAs(initialSavedDeadline), isTrue);
-    expect(task.candidate?.candidateId, 'cand-1');
+    expect(task.deadline, initial);
+    expect(task.candidate, same(previous));
+    expect(task.draft?.summaryRevision, 1);
+    expect(task.isApiBusy, isFalse);
 
-    final saved = await const FlutterSecureStorage().read(key: 'proplan.uf1.current_draft.v1');
+    final saved = await const FlutterSecureStorage()
+        .read(key: 'proplan.uf1.current_draft.v1');
     final snapshot = jsonDecode(saved!) as Map<String, dynamic>;
-    expect(snapshot['deadline'], initialSavedDeadline.toIso8601String());
+    expect(snapshot['deadline'], initial.toIso8601String());
     expect(snapshot['backend_candidate_id'], 'cand-1');
 
-    // When PATCH succeeds, confirm-summary + candidates run on the new revision.
-    failNextPatch = false;
+    failNextApply = false;
     await task.reviseDeadlineAndRegenerate(revisedDeadline);
+    expect(calls, hasLength(2));
+    for (final request in calls) {
+      expect(request.method, 'POST');
+      expect(request.path, '/candidates/cand-1/apply-deadline');
+      expect(request.data['expected_review_revision'], 4);
+      final deadline = request.data['deadline_at'] as String;
+      expect(deadline, endsWith('+07:00'));
+      expect(DateTime.parse(deadline).isAtSameMomentAs(revisedDeadline), isTrue);
+    }
     expect(task.deadline!.isAtSameMomentAs(revisedDeadline), isTrue);
     expect(task.candidate?.candidateId, 'cand-2');
-    expect(task.candidate?.raw['summary_revision'], 2);
+    expect(task.candidate?.reviewRevision, 1);
+    expect(task.candidate?.sourceSummaryRevision, 2);
+    expect(task.confirmedTask, isNull);
   });
 
   testWidgets(
       'AC #1, #2, #3 & #5: CandidateReviewScreen deadline extension reports errors, still-short deficit, and true feasible result',
       (tester) async {
-    final rawInit = DateTime.now().add(const Duration(days: 2));
-    final initialDeadline = DateTime(
-      rawInit.year,
-      rawInit.month,
-      rawInit.day,
-      rawInit.hour,
-      rawInit.minute,
-    );
+    final rawInit = DateTime.now().toUtc().add(const Duration(days: 2));
+    final initialDeadline = DateTime.utc(
+      rawInit.year, rawInit.month, rawInit.day, 16,
+    ).toLocal(); // 23:00 VN
     final task = _StubCandidateRevisionTask(initialDeadline: initialDeadline);
     addTearDown(task.dispose);
     final speaker = _RecordingSpeaker();
@@ -793,6 +686,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Thêm 2 giờ'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('không có thêm giờ rảnh'), findsOneWidget);
+    await tester.tap(find.text('Vẫn dùng mốc này'));
+    await tester.pumpAndSettle();
 
     expect(find.textContaining('Chưa tính lại được: Lỗi lưu hạn'), findsOneWidget);
     expect(find.textContaining('Đã nới hạn chót'), findsNothing);
@@ -809,6 +705,9 @@ void main() {
     await tester.tap(find.text('Chọn hạn chót mới'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Thêm 2 giờ'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('không có thêm giờ rảnh'), findsOneWidget);
+    await tester.tap(find.text('Vẫn dùng mốc này'));
     await tester.pumpAndSettle();
 
     expect(

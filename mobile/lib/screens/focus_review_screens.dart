@@ -576,15 +576,15 @@ class ScheduleChangeReasonScreen extends StatefulWidget {
 
 class _ScheduleChangeReasonScreenState
     extends State<ScheduleChangeReasonScreen> {
+  late final bool _earlyStart = widget.initialReason == 'missed_start' &&
+      widget.session?.scheduledStart.isAfter(DateTime.now()) == true;
+
   late final String? _checkInReason = switch (widget.initialReason) {
     'checkin_incomplete' => 'Chưa xong',
     'checkin_busy' => 'Bận việc khác',
     'checkin_skipped' => 'Hoãn phiên',
     'early_completion_pull_forward' => 'Xong sớm · làm phiên tiếp',
-    'missed_start' => widget.session != null &&
-            DateTime.now().isBefore(widget.session!.scheduledStart)
-        ? 'Bắt đầu sớm'
-        : 'Bắt đầu trễ',
+    'missed_start' => 'Bắt đầu trễ',
     'expand_next_horizon' => 'Mở rộng lịch tiếp',
     _ => null,
   };
@@ -599,7 +599,18 @@ class _ScheduleChangeReasonScreenState
   }
 
   @override
-  Widget build(BuildContext context) => FocusReviewPage(
+  Widget build(BuildContext context) {
+    // missed_start không kèm giờ cụ thể sẽ dời phiên muộn hơn.
+    if (_earlyStart) {
+      return ManualTaskTimeRescheduleScreen(
+        session: widget.session!,
+        earlierOnly: true,
+      );
+    }
+    return _buildReasonPage(context);
+  }
+
+  Widget _buildReasonPage(BuildContext context) => FocusReviewPage(
         title: 'Đổi lịch',
         children: [
           if (_checkInReason case final reason?)
@@ -1627,6 +1638,14 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
     final needsAdjustment =
         pending && !isStale && (!confirmable || blockedAfterAvailability);
 
+    final targetTaskId = proposal?['target_task_id'] as String? ??
+        widget.taskId ??
+        widget.session?.taskId;
+    final settingsChange =
+        (proposal?['trigger_reason'] ?? widget.trigger) == 'settings_change';
+    final reviewSettings = settingsChange &&
+        (blockers.hasClosedWindow || (targetTaskId ?? '').trim().isEmpty);
+
     final sharedDay = _detectSharedDay(changes);
     final diffEntries = _buildDiffEntries(changes, sharedDay: sharedDay);
     final visibleCount =
@@ -1659,7 +1678,11 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
       statusTone = MelbelCardTone.sage;
     } else if (needsAdjustment) {
       statusHeadline = requestProblem != null ? 'Phương án chưa khớp yêu cầu' : blockers.headline;
-      statusHint = requestProblem == null ? blockers.hint : null;
+      statusHint = requestProblem != null
+          ? null
+          : reviewSettings
+              ? 'Chọn “Giữ lịch hiện tại”, rồi chỉnh thời lượng phiên hoặc giờ nghỉ trong Cài đặt trợ lý.'
+              : blockers.hint;
       statusTone = MelbelCardTone.amber;
     } else if (canApply) {
       statusHeadline = diffEntries.isNotEmpty
@@ -1730,6 +1753,12 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                 SecondaryCta(
                   label: 'Giữ lịch hiện tại',
                   height: 48,
+                  onPressed: _busy ? null : () => _act('reject'),
+                ),
+              ] else if (needsAdjustment && reviewSettings) ...[
+                PrimaryCta(
+                  label: 'Giữ lịch hiện tại',
+                  icon: Icons.event_available_outlined,
                   onPressed: _busy ? null : () => _act('reject'),
                 ),
               ] else if (needsAdjustment) ...[
@@ -3461,10 +3490,12 @@ class ManualTaskTimeRescheduleScreen extends StatefulWidget {
     required this.session,
     this.api,
     this.onManualEditsCreated,
+    this.earlierOnly = false,
     super.key,
   });
 
   final FocusSessionInfo session;
+  final bool earlierOnly;
   final ApiClient? api;
   final ValueChanged<Map<String, dynamic>>? onManualEditsCreated;
 
@@ -3488,6 +3519,10 @@ class _ManualTaskTimeRescheduleScreenState
         _start.hour,
         _start.minute,
       );
+
+  // So theo phút như trên bộ chọn giờ, kể cả khi lịch cũ có phần giây.
+  bool get _isEarlier =>
+      widget.session.scheduledStart.difference(_chosenStart).inMinutes > 0;
 
   Duration get _sessionDuration => widget.session.scheduledEnd
       .difference(widget.session.scheduledStart);
@@ -3526,6 +3561,10 @@ class _ManualTaskTimeRescheduleScreenState
       setState(() => _error = 'Hãy chọn giờ bắt đầu cách hiện tại ít nhất 2 phút.');
       return;
     }
+    if (widget.earlierOnly && !_isEarlier) {
+      setState(() => _error = 'Hãy chọn giờ sớm hơn giờ bắt đầu đã chốt.');
+      return;
+    }
     if (chosenStart.isAtSameMomentAs(widget.session.scheduledStart)) {
       setState(() => _error = 'Giờ bắt đầu trùng với lịch hiện tại.');
       return;
@@ -3552,6 +3591,23 @@ class _ManualTaskTimeRescheduleScreenState
       final proposalId = result['proposal_id'] as String?;
       if (proposalId == null || proposalId.isEmpty) {
         throw const ApiException('Chưa nhận được đề xuất đổi giờ để xem lại.');
+      }
+      if (!mounted) return;
+      if (widget.earlierOnly) {
+        await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => ScheduleComparisonScreen(
+              reason: 'Bắt đầu sớm',
+              trigger: 'user_reschedule',
+              proposalId: proposalId,
+              taskId: taskId,
+              session: widget.session,
+              manualEdits: manualEdits,
+              api: AdaptationApi(_api),
+            ),
+          ),
+        );
+        return;
       }
       widget.onManualEditsCreated?.call(manualEdits);
       if (mounted) Navigator.of(context).pop(proposalId);
@@ -3605,37 +3661,46 @@ class _ManualTaskTimeRescheduleScreenState
         DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 14, 0);
 
     return FocusReviewPage(
-      title: 'Đổi giờ thủ công',
+      title: widget.earlierOnly ? 'Bắt đầu sớm' : 'Đổi giờ thủ công',
       children: [
         ReviewHeader(
-          'Chọn ngày & giờ mới',
+          widget.earlierOnly ? 'Chọn giờ sớm hơn lịch cũ' : 'Chọn ngày & giờ mới',
           widget.session.stepTitle,
         ),
         ReviewSessionCard(session: widget.session, showSchedule: true),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            if (inOneHour.day == today.day && inOneHour.hour < 22)
-              ActionChip(
-                label: const Text('Sau 1 giờ'),
-                onPressed: _busy ? null : () => _applyPreset(inOneHour),
-              ),
-            if (tonight19.isAfter(now.add(const Duration(minutes: 20))))
-              ActionChip(
-                label: const Text('Tối nay 19:00'),
-                onPressed: _busy ? null : () => _applyPreset(tonight19),
-              ),
+        if (widget.earlierOnly) ...[
+          if (now.add(const Duration(minutes: 5)).isBefore(widget.session.scheduledStart))
             ActionChip(
-              label: const Text('Sáng mai 09:00'),
-              onPressed: _busy ? null : () => _applyPreset(tomorrow9),
+              label: const Text('Sau 5 phút'),
+              onPressed: _busy
+                  ? null
+                  : () => _applyPreset(DateTime.now().add(const Duration(minutes: 5))),
             ),
-            ActionChip(
-              label: const Text('Chiều mai 14:00'),
-              onPressed: _busy ? null : () => _applyPreset(tomorrow14),
-            ),
-          ],
-        ),
+        ] else
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (inOneHour.day == today.day && inOneHour.hour < 22)
+                ActionChip(
+                  label: const Text('Sau 1 giờ'),
+                  onPressed: _busy ? null : () => _applyPreset(inOneHour),
+                ),
+              if (tonight19.isAfter(now.add(const Duration(minutes: 20))))
+                ActionChip(
+                  label: const Text('Tối nay 19:00'),
+                  onPressed: _busy ? null : () => _applyPreset(tonight19),
+                ),
+              ActionChip(
+                label: const Text('Sáng mai 09:00'),
+                onPressed: _busy ? null : () => _applyPreset(tomorrow9),
+              ),
+              ActionChip(
+                label: const Text('Chiều mai 14:00'),
+                onPressed: _busy ? null : () => _applyPreset(tomorrow14),
+              ),
+            ],
+          ),
         TextButton.icon(
           onPressed: _busy ? null : _pickDate,
           icon: const Icon(Icons.calendar_today_outlined),
@@ -3659,7 +3724,7 @@ class _ManualTaskTimeRescheduleScreenState
         if (_busy) const LinearProgressIndicator(),
         PrimaryCta(
           label: 'Xem lịch sau khi đổi',
-          onPressed: _busy ? null : _save,
+          onPressed: _busy || (widget.earlierOnly && !_isEarlier) ? null : _save,
         ),
       ],
     );

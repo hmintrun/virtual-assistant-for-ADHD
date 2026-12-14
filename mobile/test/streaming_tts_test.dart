@@ -77,7 +77,8 @@ class _GatedSource implements PcmStreamSource {
 
 class _ThrowingSink extends _FakeSink {
   @override
-  Future<void> feed(Uint8List pcm16le) async => throw StateError('pcm_queue_full');
+  Future<void> feed(Uint8List pcm16le) async =>
+      throw StateError('pcm_queue_full');
 }
 
 class _FakeDevice implements DeviceSpeaker {
@@ -128,7 +129,8 @@ void main() {
     expect(sinks.single.released, isTrue);
   });
 
-  test('đứt mạng giữa câu → trả false để đọc lại trọn câu bằng giọng dự phòng, '
+  test(
+      'đứt mạng giữa câu → trả false để đọc lại trọn câu bằng giọng dự phòng, '
       'không cache bản cụt', () async {
     final source = _FakeSource();
     final player = StreamingTtsPlayer(
@@ -160,6 +162,7 @@ void main() {
       source: source,
       sinkFactory: _FakeSink.new,
       firstChunkTimeout: const Duration(milliseconds: 10),
+      outageCooldown: Duration.zero,
     );
     expect(await player.play('Câu treo'), isFalse);
     expect(source.last!.hasListener, isFalse); // đã ngắt tải
@@ -174,7 +177,8 @@ void main() {
     expect(await again, isTrue);
   });
 
-  test('hết giờ chờ lúc Backend còn giữ header → hủy request, stream tới muộn '
+  test(
+      'hết giờ chờ lúc Backend còn giữ header → hủy request, stream tới muộn '
       'được đóng (không rò)', () async {
     final source = _GatedSource();
     final player = StreamingTtsPlayer(
@@ -209,8 +213,7 @@ void main() {
     var drained = false;
     unawaited(sink.drained().then((_) => drained = true));
 
-    Future<void> nativeSays(Object? session) =>
-        messenger.handlePlatformMessage(
+    Future<void> nativeSays(Object? session) => messenger.handlePlatformMessage(
           channel.name,
           const StandardMethodCodec()
               .encodeMethodCall(MethodCall('onDrained', session)),
@@ -252,6 +255,65 @@ void main() {
     expect(await player.play('Câu   A'), isTrue);
     expect(await player.play('Câu A'), isTrue); // nghe lại từ bộ nhớ
     expect(source.opens, 1);
+  });
+
+  test('Tải trước chưa đủ bộ đệm thì hết hạn, không gọi dồn dập', () async {
+    final source = _FakeSource();
+    final player = StreamingTtsPlayer(
+      source: source,
+      sinkFactory: _FakeSink.new,
+      firstChunkTimeout: const Duration(milliseconds: 30),
+    );
+    expect(player.prefetch('Tải trước'), isTrue);
+    await pumpEventQueue();
+    source.last!.add(_b([1, 0]));
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(source.lastCancelToken!.isCancelled, isTrue);
+    expect(player.prefetch('Câu khác'), isFalse);
+    expect(await player.play('Câu khác'), isFalse);
+    expect(source.opens, 1);
+  });
+
+  test('Giới hạn chờ âm thanh không cắt câu đã bắt đầu', () async {
+    final source = _FakeSource();
+    final sink = _FakeSink();
+    final player = StreamingTtsPlayer(
+      source: source,
+      sinkFactory: () => sink,
+      firstChunkTimeout: const Duration(milliseconds: 40),
+      prebuffer: Duration.zero,
+      minFeedBlock: Duration.zero,
+    );
+    final result = player.play('Câu dài');
+    await pumpEventQueue();
+    source.last!.add(_b([1, 0]));
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    source.last!.add(_b([2, 0]));
+    await source.last!.close();
+    expect(await result, isTrue);
+    expect(sink.fed, [1, 0, 2, 0]);
+  });
+
+  test('Thiếu âm thanh đầu chuyển giọng máy đúng một lần', () async {
+    final source = _FakeSource();
+    final device = _FakeDevice();
+    final sink = _FakeSink();
+    final service = VoicePlaybackService(
+      post: (_, __) => Completer<Map<String, dynamic>>().future,
+      audioSink: _FakeAudioSink(),
+      deviceSpeaker: device,
+      cache: MemoryTtsAudioCache(),
+      streaming: StreamingTtsPlayer(source: source, sinkFactory: () => sink),
+      backendTimeout: const Duration(milliseconds: 60),
+    );
+    final result = service.speakText('Đọc ngay');
+    await pumpEventQueue();
+    source.last!.add(_b([1, 0]));
+    expect((await result.timeout(const Duration(seconds: 1))).source,
+        VoicePlaybackSource.device);
+    expect(device.spoken, ['Đọc ngay']);
+    expect(sink.fed, isEmpty);
+    expect(source.lastCancelToken!.isCancelled, isTrue);
   });
 
   test('Backend lỗi (hết quota) → play trả false để đọc giọng dự phòng',

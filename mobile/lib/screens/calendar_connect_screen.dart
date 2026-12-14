@@ -618,6 +618,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         ),
       ];
     }
+    final syncError = _syncError(connection);
     final readCalendars = _calendars
         .where((c) => !isDedicatedFocusWriteCalendar(
               c,
@@ -674,7 +675,7 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
           icon: Icons.event_available_outlined,
           title:
               'Tự đẩy phiên lên: ${writeCalendars.map((c) => c.summary).join(', ')}',
-          subtitle: _syncSubtitle(connection),
+          subtitle: syncError ?? _syncSubtitle(connection),
           showChevron: false,
         ),
         const MelbelFlatDivider(),
@@ -683,11 +684,18 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         MelbelFlatRow(
           icon: Icons.event_available_outlined,
           title: 'Đã bật đồng bộ 2 chiều sang Google Calendar',
-          subtitle: _syncSubtitle(connection),
+          subtitle: syncError ?? _syncSubtitle(connection),
           showChevron: false,
         ),
         const MelbelFlatDivider(),
-      ],
+      ] else if (syncError != null)
+        Text(syncError),
+      if (syncError != null && !_needsReconnect)
+        TextButton.icon(
+          icon: const Icon(Icons.link_rounded),
+          onPressed: _working ? null : _connect,
+          label: const Text('Kết nối lại Google Calendar'),
+        ),
       const SizedBox(height: 14),
       PrimaryCta(
         label: 'Lưu lịch đọc giờ bận',
@@ -729,18 +737,22 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
     ];
   }
 
+  String? _syncError(CalendarConnection connection) {
+    final health = connection.syncHealth;
+    final failed = (health?['failed_jobs'] as num?)?.toInt() ?? 0;
+    final lastError = (health?['last_error_code'] as String?)?.trim();
+    if (failed <= 0 && (lastError == null || lastError.isEmpty)) return null;
+    final detail = failed > 0 ? ' ($failed tác vụ chưa gửi được)' : '';
+    return 'Đồng bộ gặp lỗi$detail. Hãy thử đồng bộ ngay hoặc kết nối lại.';
+  }
+
   String _syncSubtitle(CalendarConnection connection) {
     final health = connection.syncHealth;
     if (health == null) {
       return 'Các phiên tập trung đã chốt tự động đồng bộ sang lịch này và không tính vào giờ bận.';
     }
-    final lastError = health['last_error_code'] as String?;
-    final failed = (health['failed_jobs'] as num?)?.toInt() ?? 0;
     final queued = (health['queued_jobs'] as num?)?.toInt() ?? 0;
     final synced = (health['synced_links'] as num?)?.toInt() ?? 0;
-    if (lastError != null && lastError.isNotEmpty || failed > 0) {
-      return 'Lỗi quyền hoặc đồng bộ ($failed lỗi) — Chạm "Kết nối lại" hoặc đồng bộ lại.';
-    }
     if (queued > 0) {
       return 'Đã đồng bộ $synced phiên · Còn $queued phiên chờ đẩy.';
     }

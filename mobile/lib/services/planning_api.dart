@@ -400,6 +400,28 @@ class PlanningApi {
     return PlanCandidateModel.fromJson(json);
   }
 
+  /// Nới hạn ngay trên phương án đang duyệt. Bỏ deadline_at để máy chủ
+  /// dùng đúng mốc đã tính trên phiên bản này, kể cả khi UI làm tròn phút.
+  Future<PlanCandidateModel> applyCandidateDeadline({
+    required PlanCandidateModel candidate,
+    DateTime? deadline,
+  }) async {
+    final value = deadline == null ? null : _vnIso(deadline);
+    final json = await _client.postData(
+      '/candidates/${Uri.encodeComponent(candidate.candidateId)}/apply-deadline',
+      idempotencyKey: ApiClient.stableIdempotencyKey(
+        'apply_deadline_${candidate.candidateId}',
+        '${candidate.reviewRevision}_${value ?? "suggested"}',
+      ),
+      receiveTimeout: const Duration(seconds: 30),
+      data: {
+        'expected_review_revision': candidate.reviewRevision,
+        if (value != null) 'deadline_at': value,
+      },
+    );
+    return PlanCandidateModel.fromJson(json);
+  }
+
   Future<JsonMap> confirmCandidate({
     required PlanCandidateModel candidate,
     required PlanningDraftModel draft,

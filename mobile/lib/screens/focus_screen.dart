@@ -38,17 +38,25 @@ String? parseCheckInVoiceOutcome(String transcript) {
         RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true),
         ' ',
       ).trim();
-  if (q.isEmpty || transcript.contains('?') || transcript.contains('%')) {
+  if (q.isEmpty || RegExp(r'[?？%％/⁄]').hasMatch(transcript)) {
     return null;
   }
   final padded = ' $q ';
   bool has(String pattern) => RegExp(' (?:$pattern) ').hasMatch(padded);
 
+  // STT có thể viết phân số bằng chữ và bỏ dấu hỏi ở cuối câu.
+  const number =
+      r'(?:\d+|một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|mươi|trăm)';
+  if (has('$number (?:mục |câu |bài |việc |bước )?'
+      '(?:trên|trong|phần) (?:tổng số |số )?$number')) {
+    return null;
+  }
+
   // Không ghi kết quả từ câu hỏi, câu phủ định hoặc nhiều lựa chọn.
   if (has('không|ko|chẳng|đừng|đâu|chớ|chả|khoan|hay|hoặc|nếu|liệu|'
       'sắp|gần|suýt|muốn|có lẽ|chắc là|nhầm|à|hả|chứ|sao|một phần|'
       'nhưng|sẽ|giả sử|ví dụ|chỉ mới|có thể|định|đang|cần phải|'
-      'bao giờ|khi nào|lúc nào|bao lâu|bao nhiêu|làm gì|là gì|thế nào|'
+      'bao giờ|nào|bao lâu|bao nhiêu|gì|mấy|nút|nhấn|bấm|'
       'còn lâu|mới xong|mới hoàn thành|một nửa|phần trăm|một ít|thì|'
       'có nên|nên bỏ qua|nên hoãn|chắc|vẫn còn|chỉ xong|nữa mới|chưa chắc|nửa chừng|'
       'xong chưa|hoàn thành chưa|đột xuất chưa|bỏ qua chưa|chưa từng|chưa hề') ||
@@ -72,7 +80,15 @@ String? parseCheckInVoiceOutcome(String transcript) {
 /// UF3–UF4 flow for an already scheduled Session. The session comes from the
 /// confirmed plan; this screen does not create or complete Tasks/Steps.
 class FocusScreen extends StatefulWidget {
-  const FocusScreen({super.key, this.adaptationApi});
+  const FocusScreen({
+    super.key,
+    this.adaptationApi,
+    this.checkInRecorder,
+    this.checkInStt,
+  });
+
+  final Uf1VoiceRecorderService? checkInRecorder;
+  final TwoTierSttService? checkInStt;
 
   /// Tùy chọn cho test tiêm fake [AdaptationApi] (luồng Đột xuất UF5 → UF6).
   final AdaptationApi? adaptationApi;
@@ -99,6 +115,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   OnDeviceSpeechService? _checkInSpeech;
   TwoTierSttService? _checkInStt;
   int _checkInTurn = 0;
+  Future<void>? _checkInCleanup;
+  (String?, String)? _checkInVoiceOwner;
   bool _checkInStarting = false;
   bool _checkInListening = false;
   bool _checkInTranscribing = false;
@@ -175,7 +193,15 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _observedFocus = context.read<FocusProvider>();
+    final focus = context.read<FocusProvider>();
+    _observedFocus = focus;
+    if (_checkInVoiceOwner != null &&
+        (_checkInVoiceOwner != (focus.serverRunId, focus.session?.sessionId) ||
+            focus.stage != FocusStage.ended ||
+            !focus.canAnswerCheckIn ||
+            focus.hasPendingCheckInResponse)) {
+      _cancelCheckInVoice();
+    }
   }
 
   @override
@@ -198,6 +224,9 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         focus.refreshRunCheckIn();
         unawaited(focus.checkCheckInExpiry());
       }
+    } else if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _cancelCheckInVoice();
     } else if (state == AppLifecycleState.paused) {
       _cancelCheckInVoice();
       final focus = context.read<FocusProvider>();
@@ -256,6 +285,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       }
     }
     WidgetsBinding.instance.removeObserver(this);
+    ++_checkInTurn;
     _checkInStt?.cancel();
     unawaited(
         _checkInRecorder?.dispose().catchError((_) {}) ?? Future<void>.value());
@@ -304,10 +334,11 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
 
   void _cancelCheckInVoice() {
     ++_checkInTurn;
+    _checkInVoiceOwner = null;
     _checkInStt?.cancel();
     if (_checkInListening || _checkInStarting) {
-      unawaited(_checkInRecorder?.cancel().catchError((_) {}));
-      unawaited(_checkInSpeech?.cancel());
+      _checkInCleanup ??=
+          _cancelCheckInCapture().whenComplete(() => _checkInCleanup = null);
     }
     if (_checkInListening || _checkInTranscribing) {
       setState(() {
@@ -317,14 +348,26 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _cancelCheckInCapture() async {
+    await _checkInRecorder?.cancel().catchError((_) {});
+    await _checkInSpeech?.cancel().catchError((_) {});
+  }
+
   Future<void> _toggleCheckInVoice(
     FocusProvider focus,
     FocusSessionInfo session,
   ) async {
-    if (_checkInTranscribing || _checkInStarting || focus.runCommandBusy) return;
-    _checkInStarting = true;
-    final turn = _checkInListening ? _checkInTurn : ++_checkInTurn;
+    if (_checkInTranscribing ||
+        _checkInStarting ||
+        focus.runCommandBusy ||
+        _checkInRecorder?.isFinalizing == true) {
+      return;
+    }
+    final stopping = _checkInListening;
+    final turn = stopping ? _checkInTurn : ++_checkInTurn;
     final runId = focus.serverRunId;
+    _checkInVoiceOwner = (runId, session.sessionId);
+    setState(() => _checkInStarting = true);
     bool current() =>
         mounted &&
         turn == _checkInTurn &&
@@ -334,13 +377,17 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         focus.canAnswerCheckIn &&
         !focus.hasPendingCheckInResponse;
     try {
-      await focus.stopVoicePlayback();
+      if (!stopping) {
+        await _checkInCleanup;
+        if (!current()) return;
+        await focus.stopVoicePlayback();
+      }
       if (!mounted || !current() || ModalRoute.isCurrentOf(context) == false) {
         return;
       }
       await _listenForCheckIn(focus, session, current);
     } finally {
-      _checkInStarting = false;
+      if (mounted) setState(() => _checkInStarting = false);
     }
   }
 
@@ -358,7 +405,12 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         !_checkInOnDeviceOnly;
 
     if (useNativeRecorder) {
-      final recorder = _checkInRecorder ??= Uf1VoiceRecorderService();
+      final recorder = _checkInRecorder ??=
+          widget.checkInRecorder ?? Uf1VoiceRecorderService();
+      // Khi tự dừng, chỉ callback của lượt thu đó được nhận và xóa tệp.
+      if (recorder.isFinalizing || (_checkInListening && !recorder.isRecording)) {
+        return;
+      }
       recorder.onAutoStopped = (rec) {
         if (current() && _checkInListening) {
           unawaited(_transcribeCheckInRecording(focus, session, rec, current));
@@ -382,7 +434,9 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         try {
           final recording = await recorder.stopAndFinalize();
           if (current()) {
-            await _transcribeCheckInRecording(focus, session, recording, current);
+            unawaited(
+              _transcribeCheckInRecording(focus, session, recording, current),
+            );
           } else {
             await recorder.deleteRecording(recording.path);
           }
@@ -495,7 +549,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     bool Function() current,
   ) async {
     final recorder = _checkInRecorder;
-    final stt = _checkInStt ??=
+    final stt = _checkInStt ??= widget.checkInStt ??
         TwoTierSttService.fromVoiceService(VoiceTranscriptionService.forCheckIn());
     setState(() {
       _checkInListening = false;
@@ -2231,7 +2285,9 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                     tone: _checkInListening
                         ? MelbelCardTone.amber
                         : MelbelCardTone.sage,
-                    onPressed: focus.runCommandBusy || _checkInTranscribing
+                    onPressed: focus.runCommandBusy ||
+                            _checkInTranscribing ||
+                            _checkInStarting
                         ? null
                         : () => _toggleCheckInVoice(focus, session),
                   ),
@@ -2255,7 +2311,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                       label: 'Hủy',
                       tooltip: 'Hủy chuyển lời',
                       tone: MelbelCardTone.muted,
-                      onPressed: () => _checkInStt?.cancel(),
+                      onPressed: _cancelCheckInVoice,
                     ),
                 ],
                 if (focus.serverRunId != null)
@@ -2603,7 +2659,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     if (outcome == 'busy') {
       final messenger = ScaffoldMessenger.maybeOf(context);
       final runId = focus.serverRunId;
-      await focus.answerCheckIn('busy', preserveFocusMode: false);
+      await focus.answerCheckIn('busy');
       if (!mounted) return;
       if (focus.runError != null) {
         showMelbelSnackBar(context, focus.runError!);
@@ -2642,11 +2698,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       );
       if (!mounted || note == null) return;
     }
-    await focus.answerCheckIn(
-      outcome,
-      remainingNote: note,
-      preserveFocusMode: false,
-    );
+    await focus.answerCheckIn(outcome, remainingNote: note);
     if (!mounted) return;
     if (focus.runError != null) {
       showMelbelSnackBar(context, focus.runError!);
@@ -2670,15 +2722,12 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     required bool? stepCompleted,
   }) async {
     if (_awaitingStepCompletionConfirm && mounted) {
+      _cancelCheckInVoice();
       setState(() => _awaitingStepCompletionConfirm = false);
     } else {
       _awaitingStepCompletionConfirm = false;
     }
-    await focus.answerCheckIn(
-      'completed',
-      stepCompleted: stepCompleted,
-      preserveFocusMode: true,
-    );
+    await focus.answerCheckIn('completed', stepCompleted: stepCompleted);
     if (!mounted) return;
     if (focus.runError != null) {
       showMelbelSnackBar(context, focus.runError!);
@@ -2757,6 +2806,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       );
 
   Future<void> _openActualCorrectionSheet(FocusProvider focus) async {
+    _cancelCheckInVoice();
     final initialMinutes = (focus.actualWorkSeconds / 60).round();
     final result = await showModalBottomSheet<({int minutes, String reason})>(
       context: context,

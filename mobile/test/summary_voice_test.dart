@@ -249,7 +249,8 @@ void main() {
 
   group('PlanVoiceSummary.draftRecap — red-team UI-13', () {
     final now = DateTime(2026, 12, 9, 20);
-    test('có lịch rảnh hằng tuần (không có khung sửa tay) → không báo thiếu giờ rảnh',
+    test(
+        'có lịch rảnh hằng tuần (không có khung sửa tay) → không báo thiếu giờ rảnh',
         () {
       final text = PlanVoiceSummary.draftRecap(
         title: 'Ôn bài',
@@ -268,7 +269,13 @@ void main() {
         scope: 'Chương 1',
         deadline: DateTime(2026, 12, 12, 21),
         hasAvailability: true,
-        reviewQuestions: const ['Câu A?', 'Câu B?', 'Câu A?', 'Câu C?', 'Câu D?'],
+        reviewQuestions: const [
+          'Câu A?',
+          'Câu B?',
+          'Câu A?',
+          'Câu C?',
+          'Câu D?'
+        ],
         now: now,
       );
       expect(text, contains('Câu A? Câu B? Câu C?'));
@@ -310,8 +317,25 @@ void main() {
       expect(listener.stops, 1);
     });
 
-    testWidgets('Không tạo phương án nếu mic chỉ trả lời tạm',
+    testWidgets('UF1 dừng giữa câu hỏi không được tạo phương án',
         (tester) async {
+      final listener = _FakeListener();
+      final task = _VoiceSummaryTask()
+        ..readyToPlan = true
+        ..withDeadline = true;
+      await _open(tester, task, _FakeSpeaker(), listener);
+      await _startSummaryMic(tester);
+      listener.sessions.single('tạo phương án', false);
+      await tester.pump();
+      await _startSummaryMic(tester);
+      listener.say('tạo phương án được chưa');
+      await tester.pumpAndSettle();
+      expect(task.confirms, 0);
+      expect(task.generations, 0);
+      expect(task.messages, isEmpty);
+    });
+
+    testWidgets('Không tạo phương án nếu mic chỉ trả lời tạm', (tester) async {
       final listener = _FakeListener();
       final task = _VoiceSummaryTask()
         ..readyToPlan = true
@@ -350,7 +374,8 @@ void main() {
     }
 
     for (final overlay in _InstantOverlay.values) {
-      testWidgets('same-frame external ${overlay.name} drops stale Summary '
+      testWidgets(
+          'same-frame external ${overlay.name} drops stale Summary '
           'commands and a fresh confirmation works', (tester) async {
         final response = Completer<void>();
         final task = _VoiceSummaryTask()
@@ -395,7 +420,8 @@ void main() {
       });
     }
 
-    testWidgets('late Summary adjustment failure is silent over an external sheet',
+    testWidgets(
+        'late Summary adjustment failure is silent over an external sheet',
         (tester) async {
       final response = Completer<void>();
       final task = _VoiceSummaryTask()..clarificationResponse = response;
@@ -436,7 +462,8 @@ void main() {
       expect(find.text('Đang sửa…'), findsNothing);
     });
 
-    testWidgets('late voice-confirmed generation does not navigate from Summary',
+    testWidgets(
+        'late voice-confirmed generation does not navigate from Summary',
         (tester) async {
       final response = Completer<void>();
       final task = _VoiceSummaryTask()
@@ -468,7 +495,8 @@ void main() {
       await _open(tester, task, speaker, _FakeListener());
 
       expect(speaker.spoken, hasLength(1));
-      expect(speaker.spoken.single, contains('Bạn còn thiếu giờ rảnh và hạn chót.'));
+      expect(speaker.spoken.single,
+          contains('Bạn còn thiếu giờ rảnh và hạn chót.'));
       expect(find.text('Chỉnh sửa'), findsOneWidget);
       expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
     });
@@ -480,8 +508,8 @@ void main() {
       final listener = _FakeListener();
       await _open(tester, task, speaker, listener);
 
-      await tester.ensureVisible(
-          find.byKey(const ValueKey('summary-voice-command')));
+      await tester
+          .ensureVisible(find.byKey(const ValueKey('summary-voice-command')));
       await tester.tap(find.byKey(const ValueKey('summary-voice-command')));
       await tester.pump();
       expect(find.text('Đang nghe…'), findsOneWidget);
@@ -494,14 +522,15 @@ void main() {
       expect(speaker.spoken.last, contains('Bạn còn thiếu giờ rảnh.'));
     });
 
-    testWidgets('nói "không" chưa rõ ý → hỏi lại, không gọi AI', (tester) async {
+    testWidgets('nói "không" chưa rõ ý → hỏi lại, không gọi AI',
+        (tester) async {
       final task = _VoiceSummaryTask();
       final speaker = _FakeSpeaker();
       final listener = _FakeListener();
       await _open(tester, task, speaker, listener);
 
-      await tester.ensureVisible(
-          find.byKey(const ValueKey('summary-voice-command')));
+      await tester
+          .ensureVisible(find.byKey(const ValueKey('summary-voice-command')));
       await tester.tap(find.byKey(const ValueKey('summary-voice-command')));
       await tester.pump();
       listener.say('không');

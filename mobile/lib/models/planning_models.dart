@@ -126,7 +126,31 @@ class PlanCandidateModel {
   JsonMap get feasibility =>
       Map<String, dynamic>.from(raw['feasibility'] as Map<String, dynamic>);
   String get feasibilityStatus => feasibility['status'] as String? ?? 'unknown';
-  bool get isFeasible => feasibilityStatus == 'feasible' && !stale;
+  bool get isFeasible {
+    final result = feasibility;
+    if (stale ||
+        result['status'] != 'feasible' ||
+        result['fully_scheduled'] == false ||
+        (result['deficit_seconds'] as num? ?? 0) > 0 ||
+        (result['unscheduled_step_keys'] as List? ?? const []).isNotEmpty) {
+      return false;
+    }
+    // Phương án cũ có thể chỉ duyệt phần đã xếp. Với hợp đồng mới,
+    // mọi bước phải có phiên trước khi thông báo đã đủ giờ.
+    final keys = sessions.map((s) => s['client_step_key']).toSet();
+    return keys.isNotEmpty &&
+        (isPartiallyDecomposed ||
+            result['fully_scheduled'] == null ||
+            steps.every((s) => keys.contains(s['client_step_key'])));
+  }
+
+  bool get canConfirmFullPlan {
+    if (!isFeasible || isPartiallyDecomposed) return false;
+    final keys = sessions.map((s) => s['client_step_key']).toSet();
+    return steps.isNotEmpty &&
+        steps.every((step) => keys.contains(step['client_step_key']));
+  }
+
   String? get unexpandedScope => raw['unexpanded_scope'] as String?;
   bool get isPartiallyDecomposed =>
       raw['decomposition_state'] == 'partial' ||

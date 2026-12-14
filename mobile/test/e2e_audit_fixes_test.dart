@@ -208,8 +208,16 @@ void main() {
                         'summary_revision': 1,
                         'planning_input_revision': 1,
                       },
-                      'steps': <dynamic>[],
-                      'sessions': <dynamic>[],
+                      'steps': [
+                        {'client_step_key': 's1', 'title': 'Bản nháp'},
+                      ],
+                      'sessions': [
+                        {
+                          'client_step_key': 's1',
+                          'scheduled_start': '2099-06-01T10:00:00+07:00',
+                          'scheduled_end': '2099-06-01T10:25:00+07:00',
+                        },
+                      ],
                     },
                   },
                 ),
@@ -350,8 +358,16 @@ void main() {
                         'summary_revision': 1,
                         'planning_input_revision': 1,
                       },
-                      'steps': <dynamic>[],
-                      'sessions': <dynamic>[],
+                      'steps': [
+                        {'client_step_key': 's1', 'title': 'Bản nháp'},
+                      ],
+                      'sessions': [
+                        {
+                          'client_step_key': 's1',
+                          'scheduled_start': '2099-06-01T10:00:00+07:00',
+                          'scheduled_end': '2099-06-01T10:25:00+07:00',
+                        },
+                      ],
                     },
                   },
                 ),
@@ -403,8 +419,16 @@ void main() {
                         'summary_revision': 1,
                         'planning_input_revision': 1,
                       },
-                      'steps': <dynamic>[],
-                      'sessions': <dynamic>[],
+                      'steps': [
+                        {'client_step_key': 's1', 'title': 'Bản nháp'},
+                      ],
+                      'sessions': [
+                        {
+                          'client_step_key': 's1',
+                          'scheduled_start': '2099-06-01T10:00:00+07:00',
+                          'scheduled_end': '2099-06-01T10:25:00+07:00',
+                        },
+                      ],
                     },
                   },
                 ),

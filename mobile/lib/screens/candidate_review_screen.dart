@@ -105,7 +105,7 @@ class OnDevicePlanCommandListener implements PlanCommandListener {
         onWords: onWords,
         onError: onError,
         // Chỉ onWords với isFinal mới xác nhận một lệnh.
-        onDone: () => onError('Chưa nghe rõ lệnh.'),
+        onDone: onDone,
       );
 
   @override
@@ -180,13 +180,14 @@ class CandidateReviewScreen extends StatefulWidget {
     Map<String, dynamic> step, {
     Iterable<Map<String, dynamic>> sessions = const [],
   }) {
-    final baseMin = _minutes((step['estimated_base_seconds'] as num?)?.toInt() ?? 0);
+    final baseMin =
+        _minutes((step['estimated_base_seconds'] as num?)?.toInt() ?? 0);
     final sessionWork = sessions.fold<int>(
-      0, (sum, s) => sum + ((s['work_seconds'] as num?)?.toInt() ?? 0),
+      0,
+      (sum, s) => sum + ((s['work_seconds'] as num?)?.toInt() ?? 0),
     );
-    final workMin = _minutes(sessionWork > 0
-        ? sessionWork
-        : CandidateTiming.estimatedSeconds(step));
+    final workMin = _minutes(
+        sessionWork > 0 ? sessionWork : CandidateTiming.estimatedSeconds(step));
     return (
       baseMinutes: baseMin,
       extraMinutes: workMin > baseMin ? workMin - baseMin : 0,
@@ -216,13 +217,15 @@ class CandidateReviewScreen extends StatefulWidget {
     );
     final reasons = <String>[];
     for (final sentence in raw.split(RegExp(r'(?<=[.!?])\s+|\s*[;\n]\s*'))) {
-      final cleaned = sentence.replaceFirst(
-        RegExp(
-          r'^(?:(?:dành|cần|mất|khoảng|ước tính)\s+)*(?:\d+\s*(?:phút|p\b|giây))\s*(?:để\s+|cho\s+|[:–-]\s*)',
-          caseSensitive: false,
-        ),
-        '',
-      ).trim();
+      final cleaned = sentence
+          .replaceFirst(
+            RegExp(
+              r'^(?:(?:dành|cần|mất|khoảng|ước tính)\s+)*(?:\d+\s*(?:phút|p\b|giây))\s*(?:để\s+|cho\s+|[:–-]\s*)',
+              caseSensitive: false,
+            ),
+            '',
+          )
+          .trim();
       if (cleaned.isEmpty || duration.hasMatch(cleaned)) continue;
       reasons.add('${cleaned[0].toUpperCase()}${cleaned.substring(1)}');
     }
@@ -281,7 +284,9 @@ class CandidateReviewScreen extends StatefulWidget {
           (title: step['title'] as String? ?? '', start: startOf(step)),
       ],
       deadline: task.deadline,
-      feasible: candidate.isFeasible && !hasPastSession(candidate, clock),
+      feasible: candidate.isFeasible &&
+          !candidate.isPartiallyDecomposed &&
+          !hasPastSession(candidate, clock),
       deficitMinutes:
           deficitSeconds == null ? null : (deficitSeconds / 60).ceil(),
       now: clock,
@@ -302,6 +307,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   // Lệnh giọng nói ("chốt", "dời bước 2 sang tối mai").
   PlanCommandListener? _commandListener;
   bool _listening = false;
+  bool _openingMic = false;
   bool _applyingVoice = false;
   String _heard = '';
   VoidCallback? _finishListening;
@@ -392,6 +398,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   }
 
   Future<void> _speak(String text) async {
+    if (!mounted || _listening || _openingMic || !_isCurrentRoute) return;
     final turn = ++_speakTurn;
     if (mounted) setState(() => _speaking = true);
     try {
@@ -441,6 +448,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   /// Dừng mic ngay, bỏ mọi kết quả STT còn tới muộn (rời màn, mở sheet, nền).
   void _invalidateVoice() {
     _voiceToken++;
+    _openingMic = false;
     final wasListening = _listening || _finishListening != null;
     _finishListening = null;
     if (wasListening) {
@@ -468,7 +476,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       if (_voiceConfirmSnackBar != snackBar) return;
       _voiceConfirmSnackBar = null;
       MelbelSnackBarGuard.clearUndo(snackBar.guardToken);
-      if (snackBar.messenger.mounted) snackBar.messenger.removeCurrentSnackBar();
+      if (snackBar.messenger.mounted) {
+        snackBar.messenger.removeCurrentSnackBar();
+      }
     }
 
     // didChangeDependencies/dispose có thể chạy trong lúc Flutter dựng cây.
@@ -491,13 +501,15 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
 
   Future<void> _toggleListening() async {
     if (_listening) return _stopListening();
-    if (_applyingVoice) return;
+    if (_applyingVoice || _openingMic) return;
+    _openingMic = true;
     _cancelPendingVoiceConfirm();
     // Lấy token TRƯỚC khi chờ loa dừng: app vào nền lúc đang chờ sẽ đổi token
     // → không bật mic khi app đã ở nền.
     final token = ++_voiceToken;
     // Mic và loa không chạy chồng: Melbel im trước khi nghe.
     await _stopSpeaking();
+    if (token == _voiceToken) _openingMic = false;
     if (!mounted || token != _voiceToken || !_isCurrentRoute) return;
     final target = _candidateKey(context.read<TaskProvider>().candidate);
     setState(() {
@@ -516,8 +528,26 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       }
     }
 
-    // Chạm dừng là thao tác chủ động, khác với mic tự lỗi giữa câu.
-    _finishListening = finish;
+    void interrupted() {
+      if (finished || stale()) return;
+      finish(process: false);
+      if (_isCurrentRoute) {
+        showMelbelSnackBar(context,
+            'Chưa nghe trọn câu. Bấm Chỉnh sửa để nói lại hoặc sửa trực tiếp.');
+      }
+    }
+
+    // Chạm dừng chỉ có thể gửi câu sửa. Lệnh chốt / để sau phải có
+    // kết quả cuối, kể cả khi nhận phần đầu của câu hỏi "chốt được chưa?".
+    void finishWithoutFinal() {
+      if (PlanVoiceIntentParser.classify(_heard) == PlanVoiceIntent.adjust) {
+        finish();
+      } else {
+        interrupted();
+      }
+    }
+
+    _finishListening = finishWithoutFinal;
     bool started;
     try {
       final starting = _listener.start(
@@ -531,16 +561,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
           setState(() => _heard = words);
           if (isFinal) finish();
         },
-        onError: (_) {
-          if (finished || stale()) return;
-          finish(process: false);
-          if (_isCurrentRoute) {
-            unawaited(_speak(PlanVoiceSummary.unclearPrompt));
-          }
-        },
-        onDone: () => finish(
-          process: PlanVoiceIntentParser.classify(_heard) == PlanVoiceIntent.adjust,
-        ),
+        onError: (_) => interrupted(),
+        onDone: finishWithoutFinal,
       );
       // #142: bật mic không trả lời thì tự thoát "Đang nghe…". Chờ lâu hơn
       // mức hộp thoại xin quyền micro lần đầu để không cắt ngang người dùng.
@@ -600,10 +622,13 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       case PlanVoiceIntent.later:
         _saveForLater(task);
       case PlanVoiceIntent.adjust:
-        await _adjustByVoiceCommand(transcript.trim());
+        await _adjustByVoiceCommand(
+            PlanVoiceIntentParser.stepInstruction(transcript));
       case PlanVoiceIntent.needsDetail:
         await _speak(PlanVoiceSummary.needsDetailPrompt);
       case PlanVoiceIntent.unclear:
+        showMelbelSnackBar(context,
+            'Chưa rõ yêu cầu. Bạn có thể nói “chỉnh bước một còn 15 phút”.');
         await _speak(PlanVoiceSummary.unclearPrompt);
     }
   }
@@ -616,7 +641,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     const window = Duration(seconds: 5);
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger != null) {
-      final guardToken = MelbelSnackBarGuard.markUndoStarted(window, owner: this);
+      final guardToken =
+          MelbelSnackBarGuard.markUndoStarted(window, owner: this);
       messenger
         ..removeCurrentSnackBar()
         ..clearSnackBars();
@@ -769,7 +795,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       reply = PlanVoiceSummary.noDraftChangePrompt;
     }
     if (reply != null || after == null) {
-      unawaited(_speak(reply ?? PlanVoiceSummary.adjustFailedPrompt));
+      final feedback = reply ?? PlanVoiceSummary.adjustFailedPrompt;
+      showMelbelSnackBar(context, feedback);
+      unawaited(_speak(feedback));
       return;
     }
     final now = DateTime.now();
@@ -882,13 +910,16 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     var remainingSeconds = 0;
     for (final step in candidate.steps) {
       final key = step['client_step_key'];
-      if (scheduledKeys.contains(key) && !unscheduledKeys.contains(key)) continue;
+      if (scheduledKeys.contains(key) && !unscheduledKeys.contains(key)) {
+        continue;
+      }
       final estimate = CandidateTiming.estimatedSeconds(step);
       final booked = CandidateTiming.scheduled(sessionsOf(step));
       final remaining = estimate - (booked.seconds - booked.restSeconds);
       if (remaining > 0) remainingSeconds += remaining;
     }
-    final planDuration = CandidateTiming.label(timing.seconds + remainingSeconds);
+    final planDuration =
+        CandidateTiming.label(timing.seconds + remainingSeconds);
     final speech = CandidateReviewScreen.speechFor(
       task,
       candidate,
@@ -968,7 +999,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                             Text(
                               scheduledLabel,
                               style: textTheme.labelLarge?.copyWith(
-                                fontFeatures: const [FontFeature.tabularFigures()],
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures()
+                                ],
                               ),
                             )
                           else
@@ -986,9 +1019,11 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                     tooltip: _speaking ? 'Dừng đọc' : 'Nghe Melbel đọc',
                     constraints:
                         const BoxConstraints(minWidth: 48, minHeight: 48),
-                    onPressed: () => _speaking
-                        ? unawaited(_stopSpeaking())
-                        : unawaited(_speak(speech)),
+                    onPressed: _listening || _openingMic
+                        ? null
+                        : () => _speaking
+                            ? unawaited(_stopSpeaking())
+                            : unawaited(_speak(speech)),
                     icon: Icon(_speaking
                         ? Icons.stop_rounded
                         : Icons.volume_up_rounded),
@@ -1276,7 +1311,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       primaryAction = canConfirm
           ? () {
               unawaited(_stopSpeaking());
-              _confirm(context);
+              _confirm(context, allowPartial: hasRemainder);
             }
           : null;
     }
@@ -1487,25 +1522,15 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     required CandidateTiming timing,
     required int remainingSeconds,
   }) {
-    final buffered = candidate.steps.any((step) =>
-        ((step['buffer_extra_seconds'] as num?) ?? 0) > 0 ||
-        ((step['buffer_multiplier'] as num?) ?? 1) > 1);
-    final adjusted = candidate.steps.any((step) =>
-        step['buffered_work_seconds'] != null &&
-        step['buffered_work_seconds'] != step['estimated_base_seconds']);
     return [
       if (timing.restSeconds > 0)
-        'Tổng thời gian đã bao gồm ${CandidateTiming.label(timing.restSeconds)} nghỉ trong các phiên học.',
-      if (remainingSeconds > 0)
-        'Còn ${CandidateTiming.label(remainingSeconds)} dự kiến chưa xếp giờ.',
-      if (buffered)
-        'Ước lượng đã tính thời gian đệm theo nhịp làm việc của bạn.'
-      else if (adjusted)
-        'Thời lượng đã được điều chỉnh theo từng bước.'
+        'Tổng đã tính cả thời gian nghỉ trong phiên.'
       else
         'Thời lượng dựa trên các bước trong kế hoạch.',
       if (candidate.sessions.length > 1)
-        'Khoảng trống giữa các phiên không tính vào tổng.',
+        'Không tính khoảng trống giữa các phiên.',
+      if (remainingSeconds > 0)
+        'Còn ${CandidateTiming.label(remainingSeconds)} dự kiến chưa xếp giờ.',
       if (timing.mismatch)
         'Thời lượng phiên và khung giờ chưa khớp. Bạn kiểm tra lại trước khi chốt nhé.',
     ].join('\n');
@@ -1571,9 +1596,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         clientStepKey: step['client_step_key'] as String,
         title: result.title,
         expectedOutput: result.output,
-        estimatedBaseSeconds: result.minutes == null
-            ? originalSeconds
-            : result.minutes! * 60,
+        estimatedBaseSeconds:
+            result.minutes == null ? originalSeconds : result.minutes! * 60,
       );
     } catch (error) {
       if (context.mounted) {
@@ -1637,9 +1661,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                 .where((e) => e.isNotEmpty)
                 .toList()
             : const <String>[];
-    final earliestFeasible = DateTime.tryParse(
-      feasibility['earliest_feasible_end_at'] as String? ?? '',
-    );
+    final earliestFeasible = task.suggestedDeadline;
     final suggestedExtraSeconds =
         (feasibility['suggested_extra_free_seconds_per_day'] as num?)?.toInt();
     final suggestedExtraMinutes =
@@ -1654,6 +1676,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
           return value == null || !value.isAfter(DateTime.now());
         });
     final canConfirmPartial = currentCandidate != null &&
+        !currentCandidate.stale &&
         currentCandidate.sessions.isNotEmpty &&
         !hasPastSession;
     final choice = await Navigator.push<FeasibilityAdjustment>(
@@ -1674,6 +1697,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
               ? Map<String, dynamic>.from(rawBreakdown)
               : null,
           breakdownSummaryLines: summaryLines,
+          currentDeadline: task.deadline,
           earliestFeasibleEndAt: earliestFeasible,
           suggestedExtraFreeMinutesPerDay: suggestedExtraMinutes,
           canConfirmPartial: canConfirmPartial,
@@ -1737,13 +1761,21 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     DateTime? suggestedDeadline,
   }) async {
     final task = context.read<TaskProvider>();
+    final openedOn = _candidateKey(task.candidate);
     final revised = await showMelbelExtendDeadlineSheet(
       context,
       currentDeadline: task.deadline,
       suggestedDeadline: suggestedDeadline,
+      verifiedSuggestion: suggestedDeadline != null,
+      warningFor: task.deadlineWarningFor,
       formatDeadline: task.formatDeadline,
     );
     if (revised == null || !context.mounted) return;
+    if (openedOn != _candidateKey(task.candidate)) {
+      showMelbelSnackBar(
+          context, 'Phương án vừa được cập nhật, bạn xem lại nhé.');
+      return;
+    }
     await _applyRevisedDeadline(context, revised);
   }
 
@@ -1767,14 +1799,17 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       if (updated == null) {
         message =
             'Đã cập nhật hạn chót đến $deadlineLabel, nhưng chưa nhận được phương án mới.';
-      } else if (updated.isFeasible && !hasPast) {
+      } else if (updated.canConfirmFullPlan && !hasPast) {
         message = 'Đã nới hạn chót đến $deadlineLabel — lịch đã đủ giờ.';
+      } else if (updated.isFeasible && !hasPast) {
+        message =
+            'Hạn mới $deadlineLabel. Chỉ một phần công việc đã có lịch. Hãy kiểm tra phần còn lại.';
       } else if (deficitMin > 0) {
         message =
-            'Đã đổi hạn chót đến $deadlineLabel, nhưng vẫn thiếu ${deficitMin}p trước hạn.';
+            'Đã đổi hạn chót đến $deadlineLabel, nhưng vẫn thiếu ${deficitMin}p trước hạn. Hãy thêm giờ rảnh hoặc giảm phạm vi.';
       } else {
         message =
-            'Đã đổi hạn chót đến $deadlineLabel, lịch vẫn chưa đủ giờ trước hạn.';
+            'Đã đổi hạn chót đến $deadlineLabel, hãy kiểm tra lại các phiên và bổ sung giờ rảnh.';
       }
       if (context.mounted) {
         showMelbelSnackBar(context, message);
@@ -1791,30 +1826,23 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         return;
       }
       if (isCalendarUnavailable(error)) {
-        showCalendarFallbackSnackBar(
-          context,
-          onUseManualAvailability: () =>
-              unawaited(_regenerateManual(context, task)),
-        );
+        showMelbelSnackBar(context,
+            'Chưa kiểm tra được lịch bận. Hãy kiểm tra kết nối lịch rồi thử lại.');
+        return;
+      }
+      if (const {
+        'SOURCE_CHANGED',
+        'REVISION_CONFLICT',
+        'NO_DEADLINE_SUGGESTION'
+      }.contains(error.code)) {
+        showMelbelSnackBar(context,
+            'Mốc cũ không còn áp dụng được. Hãy kiểm tra lại lịch và giờ rảnh trước khi tính lại.');
         return;
       }
       showMelbelSnackBar(context, 'Chưa tính lại được: ${error.message}');
     } catch (error) {
       if (context.mounted) {
         showMelbelSnackBar(context, 'Chưa tính lại được: $error');
-      }
-    }
-  }
-
-  Future<void> _regenerateManual(
-    BuildContext context,
-    TaskProvider task,
-  ) async {
-    try {
-      await task.generateCandidateOnBackend(useManualAvailability: true);
-    } catch (error) {
-      if (context.mounted) {
-        showMelbelSnackBar(context, 'Chưa tạo được phương án: $error');
       }
     }
   }
@@ -1990,11 +2018,10 @@ class _CandidateStepEditSheetState extends State<_CandidateStepEditSheet> {
                   floatingLabelBehavior: FloatingLabelBehavior.never,
                 ),
                 onChanged: (value) => setState(() => _minutes = value),
-                validator: (value) =>
-                    (value?.trim().isNotEmpty ?? false) &&
-                            (int.tryParse(value!.trim()) ?? 0) < 1
-                        ? 'Nhập số phút từ 1 trở lên.'
-                        : null,
+                validator: (value) => (value?.trim().isNotEmpty ?? false) &&
+                        (int.tryParse(value!.trim()) ?? 0) < 1
+                    ? 'Nhập số phút từ 1 trở lên.'
+                    : null,
               ),
               const SizedBox(height: 16),
               PrimaryCta(
