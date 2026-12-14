@@ -19,6 +19,7 @@ import '../services/alarm_service.dart';
 import '../services/audio_recorder_service.dart';
 import '../services/focus_native_controller.dart';
 import '../services/lock_screen_service.dart';
+import '../services/session_end_chime.dart';
 import '../services/voice_playback_service.dart';
 import '../services/voice_service.dart';
 import '../services/voice_two_tier_service.dart';
@@ -838,18 +839,28 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         runId != _spokenCheckInRunId &&
         (life == null || life == AppLifecycleState.resumed)) {
       _spokenCheckInRunId = runId;
+      // #203: hủy thông báo hết phiên sẽ cắt luôn tiếng chuông của hệ thống,
+      // nên khi phiên vừa tự hết giờ thì app tự rung chuông trước khi hỏi.
+      final ringChime = SessionEndChime.shouldRing(
+        naturalEndAt: focus.naturalEndAt,
+        now: DateTime.now(),
+      );
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         unawaited(AlarmService.instance.cancelEnd().catchError((_) {}));
       }
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
         final currentFocus = context.read<FocusProvider>();
+        if (ringChime) {
+          await SessionEndChime.instance.ring(runId: runId);
+          if (!mounted) return;
+        }
         if (currentFocus.canAnswerCheckIn &&
             !_checkInListening &&
             !_checkInStarting &&
             !_checkInTranscribing &&
             currentFocus.serverRunId == runId &&
-            ModalRoute.isCurrentOf(context) != false) {
+            ModalRoute.isCurrentOf(this.context) != false) {
           unawaited(_speakCheckInPrompt(currentFocus, session));
         }
       });

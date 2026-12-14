@@ -816,6 +816,7 @@ class FocusProvider extends ChangeNotifier {
       needsEndSync || hasOpenCheckIn || hasPendingCheckInResponse;
   final Set<String> _answeredCheckInIds = <String>{};
   FocusStage _stage = FocusStage.ended;
+  DateTime? _naturalEndAt;
   FocusStage _resumeStage = FocusStage.active;
   List<SessionSegmentModel> _segments = const [];
   int _segmentIndex = 0;
@@ -932,6 +933,10 @@ class FocusProvider extends ChangeNotifier {
 
   FocusSessionInfo? get session => _session;
   FocusStage get stage => _stage;
+
+  /// Mốc phiên gần nhất tự hết giờ (không phải người dùng giữ nút kết thúc).
+  /// Màn check-in dùng mốc này để rung chuông hết phiên (#203).
+  DateTime? get naturalEndAt => _naturalEndAt;
   FocusStage get resumeStage => _resumeStage;
   List<ThoughtRecord> get thoughts => List.unmodifiable(_thoughts);
 
@@ -1750,6 +1755,9 @@ class FocusProvider extends ChangeNotifier {
       }
     }
     _stage = FocusStage.ended;
+    _naturalEndAt = awaitCheckIn && endReasonOverride != 'user_stopped'
+        ? _clock.now()
+        : null;
     var preserveCheckIn = awaitCheckIn;
     if (awaitCheckIn && endReasonOverride == 'user_stopped' && _usesNativeFocus) {
       final owner = _focusOwnerId;
