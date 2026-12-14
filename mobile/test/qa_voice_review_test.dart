@@ -267,7 +267,7 @@ void main() {
           hasLength(1));
       expect(find.widgetWithText(OutlinedButton, 'Giữ giờ rảnh hiện tại'),
           findsOneWidget);
-      expect(find.widgetWithText(OutlinedButton, 'Dùng đề xuất mới'),
+      expect(find.widgetWithText(FilledButton, 'Dùng đề xuất mới'),
           findsOneWidget);
       task.setDeadline(_deadline.add(const Duration(hours: 1)));
       await tester.pumpAndSettle();
