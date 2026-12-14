@@ -183,3 +183,25 @@ async def test_fallback_explicit_evidence(uf1_e2e_env, monkeypatch, text, answer
     assert not any(
         i["code"] == "AI_AVAILABILITY_INCOMPLETE" for i in summary["clarification_issues"]
     )
+
+
+@pytest.mark.parametrize("answer", ["đến 23h15", "trong 45 phút"])
+async def test_fallback_asks_only_for_missing_day(uf1_e2e_env, monkeypatch, answer):
+    _offline(monkeypatch)
+    client = uf1_e2e_env["client"]
+    draft = await _analyze(client, RAW)
+    draft = await _analyze(client, answer, draft)
+    summary = draft["summary"]
+    questions = [
+        i["question"] for i in summary["clarification_issues"]
+        if i["field_path"] == "availability" and i["blocking"]
+    ]
+    assert not summary["can_plan"] and not summary["availability"]
+    assert questions == ["Bạn rảnh từ 22:30 đến 23:15 vào ngày nào?"]
+    draft = await _analyze(client, "hôm nay", draft)
+    summary = draft["summary"]
+    day = summary["availability"]["date_overrides"][0]
+    assert day["date"] == DAY
+    slot = day["intervals"][0]
+    assert (slot["start_local"][:5], slot["end_local"][:5]) == ("22:30", "23:15")
+    assert not any(i["field_path"] == "availability" for i in summary["clarification_issues"])

@@ -838,17 +838,25 @@ async def _analyze_draft_impl(
                     "free_time_slots": [w.raw_phrase for w in default_windows_objs],
                 }
             )
+    completed_fallback_slot = False
     if "availability" not in frozen_fields:
         grounded_windows = ground_availability_starts(
             normalized_latest, extracted.structured_free_windows,
             now=datetime_cls().now(avail_tz), timezone=timezone_name,
         )
         if used_fallback and incomplete_avail_pending and has_followup_message:
-            grounded_windows = complete_fallback_window(
-                normalized_latest, grounded_windows,
+            # Dùng trọn danh sách trước đó, thay đúng khung đang hỏi để tránh
+            # ghép lại câu hỏi cũ khi chỉ còn thiếu ngày.
+            updated = complete_fallback_window(
+                normalized_latest, previous.structured_free_windows,
                 now=datetime_cls().now(avail_tz), timezone=timezone_name,
             )
-        if grounded_windows != extracted.structured_free_windows:
+            if updated != previous.structured_free_windows:
+                completed_fallback_slot = True
+                extracted = extracted.model_copy(update={
+                    "structured_free_windows": updated, "availability_update_mode": "replace",
+                })
+        if not completed_fallback_slot and grounded_windows != extracted.structured_free_windows:
             extracted = extracted.model_copy(update={"structured_free_windows": grounded_windows})
 
     dur_text = edit_text or latest_message
@@ -1031,6 +1039,7 @@ async def _analyze_draft_impl(
         has_followup_message
         and incomplete_avail_pending
         and old_avail_is_valid
+        and not completed_fallback_slot
         and not kept_incomplete_avail
         and not followup_targets_availability
         and not cleaned_prev_zone2_windows
@@ -1367,7 +1376,7 @@ async def _analyze_draft_impl(
             continue
         normalized_code = f"AI_{item.code.strip().upper().removeprefix('AI_')}"
         if (
-            used_fallback and availability_resolved_cleanly
+            used_fallback and (availability_resolved_cleanly or completed_fallback_slot)
             and normalized_code == "AI_AVAILABILITY_INCOMPLETE"
             and item.question.strip() in prev_avail_issue_questions
         ):
@@ -1679,6 +1688,9 @@ async def _analyze_draft_impl(
         if i.code.startswith("AI_") and i.code != "AI_FALLBACK_NOTICE"
     }
     for key, issue in active_keys.items():
+        if completed_fallback_slot and issue.code == "AI_AVAILABILITY_INCOMPLETE":
+            # Các câu còn thiếu đã được dựng lại từ toàn bộ danh sách khung vừa cập nhật.
+            continue
         if _uf1_question_mentions_abandoned(issue.question, abandoned_terms):
             continue
         if _uf1_issue_point(issue) in known_points:

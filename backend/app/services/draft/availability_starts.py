@@ -121,10 +121,13 @@ def complete_fallback_window(
     timezone: str,
 ) -> list[ExtractedFreeWindowSchema]:
     """Khi AI gián đoạn, ghép câu trả lời ngắn với đúng một khung đang hỏi."""
-    if not re.fullmatch(
+    answer = text.strip()
+    day_only = re.fullmatch(r"(?:hôm nay|tối nay|ngày mai|mai)[.!]?", answer, re.I)
+    duration_only = re.fullmatch(r"(?:trong\s+)?\d+\s+phút[.!]?", answer, re.I)
+    if not day_only and not duration_only and not re.fullmatch(
         r"(?:đến|tới|cho đến)\s+(?:lúc\s+)?\d{1,2}(?::\d{2}|h| giờ)"
         r"(?:\s+(?:hôm nay|tối nay|ngày mai|mai))?[.!]?",
-        text.strip(),
+        answer,
         re.I,
     ):
         return windows
@@ -132,7 +135,6 @@ def complete_fallback_window(
         w
         for w in windows
         if w.start_local
-        and not w.end_local
         and w.is_ambiguous
         and not w.is_excluded
         and w.op in ("add", "replace_day")
@@ -140,19 +142,39 @@ def complete_fallback_window(
     if len(pending) != 1:
         return windows
     previous = pending[0]
-    anchors = extract_temporal_anchors(text, reference_now=now, timezone=timezone)
-    if len(anchors) != 1 or not anchors[0].start_local:
+    missing_day = (
+        previous.kind == "weekly_rule"
+        and not (previous.weekday or previous.weekdays or previous.date or previous.date_from)
+    )
+    if previous.end_local and not (day_only and missing_day):
         return windows
-    day = anchors[0].resolved_date
-    if day and previous.date and day != previous.date:
-        return windows
+
     fields = previous.model_dump()
-    if day and not previous.date:
-        if previous.weekday or previous.weekdays or previous.date_from or previous.kind == "daily":
+    fields["clarification_hint"] = None
+    if duration_only:
+        duration = _extract_explicit_duration_minutes(answer)
+        if not duration:
             return windows
-        fields.update(kind="specific_date", date=day)
-    fields.update(end_local=anchors[0].start_local, clarification_hint=None)
+        fields["duration_minutes"] = duration
+    else:
+        anchors = extract_temporal_anchors(answer, reference_now=now, timezone=timezone)
+        if len(anchors) != 1:
+            return windows
+        day = anchors[0].resolved_date
+        if day and day != previous.date:
+            if not missing_day:
+                return windows
+            fields.update(kind="specific_date", date=day)
+        if not day_only:
+            fields["end_local"] = anchors[0].start_local
+
     completed = ExtractedFreeWindowSchema.model_validate(fields)
     if completed.is_ambiguous:
-        return windows
+        # Có đủ hai giờ nhưng chưa có ngày. Giữ cả hai để lượt kế chỉ cần trả lời ngày.
+        if not (missing_day and not completed.date and completed.start_local
+                and completed.end_local and completed.start_local < completed.end_local):
+            return windows
+        completed.clarification_hint = (
+            f"Bạn rảnh từ {completed.start_local} đến {completed.end_local} vào ngày nào?"
+        )
     return [completed if item is previous else item for item in windows]
