@@ -14,13 +14,19 @@ import '../providers/task_provider.dart';
 import '../services/candidate_timing.dart';
 import '../services/voice_endpointing.dart';
 import '../services/auth_service.dart';
+import '../services/plan_command_listener.dart';
 import '../services/plan_voice_intent.dart';
 import '../services/plan_voice_summary.dart';
 import '../services/pre_session_reminder_sync.dart';
 import '../services/schedule_service.dart';
 import '../services/voice_playback_service.dart';
-import '../services/voice_service.dart' show OnDeviceSpeechService;
 import '../widgets/calendar_fallback.dart';
+
+export '../services/plan_command_listener.dart'
+    show
+        OnDevicePlanCommandListener,
+        PlanCommandListener,
+        TwoTierPlanCommandListener;
 import '../widgets/melbel_ui.dart';
 import 'task_summary_screen.dart';
 import 'uf2_screens.dart'
@@ -70,56 +76,6 @@ class VoicePlaybackPlanSpeaker implements PlanSpeaker {
 /// Báo khi không bật được mic ở màn Tóm tắt / Kế hoạch đề xuất (#142).
 const String planVoiceMicUnavailableMessage =
     'Chưa bật được mic. Bấm Chỉnh sửa để thử lại hoặc sửa trực tiếp trên màn hình.';
-
-/// Nghe lệnh giọng nói ngắn ở màn duyệt ("chốt", "dời bước 2 sang tối mai").
-/// Tách interface để test giả lập câu nói, không cần mic thật.
-abstract class PlanCommandListener {
-  /// Trả false nếu không bật được mic/nhận diện tiếng Việt.
-  Future<bool> start({
-    required void Function(String words, bool isFinal) onWords,
-    required void Function(String message) onError,
-    required void Function() onDone,
-  });
-
-  /// Kết thúc lượt do người dùng muốn xử lý câu vừa nói.
-  Future<void> stop();
-
-  /// Bỏ lượt hiện tại, ưu tiên hủy ở tầng nhận diện để tránh kết quả cuối.
-  Future<void> cancel() => stop();
-
-  Future<void> dispose();
-}
-
-/// Nhận diện trên máy (`speech_to_text`): hiện chữ ngay khi nói, im 4s tự
-/// dừng, không tốn lượt STT của Backend (lệnh chỉ dài vài từ).
-class OnDevicePlanCommandListener implements PlanCommandListener {
-  final OnDeviceSpeechService _speech = OnDeviceSpeechService();
-
-  @override
-  Future<bool> start({
-    required void Function(String words, bool isFinal) onWords,
-    required void Function(String message) onError,
-    required void Function() onDone,
-  }) =>
-      _speech.start(
-        onWords: onWords,
-        onError: onError,
-        // Chỉ onWords với isFinal mới xác nhận một lệnh.
-        onDone: onDone,
-      );
-
-  @override
-  Future<void> stop() {
-    // Hủy callback native đến trễ. Màn hình đã giữ lời nghe được lúc chạm.
-    return _speech.cancel();
-  }
-
-  @override
-  Future<void> cancel() => _speech.cancel();
-
-  @override
-  Future<void> dispose() => _speech.dispose();
-}
 
 class CandidateReviewScreen extends StatefulWidget {
   const CandidateReviewScreen({
@@ -340,8 +296,18 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   DateTime? _deadlineBefore;
   List<Map<String, dynamic>> _scheduledSessions = const [];
 
-  PlanCommandListener get _listener =>
-      _commandListener ??= widget.listener ?? OnDevicePlanCommandListener();
+  void _onCommandListenerStatusChanged() {
+    if (mounted) setState(() {});
+  }
+
+  PlanCommandListener get _listener {
+    final existing = _commandListener;
+    if (existing != null) return existing;
+    final created = widget.listener ?? PlanCommandListener.createDefault();
+    _commandListener = created;
+    created.statusNotice?.addListener(_onCommandListenerStatusChanged);
+    return created;
+  }
 
   PlanSpeaker get _voice =>
       _speaker ??= widget.speaker ?? CandidateReviewScreen.defaultSpeaker;
@@ -389,7 +355,10 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     final speaker = _speaker;
     if (speaker != null) unawaited(speaker.stop().catchError((_) {}));
     final listener = _commandListener;
-    if (listener != null) unawaited(listener.dispose().catchError((_) {}));
+    if (listener != null) {
+      listener.statusNotice?.removeListener(_onCommandListenerStatusChanged);
+      unawaited(listener.dispose().catchError((_) {}));
+    }
     super.dispose();
   }
 
@@ -502,7 +471,10 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   }
 
   Future<void> _toggleListening() async {
-    if (_listening) return _stopListening();
+    if (_listening) {
+      if (_commandListener?.isProcessing == true) return;
+      return _stopListening();
+    }
     if (_applyingVoice || _openingMic) return;
     _openingMic = true;
     _cancelPendingVoiceConfirm();
@@ -516,6 +488,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     final target = _candidateKey(context.read<TaskProvider>().candidate);
     setState(() {
       _listening = true;
+      _startingMicNative = true;
       _heard = '';
     });
     var finished = false;
@@ -530,12 +503,15 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       }
     }
 
-    void interrupted() {
+    void interrupted([String? customMessage]) {
       if (finished || stale()) return;
       finish(process: false);
       if (_isCurrentRoute) {
-        showMelbelSnackBar(context,
-            'Chưa nghe trọn câu. Bấm Chỉnh sửa để nói lại hoặc sửa trực tiếp.');
+        final trimmed = customMessage?.trim() ?? '';
+        final message = trimmed.contains(' ') && !trimmed.startsWith('error_')
+            ? trimmed
+            : 'Chưa nghe trọn câu. Bấm Chỉnh sửa để nói lại hoặc sửa trực tiếp.';
+        showMelbelSnackBar(context, message);
       }
     }
 
@@ -551,7 +527,6 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
 
     _finishListening = finishWithoutFinal;
     bool started;
-    _startingMicNative = true;
     try {
       final starting = _listener.start(
         onWords: (words, isFinal) {
@@ -564,7 +539,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
           setState(() => _heard = words);
           if (isFinal) finish();
         },
-        onError: (_) => interrupted(),
+        onError: interrupted,
         onDone: finishWithoutFinal,
       );
       // #142: bật mic không trả lời thì tự thoát "Đang nghe…". Chờ lâu hơn
@@ -581,7 +556,11 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     } catch (_) {
       started = false;
     } finally {
-      _startingMicNative = false;
+      if (mounted) {
+        setState(() => _startingMicNative = false);
+      } else {
+        _startingMicNative = false;
+      }
     }
     if (!started && !finished && !stale()) {
       finish(process: false);
@@ -862,6 +841,37 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     final task = context.watch<TaskProvider>();
     final candidate = task.candidate;
     if (candidate == null) {
+      if (task.isApiBusy) {
+        return MelbelPageBackdrop(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: const MelbelAppBar(title: 'Kế hoạch', showBack: true),
+            body: SafeArea(
+              child: ListView(
+                padding: MelbelLayout.pageInsets(context,
+                    top: MelbelMetrics.pageTop, bottom: 28),
+                children: const [
+                  Center(
+                    child: MelbelMascot(expression: CatExpression.neutral),
+                  ),
+                  SizedBox(height: MelbelMetrics.sectionGap),
+                  Center(child: CircularProgressIndicator()),
+                  SizedBox(height: 14),
+                  Text(
+                    'Đang tính lại phương án cho bạn…',
+                    textAlign: TextAlign.center,
+                  ),
+                  SizedBox(height: 6),
+                  Text(
+                    'Chờ một chút để Melbel cập nhật lịch mới nhé.',
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
       return MelbelPageBackdrop(
         child: Scaffold(
           backgroundColor: Colors.transparent,
@@ -1362,9 +1372,13 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                   child: Text(
                     _applyingVoice
                         ? 'Melbel đang xếp lại theo lời bạn…'
-                        : _heard.isEmpty
-                            ? 'Đang nghe… nói xong im vài giây là được'
-                            : 'Bạn nói: “$_heard”',
+                        : (_commandListener?.statusNotice?.value != null)
+                            ? _commandListener!.statusNotice!.value!
+                            : _startingMicNative
+                                ? 'Đang mở micro… chờ một chút nhé'
+                                : _heard.isEmpty
+                                    ? 'Đang nghe… nói xong chạm nút hoặc im vài giây'
+                                    : 'Bạn nói: “$_heard”',
                     key: const ValueKey('plan-voice-heard'),
                     textAlign: TextAlign.center,
                     maxLines: 2,
@@ -1381,7 +1395,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                     child: SecondaryCta(
                       key: const ValueKey('plan-voice-command'),
                       label: _listening
-                          ? 'Đang nghe…'
+                          ? (_commandListener?.isProcessing == true
+                              ? 'Đang xử lý…'
+                              : 'Đang nghe…')
                           : _applyingVoice
                               ? 'Đang xếp lại…'
                               : 'Chỉnh sửa',
@@ -1389,7 +1405,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                           ? Icons.graphic_eq_rounded
                           : Icons.mic_none_rounded,
                       height: 48,
-                      onPressed: (busy && !_listening) || _applyingVoice
+                      onPressed: (busy && !_listening) ||
+                              _applyingVoice ||
+                              (_commandListener?.isProcessing == true)
                           ? null
                           : () => unawaited(_toggleListening()),
                     ),
@@ -1720,6 +1738,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
               requiredSeconds == null ? null : (requiredSeconds / 60).ceil(),
           availableMinutes:
               availableSeconds == null ? null : (availableSeconds / 60).floor(),
+          deficitSeconds: deficitSeconds,
+          requiredSeconds: requiredSeconds,
+          availableSeconds: availableSeconds,
           unscheduledStepTitles: unscheduledStepTitles,
           deadlineLabel: task.deadline == null
               ? null

@@ -238,8 +238,19 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
 
   PlanSpeaker get _speaker => _speakerInstance ??=
       widget.speaker ?? CandidateReviewScreen.defaultSpeaker;
-  PlanCommandListener get _listener =>
-      _listenerInstance ??= widget.listener ?? OnDevicePlanCommandListener();
+
+  void _onListenerStatusChanged() {
+    if (mounted) setState(() {});
+  }
+
+  PlanCommandListener get _listener {
+    final existing = _listenerInstance;
+    if (existing != null) return existing;
+    final created = widget.listener ?? PlanCommandListener.createDefault();
+    _listenerInstance = created;
+    created.statusNotice?.addListener(_onListenerStatusChanged);
+    return created;
+  }
 
   Future<void> _say(String text) async {
     if (!mounted || _listening || _openingMic || !_isCurrentRoute) return;
@@ -282,6 +293,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
 
   Future<void> _toggleListening() async {
     if (_listening) {
+      if (_listenerInstance?.isProcessing == true) return;
       final finish = _finishListening;
       try {
         await _listener.stop();
@@ -298,6 +310,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     if (!_canRespondToVoice(token)) return;
     setState(() {
       _listening = true;
+      _startingMicNative = true;
       _heard = '';
     });
     var finished = false;
@@ -310,12 +323,15 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       if (process) unawaited(_handleVoice(_heard, token: token));
     }
 
-    void interrupted() {
+    void interrupted([String? customMessage]) {
       if (finished || stale()) return;
       finish(process: false);
       if (_isCurrentRoute) {
-        showMelbelSnackBar(context,
-            'Chưa nghe trọn câu. Bấm Chỉnh sửa để nói lại hoặc sửa trực tiếp.');
+        final trimmed = customMessage?.trim() ?? '';
+        final message = trimmed.contains(' ') && !trimmed.startsWith('error_')
+            ? trimmed
+            : 'Chưa nghe trọn câu. Bấm Chỉnh sửa để nói lại hoặc sửa trực tiếp.';
+        showMelbelSnackBar(context, message);
       }
     }
 
@@ -331,7 +347,6 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
 
     _finishListening = finishWithoutFinal;
     bool started;
-    _startingMicNative = true;
     try {
       final starting = _listener.start(
         onWords: (words, isFinal) {
@@ -343,7 +358,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
           setState(() => _heard = words);
           if (isFinal) finish();
         },
-        onError: (_) => interrupted(),
+        onError: interrupted,
         onDone: finishWithoutFinal,
       );
       // #142: bật mic không trả lời thì tự thoát "Đang nghe…". Chờ lâu hơn
@@ -360,7 +375,11 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     } catch (_) {
       started = false;
     } finally {
-      _startingMicNative = false;
+      if (mounted) {
+        setState(() => _startingMicNative = false);
+      } else {
+        _startingMicNative = false;
+      }
     }
     if (!started && !finished && !stale()) {
       finish(process: false);
@@ -574,7 +593,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     MelbelSnackBarGuard.invalidateOwner(this);
     unawaited(_hush());
     final listener = _listenerInstance;
-    if (listener != null) unawaited(listener.dispose().catchError((_) {}));
+    if (listener != null) {
+      listener.statusNotice?.removeListener(_onListenerStatusChanged);
+      unawaited(listener.dispose().catchError((_) {}));
+    }
     _scopeController.dispose();
     _clarificationController.dispose();
     _scopeFocusNode.dispose();
@@ -2518,7 +2540,9 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                   key: const ValueKey('summary-voice-command'),
                   height: 50,
                   label: _listening
-                      ? 'Đang nghe…'
+                      ? (_listenerInstance?.isProcessing == true
+                          ? 'Đang xử lý…'
+                          : 'Đang nghe…')
                       : _voiceBusy
                           ? 'Đang sửa…'
                           : 'Chỉnh sửa',
@@ -2526,6 +2550,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                       ? Icons.graphic_eq_rounded
                       : Icons.mic_none_rounded,
                   onPressed: _voiceBusy ||
+                          (_listenerInstance?.isProcessing == true) ||
                           (!_listening && (_isSubmitting || task.isApiBusy))
                       ? null
                       : () => unawaited(_toggleListening()),
@@ -2534,9 +2559,13 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                     ? Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: Text(
-                          _heard.isEmpty
-                              ? 'Đang nghe… nói xong im vài giây là được'
-                              : 'Bạn nói: “$_heard”',
+                          (_listenerInstance?.statusNotice?.value != null)
+                              ? _listenerInstance!.statusNotice!.value!
+                              : _startingMicNative
+                                  ? 'Đang mở micro… chờ một chút nhé'
+                                  : _heard.isEmpty
+                                      ? 'Đang nghe… nói xong chạm nút hoặc im vài giây'
+                                      : 'Bạn nói: “$_heard”',
                           key: const ValueKey('summary-voice-heard'),
                           textAlign: TextAlign.center,
                           maxLines: 2,

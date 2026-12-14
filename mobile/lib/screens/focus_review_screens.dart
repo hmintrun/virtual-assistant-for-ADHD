@@ -1147,6 +1147,30 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
         (changes['sessions_to_cancel'] as List?)?.isNotEmpty == true;
   }
 
+  bool _hasActionableChanges(
+    Map<String, dynamic>? proposal,
+    List<_ScheduleDiffEntry> diffEntries, {
+    required bool isSettingsChange,
+  }) {
+    if (diffEntries.isNotEmpty) return true;
+    if (isSettingsChange) return true;
+    if (proposal?['settings_change_request_id'] != null ||
+        proposal?['preference_suggestion_id'] != null) {
+      return true;
+    }
+    final changes = proposal?['proposed_changes'];
+    if (changes is Map) {
+      if ((changes['steps_to_cancel'] as List?)?.isNotEmpty == true) {
+        return true;
+      }
+      final settingsChanges = changes['settings_changes'];
+      if (settingsChanges is Map && settingsChanges.isNotEmpty) return true;
+      final proposedSettings = changes['proposed_settings'];
+      if (proposedSettings is Map && proposedSettings.isNotEmpty) return true;
+    }
+    return false;
+  }
+
   String _extractBlockingReasonText(Map<String, dynamic>? proposal) {
     final feasibility = proposal?['feasibility'] as Map?;
     final blockers = ProposalBlockers(feasibility);
@@ -1436,18 +1460,6 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
     });
   }
 
-  void _explainDeadlineEditRequirement() {
-    showMelbelSnackBar(
-      context,
-      'Công việc đã chốt lịch chưa hỗ trợ đổi hạn trực tiếp. Hãy mở thêm giờ rảnh để xếp lại ngay.',
-      duration: const Duration(seconds: 6),
-      action: SnackBarAction(
-        label: 'Mở giờ rảnh',
-        onPressed: _openAvailabilityEditor,
-      ),
-    );
-  }
-
   DateTime? _parseLocal(Object? value) =>
       value is String ? DateTime.tryParse(value)?.toLocal() : null;
 
@@ -1683,6 +1695,15 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
 
     final sharedDay = _detectSharedDay(changes);
     final diffEntries = _buildDiffEntries(changes, sharedDay: sharedDay);
+    final triggerReason = (proposal?['trigger_reason'] ?? widget.trigger)?.toString();
+    final isCheckInInterruption = triggerReason == 'checkin_busy' ||
+        triggerReason == 'checkin_incomplete';
+    final isEmptyNoOpProposal = canApply &&
+        !_hasActionableChanges(
+          proposal,
+          diffEntries,
+          isSettingsChange: settingsChange,
+        );
     final visibleCount =
         _showAllChanges ? diffEntries.length : math.min(diffEntries.length, 3);
     final contextLines = needsAdjustment
@@ -1719,6 +1740,13 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               ? 'Chọn “Giữ lịch hiện tại”, rồi chỉnh thời lượng phiên hoặc giờ nghỉ trong Cài đặt trợ lý.'
               : blockers.hint;
       statusTone = MelbelCardTone.amber;
+    } else if (isEmptyNoOpProposal) {
+      statusHeadline = 'Không có thay đổi cần áp dụng';
+      statusHint = isCheckInInterruption
+          ? 'Chưa có phiên bù mới được đề xuất cho phiên vừa dừng. Bạn có thể kiểm tra Lịch hoặc tạo phiên mới để làm tiếp.'
+          : 'Lịch hiện tại được giữ nguyên, không có mục nào cần cập nhật.';
+      statusTone =
+          isCheckInInterruption ? MelbelCardTone.amber : MelbelCardTone.sage;
     } else if (canApply) {
       statusHeadline = diffEntries.isNotEmpty
           ? '${diffEntries.length} thay đổi lịch'
@@ -1737,7 +1765,6 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
       statusTone = MelbelCardTone.sage;
     }
 
-    final narrowDock = MediaQuery.sizeOf(context).width < 340;
     final Widget dock = Container(
       decoration: BoxDecoration(
         color: palette.elevatedSurface,
@@ -1767,17 +1794,34 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                           : () => Navigator.pop(context),
                 ),
               ] else if (requestProblem != null) ...[
-                if (widget.session != null)
+                if (widget.session != null) ...[
                   PrimaryCta(
                     label: 'Sửa yêu cầu đổi lịch',
                     icon: Icons.edit_calendar_outlined,
                     onPressed: _busy ? null : _continueRescheduleForSameSession,
                   ),
+                  const SizedBox(height: 8),
+                ],
                 SecondaryCta(
                   label: 'Giữ lịch hiện tại',
                   height: 48,
                   onPressed: _busy ? null : () => Navigator.maybePop(context),
                 ),
+              ] else if (isEmptyNoOpProposal) ...[
+                PrimaryCta(
+                  label: 'Giữ lịch hiện tại',
+                  icon: Icons.event_available_outlined,
+                  onPressed: _busy ? null : () => _act('reject'),
+                ),
+                if (widget.session != null) ...[
+                  const SizedBox(height: 8),
+                  SecondaryCta(
+                    label: 'Sửa yêu cầu đổi lịch',
+                    height: 48,
+                    onPressed:
+                        _busy ? null : _continueRescheduleForSameSession,
+                  ),
+                ],
               ] else if (canApply) ...[
                 PrimaryCta(
                   label: 'Áp dụng lịch mới',
@@ -1803,39 +1847,11 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                   onPressed: _busy ? null : _openAvailabilityEditor,
                 ),
                 const SizedBox(height: 8),
-                if (narrowDock) ...[
-                  SecondaryCta(
-                    label: 'Lùi hạn chót',
-                    height: 48,
-                    onPressed: _busy ? null : _explainDeadlineEditRequirement,
-                  ),
-                  const SizedBox(height: 8),
-                  SecondaryCta(
-                    label: 'Giữ lịch hiện tại',
-                    height: 48,
-                    onPressed: _busy ? null : () => _act('reject'),
-                  ),
-                ] else
-                  Row(
-                    children: [
-                      Expanded(
-                        child: SecondaryCta(
-                          label: 'Lùi hạn chót',
-                          height: 48,
-                          onPressed:
-                              _busy ? null : _explainDeadlineEditRequirement,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: SecondaryCta(
-                          label: 'Giữ lịch hiện tại',
-                          height: 48,
-                          onPressed: _busy ? null : () => _act('reject'),
-                        ),
-                      ),
-                    ],
-                  ),
+                SecondaryCta(
+                  label: 'Giữ lịch hiện tại',
+                  height: 48,
+                  onPressed: _busy ? null : () => _act('reject'),
+                ),
               ] else if (pending) ...[
                 PrimaryCta(
                   label: 'Tính lại phương án',

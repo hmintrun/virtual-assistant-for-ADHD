@@ -334,14 +334,14 @@ void main() {
     await tester.pump();
 
     expect(find.text('Hoàn thành'), findsOneWidget);
-    expect(find.text('Suy nghĩ'), findsOneWidget);
+    expect(find.text('Kho lưu trữ'), findsOneWidget);
     expect(find.text('Nghỉ'), findsNothing);
     expect(find.text('Nghỉ giải lao'), findsNothing);
     expect(find.byIcon(Icons.coffee_outlined), findsNothing);
     expect(tester.takeException(), isNull);
 
     logger.log(
-      '[TEST 2 PASS] FocusScreen ended check-in: Hoàn thành=1, Suy nghĩ=1, Nghỉ=0, coffee_outlined=0',
+      '[TEST 2 PASS] FocusScreen ended check-in: Hoàn thành=1, Kho lưu trữ=1, Nghỉ=0, coffee_outlined=0',
     );
   });
 

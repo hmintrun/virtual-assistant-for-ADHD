@@ -1280,7 +1280,7 @@ class _VoiceRecordButtonState extends State<_VoiceRecordButton>
             child: MelbelStatusPill(
               label: widget.starting
                   ? 'Đang xử lý…'
-                  : 'Đang nghe · tự dừng khi bạn nói xong',
+                  : 'Đang nghe · chạm nút để dừng ngay',
               icon: Icons.graphic_eq_rounded,
               tone: MelbelCardTone.amber,
             ),

@@ -302,6 +302,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     await Navigator.of(context).push<bool>(MaterialPageRoute(
       builder: (_) => ScheduleComparisonScreen(
         reason: 'Thay đổi cài đặt',
+        trigger: 'settings_change',
         proposalId: id,
         api: _adaptation,
       ),

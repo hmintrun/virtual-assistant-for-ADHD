@@ -1100,7 +1100,18 @@ void main() {
                   'explanation': 'Dời 1 phiên sang mai',
                   'feasibility': {'confirmable': true},
                   'proposed_changes': {
-                    'sessions_to_move': const [],
+                    'sessions_to_move': const [
+                      {
+                        'before': {
+                          'start': '2030-01-01T09:00:00Z',
+                          'end': '2030-01-01T09:25:00Z',
+                        },
+                        'after': {
+                          'start': '2030-01-02T09:00:00Z',
+                          'end': '2030-01-02T09:25:00Z',
+                        },
+                      },
+                    ],
                     'sessions_to_add': const [],
                     'sessions_to_cancel': const [],
                   },
@@ -1133,7 +1144,18 @@ void main() {
                   'explanation': 'Phương án vừa dựng lại',
                   'feasibility': {'confirmable': true},
                   'proposed_changes': {
-                    'sessions_to_move': const [],
+                    'sessions_to_move': const [
+                      {
+                        'before': {
+                          'start': '2030-01-01T09:00:00Z',
+                          'end': '2030-01-01T09:25:00Z',
+                        },
+                        'after': {
+                          'start': '2030-01-02T09:00:00Z',
+                          'end': '2030-01-02T09:25:00Z',
+                        },
+                      },
+                    ],
                     'sessions_to_add': const [],
                     'sessions_to_cancel': const [],
                   },

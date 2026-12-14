@@ -2558,7 +2558,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                     children: [
                       const Icon(Icons.inbox_outlined, size: 20),
                       const SizedBox(width: 6),
-                      const Text('Suy nghĩ'),
+                      const Text('Kho lưu trữ'),
                       const SizedBox(width: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(

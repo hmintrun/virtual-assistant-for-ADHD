@@ -184,8 +184,44 @@ class _CalendarScreenState extends State<CalendarScreen> {
     return '$weekday, ${date.day} tháng ${date.month}, ${date.year}';
   }
 
-  String _timeRange(Map<String, dynamic> session) =>
-      '${_time(session['scheduled_start'])} – ${_time(session['scheduled_end'])}';
+  static String _shortDate(DateTime date) =>
+      '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}';
+
+  static DateTime? _parseLocalDate(Object? raw) =>
+      raw is String ? DateTime.tryParse(raw)?.toLocal() : null;
+
+  String _timeRange(Map<String, dynamic> session) {
+    final start = _parseLocalDate(session['scheduled_start']);
+    final end = _parseLocalDate(session['scheduled_end']);
+    if (start != null && end != null && !DateUtils.isSameDay(start, end)) {
+      return '${_shortDate(start)} ${_time(session['scheduled_start'])} – '
+          '${_shortDate(end)} ${_time(session['scheduled_end'])}';
+    }
+    return '${_time(session['scheduled_start'])} – ${_time(session['scheduled_end'])}';
+  }
+
+  static ({String label, MelbelCardTone tone})? _sessionStatusBadge(
+    Object? rawStatus,
+  ) {
+    final status = rawStatus?.toString().trim().toLowerCase();
+    return switch (status) {
+      'completed' => (label: 'Đã hoàn thành', tone: MelbelCardTone.sage),
+      'incomplete' => (label: 'Chưa xong', tone: MelbelCardTone.amber),
+      'interrupted' || 'stopped' || 'busy' => (
+        label: 'Đã dừng',
+        tone: MelbelCardTone.amber,
+      ),
+      'skipped' || 'cancelled' => (
+        label: 'Đã bỏ qua',
+        tone: MelbelCardTone.neutral,
+      ),
+      'in_progress' || 'active' => (
+        label: 'Đang diễn ra',
+        tone: MelbelCardTone.sage,
+      ),
+      _ => null,
+    };
+  }
 
   Widget _buildTimelineSessionRow({
     required _CalendarSurfaceTokens surface,
@@ -208,6 +244,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
     final timing = CandidateTiming.session(session);
     final stepTitle = session['step_title'] as String? ?? 'Phiên làm việc';
     final taskTitle = session['task_title'] as String?;
+    final statusBadge = _sessionStatusBadge(session['status']);
 
     final content = Row(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -245,6 +282,37 @@ class _CalendarScreenState extends State<CalendarScreen> {
                       ),
                     ),
                   ),
+                  if (statusBadge != null) ...[
+                    const SizedBox(width: 6),
+                    Builder(builder: (context) {
+                      final p = context.melbel;
+                      final (bg, fg) = switch (statusBadge.tone) {
+                        MelbelCardTone.amber => (p.amberSoft, p.onAmberSoft),
+                        MelbelCardTone.sage => (p.sageSoft, p.onSageSoft),
+                        _ => (
+                          surface.hairline.withValues(alpha: 0.45),
+                          surface.mutedInk,
+                        ),
+                      };
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: bg,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          statusBadge.label,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: fg,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      );
+                    }),
+                  ],
                 ],
               ),
               const SizedBox(height: 3),
@@ -285,7 +353,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
             ],
           ),
         ),
-        if (isInteractive || !showLeadPlayIcon) ...[
+        if (isInteractive && onTap != null) ...[
           const SizedBox(width: 8),
           Icon(
             Icons.chevron_right_rounded,

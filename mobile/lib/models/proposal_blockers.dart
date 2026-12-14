@@ -9,6 +9,15 @@ class ProposalBlockers {
       (_data?[key] as List? ?? const []).whereType<Map>();
   Iterable<Map> get _details => _rows('blocking_details');
   Iterable<Map> get _reasons => _rows('blocking_reasons');
+  static final _isoTimestampRe = RegExp(
+    r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?',
+  );
+
+  static String _formatClockDate(DateTime dt) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(dt.hour)}:${two(dt.minute)} ngày ${two(dt.day)}/${two(dt.month)}/${dt.year}';
+  }
+
   Iterable<String> get messages sync* {
     for (final reason in _reasons) {
       final message = (reason['message'] as String?)?.trim() ?? '';
@@ -27,14 +36,27 @@ class ProposalBlockers {
           _details.any((d) => d['deadline'] != null)) {
         continue;
       }
-      yield message.replaceAllMapped(
-          RegExp(
-              r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?'),
-          (match) {
+      final parsedTimes = _isoTimestampRe
+          .allMatches(message)
+          .map((m) => DateTime.tryParse(m[0]!)?.toLocal())
+          .whereType<DateTime>()
+          .toList();
+      if (parsedTimes.length >= 2 &&
+          !parsedTimes[0].isBefore(parsedTimes[1])) {
+        if (hasClosedWindow) {
+          // describe() đã phát câu "Đã qua hạn chót …" / "Không còn khung giờ trước hạn chót …".
+          continue;
+        }
+        final limit = parsedTimes[1];
+        yield limit.isAfter(DateTime.now())
+            ? 'Không còn khung giờ trước hạn chót ${_formatClockDate(limit)}'
+            : 'Đã qua hạn chót ${_formatClockDate(limit)}';
+        continue;
+      }
+      yield message.replaceAllMapped(_isoTimestampRe, (match) {
         final dt = DateTime.tryParse(match[0]!)?.toLocal();
         if (dt == null) return match[0]!;
-        String two(int n) => n.toString().padLeft(2, '0');
-        return '${two(dt.hour)}:${two(dt.minute)} ngày ${two(dt.day)}/${two(dt.month)}/${dt.year}';
+        return _formatClockDate(dt);
       });
     }
   }
@@ -132,7 +154,7 @@ class ProposalBlockers {
       return 'Chọn giờ rảnh ngoài các phiên hoặc sự kiện đã có.';
     }
     return shortage > 0
-        ? 'Mở thêm giờ rảnh hoặc lùi hạn chót.'
+        ? 'Mở thêm giờ rảnh để xếp lại lịch (công việc đã chốt chưa hỗ trợ đổi hạn chót trực tiếp).'
         : 'Kiểm tra lại khung giờ và các phiên đã chốt.';
   }
 

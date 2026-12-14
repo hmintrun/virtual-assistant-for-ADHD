@@ -799,6 +799,9 @@ class FeasibilityScreen extends StatefulWidget {
     this.deficitMinutes,
     this.requiredMinutes,
     this.availableMinutes,
+    this.deficitSeconds,
+    this.requiredSeconds,
+    this.availableSeconds,
     this.unscheduledStepTitles = const [],
     this.deadlineLabel,
     this.currentDeadline,
@@ -814,6 +817,9 @@ class FeasibilityScreen extends StatefulWidget {
   final int? deficitMinutes;
   final int? requiredMinutes;
   final int? availableMinutes;
+  final int? deficitSeconds;
+  final int? requiredSeconds;
+  final int? availableSeconds;
   final List<String> unscheduledStepTitles;
   final String? deadlineLabel;
   final DateTime? currentDeadline;
@@ -844,6 +850,14 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
         FeasibilityAdjustment.keepCurrent => _keepCurrentLabel,
       };
 
+  static String _formatExactDuration(int seconds) {
+    final mins = seconds ~/ 60;
+    final rem = seconds % 60;
+    if (rem == 0) return '$mins phút';
+    if (mins == 0) return '$rem giây';
+    return '$mins phút $rem giây';
+  }
+
   @override
   Widget build(BuildContext context) {
     final deficit = widget.deficitMinutes;
@@ -862,11 +876,29 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
     final netSeconds = widget.breakdown?['net_available_seconds'];
     final available = widget.availableMinutes ??
         (netSeconds is num ? (netSeconds / 60).floor() : null);
-    final summary = [
-      if (widget.requiredMinutes != null) 'Cần ${widget.requiredMinutes} phút',
-      if (available != null) 'Rảnh $available phút',
-      if (deficit != null && deficit > 0) 'Thiếu $deficit phút',
-    ];
+    final reqSec = widget.requiredSeconds;
+    final availSec = widget.availableSeconds ??
+        (netSeconds is num ? netSeconds.toInt() : null);
+    final defSec = widget.deficitSeconds;
+    final hasRoundingMismatch = reqSec != null &&
+        availSec != null &&
+        defSec != null &&
+        defSec > 0 &&
+        widget.requiredMinutes != null &&
+        available != null &&
+        deficit != null &&
+        (widget.requiredMinutes! - available != deficit);
+    final summary = hasRoundingMismatch
+        ? [
+            'Cần ${_formatExactDuration(reqSec)}',
+            'Rảnh ${_formatExactDuration(availSec)}',
+            'Thiếu ${_formatExactDuration(defSec)}',
+          ]
+        : [
+            if (widget.requiredMinutes != null) 'Cần ${widget.requiredMinutes} phút',
+            if (available != null) 'Rảnh $available phút',
+            if (deficit != null && deficit > 0) 'Thiếu $deficit phút',
+          ];
     final availabilityHints = [
       if (dailyExtra != null && dailyExtra > 0)
         'Thêm khoảng $dailyExtra phút rảnh/ngày',

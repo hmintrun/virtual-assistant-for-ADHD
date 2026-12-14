@@ -20,6 +20,20 @@ class _ResumeProposalApi extends AdaptationApi {
         'status': 'pending',
         'stale': ++reads > 1,
         'feasibility': {'confirmable': true},
+        'proposed_changes': {
+          'sessions_to_move': [
+            {
+              'before': {
+                'start': '2030-01-01T10:00:00Z',
+                'end': '2030-01-01T10:25:00Z',
+              },
+              'after': {
+                'start': '2030-01-01T14:00:00Z',
+                'end': '2030-01-01T14:25:00Z',
+              },
+            },
+          ],
+        },
       };
 
   @override
@@ -330,7 +344,7 @@ void main() {
       find.widgetWithText(PrimaryCta, 'Mở thêm giờ rảnh'),
       findsOneWidget,
     );
-    expect(find.text('Lùi hạn chót'), findsOneWidget);
+    expect(find.text('Lùi hạn chót'), findsNothing);
     expect(find.text('Giữ lịch hiện tại'), findsOneWidget);
     expect(find.text('16:00–16:35'), findsOneWidget);
     expect(find.text('19:10–19:45'), findsOneWidget);
