@@ -756,12 +756,16 @@ void main() {
 
       expect(find.byType(ReviewHeader), findsOneWidget);
       expect(find.byType(MelbelChatBlock), findsNothing);
-      expect(find.byTooltip('Sửa thời gian thực tế'), findsOneWidget);
-      expect(find.text('Sửa giờ'), findsOneWidget);
       expect(find.text('Hoàn thành'), findsOneWidget);
       expect(find.text('Chưa xong'), findsOneWidget);
       expect(find.text('Đột xuất'), findsOneWidget);
       expect(find.text('Bỏ qua'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('checkin-more-menu')));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Sửa thời gian thực tế'), findsOneWidget);
+      expect(find.text('Sửa giờ'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(const SizedBox.shrink());

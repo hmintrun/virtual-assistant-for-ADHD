@@ -479,7 +479,7 @@ void main() {
           for (final h in [13, 14, 15]) {
             expect(find.textContaining('$h:00–$h:25'), findsOneWidget);
           }
-          expect(find.textContaining('hủy thay đổi cài đặt'), findsOneWidget);
+          expect(find.textContaining('bỏ thay đổi giờ rảnh của công việc này'), findsOneWidget);
         } else {
           expect(find.byTooltip('Duyệt bằng giọng nói'), findsNothing);
           expect(find.text('Áp dụng lịch mới'), findsNothing);

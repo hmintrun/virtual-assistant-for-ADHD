@@ -159,6 +159,7 @@ class TaskProvider extends ChangeNotifier {
   bool _isVoiceLowConfidence = false;
   String _scope = '';
   DateTime? _deadline;
+  DateTime? _preferredDay;
   List<AvailabilitySlot> _availabilitySlots = const [];
   List<AvailabilitySlot> _previousClearedSlots = const [];
   bool _draftSaved = false;
@@ -194,6 +195,7 @@ class TaskProvider extends ChangeNotifier {
   bool get isVoiceLowConfidence => _isVoiceLowConfidence;
   String get scope => _scope;
   DateTime? get deadline => _deadline;
+  DateTime? get preferredDay => _preferredDay;
   AvailabilitySlot? get availability =>
       _availabilitySlots.isEmpty ? null : _availabilitySlots.first;
   List<AvailabilitySlot> get availabilitySlots =>
@@ -659,12 +661,20 @@ class TaskProvider extends ChangeNotifier {
       _draft = await _accept(_planningApi.getDraft(draftId), revision);
       _resetCalendarReviews();
       _applyDraftSummary();
+      final savedTask = data['confirmed_task'] as Map<String, dynamic>?;
+      final savedTaskId = savedTask?['task_id'] as String?;
+      final resolvedTaskId = savedTaskId ?? _draft?.confirmedTaskId;
       // Local storage is only a cache. Re-read any confirmed Task from the API
-      // so a backend restart cannot leave a stale "confirmed" screen behind.
+      // so a backend restart cannot leave a stale "confirmed" screen behind,
+      // while avoiding wiping matching in-memory sessions mid-refresh.
       _candidate = null;
-      _confirmedTask = null;
-      _confirmed = false;
-      _planLocked = false;
+      if (resolvedTaskId == null ||
+          resolvedTaskId.isEmpty ||
+          _confirmedTask?.taskId != resolvedTaskId) {
+        _confirmedTask = null;
+        _confirmed = false;
+        _planLocked = false;
+      }
       if (candidateId != null) {
         try {
           _candidate = await _accept(
@@ -676,9 +686,6 @@ class TaskProvider extends ChangeNotifier {
           // Candidate service is currently in-memory on backend; keep the draft usable.
         }
       }
-      final savedTask = data['confirmed_task'] as Map<String, dynamic>?;
-      final savedTaskId = savedTask?['task_id'] as String?;
-      final resolvedTaskId = savedTaskId ?? _draft?.confirmedTaskId;
       var confirmedTaskMissingOnServer = false;
       if (resolvedTaskId != null && resolvedTaskId.isNotEmpty) {
         try {
@@ -692,6 +699,9 @@ class TaskProvider extends ChangeNotifier {
           if (error.code == 'REQUEST_SUPERSEDED') rethrow;
           if (error.statusCode == 404) {
             confirmedTaskMissingOnServer = true;
+            _confirmedTask = null;
+            _confirmed = false;
+            _planLocked = false;
           }
           // Do not show a cached task as confirmed if the server no longer has it.
         }
@@ -730,10 +740,25 @@ class TaskProvider extends ChangeNotifier {
     if (_title.trim().isEmpty)
       throw const ApiException('Hãy nhập nội dung công việc trước.');
     await _runApi((revision) async {
+      final enteredScope = _scope.trim();
       var current = await _saveInput(revision);
       current = await _accept(_planningApi.analyzeDraft(current), revision);
       _draft = current;
       _applyDraftSummary();
+      if (enteredScope.isNotEmpty && _scope.trim().isEmpty) {
+        _scope = enteredScope;
+        current = await _accept(
+          _planningApi.updateSummary(
+            draft: current,
+            title: _title.trim(),
+            scope: enteredScope,
+            deadline: _deadline,
+          ),
+          revision,
+        );
+        _draft = current;
+        _applyDraftSummary();
+      }
       await _persist();
     });
   }
@@ -766,6 +791,7 @@ class TaskProvider extends ChangeNotifier {
       _draftSaved = true;
       _scope = '';
       _deadline = null;
+      _preferredDay = null;
       _availabilitySlots = const [];
       _previousClearedSlots = const [];
       _confirmedTask = null;
@@ -1250,9 +1276,79 @@ class TaskProvider extends ChangeNotifier {
         ),
         revision,
       );
-      final saved = TaskModel.fromJson(receipt['task'] as Map<String, dynamic>);
+      var saved = TaskModel.fromJson(receipt['task'] as Map<String, dynamic>);
       if (saved.taskId.isEmpty)
         throw const ApiException('Máy chủ chưa trả công việc đã lưu.');
+      if (saved.sessions.isEmpty && candidate.sessions.isNotEmpty) {
+          final keyMapping = receipt['key_mapping'] as Map?;
+          final stepKeyMap = Map<String, dynamic>.from(
+            keyMapping?['steps'] as Map? ?? const {},
+          );
+          final sessionKeyMap = Map<String, dynamic>.from(
+            keyMapping?['sessions'] as Map? ?? const {},
+          );
+          final scheduleRev =
+              (receipt['schedule_version'] as Map?)?['version_number']
+                  as int? ??
+              1;
+          final fallbackSteps = saved.steps.isNotEmpty
+              ? saved.steps
+              : [
+                  for (var i = 0; i < candidate.steps.length; i++)
+                    () {
+                      final rawStep = candidate.steps[i];
+                      final cKey =
+                          rawStep['client_step_key'] as String? ?? 'step_$i';
+                      final mappedStepId =
+                          (stepKeyMap[cKey] as String?) ??
+                          (rawStep['step_id'] as String?) ??
+                          cKey;
+                      return StepModel.fromJson({
+                        ...rawStep,
+                        'step_id': mappedStepId,
+                        'task_id': saved.taskId,
+                      });
+                    }(),
+                ];
+          final fallbackSessions = [
+            for (var i = 0; i < candidate.sessions.length; i++)
+              () {
+                final rawSession = candidate.sessions[i];
+                final cSessionKey =
+                    rawSession['client_session_key'] as String? ??
+                    'session_$i';
+                final cStepKey =
+                    rawSession['client_step_key'] as String? ?? '';
+                final mappedSessionId =
+                    (sessionKeyMap[cSessionKey] as String?) ??
+                    (rawSession['session_id'] as String?) ??
+                    cSessionKey;
+                final mappedStepId =
+                    (stepKeyMap[cStepKey] as String?) ??
+                    (rawSession['step_id'] as String?) ??
+                    cStepKey;
+                return SessionModel.fromJson({
+                  ...rawSession,
+                  'session_id': mappedSessionId,
+                  'step_id': mappedStepId,
+                  if (rawSession['schedule_revision'] == null)
+                    'schedule_revision': scheduleRev,
+                });
+              }(),
+          ];
+          saved = TaskModel(
+            taskId: saved.taskId,
+            title: saved.title.isNotEmpty ? saved.title : _title,
+            description: saved.description,
+            scope: saved.scope,
+            status: saved.status,
+            revision: saved.revision,
+            sourceRevisions: saved.sourceRevisions,
+            steps: fallbackSteps,
+            sessions: fallbackSessions,
+            createdAt: saved.createdAt,
+          );
+      }
       _confirmedTask = saved;
       _calendarSyncState = receipt['calendar_sync_summary'] as String?;
       _confirmedScheduleRevision =
@@ -1552,21 +1648,49 @@ class TaskProvider extends ChangeNotifier {
     }
   }
 
+  static String conciseDraftTitle(String? candidateTitle, String rawInput) {
+    final candidate = candidateTitle?.trim() ?? '';
+    final raw = rawInput.trim();
+    if (candidate.isNotEmpty &&
+        candidate.length <= 60 &&
+        (raw.isEmpty || candidate != raw || candidate.length <= 60)) {
+      return candidate;
+    }
+    final source = candidate.isNotEmpty ? candidate : raw;
+    if (source.isEmpty) return '';
+    if (source.length <= 60) return source;
+    final firstSentence =
+        source.split(RegExp(r'[.!?\n;]+')).first.trim();
+    final compact = firstSentence.isNotEmpty ? firstSentence : source;
+    if (compact.length <= 58) return compact;
+    final firstClause = compact.split(',').first.trim();
+    final target = firstClause.length >= 12 && firstClause.length <= 58
+        ? firstClause
+        : compact;
+    if (target.length <= 58) return target;
+    return '${target.substring(0, 57).trimRight()}…';
+  }
+
   void _applyDraftSummary() {
     final summary = _draft?.summary;
     if (summary == null) return;
     _rawInputText = _draft?.rawInput ?? _rawInputText;
     final suggestedTitle =
         summary['title'] ?? summary['goal'] ?? summary['description'];
-    if (suggestedTitle is String && suggestedTitle.trim().isNotEmpty) {
-      _title = suggestedTitle.trim();
+    final nextTitle = conciseDraftTitle(
+      suggestedTitle is String ? suggestedTitle : null,
+      _rawInputText,
+    );
+    if (nextTitle.isNotEmpty) {
+      _title = nextTitle;
     }
     if (summary.containsKey('scope')) {
       _scope = (summary['scope'] as String? ?? '').trim();
     }
     final timeConstraint = summary['time_constraint'] as Map<String, dynamic>?;
     final deadline = timeConstraint?['deadline_at'] as String? ??
-        timeConstraint?['finish_by_at'] as String?;
+        timeConstraint?['finish_by_at'] as String? ??
+        timeConstraint?['end_at'] as String?;
     if (deadline != null) _deadline = DateTime.tryParse(deadline)?.toLocal();
   }
 
@@ -1972,11 +2096,78 @@ class TaskProvider extends ChangeNotifier {
   static AvailabilitySlot defaultQuickAvailability({
     DateTime? deadline,
     DateTime? now,
+    DateTime? preferredDay,
   }) {
     final ref = now ?? DateTime.now();
     final vn = AvailabilitySlot._inVietnam(ref);
     final vnToday = DateTime.utc(vn.year, vn.month, vn.day);
     final deadlineUtc = deadline?.toUtc();
+
+    if (preferredDay != null) {
+      final vnPrefDay = DateTime.utc(
+        preferredDay.year,
+        preferredDay.month,
+        preferredDay.day,
+      );
+      final dlVnDay = deadlineUtc == null
+          ? null
+          : (() {
+              final dlVn = AvailabilitySlot._inVietnam(deadlineUtc);
+              return DateTime.utc(dlVn.year, dlVn.month, dlVn.day);
+            })();
+      final prefBeforeDeadlineDay =
+          dlVnDay == null || !vnPrefDay.isAfter(dlVnDay);
+      if (!vnPrefDay.isBefore(vnToday) && prefBeforeDeadlineDay) {
+        final candidates = vnPrefDay == vnToday
+            ? [
+                (
+                  start: vnPrefDay.add(const Duration(hours: 19 - 7, minutes: 30)),
+                  end: vnPrefDay.add(const Duration(hours: 21 - 7, minutes: 30)),
+                ),
+                (
+                  start: vnPrefDay.add(const Duration(hours: 14 - 7)),
+                  end: vnPrefDay.add(const Duration(hours: 16 - 7)),
+                ),
+                (
+                  start: vnPrefDay.add(const Duration(hours: 9 - 7)),
+                  end: vnPrefDay.add(const Duration(hours: 11 - 7)),
+                ),
+              ]
+            : [
+                (
+                  start: vnPrefDay.add(const Duration(hours: 9 - 7)),
+                  end: vnPrefDay.add(const Duration(hours: 11 - 7)),
+                ),
+                (
+                  start: vnPrefDay.add(const Duration(hours: 14 - 7)),
+                  end: vnPrefDay.add(const Duration(hours: 16 - 7)),
+                ),
+                (
+                  start: vnPrefDay.add(const Duration(hours: 19 - 7, minutes: 30)),
+                  end: vnPrefDay.add(const Duration(hours: 21 - 7, minutes: 30)),
+                ),
+              ];
+        for (final slot in candidates) {
+          if (slot.start.isAfter(ref) &&
+              (deadlineUtc == null || !slot.end.isAfter(deadlineUtc))) {
+            return AvailabilitySlot(start: slot.start, end: slot.end);
+          }
+        }
+        if (deadlineUtc != null &&
+            deadlineUtc.isAfter(ref) &&
+            dlVnDay == vnPrefDay) {
+          final dayFloor = vnPrefDay == vnToday
+              ? ref.toUtc().add(const Duration(minutes: 5))
+              : vnPrefDay.subtract(const Duration(hours: 7));
+          final desiredStart = deadlineUtc.subtract(const Duration(hours: 2));
+          final start =
+              desiredStart.isAfter(dayFloor) ? desiredStart : dayFloor;
+          if (deadlineUtc.isAfter(start)) {
+            return AvailabilitySlot(start: start, end: deadlineUtc);
+          }
+        }
+      }
+    }
 
     final tonightStart =
         vnToday.add(const Duration(hours: 19 - 7, minutes: 30));
@@ -2211,13 +2402,30 @@ class TaskProvider extends ChangeNotifier {
     final ref = now ?? DateTime.now();
     if (_deadline == null &&
         (!respectTextHints || !hasDateOrTimeHint(inputText))) {
-      setDeadline(defaultQuickDeadline(now: ref));
+      final pref = _preferredDay;
+      final todayLocal = DateTime(ref.year, ref.month, ref.day);
+      DateTime? prefDeadline;
+      if (pref != null &&
+          !DateTime(pref.year, pref.month, pref.day).isBefore(todayLocal)) {
+        final d18 = DateTime(pref.year, pref.month, pref.day, 18, 0);
+        if (d18.isAfter(ref)) {
+          prefDeadline = d18;
+        } else {
+          final d2330 = DateTime(pref.year, pref.month, pref.day, 23, 30);
+          if (d2330.isAfter(ref)) prefDeadline = d2330;
+        }
+      }
+      setDeadline(prefDeadline ?? defaultQuickDeadline(now: ref));
       changed = true;
     }
     if (!hasAvailability &&
         (!respectTextHints || !hasAvailabilityHint(inputText))) {
       addAvailabilitySlot(
-        defaultQuickAvailability(deadline: _deadline, now: ref),
+        defaultQuickAvailability(
+          deadline: _deadline,
+          now: ref,
+          preferredDay: _preferredDay,
+        ),
       );
       changed = true;
     }
@@ -2332,6 +2540,7 @@ class TaskProvider extends ChangeNotifier {
     if (_draft != null) {
       _scope = '';
       _deadline = null;
+      _preferredDay = null;
       _availabilitySlots = const [];
       _previousClearedSlots = const [];
       _availabilityCleared = false;
@@ -2372,6 +2581,14 @@ class TaskProvider extends ChangeNotifier {
     if (_deadline != value) _candidate = null;
     _deadline = value;
     _confirmed = false;
+    _changed();
+  }
+
+  void setPreferredDay(DateTime? value) {
+    final normalized =
+        value == null ? null : DateTime(value.year, value.month, value.day);
+    if (_preferredDay == normalized) return;
+    _preferredDay = normalized;
     _changed();
   }
 
@@ -2566,6 +2783,9 @@ class TaskProvider extends ChangeNotifier {
       _scope = data['scope'] as String? ?? '';
       final deadline = data['deadline'] as String?;
       _deadline = deadline == null ? null : DateTime.tryParse(deadline);
+      final preferredDay = data['preferred_day'] as String?;
+      _preferredDay =
+          preferredDay == null ? null : DateTime.tryParse(preferredDay);
       final rawSlots = data['availability_slots'];
       if (rawSlots is List && rawSlots.isNotEmpty) {
         _availabilitySlots = List<AvailabilitySlot>.unmodifiable(
@@ -2708,9 +2928,10 @@ class TaskProvider extends ChangeNotifier {
     _clientDraftFingerprint = null;
     _entrySource = draft.inputSource;
     _rawInputText = draft.rawInput ?? '';
-    _title = draft.title.isNotEmpty ? draft.title : (draft.rawInput ?? '');
+    _title = conciseDraftTitle(draft.title, draft.rawInput ?? '');
     _scope = draft.scope;
     _deadline = null;
+    _preferredDay = null;
     _availabilitySlots = const [];
     _previousClearedSlots = const [];
     _availabilityCleared = false;
@@ -2782,6 +3003,7 @@ class TaskProvider extends ChangeNotifier {
     _isVoiceLowConfidence = false;
     _scope = '';
     _deadline = null;
+    _preferredDay = null;
     _availabilitySlots = const [];
     _previousClearedSlots = const [];
     _availabilityCleared = false;
@@ -2819,6 +3041,7 @@ class TaskProvider extends ChangeNotifier {
       'entry_source': _entrySource,
       'scope': _scope,
       'deadline': _deadline?.toIso8601String(),
+      'preferred_day': _preferredDay?.toIso8601String(),
       'availability_start': availability?.start.toIso8601String(),
       'availability_end': availability?.end.toIso8601String(),
       'availability_slots': [

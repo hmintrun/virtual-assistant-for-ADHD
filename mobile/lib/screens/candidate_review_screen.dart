@@ -124,6 +124,8 @@ class CandidateReviewScreen extends StatefulWidget {
   @visibleForTesting
   static PlanSpeaker? debugDefaultSpeaker;
 
+  static bool get hasCustomDefaultSpeaker => debugDefaultSpeaker != null;
+
   static PlanSpeaker get defaultSpeaker =>
       debugDefaultSpeaker ?? VoicePlaybackPlanSpeaker.shared;
 
@@ -246,7 +248,6 @@ class CandidateReviewScreen extends StatefulWidget {
     DateTime? now,
   }) {
     final clock = now ?? DateTime.now();
-    final deficitSeconds = candidate.feasibility['deficit_seconds'] as int?;
     DateTime? startOf(Map<String, dynamic> step) {
       final starts = candidate.sessions
           .where((s) => s['client_step_key'] == step['client_step_key'])
@@ -269,8 +270,7 @@ class CandidateReviewScreen extends StatefulWidget {
       feasible: candidate.isFeasible &&
           !candidate.isPartiallyDecomposed &&
           !hasPastSession(candidate, clock),
-      deficitMinutes:
-          deficitSeconds == null ? null : (deficitSeconds / 60).ceil(),
+      constraintReason: CandidateBudget(candidate.feasibility).reason,
       now: clock,
     );
   }
@@ -836,14 +836,12 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       return;
     }
     final now = DateTime.now();
-    final deficitSeconds = after.feasibility['deficit_seconds'] as int?;
     final summary = PlanVoiceSummary.changes(
       before: _spokenSteps(before),
       after: _spokenSteps(after),
       feasible:
           after.isFeasible && !CandidateReviewScreen.hasPastSession(after, now),
-      deficitMinutes:
-          deficitSeconds == null ? null : (deficitSeconds / 60).ceil(),
+      constraintReason: CandidateBudget(after.feasibility).reason,
       deadline: task.deadline,
       previousDeadline: _deadlineBefore,
       now: now,
@@ -872,7 +870,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       text.isEmpty ? text : text[0].toLowerCase() + text.substring(1);
 
   static String _clock(DateTime time) =>
-      '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+      '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}'
+      "${time.second == 0 ? '' : ':${time.second.toString().padLeft(2, '0')}'}";
 
   static String _shortSlot(DateTime time, DateTime now) {
     final sameDay =
@@ -955,7 +954,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         .whereType<String>()
         .toList();
     final unexpandedScope = candidate.unexpandedScope?.trim() ?? '';
-    final deficit = (candidate.feasibility['deficit_seconds'] as num?)?.ceil() ?? 0;
+    final budget = CandidateBudget(feasibility);
+    final reason = budget.reason;
     final hasRemainder =
         unexpandedScope.isNotEmpty || stepsWithoutFullSchedule.isNotEmpty;
     final hasPastSession = CandidateReviewScreen.hasPastSession(candidate, now);
@@ -985,8 +985,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       final remaining = estimate - (booked.seconds - booked.restSeconds);
       if (remaining > 0) remainingSeconds += remaining;
     }
-    final planDuration =
-        CandidateTiming.label(timing.seconds + remainingSeconds);
+    if (budget.pending > 0) remainingSeconds = budget.pending;
+    final planDuration = CandidateTiming.label(budget.total(timing, remainingSeconds));
     final speech = CandidateReviewScreen.speechFor(
       task,
       candidate,
@@ -1255,7 +1255,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                     ),
                   );
                 }),
-              if (hasRemainder || deficit > 0) ...[
+              if (hasRemainder || reason != null) ...[
                 const SizedBox(height: 8),
                 MelbelCard(
                   padding: const EdgeInsets.all(14),
@@ -1272,9 +1272,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                         ),
                       ),
                       const SizedBox(height: 6),
-                      if (deficit > 0)
+                      if (reason != null)
                         Text(
-                          'Còn thiếu ${CandidateTiming.label(deficit)} trước hạn chót.',
+                          reason,
                           style: textTheme.bodyMedium?.copyWith(
                             color: palette.onAmberSoft,
                             fontWeight: FontWeight.w700,
@@ -1617,7 +1617,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   }) {
     return [
       if (timing.restSeconds > 0)
-        'Tổng đã tính cả thời gian nghỉ trong phiên.'
+        'Tổng đã tính cả thời gian nghỉ trong phiên. '
+        'Làm việc ${CandidateTiming.label(timing.seconds - timing.restSeconds)}, '
+        'nghỉ ${CandidateTiming.label(timing.restSeconds)}.'
       else
         'Thời lượng dựa trên các bước trong kế hoạch.',
       if (candidate.sessions.length > 1)
@@ -1639,7 +1641,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     final end = DateTime.tryParse(session['scheduled_end'] as String? ?? '');
     String time(DateTime? value) => value == null
         ? 'Chưa xếp giờ'
-        : '${value.toLocal().day.toString().padLeft(2, '0')}/${value.toLocal().month.toString().padLeft(2, '0')} ${value.toLocal().hour.toString().padLeft(2, '0')}:${value.toLocal().minute.toString().padLeft(2, '0')}';
+        : '${value.toLocal().day.toString().padLeft(2, '0')}/${value.toLocal().month.toString().padLeft(2, '0')} ${_clock(value.toLocal())}';
 
     return Padding(
       padding: const EdgeInsets.all(14),
@@ -1814,6 +1816,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
               ? Map<String, dynamic>.from(rawBreakdown)
               : null,
           breakdownSummaryLines: summaryLines,
+          constraintReason: CandidateBudget(feasibility).reason,
           currentDeadline: task.deadline,
           deadlineUnavailableReason: deadlineUnavailableReason,
           earliestFeasibleEndAt: earliestFeasible,
@@ -1931,9 +1934,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       final effectiveDeadline = task.deadline ?? revised;
       _deadlineBefore = effectiveDeadline;
       final updated = task.candidate;
-      final deficitSec =
-          (updated?.feasibility['deficit_seconds'] as num?)?.toInt() ?? 0;
-      final deficitMin = deficitSec > 0 ? (deficitSec / 60).ceil() : 0;
+      final reason = updated == null ? null : CandidateBudget(updated.feasibility).reason;
       final hasPast = updated != null &&
           CandidateReviewScreen.hasPastSession(updated, DateTime.now());
       final deadlineLabel = task.formatDeadline(effectiveDeadline);
@@ -1946,9 +1947,9 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       } else if (updated.isFeasible && !hasPast) {
         message =
             'Hạn mới $deadlineLabel. Chỉ một phần công việc đã có lịch. Hãy kiểm tra phần còn lại.';
-      } else if (deficitMin > 0) {
+      } else if (reason != null) {
         message =
-            'Đã đổi hạn chót đến $deadlineLabel, nhưng vẫn thiếu ${deficitMin}p trước hạn. Hãy thêm giờ rảnh hoặc giảm phạm vi.';
+            'Đã đổi hạn chót đến $deadlineLabel. $reason';
       } else {
         message =
             'Đã đổi hạn chót đến $deadlineLabel, hãy kiểm tra lại các phiên và bổ sung giờ rảnh.';

@@ -74,3 +74,54 @@ class CandidateTiming {
 
   String get detail => duration;
 }
+
+/// UF2 dùng cùng số giây cho thẻ, bảng giải thích và lời đọc.
+/// Thời gian làm chưa xếp không phải phần quỹ rảnh còn thiếu.
+class CandidateBudget {
+  const CandidateBudget(this.data);
+  final Map<String, dynamic> data;
+
+  int get missing => CandidateTiming._seconds(data['deficit_seconds']);
+  int get pending => CandidateTiming._seconds(data['unscheduled_seconds']);
+
+  int total(CandidateTiming booked, int remaining) {
+    final required = CandidateTiming._seconds(data['required_seconds']);
+    if (data['fully_scheduled'] == true &&
+        missing == 0 &&
+        pending == 0 &&
+        remaining == 0 &&
+        required > 0) {
+      return required;
+    }
+    return booked.seconds + remaining;
+  }
+
+  String? get reason {
+    final code = missing > 0 ? 'TOTAL_DEFICIT' : 'FRAGMENTED_FREE_SLOTS';
+    final blockers = data['blocking_reasons'];
+    if (blockers is List) {
+      for (final entry in blockers.whereType<Map>()) {
+        final message = entry['message'];
+        if (entry['code'] == code &&
+            message is String &&
+            message.trim().isNotEmpty) {
+          return message.trim();
+        }
+      }
+    }
+    if (missing > 0) {
+      final available = data['available_seconds'];
+      if (available is num && available >= 0) {
+        final free = available == 0
+            ? '0 phút'
+            : CandidateTiming.label(available.toInt());
+        return 'Thiếu ít nhất ${CandidateTiming.label(missing)} vì chỉ còn $free rảnh trước hạn.';
+      }
+      return 'Còn thiếu khoảng ${CandidateTiming.label(missing)} trước hạn chót.';
+    }
+    if (pending > 0) {
+      return 'Còn ${CandidateTiming.label(pending)} làm việc chưa xếp được vào các khung rảnh trước hạn.';
+    }
+    return null;
+  }
+}

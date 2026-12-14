@@ -320,7 +320,7 @@ class VoicePlaybackService {
     DeviceSpeaker? deviceSpeaker,
     TtsAudioCache? cache,
     StreamingTtsPlayer? streaming,
-    this.backendTimeout = const Duration(milliseconds: 2500),
+    this.backendTimeout = ttsStartupBudget,
     Duration outageCooldown = const Duration(seconds: 30),
     this.promptCacheTtl = const Duration(minutes: 30),
   })  : _retry = TtsRetryWindow(outageCooldown),
@@ -347,11 +347,35 @@ class VoicePlaybackService {
     };
   }
 
-  /// Mốc hedge: chờ Backend tối đa chừng này rồi đọc bằng máy cho người dùng
-  /// khỏi chờ. Edge-TTS ~0,6s/câu (+ mạng) → 2,5s là dư; khi Edge vào đợt chậm
-  /// (4–10s) app đọc bằng máy, request chạy tiếp và lưu cache cho lần sau.
+  /// Tổng thời gian chờ giọng mạng của một lượt, kể cả khi đổi nhà cung cấp.
   final Duration backendTimeout;
   final TtsRetryWindow _retry;
+
+  // Đọc đĩa cũng tính vào thời gian chờ. Không báo sự cố mạng khi cache
+  // cục bộ chậm hoặc hỏng. Cache RAM vẫn có thể trả về ngay ở sát hạn.
+  Completer<CachedTtsAudio?>? _pendingCacheRead;
+
+  Future<CachedTtsAudio?> _readForPlayback(
+    String key,
+    Stopwatch elapsed,
+  ) async {
+    final interrupted = _pendingCacheRead = Completer<CachedTtsAudio?>();
+    try {
+      return await Future.any([
+        _cache.get(key),
+        interrupted.future,
+      ]).timeout(backendTimeout - elapsed.elapsed);
+    } catch (_) {
+      return null;
+    } finally {
+      if (identical(_pendingCacheRead, interrupted)) _pendingCacheRead = null;
+    }
+  }
+
+  void _cancelCacheRead() {
+    _pendingCacheRead?.complete(null);
+    _pendingCacheRead = null;
+  }
 
   // UF5, Gemini và Edge dùng chung thời gian chờ. Không giới hạn độ dài phát.
   Future<T> _waitForBackend<T>(Future<T> request, Duration remaining) async {
@@ -424,7 +448,11 @@ class VoicePlaybackService {
       final elapsed = Stopwatch()..start();
       final gemini = await _speakGemini(generation, cleaned, backendTimeout);
       if (gemini != null) return gemini;
-      final cached = await _cache.get(cacheKey(cleaned, voice: voice));
+      if (generation != _generation) return _cancelled(cleaned);
+      final cached = await _readForPlayback(
+        cacheKey(cleaned, voice: voice),
+        elapsed,
+      );
       if (generation != _generation) return _cancelled(cleaned);
       if (cached != null) {
         return await _playAudio(generation, cleaned, cached, fromCache: true);
@@ -498,7 +526,7 @@ class VoicePlaybackService {
       sessionOutcome: sessionOutcome,
       voice: voice,
       // Có Gemini stream → không bắt Backend tổng hợp Edge kèm câu hỏi (tránh
-      // chạm backendTimeout 2.5s). Gemini lỗi thì mới gọi Edge riêng bên dưới.
+      // chạm backendTimeout). Gemini lỗi thì mới gọi Edge riêng bên dưới.
       includeAudio: _streaming == null,
     );
     try {
@@ -531,7 +559,7 @@ class VoicePlaybackService {
       sessionOutcome: sessionOutcome,
       voice: voice,
       // Có Gemini stream → không bắt Backend tổng hợp Edge kèm câu hỏi (tránh
-      // chạm backendTimeout 2.5s). Gemini lỗi thì mới gọi Edge riêng bên dưới.
+      // chạm backendTimeout). Gemini lỗi thì mới gọi Edge riêng bên dưới.
       includeAudio: _streaming == null,
     );
     final fallback = normalizeText(fallbackText);
@@ -582,7 +610,16 @@ class VoicePlaybackService {
       if (gemini != null) {
         return CheckInPromptPlayback(prompt: entry.prompt, playback: gemini);
       }
-      var cached = await _cache.get(cacheKey(entry.text, voice: voice));
+      if (generation != _generation) {
+        return CheckInPromptPlayback(
+          prompt: entry.prompt,
+          playback: _cancelled(entry.text),
+        );
+      }
+      var cached = await _readForPlayback(
+        cacheKey(entry.text, voice: voice),
+        elapsed,
+      );
       final remaining = (_streaming?.lastFailureWasAfterStart == true)
           ? backendTimeout
           : backendTimeout - elapsed.elapsed;
@@ -627,6 +664,7 @@ class VoicePlaybackService {
   /// Dừng mọi giọng đọc. BẮT BUỘC gọi trước khi mở mic (không đè nhau).
   Future<void> stop() async {
     _generation++;
+    _cancelCacheRead();
     _speaking = false;
     // Màn cũ bị hủy sau khi chuyển trang không được ngắt loa của màn mới.
     if (!identical(_active, this)) return;
@@ -649,6 +687,7 @@ class VoicePlaybackService {
   /// rồi mới dừng câu cũ → câu mới thay câu cũ, không phát chồng.
   Future<int> _beginTurn() async {
     final generation = ++_generation;
+    _cancelCacheRead();
     _speaking = true;
     // Cả app chỉ 1 giọng Melbel tại một thời điểm: màn khác đang đọc thì dừng.
     final previous = _active;
@@ -759,6 +798,20 @@ class VoicePlaybackService {
     }();
   }
 
+  /// Gộp prompt check-in kép thành 1 câu ngắn gọn cho phiên cuối của bước (#188).
+  @visibleForTesting
+  static String condenseDoubleCheckInPrompt(String text) {
+    final lower = text.toLowerCase();
+    final isDouble = lower.contains('tách riêng xác nhận') ||
+        (lower.contains('xác nhận kết quả phiên') &&
+            (lower.contains('toàn bộ bước') ||
+                lower.contains('đầu ra của bước')));
+    if (isDouble) {
+      return 'Phiên cuối xong rồi. Bạn làm xong bước này chưa?';
+    }
+    return text;
+  }
+
   Future<_PromptEntry?> _fetchPrompt(Map<String, dynamic> body) {
     final key = jsonEncode(body);
     final cached = _promptCache[key];
@@ -775,8 +828,10 @@ class VoicePlaybackService {
         final prompt = Map<String, dynamic>.from(
           data['prompt'] as Map? ?? const <String, dynamic>{},
         );
-        final text = normalizeText(prompt['prompt_text'] as String? ?? '');
-        if (text.isEmpty) return null;
+        final rawPromptText =
+            normalizeText(prompt['prompt_text'] as String? ?? '');
+        if (rawPromptText.isEmpty) return null;
+        final text = condenseDoubleCheckInPrompt(rawPromptText);
         final voice = body['voice'] as String?;
         final audio = _decode(data['audio_base64'], data['audio_mime_type']);
         if (audio != null) {

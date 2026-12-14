@@ -506,6 +506,8 @@ void main() {
     await tester.pump();
 
     expect(find.text('Chọn kết quả phiên vừa rồi nhé.'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('checkin-more-menu')));
+    await tester.pumpAndSettle();
     expect(
       find.byWidgetPredicate(
         (w) => w is Text && (w.data == 'Nghe lại' || w.data == 'Dừng đọc'),
@@ -514,6 +516,8 @@ void main() {
     );
     expect(find.text('Sửa giờ'), findsOneWidget);
     expect(find.byTooltip('Sửa thời gian thực tế'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 
@@ -606,10 +610,10 @@ void main() {
     expect(find.byType(FocusSessionSummaryCard), findsOneWidget);
     expect(find.byType(FocusInfoCard), findsOneWidget);
     expect(find.text('Nhắc chuẩn bị lúc 08:45'), findsOneWidget);
-    expect(find.text('Bắt đầu · 25p'), findsOneWidget);
-    expect(find.text('Khởi động'), findsOneWidget);
-    expect(find.text('Xem màn khóa'), findsOneWidget);
-    expect(find.text('Xem phiên'), findsOneWidget);
+    expect(find.text('Khởi động 2 phút'), findsOneWidget);
+    expect(find.text('Bắt đầu phiên chính'), findsOneWidget);
+    expect(find.text('Xem màn khóa'), findsNothing);
+    expect(find.text('Xem phiên'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

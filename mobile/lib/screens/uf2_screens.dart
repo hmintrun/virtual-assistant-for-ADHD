@@ -8,8 +8,10 @@ import '../core/theme.dart';
 import '../core/responsive_layout.dart';
 import '../services/voice_playback_service.dart';
 import '../models/focus_session_model.dart';
+import '../models/task_model.dart';
 import '../providers/focus_provider.dart';
 import '../providers/task_provider.dart';
+import '../services/candidate_timing.dart';
 import '../widgets/calendar_fallback.dart';
 import '../widgets/melbel_ui.dart';
 import '../widgets/melbel_context_scene.dart';
@@ -829,6 +831,7 @@ class FeasibilityScreen extends StatefulWidget {
     this.deadlineUnavailableReason,
     this.breakdown,
     this.breakdownSummaryLines = const [],
+    this.constraintReason,
     this.earliestFeasibleEndAt,
     this.suggestedExtraFreeMinutesPerDay,
     this.canConfirmPartial = false,
@@ -847,6 +850,7 @@ class FeasibilityScreen extends StatefulWidget {
   final String? deadlineUnavailableReason;
   final Map<String, dynamic>? breakdown;
   final List<String> breakdownSummaryLines;
+  final String? constraintReason;
   final DateTime? earliestFeasibleEndAt;
   final int? suggestedExtraFreeMinutesPerDay;
   final bool canConfirmPartial;
@@ -901,29 +905,21 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
     final availSec = widget.availableSeconds ??
         (netSeconds is num ? netSeconds.toInt() : null);
     final defSec = widget.deficitSeconds;
-    final hasRoundingMismatch = reqSec != null &&
-        availSec != null &&
-        defSec != null &&
-        defSec > 0 &&
-        widget.requiredMinutes != null &&
-        available != null &&
-        deficit != null &&
-        (widget.requiredMinutes! - available != deficit);
-    final summary = hasRoundingMismatch
-        ? [
-            'Cần ${_formatExactDuration(reqSec)}',
-            'Rảnh ${_formatExactDuration(availSec)}',
-            'Thiếu ${_formatExactDuration(defSec)}',
-          ]
-        : [
-            if (widget.requiredMinutes != null) 'Cần ${widget.requiredMinutes} phút',
-            if (available != null) 'Rảnh $available phút',
-            if (deficit != null && deficit > 0) 'Thiếu $deficit phút',
-          ];
+    String? exact(int? seconds, int? minutes) => seconds != null
+        ? _formatExactDuration(seconds)
+        : minutes == null ? null : '$minutes phút';
+    final requiredLabel = exact(reqSec, widget.requiredMinutes);
+    final availableLabel = exact(availSec, available);
+    final missingLabel = (defSec ?? deficit ?? 0) > 0 ? exact(defSec, deficit) : null;
+    final summary = [
+      if (requiredLabel != null) 'Cần $requiredLabel',
+      if (availableLabel != null) 'Rảnh $availableLabel',
+      if (missingLabel != null) 'Thiếu $missingLabel',
+    ];
     final availabilityHints = [
       if (dailyExtra != null && dailyExtra > 0)
         'Thêm khoảng $dailyExtra phút rảnh/ngày',
-      if (deficit != null && deficit > 0) 'Tổng thiếu $deficit phút',
+      if (missingLabel != null) 'Tổng thiếu $missingLabel',
     ];
     final keepSubtitle = widget.canConfirmPartial
         ? (widget.scheduledSessionCount > 0
@@ -1006,6 +1002,8 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
                 ),
                 const SizedBox(height: 12),
               ],
+              if (widget.constraintReason case final reason?)
+                Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(reason)),
               const MelbelSectionHeader('Chọn cách điều chỉnh'),
               for (final (option, label, subtitle, icon) in options) ...[
                 Column(
@@ -1224,6 +1222,17 @@ class _ExtendTimeScreenState extends State<ExtendTimeScreen> {
 // D-26: PHƯƠNG ÁN CHƯA XÁC NHẬN ĐƯỢC GIỮ NGUYÊN (UNCONFIRMED PLAN KEPT)
 // ============================================================================
 
+String _unconfirmedReason(Map<String, dynamic> feasibility) {
+  final budget = CandidateBudget(feasibility);
+  final reason = budget.reason;
+  if (reason == null) return 'Chưa thể xếp lịch với giờ rảnh hiện tại';
+  if (budget.missing > 0 && feasibility['available_seconds'] == null &&
+      feasibility['blocking_reasons'] == null) {
+    return 'Còn thiếu ${CandidateTiming.label(budget.missing)} trước hạn — bạn có thể nới hạn hoặc giảm phạm vi sau.';
+  }
+  return reason;
+}
+
 class UnconfirmedPlanScreen extends StatelessWidget {
   const UnconfirmedPlanScreen({super.key});
 
@@ -1233,18 +1242,11 @@ class UnconfirmedPlanScreen extends StatelessWidget {
     final candidate = task.candidate;
     final displayTitle = task.title.isEmpty ? 'Công việc' : task.title;
     final sessionCount = candidate?.sessions.length ?? 0;
-    final deficit = candidate?.feasibility['deficit_seconds'] as int? ?? 0;
-    final unscheduled =
-        candidate?.feasibility['unscheduled_seconds'] as int? ?? 0;
     final feasibilityText = candidate == null
         ? 'Chưa có phương án'
         : candidate.isFeasible
             ? 'Có thể xếp lịch'
-            : deficit > 0
-                ? 'Còn thiếu ${(deficit / 60).ceil()} phút trước hạn — bạn có thể nới hạn hoặc giảm phạm vi sau.'
-                : unscheduled > 0
-                    ? 'Còn ${(unscheduled / 60).ceil()} phút chưa xếp vào giờ rảnh — lịch chính thức chưa thay đổi.'
-                    : 'Chưa thể xếp lịch với giờ rảnh hiện tại';
+            : _unconfirmedReason(candidate.feasibility);
 
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
@@ -1369,7 +1371,46 @@ class UnconfirmedPlanScreen extends StatelessWidget {
 class PlanLockedScreen extends StatelessWidget {
   const PlanLockedScreen({super.key});
 
-  Future<void> _startFirstSession(BuildContext context) async {
+  static ({List<StepModel> steps, List<SessionModel> sessions})
+      _effectiveConfirmedParts(
+    TaskProvider taskProvider,
+    TaskModel? task,
+  ) {
+    final steps = task?.steps ?? const <StepModel>[];
+    final sessions = task?.sessions ?? const <SessionModel>[];
+    if (sessions.isNotEmpty) {
+      return (steps: steps, sessions: sessions);
+    }
+    final candidate = taskProvider.candidate;
+    if (candidate == null || candidate.sessions.isEmpty) {
+      return (steps: steps, sessions: sessions);
+    }
+    final resolvedSteps = steps.isNotEmpty
+        ? steps
+        : [
+            for (final raw in candidate.steps)
+              StepModel.fromJson({
+                ...raw,
+                if (raw['step_id'] == null && raw['client_step_key'] != null)
+                  'step_id': raw['client_step_key'],
+                if (raw['task_id'] == null && task != null)
+                  'task_id': task.taskId,
+              }),
+          ];
+    final resolvedSessions = [
+      for (final raw in candidate.sessions)
+        SessionModel.fromJson({
+          ...raw,
+          if (raw['session_id'] == null && raw['client_session_key'] != null)
+            'session_id': raw['client_session_key'],
+          if (raw['step_id'] == null && raw['client_step_key'] != null)
+            'step_id': raw['client_step_key'],
+        }),
+    ];
+    return (steps: resolvedSteps, sessions: resolvedSessions);
+  }
+
+  static Future<void> _startFirstSession(BuildContext context) async {
     final focus = context.read<FocusProvider>();
     if (focus.isActiveRun || focus.hasUnfinishedServerRun) {
       showMelbelSnackBar(
@@ -1384,11 +1425,12 @@ class PlanLockedScreen extends StatelessWidget {
     }
     final taskProvider = context.read<TaskProvider>();
     final task = taskProvider.confirmedTask;
-    if (task == null || task.sessions.isEmpty) {
+    final resolved = _effectiveConfirmedParts(taskProvider, task);
+    if (task == null || resolved.sessions.isEmpty) {
       showMelbelSnackBar(context, 'Chưa có phiên đầu tiên trong lịch.');
       return;
     }
-    final session = task.sessions.first;
+    final session = resolved.sessions.first;
     if (session.scheduledStart
         .toLocal()
         .isAfter(DateTime.now().add(const Duration(minutes: 15)))) {
@@ -1396,18 +1438,21 @@ class PlanLockedScreen extends StatelessWidget {
       return;
     }
     final matchingSteps =
-        task.steps.where((step) => step.stepId == session.stepId);
+        resolved.steps.where((step) => step.stepId == session.stepId);
     final step = matchingSteps.isNotEmpty
         ? matchingSteps.first
-        : (task.steps.isEmpty ? null : task.steps.first);
+        : (resolved.steps.isEmpty ? null : resolved.steps.first);
     final focusSession = FocusSessionInfo(
       sessionId: session.sessionId,
       scheduleRevision: session.scheduleRevision,
-      isLastSessionOfStep: !task.sessions.any((other) =>
+      isLastSessionOfStep: !resolved.sessions.any((other) =>
           other.stepId == session.stepId &&
           other.status == 'scheduled' &&
           other.scheduledStart.isAfter(session.scheduledStart)),
-      taskTitle: taskProvider.title,
+      taskTitle: TaskProvider.conciseDraftTitle(
+        taskProvider.title,
+        taskProvider.inputText,
+      ),
       stepTitle: step?.title ?? 'Bước hiện tại',
       expectedOutput:
           matchingSteps.isNotEmpty ? matchingSteps.first.expectedOutput : null,
@@ -1434,18 +1479,14 @@ class PlanLockedScreen extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textTheme = Theme.of(context).textTheme;
     final confirmedTask = task.confirmedTask;
-    final title = (confirmedTask?.title ?? task.title).trim();
-    final input = task.inputText.trim();
-    final firstSentence = input.split(RegExp(r'[.!?](?:\s|$)')).first.trim();
-    final displayTitle = title.isEmpty
-        ? 'Công việc'
-        : input.startsWith(title) &&
-                firstSentence.isNotEmpty &&
-                firstSentence.length < title.length
-            ? firstSentence
-            : title;
-    final confirmedSessions = confirmedTask?.sessions ?? const [];
-    final confirmedSteps = confirmedTask?.steps ?? const [];
+    final rawTitle = (confirmedTask?.title ?? task.title).trim();
+    final conciseTitle =
+        TaskProvider.conciseDraftTitle(rawTitle, task.inputText.trim());
+    final displayTitle = conciseTitle.isEmpty ? 'Công việc' : conciseTitle;
+    final effectiveParts =
+        PlanLockedScreen._effectiveConfirmedParts(task, confirmedTask);
+    final confirmedSessions = effectiveParts.sessions;
+    final confirmedSteps = effectiveParts.steps;
     final firstSession = confirmedSessions.firstOrNull;
     final firstStep = firstSession == null
         ? confirmedSteps.firstOrNull
@@ -1540,9 +1581,7 @@ class PlanLockedScreen extends StatelessWidget {
                             ? null
                             : () => MainShellScreen.returnHome(context,
                                 tabIndex: 1))
-                        : () {
-                            MainShellScreen.returnHome(context);
-                          },
+                        : () => MainShellScreen.returnHome(context),
                   ),
                 ],
               ),
@@ -1947,8 +1986,7 @@ class SessionReminderScreen extends StatelessWidget {
                   icon: Icons.play_arrow_rounded,
                   onPressed: session == null
                       ? () => _open(context, const PlanOverviewScreen())
-                      : () =>
-                          const PlanLockedScreen()._startFirstSession(context)),
+                      : () => PlanLockedScreen._startFirstSession(context)),
               const SizedBox(height: 10),
               SecondaryCta(
                   label: 'Để sau',

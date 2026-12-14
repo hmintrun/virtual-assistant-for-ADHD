@@ -69,6 +69,7 @@ class PlanVoiceSummary {
     DateTime? deadline,
     required bool feasible,
     int? deficitMinutes,
+    String? constraintReason,
     DateTime? now,
   }) {
     final clock = now ?? DateTime.now();
@@ -107,9 +108,9 @@ class PlanVoiceSummary {
       parts.add('Bạn thấy ổn không?');
     } else {
       final deficit = deficitMinutes ?? 0;
-      parts.add(deficit > 0
+      parts.add(constraintReason ?? (deficit > 0
           ? 'Còn thiếu khoảng $deficit phút trước hạn, mình nới hạn hoặc thêm giờ rảnh nhé?'
-          : 'Mình chưa chắc lịch này vừa trước hạn, mình cùng kiểm tra lại nhé?');
+          : 'Mình chưa chắc lịch này vừa trước hạn, mình cùng kiểm tra lại nhé?'));
     }
     return _capForTts(
       parts.join(' '),
@@ -125,6 +126,7 @@ class PlanVoiceSummary {
     DateTime? deadline,
     List<({DateTime start, DateTime end})> slots = const [],
     bool hasAvailability = false,
+    String? availabilityQuestion,
     String? reviewQuestion,
     List<String> reviewQuestions = const [],
     bool isFeasibilityAdjustment = false,
@@ -159,7 +161,7 @@ class PlanVoiceSummary {
     final missing = [
       if (cleanTitle.isEmpty) 'tên công việc',
       if (cleanScope.isEmpty) 'phạm vi',
-      if (slots.isEmpty && !hasAvailability) 'giờ rảnh',
+      if (slots.isEmpty && !hasAvailability && availabilityQuestion == null) 'giờ rảnh',
       if (deadline == null) 'hạn chót',
     ];
     final missingFields = <String>{
@@ -180,18 +182,23 @@ class PlanVoiceSummary {
       [reviewQuestion ?? '', ...reviewQuestions],
       missingFields: missingFields,
     );
+    if (availabilityQuestion != null) {
+      parts.add(availabilityQuestion);
+      questions.removeWhere((q) => q == availabilityQuestion);
+    }
     parts.addAll(questions);
     final readyPrompt = isFeasibilityAdjustment
         ? (hasPendingChanges
             ? 'Mình đã cập nhật thông tin mới. Bạn bấm Tạo phương án để kiểm tra lại xem lịch đã đủ giờ chưa nhé.'
             : 'Bạn thêm giờ rảnh hoặc chỉnh phạm vi rồi bấm Tạo phương án để kiểm tra lại lịch nhé.')
         : 'Đã đủ thông tin. Bạn bấm Tạo phương án, hoặc chạm Chỉnh sửa rồi nói thêm với mình nhé.';
-    parts.add(missing.isEmpty && questions.isEmpty
+    parts.add(missing.isEmpty && questions.isEmpty && availabilityQuestion == null
         ? readyPrompt
         : 'Bạn sửa tay ở trên, hoặc chạm Chỉnh sửa rồi nói với mình nhé.');
     return _capForTts(
       parts.join(' '),
       priorityPrefixes: [
+        if (availabilityQuestion != null) availabilityQuestion,
         ...questions,
         'Bạn còn thiếu ',
         'Hạn chót ',
@@ -346,6 +353,7 @@ class PlanVoiceSummary {
         after,
     required bool feasible,
     int? deficitMinutes,
+    String? constraintReason,
     DateTime? deadline,
     DateTime? previousDeadline,
     DateTime? now,
@@ -439,9 +447,9 @@ class PlanVoiceSummary {
       parts.add('Bạn thấy ổn không?');
     } else {
       final deficit = deficitMinutes ?? 0;
-      parts.add(deficit > 0
+      parts.add(constraintReason ?? (deficit > 0
           ? 'Còn thiếu khoảng $deficit phút trước hạn, mình nới hạn hoặc thêm giờ rảnh nhé?'
-          : 'Mình chưa chắc lịch này vừa trước hạn, mình cùng kiểm tra lại nhé?');
+          : 'Mình chưa chắc lịch này vừa trước hạn, mình cùng kiểm tra lại nhé?'));
     }
     return _capForTts(
       parts.join(' '),

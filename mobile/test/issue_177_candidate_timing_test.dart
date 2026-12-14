@@ -605,7 +605,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Bắt đầu · 45p'), findsOneWidget);
+    expect(find.text('Khởi động 2 phút'), findsOneWidget);
+    expect(find.text('Bắt đầu phiên chính'), findsOneWidget);
+    expect(find.textContaining('45'), findsWidgets);
     expect(find.textContaining('41'), findsNothing);
 
     await tester.pumpWidget(

@@ -501,6 +501,14 @@ class FocusProvider extends ChangeNotifier {
   bool get startRequiresReplan => _runError != null && _startRequiresReplan;
   bool _startRequiresReplan = false;
 
+  void clearRunError({bool notify = true}) {
+    if (_runError == null && _runErrorCode == null && !_startRequiresReplan) {
+      return;
+    }
+    _clearRunError();
+    if (notify) _notify();
+  }
+
   void _clearRunError({bool clearBlockingRun = false}) {
     _runError = null;
     _runErrorCode = null;
@@ -808,6 +816,7 @@ class FocusProvider extends ChangeNotifier {
       needsEndSync || hasOpenCheckIn || hasPendingCheckInResponse;
   final Set<String> _answeredCheckInIds = <String>{};
   FocusStage _stage = FocusStage.ended;
+  DateTime? _naturalEndAt;
   FocusStage _resumeStage = FocusStage.active;
   List<SessionSegmentModel> _segments = const [];
   int _segmentIndex = 0;
@@ -924,6 +933,11 @@ class FocusProvider extends ChangeNotifier {
 
   FocusSessionInfo? get session => _session;
   FocusStage get stage => _stage;
+
+  /// Mốc phiên gần nhất tự hết giờ (không phải người dùng giữ nút kết thúc).
+  /// Màn check-in dùng mốc này để rung chuông hết phiên (#203).
+  DateTime? get naturalEndAt => _naturalEndAt;
+  DateTime get runClockNow => _clockSync?.nowAdjusted() ?? _clock.now();
   FocusStage get resumeStage => _resumeStage;
   List<ThoughtRecord> get thoughts => List.unmodifiable(_thoughts);
 
@@ -995,6 +1009,7 @@ class FocusProvider extends ChangeNotifier {
     if (_disposed || generation != _restoreGeneration) return;
     final json = await _repository.loadActiveRun();
     if (_disposed || generation != _restoreGeneration) return;
+    _naturalEndAt = null;
     if (json == null) {
       final nativeRunId = nativeRecovery?.runId;
       final nativeCheckInPending =
@@ -1316,6 +1331,7 @@ class FocusProvider extends ChangeNotifier {
     if (isActiveRun || hasUnfinishedServerRun || _runCommandBusy) return;
     _restoreGeneration++;
     _handoffFromRunId = continueImmediately ? _focusOwnerId : null;
+    _naturalEndAt = null;
     _checkInExpiryTicker?.cancel();
     _checkInExpiryTicker = null;
     _lastRunEndsAt = null;
@@ -1369,7 +1385,16 @@ class FocusProvider extends ChangeNotifier {
     _setStage(FocusStage.microTask);
   }
 
+  bool _microTaskElapsedReady = false;
+
+  bool consumeMicroTaskElapsedReady() {
+    if (!_microTaskElapsedReady) return false;
+    _microTaskElapsedReady = false;
+    return true;
+  }
+
   void skipMicroTask() {
+    _microTaskElapsedReady = false;
     microTaskTimer.stop();
     _setStage(FocusStage.ready);
   }
@@ -1382,6 +1407,7 @@ class FocusProvider extends ChangeNotifier {
         !canStartMicroTask) {
       return;
     }
+    _microTaskElapsedReady = false;
     microTaskTimer.start(2 * 60);
     _notify();
   }
@@ -1391,6 +1417,7 @@ class FocusProvider extends ChangeNotifier {
       return;
     }
     _stage = FocusStage.ready;
+    _microTaskElapsedReady = true;
     _notify();
   }
 
@@ -1398,6 +1425,7 @@ class FocusProvider extends ChangeNotifier {
   /// Náº¿u Ä‘áº¿n trÆ°á»›c hoáº·c trá»… trong vÃ²ng 15 phÃºt (<= 15m), cho phÃ©p báº¯t Ä‘áº§u phiÃªn bÃ¬nh thÆ°á»ng.
   /// Náº¿u trá»… quÃ¡ 15 phÃºt (> 15m), chuyá»ƒn sang tráº¡ng thÃ¡i lateStart Ä‘á»ƒ ngÆ°á»i dÃ¹ng xÃ¡c nháº­n.
   Future<void> startRun() async {
+    _microTaskElapsedReady = false;
     final session = _session;
     if (session == null) return;
     final now = _clock.now();
@@ -1730,6 +1758,12 @@ class FocusProvider extends ChangeNotifier {
       }
     }
     _stage = FocusStage.ended;
+    // Khôi phục phiên muộn không tạo ra một lần hết giờ mới. Báo cho
+    // màn đang mở ngay, không chờ đồng bộ /end và tải check-in.
+    _naturalEndAt = awaitCheckIn && endReasonOverride != 'user_stopped'
+        ? endedAtOverride ?? _runEndsAt ?? runClockNow
+        : null;
+    if (_naturalEndAt != null) _notify();
     var preserveCheckIn = awaitCheckIn;
     if (awaitCheckIn && endReasonOverride == 'user_stopped' && _usesNativeFocus) {
       final owner = _focusOwnerId;

@@ -6391,6 +6391,7 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
   DateTime? deadline,
   DateTime? initialStart,
   DateTime? initialEnd,
+  DateTime? preferredDay,
   bool hasExistingSlots = false,
   String title = 'Thêm khung giờ rảnh',
   String confirmLabel = 'Thêm khung giờ',
@@ -6400,6 +6401,7 @@ Future<({DateTime start, DateTime end})?> showMelbelAvailabilityRangeSheet({
     deadline: deadline,
     initialStart: initialStart,
     initialEnd: initialEnd,
+    preferredDay: preferredDay,
     hasExistingSlots: hasExistingSlots,
     title: title,
     confirmLabel: confirmLabel,
@@ -6416,6 +6418,7 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
   DateTime? deadline,
   DateTime? initialStart,
   DateTime? initialEnd,
+  DateTime? preferredDay,
   bool hasExistingSlots = false,
   String title = 'Thêm khung giờ rảnh',
   String confirmLabel = 'Thêm khung giờ',
@@ -6428,6 +6431,74 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
   final today = DateUtils.dateOnly(now);
   final tomorrow = today.add(const Duration(days: 1));
   final deadlineLocal = deadline?.toLocal();
+  final prefDay =
+      preferredDay == null ? null : DateUtils.dateOnly(preferredDay);
+  final hasValidPreferredDay = prefDay != null &&
+      !prefDay.isBefore(today) &&
+      (deadlineLocal == null ||
+          !prefDay.isAfter(DateUtils.dateOnly(deadlineLocal)));
+
+  bool fitsDeadline(DateTime end) =>
+      deadlineLocal == null || !end.isAfter(deadlineLocal);
+
+  ({TimeOfDay start, TimeOfDay end}) defaultTimesForDay(DateTime day) {
+    if (day == today) {
+      final candidates = [
+        (const TimeOfDay(hour: 19, minute: 30), const TimeOfDay(hour: 21, minute: 30)),
+        (const TimeOfDay(hour: 14, minute: 0), const TimeOfDay(hour: 16, minute: 0)),
+        (const TimeOfDay(hour: 9, minute: 0), const TimeOfDay(hour: 11, minute: 0)),
+      ];
+      for (final (s, e) in candidates) {
+        final sDt = DateTime(day.year, day.month, day.day, s.hour, s.minute);
+        final eDt = DateTime(day.year, day.month, day.day, e.hour, e.minute);
+        if (sDt.isAfter(now) && fitsDeadline(eDt)) {
+          return (start: s, end: e);
+        }
+      }
+      if (deadlineLocal != null &&
+          DateUtils.isSameDay(deadlineLocal, today) &&
+          deadlineLocal.isAfter(now)) {
+        final dlMin = deadlineLocal.hour * 60 + deadlineLocal.minute;
+        final minStart = ((now.hour * 60 + now.minute + 15) ~/ 5) * 5;
+        var sMin = math.max(minStart, math.max(0, dlMin - 120));
+        if (sMin >= dlMin) sMin = math.max(0, dlMin - 30);
+        if (dlMin > sMin) {
+          return (
+            start: TimeOfDay(hour: (sMin ~/ 60).clamp(0, 23), minute: sMin % 60),
+            end: TimeOfDay(hour: (dlMin ~/ 60).clamp(0, 23), minute: dlMin % 60),
+          );
+        }
+      }
+      return (
+        start: const TimeOfDay(hour: 19, minute: 30),
+        end: const TimeOfDay(hour: 21, minute: 30),
+      );
+    }
+
+    final futureCandidates = [
+      (const TimeOfDay(hour: 9, minute: 0), const TimeOfDay(hour: 11, minute: 0)),
+      (const TimeOfDay(hour: 14, minute: 0), const TimeOfDay(hour: 16, minute: 0)),
+    ];
+    for (final (s, e) in futureCandidates) {
+      final eDt = DateTime(day.year, day.month, day.day, e.hour, e.minute);
+      if (fitsDeadline(eDt)) {
+        return (start: s, end: e);
+      }
+    }
+    if (deadlineLocal != null && DateUtils.isSameDay(deadlineLocal, day)) {
+      var dlMin = deadlineLocal.hour * 60 + deadlineLocal.minute;
+      if (dlMin < 15) dlMin = 15;
+      final sMin = math.max(0, dlMin - 120);
+      return (
+        start: TimeOfDay(hour: (sMin ~/ 60).clamp(0, 23), minute: sMin % 60),
+        end: TimeOfDay(hour: (dlMin ~/ 60).clamp(0, 23), minute: dlMin % 60),
+      );
+    }
+    return (
+      start: const TimeOfDay(hour: 9, minute: 0),
+      end: const TimeOfDay(hour: 11, minute: 0),
+    );
+  }
 
   late DateTime selectedDay;
   late TimeOfDay startTime;
@@ -6448,14 +6519,16 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
     selectedDay = DateUtils.dateOnly(sLocal);
     startTime = TimeOfDay.fromDateTime(sLocal);
     endTime = TimeOfDay.fromDateTime(eLocal);
+  } else if (hasValidPreferredDay) {
+    selectedDay = prefDay;
+    final defaults = defaultTimesForDay(selectedDay);
+    startTime = defaults.start;
+    endTime = defaults.end;
   } else {
     final tonightStart = DateTime(today.year, today.month, today.day, 19, 30);
     final tonightEnd = DateTime(today.year, today.month, today.day, 21, 30);
     final tomorrowEnd =
         DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 11, 0);
-
-    bool fitsDeadline(DateTime end) =>
-        deadlineLocal == null || !end.isAfter(deadlineLocal);
 
     if (tonightStart.isAfter(now) && fitsDeadline(tonightEnd)) {
       selectedDay = today;
@@ -6496,6 +6569,33 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
       selectedDay = tomorrow;
       startTime = const TimeOfDay(hour: 9, minute: 0);
       endTime = const TimeOfDay(hour: 11, minute: 0);
+    }
+  }
+
+  void selectDay(DateTime day) {
+    selectedDay = day;
+    if (needsEnd) return;
+    final candidateStart = DateTime(
+      day.year,
+      day.month,
+      day.day,
+      startTime.hour,
+      startTime.minute,
+    );
+    final candidateEnd = DateTime(
+      day.year,
+      day.month,
+      day.day,
+      endTime.hour,
+      endTime.minute,
+    );
+    final currentCheck = DateTime.now();
+    if (!candidateEnd.isAfter(candidateStart) ||
+        !candidateEnd.isAfter(currentCheck) ||
+        !fitsDeadline(candidateEnd)) {
+      final defaults = defaultTimesForDay(day);
+      startTime = defaults.start;
+      endTime = defaults.end;
     }
   }
 
@@ -6616,7 +6716,9 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
                     ? 'Thời lượng: $durationRem phút'
                     : 'Thời lượng: $durationHours giờ $durationRem phút';
 
-        final isCustomDay = selectedDay != today && selectedDay != tomorrow;
+        final isCustomDay = selectedDay != today &&
+            selectedDay != tomorrow &&
+            (!hasValidPreferredDay || selectedDay != prefDay);
         final effectiveConfirmLabel = repeatDaily && expandedSlots.length > 1
             ? 'Thêm ${expandedSlots.length} khung giờ'
             : confirmLabel;
@@ -6659,12 +6761,22 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
                     spacing: 8,
                     runSpacing: 4,
                     children: [
+                      if (hasValidPreferredDay &&
+                          prefDay != today &&
+                          prefDay != tomorrow)
+                        ChoiceChip(
+                          key: const ValueKey('availability-preferred-day-chip'),
+                          label: Text('Ngày đã chọn (${shortDate(prefDay)})'),
+                          selected: selectedDay == prefDay,
+                          onSelected: (_) =>
+                              setSheetState(() => selectDay(prefDay)),
+                        ),
                       for (final dayOption in [today, tomorrow])
                         ChoiceChip(
                           label: Text(formatDateChip(dayOption)),
                           selected: selectedDay == dayOption,
                           onSelected: (_) =>
-                              setSheetState(() => selectedDay = dayOption),
+                              setSheetState(() => selectDay(dayOption)),
                         ),
                       ActionChip(
                         avatar:
@@ -6687,7 +6799,7 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
                           );
                           if (pickedDay != null && context.mounted) {
                             setSheetState(
-                              () => selectedDay = DateUtils.dateOnly(pickedDay),
+                              () => selectDay(DateUtils.dateOnly(pickedDay)),
                             );
                           }
                         },

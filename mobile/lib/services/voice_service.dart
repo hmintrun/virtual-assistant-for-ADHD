@@ -22,16 +22,22 @@ class VoiceTranscriptionResult {
     required this.text,
     this.inputSource = 'voice',
     this.lowConfidence = false,
+    this.halfComplete = false,
     this.thoughtId,
   });
 
   final String text;
   final String inputSource;
   final bool lowConfidence;
+  final bool halfComplete;
   final String? thoughtId;
 
   factory VoiceTranscriptionResult.fromJson(Map<String, dynamic> json) {
+    final hint = json['checkin_hint'];
     return VoiceTranscriptionResult(
+      halfComplete: json['low_confidence'] != true &&
+          hint is Map && hint['session_outcome'] == 'partial' &&
+          hint['completed_percent'] == 50 && hint['remaining_percent'] == 50,
       text: (json['text'] as String?)?.trim() ?? '',
       inputSource: json['input_source'] as String? ?? 'voice',
       lowConfidence: json['low_confidence'] == true,

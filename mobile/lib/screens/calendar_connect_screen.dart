@@ -43,6 +43,14 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
   bool _waitingForBrowser = false;
   bool _needsReconnect = false;
   String? _error;
+
+  static bool _looksLikeReconnectError(String? message) {
+    final lower = (message ?? '').toLowerCase();
+    return lower.contains('kết nối lại') ||
+        lower.contains('hết hạn') ||
+        lower.contains('cấp lại quyền') ||
+        lower.contains('reconnect');
+  }
   CalendarConnection? _connection;
   List<CalendarItem> _calendars = const [];
   Set<String> _selectedReadIds = {};
@@ -458,7 +466,8 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
                     Wrap(
                       spacing: 8,
                       children: [
-                        if (_needsReconnect)
+                        if (_needsReconnect ||
+                            _looksLikeReconnectError(_error))
                           TextButton.icon(
                             icon: const Icon(Icons.link_rounded),
                             onPressed: _working ? null : _connect,
@@ -690,7 +699,9 @@ class _CalendarConnectScreenState extends State<CalendarConnectScreen>
         const MelbelFlatDivider(),
       ] else if (syncError != null)
         Text(syncError),
-      if (syncError != null && !_needsReconnect)
+      if (syncError != null &&
+          !_needsReconnect &&
+          !_looksLikeReconnectError(_error))
         TextButton.icon(
           icon: const Icon(Icons.link_rounded),
           onPressed: _working ? null : _connect,

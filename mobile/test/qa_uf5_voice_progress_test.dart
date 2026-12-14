@@ -8,12 +8,30 @@ import 'package:proplan_va/repositories/local_run_repository.dart';
 import 'package:proplan_va/screens/focus_review_screens.dart';
 import 'package:proplan_va/screens/focus_screen.dart';
 import 'package:proplan_va/services/voice_service.dart';
+import 'package:proplan_va/services/voice_playback_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _spoken = 'Mình mới làm xong một nửa, chưa có xong.';
 
+class _Playback extends Fake implements VoicePlaybackService {
+  final spoken = <String>[];
+  @override
+  bool get isSpeaking => false;
+  @override
+  Future<VoicePlaybackResult> speakText(String text, {String? voice}) async {
+    spoken.add(text);
+    return VoicePlaybackResult(VoicePlaybackSource.device, text: text);
+  }
+
+  @override
+  Future<void> stop() async {}
+  @override
+  Future<void> dispose() async {}
+}
+
 class _Focus extends FocusProvider {
-  _Focus() : super(repository: InMemoryRunRepository());
+  _Focus([VoicePlaybackService? playback])
+      : super(repository: InMemoryRunRepository(), voicePlayback: playback);
   final answers = <(String, String?, bool?)>[];
   @override
   bool get canAnswerCheckIn => true;
@@ -63,13 +81,13 @@ class _Speech extends Fake implements OnDeviceSpeechService {
   Future<void> cancel() async {}
 }
 
-Future<(_Focus, _Speech)> _show(WidgetTester tester) async {
+Future<(_Focus, _Speech)> _show(WidgetTester tester, [_Playback? playback]) async {
   SharedPreferences.setMockInitialValues({});
   tester.view.physicalSize = const Size(390, 845);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  final focus = _Focus();
+  final focus = _Focus(playback);
   final speech = _Speech();
   addTearDown(focus.dispose);
   await tester.pumpWidget(ChangeNotifierProvider<FocusProvider>.value(
@@ -84,6 +102,43 @@ Future<(_Focus, _Speech)> _show(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('#201 ambiguous final transcript asks once and never submits',
+      (tester) async {
+    final playback = _Playback();
+    final (focus, speech) = await _show(tester, playback);
+    await tester.tap(find.text('Nói'));
+    await tester.pumpAndSettle();
+    speech.emit('Mình có việc gấp', false);
+    await tester.pump();
+    expect(playback.spoken, isEmpty);
+    speech.emit('Gấp, chưa xong', true);
+    speech.emit('Mình có việc gấp', true);
+    await tester.pumpAndSettle();
+    expect(focus.answers, isEmpty);
+    expect(playback.spoken, [checkInVoiceRetryPrompt]);
+    expect(find.textContaining('Gấp, chưa xong'), findsOneWidget);
+  });
+
+  for (final words in [
+    'Mình làm được một nửa rồi.',
+    'Tôi hoàn thành 50%.',
+    'Mình hoàn thành năm mươi phần trăm'
+  ]) {
+    testWidgets('#206 xác nhận đúng 50% cho "$words"', (tester) async {
+      final (focus, speech) = await _show(tester);
+      await tester.tap(find.text('Nói'));
+      await tester.pumpAndSettle();
+      speech.emit(words, true);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Đã làm 50%'), findsOneWidget);
+      expect(find.text('Còn bao nhiêu việc?'), findsNothing);
+      expect(focus.answers, isEmpty);
+      await tester.tap(find.text('Ghi nhận tiến độ'));
+      await tester.pumpAndSettle();
+      expect(focus.answers, [('partial', 'Còn 50% công việc.', null)]);
+    });
+  }
+
   for (final words in [
     _spoken,
     'Mình mới làm xong một nửa chưa có xong',
@@ -173,7 +228,12 @@ void main() {
       expect(focus.answers, isEmpty);
       await tester.tap(find.text('Ghi nhận tiến độ'));
       await tester.pumpAndSettle();
-      expect(focus.answers, [('incomplete', choice, null)]);
+      expect(focus.answers, [
+        if (choice == 'Còn khoảng nửa')
+          ('partial', 'Còn 50% công việc.', null)
+        else
+          ('incomplete', choice, null),
+      ]);
     });
   }
 }

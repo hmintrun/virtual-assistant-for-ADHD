@@ -323,10 +323,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final Widget screen;
     if (task.candidate != null) {
       screen = const CandidateReviewScreen();
-    } else if (draft != null &&
-        (draft.stage != 'collecting' ||
-            draft.calendarSelections.isNotEmpty ||
-            draft.clarificationIssues.isNotEmpty)) {
+    } else if (draft != null ||
+        task.deadline != null ||
+        task.scope.trim().isNotEmpty ||
+        task.availabilitySlots.isNotEmpty) {
       screen = const TaskSummaryScreen();
     } else {
       screen = const TaskEntryScreen();
@@ -646,7 +646,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                   12,
                                   12,
                                 ),
-                                child: Column(
+                                child: Consumer<TaskProvider>(
+                                      builder: (context, task, _) => Column(
                                       crossAxisAlignment:
                                           CrossAxisAlignment.stretch,
                                       children: [
@@ -706,13 +707,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                                 minHeight: 44,
                                               ),
                                               padding: EdgeInsets.zero,
-                                              onPressed: context
-                                                      .read<TaskProvider>()
-                                                      .isApiBusy
+                                              onPressed: task.isApiBusy
                                                   ? null
                                                   : () async {
-                                                      final task = context.read<
-                                                          TaskProvider>();
                                                       try {
                                                         await task
                                                             .deleteCurrentDraft();
@@ -739,9 +736,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                                     CrossAxisAlignment.start,
                                                 children: [
                                                   Text(
-                                                    context
-                                                        .read<TaskProvider>()
-                                                        .title,
+                                                    task.title,
                                                     maxLines: 2,
                                                     overflow:
                                                         TextOverflow.ellipsis,
@@ -757,10 +752,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                                   ),
                                                   const SizedBox(height: 4),
                                                   Text(
-                                                    _draftStatusHint(
-                                                      context
-                                                          .read<TaskProvider>(),
-                                                    ),
+                                                    _draftStatusHint(task),
                                                     maxLines: 2,
                                                     overflow:
                                                         TextOverflow.ellipsis,
@@ -798,14 +790,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                           flatSpecStyle: true,
                                           backgroundColor: palette.sage,
                                           foregroundColor: palette.onSage,
-                                          onPressed: context
-                                                  .read<TaskProvider>()
-                                                  .isApiBusy
+                                          onPressed: task.isApiBusy
                                               ? null
                                               : _resumeDraft,
                                         ),
                                       ],
                                     ),
+                                  ),
                               ),
                             ],
                           ),
