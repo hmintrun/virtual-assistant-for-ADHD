@@ -463,6 +463,13 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         await _saveDraft(fromVoice: true);
         return;
       case PlanVoiceIntent.unclear:
+        if (!task.canPlan &&
+            RegExp(
+              r'^(?:hôm\s+nay|tối\s+nay|sáng\s+nay|chiều\s+nay|trưa\s+nay|ngày\s+mai|mai|sáng\s+mai|chiều\s+mai|tối\s+mai)[.!]?$',
+              caseSensitive: false,
+            ).hasMatch(transcript.trim())) {
+          break;
+        }
         await _say(PlanVoiceSummary.unclearPrompt);
         return;
       case PlanVoiceIntent.needsDetail:
@@ -735,11 +742,44 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     unawaited(_hush());
   }
 
-  DateTime? _suggestedStart(TaskProvider task) =>
-      task.hasAvailability || task.availabilityCleared || task.hasConflict
-          ? null
-          : availabilityStartHint(task.inputText,
-              now: _currentNow(), deadline: task.deadline);
+  // #206 Dùng mốc đã neo khi server nhận câu, không cộng lại độ trễ
+  // theo đồng hồ mỗi lần dựng màn hình. Chỉ hỗ trợ hiển thị, không ghi khung.
+  String? _pendingAvailabilityQuestion(TaskProvider task) {
+    if (task.hasAvailability || task.availabilityCleared || task.hasConflict) {
+      return null;
+    }
+    final pending = task.draft?.clarificationIssues.where((issue) =>
+        issue['blocking'] == true && issue['field_path'] == 'availability');
+    if (pending == null || pending.length != 1) return null;
+    final question = pending.single['question']?.toString().trim() ?? '';
+    if (RegExp(r'^Bạn rảnh từ \d{1,2}:\d{2}(?: ngày \d{1,2}/\d{1,2})? đến mấy giờ\?$')
+            .hasMatch(question) ||
+        question == 'Tối nay bạn rảnh từ mấy giờ đến mấy giờ?') {
+      return question;
+    }
+    return null;
+  }
+
+  DateTime? _suggestedStart(TaskProvider task) {
+    if (task.hasAvailability || task.availabilityCleared || task.hasConflict) {
+      return null;
+    }
+    final now = _currentNow();
+    final pending = _pendingAvailabilityQuestion(task);
+    if (pending != null) {
+      final fromQuestion = availabilityStartHintFromQuestion(
+        pending,
+        now: now,
+        deadline: task.deadline,
+      );
+      if (fromQuestion != null) return fromQuestion;
+    }
+    return availabilityStartHint(
+      task.inputText,
+      now: now,
+      deadline: task.deadline,
+    );
+  }
 
   Future<void> _pickAvailability(TaskProvider task) async {
     _pauseVoiceForOverlay();
@@ -1313,10 +1353,13 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final highContrast = MediaQuery.highContrastOf(context);
     final editableSlots = task.editableAvailabilitySlots;
+    final pendingQuestion =
+        editableSlots.isEmpty ? _pendingAvailabilityQuestion(task) : null;
     final startHint = editableSlots.isEmpty ? _suggestedStart(task) : null;
-    final startQuestion = startHint == null
-        ? null
-        : 'Bạn muốn bắt đầu lúc ${PlanVoiceSummary.spokenMoment(startHint, _currentNow())}. Bạn rảnh đến mấy giờ?';
+    final startQuestion = pendingQuestion ??
+        (startHint == null
+            ? null
+            : 'Bạn muốn bắt đầu lúc ${PlanVoiceSummary.spokenMoment(startHint, _currentNow())}. Bạn rảnh đến mấy giờ?');
     final conflictIndex = editableSlots.indexWhere(task.hasCalendarConflict);
     final canUseQuickDefaults = !task.canPlan &&
         (scopeText.isEmpty || task.deadline == null || !task.hasAvailability);
@@ -1338,10 +1381,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
           for (final slot in editableSlots) (start: slot.start, end: slot.end),
         ],
         hasAvailability: task.hasAvailability,
-        reviewQuestions: [
-          if (startQuestion != null) startQuestion,
-          ...clarificationPlan.spokenQuestions,
-        ],
+        availabilityQuestion: startQuestion,
+        reviewQuestions: clarificationPlan.spokenQuestions,
         now: _currentNow(),
         isFeasibilityAdjustment: isFeasibilityAdjustment,
         hasPendingChanges: hasAdjustmentChanges,

@@ -20,7 +20,12 @@ import 'voice_service.dart';
 
 /// Kết quả chép lời từ Backend.
 class TwoTierTranscript {
-  const TwoTierTranscript({required this.text, this.lowConfidence = false});
+  const TwoTierTranscript(
+      {required this.text,
+      this.lowConfidence = false,
+      this.halfComplete = false});
+
+  final bool halfComplete;
 
   final String text;
 
@@ -92,6 +97,7 @@ class TwoTierSttService {
         return TwoTierTranscript(
           text: result.text,
           lowConfidence: result.lowConfidence,
+          halfComplete: result.halfComplete,
         );
       } on ApiException catch (error) {
         // transcribeM4a báo chữ rỗng bằng ApiException không mã → gắn mã

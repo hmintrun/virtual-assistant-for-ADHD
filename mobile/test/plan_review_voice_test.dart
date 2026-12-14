@@ -1380,8 +1380,12 @@ void main() {
           DateTime.parse(session['scheduled_start'] as String).toLocal();
       final endDt =
           DateTime.parse(session['scheduled_end'] as String).toLocal();
-      String hm(DateTime t) =>
-          '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+      // #193 Không được bỏ giây lẻ khiến khoảng giờ lệch với độ dài phiên.
+      String hm(DateTime t) => [
+            t.hour,
+            t.minute,
+            if (t.second != 0) t.second,
+          ].map((value) => value.toString().padLeft(2, '0')).join(':');
       String shortSlot(DateTime t) {
         final sameDay =
             t.year == now.year && t.month == now.month && t.day == now.day;

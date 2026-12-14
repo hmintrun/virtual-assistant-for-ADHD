@@ -240,7 +240,7 @@ class AdaptationApi {
       // An approval is bound to the exact version the user reviewed. Let the
       // screen reload it and ask for confirmation instead of approving a new
       // schedule silently.
-      if (action == 'approve' ||
+      if (action == 'approve' || action == 'keepPreferences' ||
           error.statusCode != 409 ||
           error.code != 'REVISION_CONFLICT') {
         rethrow;
@@ -256,10 +256,13 @@ class AdaptationApi {
     String action,
     Map<String, dynamic> proposal,
   ) {
+    final savePreferences = action == 'keepPreferences';
+    final endpoint = savePreferences ? 'reject' : action;
     final path =
-        '/proposals/${Uri.encodeComponent(proposal['proposal_id'] as String)}/$action';
+        '/proposals/${Uri.encodeComponent(proposal['proposal_id'] as String)}/$endpoint';
     final body = {
       'expected_proposal_revision': proposal['proposal_revision'],
+      if (savePreferences) 'save_preferences': true,
       if (action == 'approve') ...{
         'expected_base_schedule_revision': proposal['base_schedule_revision'],
         'expected_source_revisions': proposal['source_revisions'],

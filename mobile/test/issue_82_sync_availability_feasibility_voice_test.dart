@@ -711,7 +711,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.textContaining('vẫn thiếu 30p trước hạn'),
+      find.textContaining('Thiếu ít nhất 30 phút vì chỉ còn 60 phút rảnh trước hạn.'),
       findsOneWidget,
       reason: 'Không được báo nới thành công/đủ giờ khi Python vẫn báo thiếu 30p',
     );

@@ -132,6 +132,7 @@ class PlanCandidateModel {
         result['status'] != 'feasible' ||
         result['fully_scheduled'] == false ||
         (result['deficit_seconds'] as num? ?? 0) > 0 ||
+        (result['unscheduled_seconds'] as num? ?? 0) > 0 ||
         (result['unscheduled_step_keys'] as List? ?? const []).isNotEmpty) {
       return false;
     }

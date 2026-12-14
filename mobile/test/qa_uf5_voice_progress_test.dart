@@ -85,6 +85,26 @@ Future<(_Focus, _Speech)> _show(WidgetTester tester) async {
 
 void main() {
   for (final words in [
+    'Mình làm được một nửa rồi.',
+    'Tôi hoàn thành 50%.',
+    'Mình hoàn thành năm mươi phần trăm'
+  ]) {
+    testWidgets('#206 xác nhận đúng 50% cho "$words"', (tester) async {
+      final (focus, speech) = await _show(tester);
+      await tester.tap(find.text('Nói'));
+      await tester.pumpAndSettle();
+      speech.emit(words, true);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Đã làm 50%'), findsOneWidget);
+      expect(find.text('Còn bao nhiêu việc?'), findsNothing);
+      expect(focus.answers, isEmpty);
+      await tester.tap(find.text('Ghi nhận tiến độ'));
+      await tester.pumpAndSettle();
+      expect(focus.answers, [('partial', 'Còn 50% công việc.', null)]);
+    });
+  }
+
+  for (final words in [
     _spoken,
     'Mình mới làm xong một nửa chưa có xong',
     'Mình làm được một nửa.',
@@ -173,7 +193,12 @@ void main() {
       expect(focus.answers, isEmpty);
       await tester.tap(find.text('Ghi nhận tiến độ'));
       await tester.pumpAndSettle();
-      expect(focus.answers, [('incomplete', choice, null)]);
+      expect(focus.answers, [
+        if (choice == 'Còn khoảng nửa')
+          ('partial', 'Còn 50% công việc.', null)
+        else
+          ('incomplete', choice, null),
+      ]);
     });
   }
 }
