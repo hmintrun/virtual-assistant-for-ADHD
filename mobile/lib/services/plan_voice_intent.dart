@@ -374,7 +374,8 @@ abstract final class PlanVoiceIntentParser {
   /// máy để phạm vi vẫn được ghi khi AI phân tích câu đang lỗi/quá tải.
   static String? scopeFrom(String transcript) {
     final match = RegExp(
-      r'(?:^|[\s,.;:])(?:phạm vi|pham vi)(?:\s*[:\-]\s*|\s+(?:là|la|gồm|gom)\s+|\s+)(.+)',
+      // #202: "đổi phạm vi thành X", "phạm vi sang X" chỉ lấy phần X.
+      r'(?:^|[\s,.;:])(?:phạm vi|pham vi)(?:\s*[:\-]\s*|\s+(?:là|la|gồm|gom|thành|thanh|sang|lại là|lai la|còn|con)\s+|\s+)(.+)',
       caseSensitive: false,
       unicode: true,
     ).firstMatch(transcript);
