@@ -70,6 +70,7 @@ from app.services.planning.work_progress import (
 from app.services.reschedule._facade import get_ai_service
 from app.services.reschedule.availability import (
     _ensure_aware,
+    _expired_for_settings,
     _extract_task_extra_constraints,
     _extract_task_time_bounds,
     _find_free_slot_with_constraints,
@@ -96,7 +97,10 @@ from app.services.reschedule.constants import (
     SourceRevisions,
 )
 from app.services.reschedule.empathy import _has_schedule_diff
-from app.services.reschedule.staleness import _approved_postpone_source_run_ids
+from app.services.reschedule.staleness import (
+    _approved_postpone_source_run_ids,
+    _interrupted_work_seconds,
+)
 from app.utils.temporal_parser import InvalidCalendarDate, extract_temporal_anchors
 
 logger = logging.getLogger(__name__)
@@ -887,11 +891,22 @@ async def _build_normal_proposal_plan(
         )
     ]
 
+    if trigger_reason == "settings_change":
+        # #183: loại khỏi cả xếp lại và tổng khối lượng/deficit. Không hủy
+        # phiên cũ và không đổi deadline của việc đã quá hạn.
+        expired = {tid for tid, task in tasks_map.items() if _expired_for_settings(task, calc_now)}
+        all_scheduled = [s for s in all_scheduled if step_to_task[s.step_id] not in expired]
+        expired_ids = {str(tid) for tid in expired}
+        effective_allowed = [tid for tid in effective_allowed if tid not in expired_ids]
+
     # Issue #38: Khi CheckIn chọn `postpone_session` (SessionRow.status='skipped'),
     # nạp các phiên hoãn chưa có phiên bù đã duyệt để UF6 xếp lại khe trống giữ thứ tự Step.
     postponed_candidates: list[tuple[SessionRow, SessionRun, StepRow, TaskRow]] = []
     tasks_with_postponed_replacements: set[UUID] = set()
-    if trigger_reason == "checkin_skipped":
+    # #182: Khi phiên cuối bị ngắt, không còn hàng scheduled để vòng dời
+    # lịch xử lý. Dùng cùng cơ chế đối chiếu run và loại phiên đã bù như #38.
+    recover_interrupted = trigger_reason in ("checkin_busy", "checkin_incomplete")
+    if trigger_reason == "checkin_skipped" or (recover_interrupted and manual_edits is None):
         postpone_task_uuids: list[UUID] | None = None
         should_query_postponed = False
         if target_uuid is not None:
@@ -924,17 +939,19 @@ async def _build_normal_proposal_plan(
                     CheckIn.kind == "final",
                     SessionRun.user_id == owner,
                     SessionRow.user_id == owner,
-                    SessionRow.status == "skipped",
+                    SessionRow.status == ("incomplete" if recover_interrupted else "skipped"),
                     StepRow.user_id == owner,
                     StepRow.status.notin_(("completed", "skipped", "cancelled")),
                     TaskRow.user_id == owner,
-                    TaskRow.status.notin_(("completed", "skipped", "cancelled")),
+                    TaskRow.status.notin_(_TERMINAL_OR_ARCHIVED_STATUSES),
                 )
                 .order_by(CheckIn.updated_at.desc(), CheckIn.created_at.desc())
             )
             if postpone_task_uuids is not None:
                 postpone_stmt = postpone_stmt.where(TaskRow.id.in_(postpone_task_uuids))
 
+            # Chỉ khôi phục lượt gần nhất của bước không còn phiên chờ.
+            covered_steps = {s.step_id for s in all_scheduled}
             seen_postpone_sessions: set[UUID] = set()
             for orig_sess, run_row, ci_row, step_row, task_row in (
                 await db.execute(postpone_stmt)
@@ -942,12 +959,15 @@ async def _build_normal_proposal_plan(
                 if orig_sess.id in seen_postpone_sessions:
                     continue
                 seen_postpone_sessions.add(orig_sess.id)
-                if (
-                    ci_row.response_state != "answered"
-                    or ci_row.session_outcome != "skipped"
-                    or ci_row.skip_scope != "postpone_session"
-                    or str(run_row.id) in approved_postpone_runs
-                ):
+                if recover_interrupted:
+                    if step_row.id in covered_steps or step_row.remaining_base_seconds <= 0:
+                        continue
+                    covered_steps.add(step_row.id)
+                    if ci_row.session_outcome != trigger_reason.removeprefix("checkin_"):
+                        continue
+                elif ci_row.session_outcome != "skipped" or ci_row.skip_scope != "postpone_session":
+                    continue
+                if ci_row.response_state != "answered" or str(run_row.id) in approved_postpone_runs:
                     continue
                 postponed_candidates.append((orig_sess, run_row, step_row, task_row))
                 steps_map[step_row.id] = step_row
@@ -1121,7 +1141,12 @@ async def _build_normal_proposal_plan(
         t_used = daily_work_by_task.setdefault(t_uuid, {})
         t_used[d_local] = t_used.get(d_local, 0) + work_secs_val
 
-    initial_cursor = (calc_now + timedelta(minutes=15)).replace(second=0, microsecond=0)
+    # #181: phiên lỡ giờ cần khe gần nhất đủ thời gian để duyệt (1–2 phút).
+    # Gap với các phiên thực sự đã chạy vẫn do fixed_intervals bảo vệ.
+    lead_minutes = 15
+    if trigger_reason == "missed_start":
+        lead_minutes = 2 if calc_now.second or calc_now.microsecond else 1
+    initial_cursor = (calc_now + timedelta(minutes=lead_minutes)).replace(second=0, microsecond=0)
     requested_day_end: datetime | None = None
     if manual_edits is None:
         parsed_req_cursor, parsed_req_explicit_clock = _extract_request_cursor_from_text(
@@ -2338,6 +2363,44 @@ async def _build_normal_proposal_plan(
                 t_daily_used = daily_work_by_task.setdefault(t_uuid, {})
                 task_free, t_deadline = _task_free_windows(task_row)
 
+                if recover_interrupted:
+                    work = _interrupted_work_seconds(orig_sess, run_row, step_row)
+                    planned, left, next_cursor = _plan_step_sessions_with_constraints(
+                        target_work=work, task_free=task_free, fixed_intervals=fixed_intervals,
+                        start_cursor=task_cursor, work_interval=new_work_int, rest_interval=new_rest_int,
+                        constraints=constraints, daily_work_used=t_daily_used, local_tz=local_tz,
+                    )
+                    if s_task_id not in affected_tasks:
+                        affected_tasks.append(s_task_id)
+                    if left:
+                        unplaced_work_items.append((
+                            step_row.id, t_uuid, step_row.order_index, work, step_row.title,
+                            step_row.expected_output or step_row.title,
+                        ))
+                        _record_blocking(
+                            t_deadline, task_cursor, work, task_free, task_id=t_uuid, blocked_step=step_row.id
+                        )
+                        continue
+                    for start, end, work_secs, rest_secs, duration, segments in planned:
+                        adds.append(ProposedSessionAddItem(
+                            temp_session_id=f"temp_recovery_{len(adds)}",
+                            action="create_session", task_id=s_task_id, step_id=str(step_row.id),
+                            source_run_id=str(run_row.id), before=None,
+                            after=ProposedSessionAddAfter(
+                                step_id=str(step_row.id), start=start, end=end, title=orig_sess.title,
+                                session_goal=orig_sess.session_goal, expected_output=orig_sess.expected_output,
+                                work_seconds=work_secs, rest_seconds=rest_secs, duration_seconds=duration,
+                                micro_task_text=orig_sess.micro_task_text,
+                                micro_task_seconds=int(orig_sess.micro_task_seconds or 0),
+                                segments=segments,
+                            ),
+                            reason=f"{trigger_reason}_replacement",
+                        ))
+                        fixed_intervals.append((start, end, f"recovery:{orig_sess.id}"))
+                        _record_daily_work(t_uuid, start, work_secs)
+                    task_cursors[t_uuid] = next_cursor
+                    continue
+
                 candidate_earliest = task_cursor
                 slot = _find_free_slot_with_constraints(
                     task_free,
@@ -2449,9 +2512,8 @@ async def _build_normal_proposal_plan(
                 "user_reschedule",
             ) and (target_uuid is None or t_uuid == target_uuid)
             if (
-                trigger_reason == "checkin_skipped"
-                and t_uuid is not None
-                and t_uuid in tasks_with_postponed_replacements
+                t_uuid in tasks_with_postponed_replacements
+                or (trigger_reason == "missed_start" and t_uuid in task_cursors)
             ):
                 is_targeted_reschedule = False
             is_pull_forward = trigger_reason == "early_completion_pull_forward" and (
@@ -2593,6 +2655,7 @@ async def _build_normal_proposal_plan(
                     continue
                 if (
                     s_start <= calc_now
+                    or trigger_reason == "missed_start"
                     or not existing_valid
                     or s_start < task_cursor
                     or not is_targeted_reschedule
@@ -3171,7 +3234,7 @@ async def _build_normal_proposal_plan(
         or steps_to_skip
         or proposed_time_constraint is not None
         or proposed_availability is not None
-        or trigger_reason == "settings_change"
+        or (trigger_reason == "settings_change" and str(target_uuid) in effective_allowed)
     ):
         affected_tasks.insert(0, str(target_uuid))
     if not affected_tasks and trigger_reason == "settings_change" and effective_allowed:
@@ -3200,6 +3263,8 @@ async def _build_normal_proposal_plan(
             message="Lịch đã ở đúng thời gian yêu cầu. Không có thay đổi cần áp dụng.",
             next_action="rebuild_and_review",
         )
+    if recover_interrupted and not blocking_reasons and not _has_schedule_diff(changes):
+        _add_blocking_reason("NO_REMAINING_WORK", "Không còn phiên cần xếp lại từ lần báo tiến độ này.")
     horizon_preview = (
         {
             "expanded_steps_count": expanded_steps_count,
@@ -3215,6 +3280,8 @@ async def _build_normal_proposal_plan(
         "expand_next_horizon",
         "resegmented_by_settings_change",
         "postpone_session_replacement",
+        "checkin_busy_replacement",
+        "checkin_incomplete_replacement",
     )
     is_horizon_window = (
         trigger_reason == "expand_next_horizon"

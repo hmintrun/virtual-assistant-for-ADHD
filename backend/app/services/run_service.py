@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from itertools import groupby
@@ -626,7 +627,9 @@ async def _validate_start_feasibility(
     step: StepRow,
     task: TaskRow,
     req_start: datetime,
-) -> None:
+) -> int:
+    """Trả số giây phải rút ở lượt chạy để giữ đủ gap với phiên kế tiếp."""
+    trim_seconds = 0
     req_end = req_start + timedelta(seconds=session.duration_seconds)
     sched_start_utc = session.scheduled_start.astimezone(UTC)
     sched_end_utc = session.scheduled_end.astimezone(UTC)
@@ -1041,6 +1044,18 @@ async def _validate_start_feasibility(
             required_gap = timedelta(
                 seconds=gap_override_by_other_id.get(other.id, MIN_INTER_SESSION_GAP_SECONDS)
             )
+            # #181: Trong đúng phút hẹn, giữ nguyên thời điểm bấm thật và
+            # khoảng nghỉ đã chốt. Chỉ rút phần vượt biên của lượt chạy này.
+            if (
+                req_start > sched_start_utc
+                and req_start.replace(second=0, microsecond=0) == sched_start_utc.replace(second=0, microsecond=0)
+                and other.status == "scheduled"
+                and ended_run is None
+                and sched_end_utc + required_gap <= other_start < req_end + required_gap
+            ):
+                overflow = (req_end + required_gap - other_start).total_seconds()
+                trim_seconds = max(trim_seconds, math.ceil(overflow))
+                continue
             if not (req_end + required_gap <= other_start or other_end + required_gap <= req_start):
                 raise _require_replan(
                     "Thời điểm bắt đầu mới vi phạm khoảng cách tối thiểu 15 phút hoặc chồng lấn với phiên khác. Cần xếp lại lịch."
@@ -1067,6 +1082,7 @@ async def _validate_start_feasibility(
             raise _require_replan(
                 "Thời điểm bắt đầu mới vi phạm khoảng cách tối thiểu 15 phút hoặc chồng lấn với phiên khác. Cần xếp lại lịch."
             )
+    return trim_seconds
 
 
 @command_service.durable_command(
@@ -1178,7 +1194,7 @@ async def start_session_run(
         )
 
     # 4. Kiểm tra tính khả thi trên toàn khoảng [requested_start_at, requested_start_at + duration_seconds]
-    await _validate_start_feasibility(
+    trim_seconds = await _validate_start_feasibility(
         db,
         user_uuid=user_uuid,
         session=session,
@@ -1186,6 +1202,21 @@ async def start_session_run(
         task=task,
         req_start=req_start,
     )
+
+    segments = [SessionSegment.model_validate(seg) for seg in session.segments]
+    if trim_seconds:
+        # Giữ nguyên giờ nghỉ nội bộ và mọi đoạn dương. Không tự cắt
+        # phiên quá ngắn hoặc lịch vốn đã vi phạm khoảng nghỉ.
+        remaining = trim_seconds
+        for part in reversed(segments):
+            if part.kind == "work":
+                cut = min(remaining, part.duration_seconds - 1)
+                part.duration_seconds -= cut
+                remaining -= cut
+                if not remaining:
+                    break
+        if remaining:
+            raise _require_replan("Phiên quá ngắn để bảo đảm khoảng nghỉ trước phiên tiếp theo.")
 
     # 5. Đột biến trạng thái nguyên tử khi Start hợp lệ
     session.status = "in_progress"
@@ -1206,7 +1237,6 @@ async def start_session_run(
             CalendarEventLink.is_current.is_(True),
         )
     )
-    segments = [SessionSegment.model_validate(seg) for seg in session.segments]
     snapshot_metadata: dict[str, Any] = {}
     task_id_str, task_title_str, is_last_of_step = await resolve_session_snapshot_context(
         db, user_uuid, session, snapshot_metadata=snapshot_metadata
@@ -1225,10 +1255,10 @@ async def start_session_run(
         expected_output=session.expected_output,
         micro_task_text=session.micro_task_text or "Chuẩn bị cho phiên làm việc",
         micro_task_seconds=session.micro_task_seconds,
-        work_seconds=session.work_seconds,
+        work_seconds=session.work_seconds - trim_seconds,
         rest_seconds=session.rest_seconds,
         segments=segments,
-        duration_seconds=session.duration_seconds,
+        duration_seconds=session.duration_seconds - trim_seconds,
         schedule_revision=session.schedule_revision,
         status=session.status,
         calendar_event_link_id=str(link_id) if link_id else None,

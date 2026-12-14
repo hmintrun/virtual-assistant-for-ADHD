@@ -42,6 +42,7 @@ from app.schemas.settings import (
 from app.services import command_service, draft_service, reschedule_service
 from app.services.command_service import durable_command, owner_uuid
 from app.services.planning.adaptation import evaluate_pace_and_buffer
+from app.services.reschedule.availability import _expired_for_settings
 
 DEFAULT_WORK_INTERVAL_SECONDS = 1500
 DEFAULT_REST_INTERVAL_SECONDS = 300
@@ -162,23 +163,27 @@ async def _has_future_confirmed_sessions(
     db: AsyncSession,
     owner: UUID,
     *,
-    task_id: UUID | None = None,
+    now: datetime,
 ) -> bool:
-    stmt = (
+    # Một phiên cũ còn trạng thái scheduled không buộc duyệt lại cài đặt.
+    has_session = (
         select(SessionRow.id)
         .join(StepRow, SessionRow.step_id == StepRow.id)
-        .join(TaskRow, StepRow.task_id == TaskRow.id)
         .where(
             SessionRow.user_id == owner,
             SessionRow.status == "scheduled",
-            TaskRow.user_id == owner,
-            TaskRow.status.not_in(("completed", "cancelled", "skipped")),
+            StepRow.user_id == owner,
+            StepRow.task_id == TaskRow.id,
+            StepRow.status.not_in(("completed", "cancelled", "skipped")),
         )
-        .limit(1)
+        .exists()
     )
-    if task_id is not None:
-        stmt = stmt.where(TaskRow.id == task_id)
-    return (await db.scalar(stmt)) is not None
+    tasks = await db.scalars(select(TaskRow).where(
+        TaskRow.user_id == owner,
+        TaskRow.status.not_in(("completed", "cancelled", "skipped", "archived")),
+        has_session,
+    ))
+    return any(not _expired_for_settings(task, now) for task in tasks)
 
 
 async def _ensure_preference_row(
@@ -462,7 +467,7 @@ async def _execute_apply_settings_change_phase_b(
             for k, v in pref_values.items()
         )
         if touches_schedule_field:
-            pref_impacts_schedule = await _has_future_confirmed_sessions(db, owner)
+            pref_impacts_schedule = await _has_future_confirmed_sessions(db, owner, now=now)
 
     if avail_impacts_schedule or pref_impacts_schedule:
         if precomputed_empathy is None:
@@ -1012,7 +1017,7 @@ async def apply_settings_change(
             for k, v in pref_values.items()
         )
         if touches_schedule_field:
-            pref_impacts_schedule = await _has_future_confirmed_sessions(db, owner)
+            pref_impacts_schedule = await _has_future_confirmed_sessions(db, owner, now=now)
 
     avail_dump_for_proposal = _dump_availability_payload(avail_changes)
     proposal_target_id = payload.target_task_id if avail_impacts_schedule else None
@@ -1638,7 +1643,7 @@ async def _execute_respond_to_suggestion_phase_b(
     pref_delta: dict[str, Any] = {pref_field: accepted_value}
 
     pref_row = await _ensure_preference_row(db, owner, now=now)
-    has_future_sessions = await _has_future_confirmed_sessions(db, owner)
+    has_future_sessions = await _has_future_confirmed_sessions(db, owner, now=now)
 
     if not has_future_sessions or kind == "reminder_offset":
         suggestion.status = "accepted"
@@ -1973,7 +1978,7 @@ async def respond_to_suggestion(
     if (
         payload.action in ("accept", "edit")
         and kind == "buffer_multiplier"
-        and await _has_future_confirmed_sessions(db, owner)
+        and await _has_future_confirmed_sessions(db, owner, now=now)
     ):
         pre_revs, pre_present, pre_sched_rev, pre_feasibility, pre_has_schedule_diff = (
             await reschedule_service.preview_settings_change_context(

@@ -933,7 +933,11 @@ async def approve_proposal(
     changes, _, cont_req, gap_ex, start_win, app_env, _ = _unpack_proposal_meta(
         row.proposed_changes
     )
-    if row.trigger_reason == "user_reschedule" and cont_req is None and not _has_schedule_diff(changes):
+    if (
+        row.trigger_reason in ("user_reschedule", "checkin_busy", "checkin_incomplete")
+        and cont_req is None
+        and not _has_schedule_diff(changes)
+    ):
         raise AppError(
             status_code=409,
             code="PLAN_NOT_CONFIRMABLE",
