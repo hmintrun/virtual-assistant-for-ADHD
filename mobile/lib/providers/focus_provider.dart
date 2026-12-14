@@ -937,6 +937,7 @@ class FocusProvider extends ChangeNotifier {
   /// Mốc phiên gần nhất tự hết giờ (không phải người dùng giữ nút kết thúc).
   /// Màn check-in dùng mốc này để rung chuông hết phiên (#203).
   DateTime? get naturalEndAt => _naturalEndAt;
+  DateTime get runClockNow => _clockSync?.nowAdjusted() ?? _clock.now();
   FocusStage get resumeStage => _resumeStage;
   List<ThoughtRecord> get thoughts => List.unmodifiable(_thoughts);
 
@@ -1008,6 +1009,7 @@ class FocusProvider extends ChangeNotifier {
     if (_disposed || generation != _restoreGeneration) return;
     final json = await _repository.loadActiveRun();
     if (_disposed || generation != _restoreGeneration) return;
+    _naturalEndAt = null;
     if (json == null) {
       final nativeRunId = nativeRecovery?.runId;
       final nativeCheckInPending =
@@ -1329,6 +1331,7 @@ class FocusProvider extends ChangeNotifier {
     if (isActiveRun || hasUnfinishedServerRun || _runCommandBusy) return;
     _restoreGeneration++;
     _handoffFromRunId = continueImmediately ? _focusOwnerId : null;
+    _naturalEndAt = null;
     _checkInExpiryTicker?.cancel();
     _checkInExpiryTicker = null;
     _lastRunEndsAt = null;
@@ -1755,9 +1758,12 @@ class FocusProvider extends ChangeNotifier {
       }
     }
     _stage = FocusStage.ended;
+    // Khôi phục phiên muộn không tạo ra một lần hết giờ mới. Báo cho
+    // màn đang mở ngay, không chờ đồng bộ /end và tải check-in.
     _naturalEndAt = awaitCheckIn && endReasonOverride != 'user_stopped'
-        ? _clock.now()
+        ? endedAtOverride ?? _runEndsAt ?? runClockNow
         : null;
+    if (_naturalEndAt != null) _notify();
     var preserveCheckIn = awaitCheckIn;
     if (awaitCheckIn && endReasonOverride == 'user_stopped' && _usesNativeFocus) {
       final owner = _focusOwnerId;

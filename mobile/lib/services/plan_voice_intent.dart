@@ -374,13 +374,45 @@ abstract final class PlanVoiceIntentParser {
   /// máy để phạm vi vẫn được ghi khi AI phân tích câu đang lỗi/quá tải.
   static String? scopeFrom(String transcript) {
     final match = RegExp(
-      // #202: "đổi phạm vi thành X", "phạm vi sang X" chỉ lấy phần X.
-      r'(?:^|[\s,.;:])(?:phạm vi|pham vi)(?:\s*[:\-]\s*|\s+(?:là|la|gồm|gom|thành|thanh|sang|lại là|lai la|còn|con)\s+|\s+)(.+)',
+      r'(?:^|[\s,.;:])(?:phạm vi|pham vi)(?=[\s:\-])\s*(.+)',
       caseSensitive: false,
       unicode: true,
     ).firstMatch(transcript);
     if (match == null) return null;
-    var value = match.group(1)!;
+    var value = match.group(1)!.trim();
+    // Dấu phân cách ngay sau "phạm vi" mở đầu giá trị nguyên văn.
+    // Chỉ bỏ "thành/thanh/con" khi có ngữ cảnh chuyển đổi, tránh cắt
+    // mất từ đầu trong "thành phố", "thanh toán" hoặc "con trỏ".
+    if (RegExp(r'^[:\-]').hasMatch(value)) {
+      value = value.substring(1).trimLeft();
+    } else {
+      final edit = RegExp(
+        r'(?:^|\s)(?:đổi|doi|sửa|sua|chuyển|chuyen|cập nhật|cap nhat|điều chỉnh|dieu chinh)(?: lại| lai)?$',
+        caseSensitive: false,
+      ).hasMatch(transcript.substring(0, match.start).trim());
+      final connector = RegExp(
+        r'^(lại là|lai la|là|la|gồm|gom|sang|còn|con|thành|thanh)(?=[\s:\-]|$)\s*([:\-]?)\s*',
+        caseSensitive: false,
+      ).firstMatch(value);
+      if (connector != null) {
+        final word = connector.group(1)!.toLowerCase();
+        final rest = value.substring(connector.end);
+        final quantity = RegExp(
+          r'^(?:\d|(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)(?:\s|$))',
+          caseSensitive: false,
+        ).hasMatch(rest);
+        final isCompound = RegExp(
+          r'^(?:thành (?:phố|phần|tích|viên|công|thạo|ngữ)|thanh (?:toán|niên|tra|khoản|âm|phố|phần))(?=\s|$)',
+          caseSensitive: false,
+        ).hasMatch(value);
+        if (!const {'thành', 'thanh', 'con'}.contains(word) ||
+            connector.group(2)!.isNotEmpty ||
+            quantity ||
+            (edit && word != 'con' && !isCompound)) {
+          value = rest;
+        }
+      }
+    }
     final stop = RegExp(
       r'(?:^|[\s,.;]+)(?:hạn chót|han chot|hạn|deadline|giờ rảnh|gio ranh|rảnh|ranh|giới hạn|gioi han)(?=\s|[,.;]|$)',
       caseSensitive: false,

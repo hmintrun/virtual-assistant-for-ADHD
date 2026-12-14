@@ -30,6 +30,7 @@ class SessionEndChime {
 
   final MethodChannel _channel;
   String? _lastRunId;
+  Completer<bool>? _interruption;
 
   /// Có nên rung chuông cho lượt hết giờ này không.
   static bool shouldRing({
@@ -47,23 +48,32 @@ class SessionEndChime {
   Future<bool> ring({required String runId}) async {
     if (_lastRunId == runId) return false;
     _lastRunId = runId;
+    _interruption?.complete(false);
+    final interrupted = _interruption = Completer<bool>();
     try {
-      final done = await _channel
-          .invokeMethod<bool>('ring', {'asset': asset})
-          .timeout(maxWait);
+      final done = await Future.any<bool?>([
+        _channel.invokeMethod<bool>('ring', {'asset': asset}),
+        interrupted.future,
+      ]).timeout(maxWait);
       return done ?? false;
     } on TimeoutException {
       return false;
     } catch (_) {
       // MissingPluginException trong test, iOS hoặc máy không phát được.
       return false;
+    } finally {
+      if (identical(_interruption, interrupted)) _interruption = null;
     }
   }
 
   /// Dừng chuông (vd. người dùng bấm Nói ngay khi chuông đang kêu).
   Future<void> stop() async {
+    _interruption?.complete(false);
+    _interruption = null;
     try {
-      await _channel.invokeMethod<bool>('stop');
+      await _channel
+          .invokeMethod<bool>('stop')
+          .timeout(const Duration(milliseconds: 300));
     } catch (_) {}
   }
 }

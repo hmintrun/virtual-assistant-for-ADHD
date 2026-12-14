@@ -52,6 +52,15 @@ class _SilentPlanCommandListener extends PlanCommandListener {
 }
 
 class _NoopVoicePlaybackService extends VoicePlaybackService {
+  final spoken = <String>[];
+  bool stoppedAfterFeedback = false;
+
+  @override
+  Future<VoicePlaybackResult> speakText(String text, {String? voice}) async {
+    spoken.add(text);
+    return VoicePlaybackResult(VoicePlaybackSource.device, text: text);
+  }
+
   @override
   bool get isSpeaking => false;
 
@@ -73,7 +82,9 @@ class _NoopVoicePlaybackService extends VoicePlaybackService {
       );
 
   @override
-  Future<void> stop() async {}
+  Future<void> stop() async {
+    if (spoken.isNotEmpty) stoppedAfterFeedback = true;
+  }
 }
 
 class _StubScheduleApi extends ApiClient {
@@ -641,6 +652,9 @@ void main() {
 
       expect(focus.answerCalls, [(outcome: 'busy', stepCompleted: null)]);
       expect(find.byType(FocusScreen), findsNothing);
+      final voice = focus.voicePlayback as _NoopVoicePlaybackService;
+      expect(voice.spoken, ['Đã ghi bận đột xuất. Giữ nguyên lịch hiện tại.']);
+      expect(voice.stoppedAfterFeedback, isFalse);
       expect(
         find.text('Đã ghi bận đột xuất. Giữ nguyên lịch hiện tại.'),
         findsOneWidget,
