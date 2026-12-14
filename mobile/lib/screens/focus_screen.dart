@@ -55,6 +55,22 @@ final _notYetCheckIn = RegExp(
   '^$_speakerPrefix$_unfinishedPhrase(?: ạ| nha| nhé| đâu)?\$',
 );
 
+// #201: câu kể việc đột xuất trọn vẹn, vd. "Mình có việc đột xuất phải đi,
+// chưa làm xong" hay "Có việc gấp nên phải dừng". Đột xuất vốn là chưa xong
+// nên phần "chưa xong" phía sau không làm câu thành hai lựa chọn.
+const _interruptCause =
+    r'(?:(?:có |bị |đang có |gặp |bận )?(?:việc |chuyện )?'
+    r'(?:đột xuất|gấp|bận đột xuất|bận gấp)(?: rồi)?)';
+const _leaveAction =
+    r'(?:(?:nên |và |giờ |bây giờ )?(?:phải |cần )?'
+    r'(?:đi|ra ngoài|về|dừng|dừng lại|nghỉ|ngưng)'
+    r'(?: (?:gấp|ngay|liền|trước|rồi|đây))*)';
+final _interruptedCheckIn = RegExp(
+  '^$_speakerPrefix(?:$_interruptCause(?: $_leaveAction)?'
+  '|(?:phải |cần )(?:đi|ra ngoài|về)(?: (?:gấp|ngay|liền))+)'
+  '(?: (?:nên |và |mà )?$_speakerPrefix$_unfinishedPhrase)?(?: ạ| nha| nhé)?\$',
+);
+
 // Nhận dạng trên máy không có checkin_hint. Chỉ điền trước khi cả câu
 // diễn tả một nửa khối lượng. Không tự gửi hoặc suy đoán từ số phút.
 bool isExplicitHalfProgress(String transcript) => RegExp(
@@ -64,6 +80,10 @@ bool isExplicitHalfProgress(String transcript) => RegExp(
   r'(?: (?:công việc|bài tập|bước này|phần việc|rồi|ạ|nhé|thôi))*[.!]?$',
   caseSensitive: false,
 ).hasMatch(transcript.trim().replaceAll(RegExp(r'\s+'), ' '));
+
+/// Câu Melbel nói khi chưa hiểu lời check-in (#201).
+const checkInVoiceRetryPrompt =
+    'Mình chưa rõ. Bạn nói hoàn thành, chưa xong, đột xuất hoặc bỏ qua nhé.';
 
 /// Phán đoán lựa chọn Check-in UF5 từ lời nói tiếng Việt.
 String? parseCheckInVoiceOutcome(String transcript) {
@@ -89,6 +109,7 @@ String? parseCheckInVoiceOutcome(String transcript) {
   if (q.isEmpty) {
     return null;
   }
+  if (!hasPercent && _interruptedCheckIn.hasMatch(q)) return 'busy';
   if (!hasPercent && (_halfCheckIn.hasMatch(q) || _notYetCheckIn.hasMatch(q))) {
     return 'incomplete';
   }
@@ -770,6 +791,10 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         _checkInVoiceHint =
             'Nghe được: "$transcript". Hãy nói "Hoàn thành", "Chưa xong", "Việc đột xuất" hoặc "Bỏ qua", hoặc chạm thẻ bên dưới.';
       });
+      // #201: voice-first nên Melbel hỏi lại thành tiếng, không chỉ hiện chữ.
+      unawaited(focus.voicePlayback
+          .speakText(checkInVoiceRetryPrompt)
+          .then((_) {}, onError: (_) {}));
       return;
     }
     setState(() => _checkInVoiceHint = null);
