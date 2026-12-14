@@ -57,6 +57,7 @@ from app.services.draft.availability_merge import (
 from app.services.draft.availability_starts import (
     complete_fallback_window,
     ground_availability_starts,
+    relative_availability,
 )
 from app.services.draft.crud import get_draft_by_id
 from app.services.draft.evaluation import _assert_draft_not_confirmed, _evaluate_summary_for_user
@@ -369,6 +370,7 @@ async def _analyze_draft_impl(
         and (not prior_raw_clean or prior_raw_clean not in msg_norm_low)
     )
     initial_turn_for_i4 = bool(never_analyzed and not has_prior_unrepeated_seed)
+    received_at = datetime_cls().now(UTC)
     try:
         extracted = TaskExtractionResult.model_validate(
             await get_ai_service().extract_task_intent(
@@ -839,11 +841,27 @@ async def _analyze_draft_impl(
                 }
             )
     completed_fallback_slot = False
+    relative_slot = None
     if "availability" not in frozen_fields:
-        grounded_windows = ground_availability_starts(
-            normalized_latest, extracted.structured_free_windows,
-            now=datetime_cls().now(avail_tz), timezone=timezone_name,
+        relative_slot = relative_availability(
+            normalized_latest,
+            now=received_at.astimezone(avail_tz),
+            answering_availability=has_followup_message and any(
+                issue.blocking and issue.field_path == "availability"
+                for issue in current_draft.summary.clarification_issues
+            ),
         )
+        if relative_slot:
+            # Chỉ ghi nhận khung vừa nói. Lớp merge giữ các khung đã lưu và các khoảng bận.
+            grounded_windows = [
+                w for w in extracted.structured_free_windows
+                if w.is_excluded or w.op not in ("add", "replace_day")
+            ] + [relative_slot]
+        else:
+            grounded_windows = ground_availability_starts(
+                normalized_latest, extracted.structured_free_windows,
+                now=received_at.astimezone(avail_tz), timezone=timezone_name,
+            )
         if used_fallback and incomplete_avail_pending and has_followup_message:
             # Dùng trọn danh sách trước đó, thay đúng khung đang hỏi để tránh
             # ghép lại câu hỏi cũ khi chỉ còn thiếu ngày.
@@ -860,7 +878,9 @@ async def _analyze_draft_impl(
             extracted = extracted.model_copy(update={"structured_free_windows": grounded_windows})
 
     dur_text = edit_text or latest_message
-    dur = _extract_explicit_duration_minutes(normalize_vietnamese_transcript(dur_text))
+    dur = None if relative_slot else _extract_explicit_duration_minutes(
+        normalize_vietnamese_transcript(dur_text)
+    )
     if dur is not None and extracted.availability_update_mode != "replace":
         raw_prev_windows = current_draft.ai_context.get("availability_windows") or []
         open_ended_old = next(
@@ -1013,6 +1033,7 @@ async def _analyze_draft_impl(
                 for anchor in followup_temporal_anchors
             )
             or dur is not None
+            or relative_slot is not None
             or _user_requests_default_availability(edit_text)
         )
     )
@@ -1385,6 +1406,10 @@ async def _analyze_draft_impl(
             continue
         canonical_fp = _canonical_uf1_issue_field_path(item, code=normalized_code)
         point = _uf1_issue_point(item)
+        if relative_slot and point not in _UF1_CONFLICT_POINTS and (
+            canonical_fp == "availability" or point == "availability"
+        ) and len(unresolved) <= 1 and normalized_code != "AI_AVAILABILITY_REVIEW_REQUIRED":
+            continue
         if point == "availability" and needs_availability_followup:
             current_issue = item.model_copy(update={
                 "code": "AI_AVAILABILITY_INCOMPLETE",
@@ -1484,6 +1509,10 @@ async def _analyze_draft_impl(
             # Validator UF1 hỏi đúng trường còn thiếu sau khi đã hợp nhất bản tóm tắt.
             continue
         point = _uf1_question_point(question)
+        if relative_slot and len(unresolved) <= 1 and (
+            point == "availability" or _uf1_asks_about_availability_slot(question)
+        ):
+            continue
         availability_followup_question = point == "availability" and needs_availability_followup
         if question in default_guardrail_questions and not availability_followup_question:
             continue

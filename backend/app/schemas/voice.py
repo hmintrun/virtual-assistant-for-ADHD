@@ -8,6 +8,15 @@ from app.schemas.common import StrictSchema
 from app.schemas.schedule import UF5CheckInPromptData
 
 
+class CheckInHint(StrictSchema):
+    """Cách hiểu câu báo tiến độ, chỉ lưu khi người dùng xác nhận qua API check-in."""
+
+    session_outcome: Literal["partial"]
+    completed_percent: int = Field(ge=1, le=99)
+    remaining_percent: int = Field(ge=1, le=99)
+    remaining_note: str
+
+
 class TranscriptionData(StrictSchema):
     """Dòng 8 trên API Sheet: Dữ liệu trả về sau khi nhận diện giọng nói chủ động gửi lên."""
 
@@ -15,6 +24,7 @@ class TranscriptionData(StrictSchema):
     input_source: Literal["voice", "thought"]
     thought_id: str | None = None
     low_confidence: bool = False
+    checkin_hint: CheckInHint | None = Field(default=None, exclude_if=lambda hint: hint is None)
 
 
 class TtsSynthesizeRequest(StrictSchema):
