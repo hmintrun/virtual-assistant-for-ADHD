@@ -3244,6 +3244,9 @@ class _TimeConflictScreenState extends State<TimeConflictScreen> {
         suggestedDeadline: task.suggestedDeadline,
         verifiedSuggestion: task.suggestedDeadline != null,
         warningFor: task.deadlineWarningFor,
+        onEditAvailability: () {
+          if (mounted) Navigator.pop(context, true);
+        },
         formatDeadline: task.formatDeadline,
       );
       if (newDeadline == null || !mounted) return;

@@ -556,6 +556,7 @@ Future<DateTime?> showMelbelExtendDeadlineSheet(
   DateTime? suggestedDeadline,
   bool verifiedSuggestion = false,
   String? Function(DateTime)? warningFor,
+  VoidCallback? onEditAvailability,
   required String Function(DateTime?) formatDeadline,
 }) {
   final now = DateTime.now();
@@ -584,7 +585,7 @@ Future<DateTime?> showMelbelExtendDeadlineSheet(
       Future<void> choose(DateTime deadline) async {
         final warning = warningFor?.call(deadline);
         if (warning != null) {
-          final confirmed = await showModalBottomSheet<bool>(
+          final decision = await showModalBottomSheet<String>(
             context: sheetContext,
             isScrollControlled: true,
             showDragHandle: true,
@@ -603,19 +604,36 @@ Future<DateTime?> showMelbelExtendDeadlineSheet(
                     const SizedBox(height: 16),
                     PrimaryCta(
                       label: 'Chọn lại hạn chót',
-                      onPressed: () => Navigator.pop(warningContext, false),
+                      onPressed: () => Navigator.pop(warningContext, 'retry'),
                     ),
                     const SizedBox(height: 12),
                     SecondaryCta(
                       label: 'Vẫn dùng mốc này',
-                      onPressed: () => Navigator.pop(warningContext, true),
+                      onPressed: () => Navigator.pop(warningContext, 'confirm'),
                     ),
+                    if (onEditAvailability != null) ...[
+                      const SizedBox(height: 8),
+                      TextButton.icon(
+                        key: const ValueKey(
+                            'extend-deadline-warning-edit-availability'),
+                        icon: const Icon(Icons.access_time_rounded),
+                        label: const Text('Sửa giờ rảnh'),
+                        onPressed: () =>
+                            Navigator.pop(warningContext, 'edit_availability'),
+                      ),
+                    ],
                   ],
                 ),
               ),
             ),
           );
-          if (confirmed != true || !sheetContext.mounted) return;
+          if (!sheetContext.mounted) return;
+          if (decision == 'edit_availability') {
+            Navigator.pop(sheetContext);
+            onEditAvailability?.call();
+            return;
+          }
+          if (decision != 'confirm') return;
         }
         Navigator.pop(sheetContext, deadline);
       }
@@ -659,6 +677,18 @@ Future<DateTime?> showMelbelExtendDeadlineSheet(
               if (suggestion == null) ...[
                 const Text(
                     'Đổi hạn không tự thêm giờ rảnh. Bạn có thể sửa giờ rảnh hoặc chọn Tạo phương án để kiểm tra mốc đủ giờ.'),
+                if (onEditAvailability != null) ...[
+                  const SizedBox(height: 10),
+                  SecondaryCta(
+                    key: const ValueKey('extend-deadline-edit-availability'),
+                    label: 'Sửa giờ rảnh',
+                    icon: Icons.access_time_rounded,
+                    onPressed: () {
+                      Navigator.pop(sheetContext);
+                      onEditAvailability();
+                    },
+                  ),
+                ],
                 const SizedBox(height: 12),
               ],
               const MelbelSectionHeader('Tự chọn hạn'),
@@ -743,6 +773,7 @@ class FeasibilityScreen extends StatefulWidget {
     this.unscheduledStepTitles = const [],
     this.deadlineLabel,
     this.currentDeadline,
+    this.deadlineUnavailableReason,
     this.breakdown,
     this.breakdownSummaryLines = const [],
     this.earliestFeasibleEndAt,
@@ -757,6 +788,7 @@ class FeasibilityScreen extends StatefulWidget {
   final List<String> unscheduledStepTitles;
   final String? deadlineLabel;
   final DateTime? currentDeadline;
+  final String? deadlineUnavailableReason;
   final Map<String, dynamic>? breakdown;
   final List<String> breakdownSummaryLines;
   final DateTime? earliestFeasibleEndAt;
@@ -795,7 +827,8 @@ class _FeasibilityScreenState extends State<FeasibilityScreen> {
       if (widget.deadlineLabel != null)
         'Hạn hiện tại · ${widget.deadlineLabel}',
       if (suggestion == null)
-        'Cần thêm khung giờ rảnh sau hạn hiện tại để xếp đủ các phiên.',
+        widget.deadlineUnavailableReason ??
+            'Cần thêm khung giờ rảnh sau hạn hiện tại để xếp đủ các phiên.',
     ];
     final netSeconds = widget.breakdown?['net_available_seconds'];
     final available = widget.availableMinutes ??

@@ -1283,11 +1283,23 @@ class TaskProvider extends ChangeNotifier {
 
   String? _invalidDeadlineSuggestionKey;
 
+  bool get isDeadlineSuggestionInvalidated =>
+      candidate != null &&
+      _invalidDeadlineSuggestionKey == candidateAnnouncementKey(candidate!);
+
   DateTime? get suggestedDeadline {
     final current = candidate;
     if (current == null ||
         current.stale ||
         _invalidDeadlineSuggestionKey == candidateAnnouncementKey(current)) {
+      return null;
+    }
+    final currentDraft = _draft;
+    if (currentDraft != null &&
+        (current.draftId != currentDraft.draftId ||
+            current.sourceSummaryRevision != currentDraft.summaryRevision ||
+            current.sourcePlanningInputRevision !=
+                currentDraft.planningInputRevision)) {
       return null;
     }
     final result = current.feasibility;
@@ -1374,7 +1386,16 @@ class TaskProvider extends ChangeNotifier {
       }
     }
     if (extra == 0) {
-      return 'Hạn mới không có thêm giờ rảnh. Bạn có thể thêm khung giờ hoặc chọn hạn khác.';
+      final fromLocal = cursor.toLocal();
+      final toLocal = value.toLocal();
+      String hhMm(DateTime d) =>
+          '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+      if (toLocal.difference(fromLocal) <= const Duration(hours: 24)) {
+        return 'Khung ${hhMm(fromLocal)}–${hhMm(toLocal)} không có thêm giờ rảnh. '
+            'Bạn có thể chọn hạn khác hoặc bổ sung giờ rảnh.';
+      }
+      return 'Khoảng từ ${formatDeadline(fromLocal)} đến ${formatDeadline(toLocal)} '
+          'không có thêm giờ rảnh. Bạn có thể chọn hạn khác hoặc bổ sung giờ rảnh.';
     }
     final missing = candidate?.feasibility['deficit_seconds'] as num?;
     if (missing != null && extra < missing) {
@@ -1412,15 +1433,18 @@ class TaskProvider extends ChangeNotifier {
           revision,
         );
       } on ApiException catch (error) {
-        if (const {
+        final shouldInvalidateSuggestion = const {
               'SOURCE_CHANGED',
               'REVISION_CONFLICT',
               'NO_DEADLINE_SUGGESTION',
-              'CALENDAR_UNAVAILABLE'
-            }.contains(error.code) &&
+              'CALENDAR_UNAVAILABLE',
+            }.contains(error.code) ||
+            (useSuggestion && error.code == 'DEADLINE_INFEASIBLE');
+        if (shouldInvalidateSuggestion &&
             revision == _editRevision &&
             identical(current, _candidate)) {
           _invalidDeadlineSuggestionKey = candidateAnnouncementKey(current);
+          if (!_disposed) notifyListeners();
         }
         rethrow;
       }

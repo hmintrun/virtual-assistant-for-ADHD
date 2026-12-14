@@ -1669,6 +1669,26 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
             ? (suggestedExtraSeconds / 60).ceil()
             : null;
     final currentCandidate = task.candidate;
+    final blockingReasons = (feasibility['blocking_reasons'] as List? ?? const [])
+        .whereType<Map>()
+        .toList(growable: false);
+    final calendarUnavailableReason = blockingReasons
+        .where((r) => r['code'] == 'CALENDAR_UNAVAILABLE')
+        .firstOrNull;
+    final String? deadlineUnavailableReason;
+    if (calendarUnavailableReason != null) {
+      final rawMsg = (calendarUnavailableReason['message'] as String?)?.trim();
+      deadlineUnavailableReason = (rawMsg != null && rawMsg.isNotEmpty)
+          ? rawMsg
+          : 'Chưa kiểm tra được lịch bận sau hạn cũ. Hãy cập nhật lịch để tìm mốc đủ giờ.';
+    } else if (task.isDeadlineSuggestionInvalidated) {
+      deadlineUnavailableReason =
+          'Mốc gợi ý trước không còn hiệu lực vì lịch hoặc nguồn dữ liệu đã thay đổi. Hãy kiểm tra lịch bận hoặc tạo lại phương án.';
+    } else {
+      deadlineUnavailableReason = null;
+    }
+    final hasHardBlockingReason = blockingReasons.any((r) =>
+        r['code'] == 'SOURCE_CHANGED' || r['code'] == 'CALENDAR_UNAVAILABLE');
     final hasPastSession = currentCandidate != null &&
         currentCandidate.sessions.any((session) {
           final value =
@@ -1677,6 +1697,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         });
     final canConfirmPartial = currentCandidate != null &&
         !currentCandidate.stale &&
+        !hasHardBlockingReason &&
         currentCandidate.sessions.isNotEmpty &&
         !hasPastSession;
     final choice = await Navigator.push<FeasibilityAdjustment>(
@@ -1698,6 +1719,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
               : null,
           breakdownSummaryLines: summaryLines,
           currentDeadline: task.deadline,
+          deadlineUnavailableReason: deadlineUnavailableReason,
           earliestFeasibleEndAt: earliestFeasible,
           suggestedExtraFreeMinutesPerDay: suggestedExtraMinutes,
           canConfirmPartial: canConfirmPartial,
@@ -1714,6 +1736,12 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     if (choice == FeasibilityAdjustment.keepCurrent) {
       final task = context.read<TaskProvider>();
       final currentCandidate = task.candidate;
+      final currentReasons =
+          (currentCandidate?.feasibility['blocking_reasons'] as List? ??
+                  const [])
+              .whereType<Map>();
+      final currentBlocked = currentReasons.any((r) =>
+          r['code'] == 'SOURCE_CHANGED' || r['code'] == 'CALENDAR_UNAVAILABLE');
       final hasPastSession = currentCandidate != null &&
           currentCandidate.sessions.any((session) {
             final value =
@@ -1721,6 +1749,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
             return value == null || !value.isAfter(DateTime.now());
           });
       if (currentCandidate != null &&
+          !currentCandidate.stale &&
+          !currentBlocked &&
           currentCandidate.sessions.isNotEmpty &&
           !hasPastSession) {
         await _confirm(
@@ -1738,7 +1768,11 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     }
     if (choice == FeasibilityAdjustment.applySuggestedDeadline) {
       if (earliestFeasible != null) {
-        await _applyRevisedDeadline(context, earliestFeasible);
+        await _applyRevisedDeadline(
+          context,
+          earliestFeasible,
+          isSuggested: true,
+        );
       } else {
         await _reviseDeadline(context);
       }
@@ -1768,6 +1802,15 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       suggestedDeadline: suggestedDeadline,
       verifiedSuggestion: suggestedDeadline != null,
       warningFor: task.deadlineWarningFor,
+      onEditAvailability: () {
+        if (!context.mounted) return;
+        unawaited(Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => const TaskSummaryScreen(returnToReview: true),
+          ),
+        ));
+      },
       formatDeadline: task.formatDeadline,
     );
     if (revised == null || !context.mounted) return;
@@ -1776,13 +1819,16 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
           context, 'Phương án vừa được cập nhật, bạn xem lại nhé.');
       return;
     }
-    await _applyRevisedDeadline(context, revised);
+    final isSuggested =
+        suggestedDeadline != null && revised.isAtSameMomentAs(suggestedDeadline);
+    await _applyRevisedDeadline(context, revised, isSuggested: isSuggested);
   }
 
   Future<void> _applyRevisedDeadline(
     BuildContext context,
-    DateTime revised,
-  ) async {
+    DateTime revised, {
+    bool isSuggested = false,
+  }) async {
     final task = context.read<TaskProvider>();
     try {
       await task.reviseDeadlineAndRegenerate(revised);
@@ -1828,6 +1874,15 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
       if (isCalendarUnavailable(error)) {
         showMelbelSnackBar(context,
             'Chưa kiểm tra được lịch bận. Hãy kiểm tra kết nối lịch rồi thử lại.');
+        return;
+      }
+      if (error.code == 'DEADLINE_INFEASIBLE') {
+        showMelbelSnackBar(
+          context,
+          isSuggested
+              ? 'Mốc gợi ý trước không còn đủ giờ vì lịch đã thay đổi. Hãy kiểm tra lịch bận hoặc bổ sung giờ rảnh.'
+              : 'Hạn mới vẫn chưa đủ giờ xếp đủ các bước. Hãy chọn mốc gợi ý đủ giờ, chọn hạn xa hơn hoặc bổ sung giờ rảnh.',
+        );
         return;
       }
       if (const {

@@ -1,8 +1,11 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:proplan_va/core/api_client.dart';
+import 'package:proplan_va/core/theme.dart';
 import 'package:proplan_va/providers/task_provider.dart';
+import 'package:proplan_va/screens/uf2_screens.dart';
 import 'package:proplan_va/services/calendar_api.dart';
 import 'package:proplan_va/services/planning_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,6 +18,7 @@ void main() {
   late TaskProvider task;
   late List<RequestOptions> calls;
   late bool sourcesChanged;
+  late bool deadlineInfeasible;
 
   Map<String, dynamic> candidate({required bool applied}) => {
         'candidate_id': applied ? 'revised-176' : 'candidate-176',
@@ -50,6 +54,7 @@ void main() {
     SharedPreferences.setMockInitialValues({'focus_device_id': 'test-device'});
     calls = [];
     sourcesChanged = false;
+    deadlineInfeasible = false;
     final draft = {
       'draft_id': 'draft-176',
       'stage': 'summary_confirmed',
@@ -92,6 +97,22 @@ void main() {
               statusCode: 409,
               data: {
                 'error': {'code': 'SOURCE_CHANGED', 'message': 'Lịch đã đổi'},
+              },
+            ),
+          ));
+        }
+        if (deadlineInfeasible && request.path.endsWith('/apply-deadline')) {
+          return handler.reject(DioException(
+            requestOptions: request,
+            type: DioExceptionType.badResponse,
+            response: Response(
+              requestOptions: request,
+              statusCode: 409,
+              data: {
+                'error': {
+                  'code': 'DEADLINE_INFEASIBLE',
+                  'message': 'Hạn này không còn đủ giờ vì lịch đã thay đổi.',
+                },
               },
             ),
           ));
@@ -224,5 +245,142 @@ void main() {
     expect(calls, isEmpty);
     expect(task.candidate, same(previous));
     expect(task.deadline?.isAtSameMomentAs(deadline), isTrue);
+  });
+
+  test('Zero-slot deadline warning names the window and covers >24h extensions',
+      () {
+    final plus2h = deadline.add(const Duration(hours: 2));
+    final w1 = task.deadlineWarningFor(plus2h);
+    expect(w1, contains('Khung 12:00–14:00 không có thêm giờ rảnh'));
+
+    // Remove the day-03 slot and add a past/distant day-10 slot so >24h
+    // extension from 06-02 12:00 -> 06-04 12:00 adds 0 free minutes.
+    while (task.editableAvailabilitySlots.isNotEmpty) {
+      task.removeAvailabilitySlotAt(0);
+    }
+    task.addAvailabilitySlot(AvailabilitySlot(
+      start: deadline.add(const Duration(days: 8)),
+      end: deadline.add(const Duration(days: 8, hours: 2)),
+    ));
+    final emptyRange = deadline.add(const Duration(days: 2));
+    final w2 = task.deadlineWarningFor(emptyRange);
+    expect(w2, contains('không có thêm giờ rảnh'));
+  });
+
+  test(
+      'DEADLINE_INFEASIBLE on suggested deadline invalidates suggestion without mutating candidate',
+      () async {
+    deadlineInfeasible = true;
+    final before = task.candidate;
+    await expectLater(
+      task.reviseDeadlineAndRegenerate(task.suggestedDeadline!),
+      throwsA(isA<ApiException>().having(
+        (error) => error.code,
+        'code',
+        'DEADLINE_INFEASIBLE',
+      )),
+    );
+    expect(task.suggestedDeadline, isNull);
+    expect(task.isDeadlineSuggestionInvalidated, isTrue);
+    expect(task.candidate, same(before));
+    expect(task.draft?.summaryRevision, 3);
+    expect(task.confirmedTask, isNull);
+  });
+
+  test(
+      'DEADLINE_INFEASIBLE on manual deadline does NOT invalidate verified suggestion',
+      () async {
+    deadlineInfeasible = true;
+    final manual = deadline.add(const Duration(hours: 2));
+    await expectLater(
+      task.reviseDeadlineAndRegenerate(manual),
+      throwsA(isA<ApiException>().having(
+        (error) => error.code,
+        'code',
+        'DEADLINE_INFEASIBLE',
+      )),
+    );
+    expect(task.suggestedDeadline?.isAtSameMomentAs(later), isTrue);
+    expect(task.isDeadlineSuggestionInvalidated, isFalse);
+  });
+
+  test(
+      'suggestedDeadline returns null when candidate summary revision mismatches draft',
+      () {
+    task.candidate!.raw['source_summary_revision'] = 99;
+    expect(task.suggestedDeadline, isNull);
+  });
+
+  testWidgets(
+      'Extend deadline sheet surfaces availability shortcut on null suggestion and warning dialog',
+      (tester) async {
+    var editCount = 0;
+    DateTime? picked;
+    await tester.pumpWidget(MaterialApp(
+      theme: MelbelTheme.themeFor(isDark: false),
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              picked = await showMelbelExtendDeadlineSheet(
+                context,
+                currentDeadline: deadline,
+                suggestedDeadline: null,
+                warningFor: (_) => 'Khung 12:00–14:00 không có giờ rảnh.',
+                onEditAvailability: () => editCount++,
+                formatDeadline: (value) => '${value?.hour} giờ',
+              );
+            },
+            child: const Text('Mở bảng hạn'),
+          ),
+        ),
+      ),
+    ));
+
+    // Tap "Sửa giờ rảnh" inside main sheet when suggestion == null
+    await tester.tap(find.text('Mở bảng hạn'));
+    await tester.pumpAndSettle();
+    await tester
+        .tap(find.byKey(const ValueKey('extend-deadline-edit-availability')));
+    await tester.pumpAndSettle();
+    expect(editCount, 1);
+    expect(picked, isNull);
+
+    // Re-open, tap "Thêm 2 giờ", then tap "Sửa giờ rảnh" inside warning sheet
+    await tester.tap(find.text('Mở bảng hạn'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Thêm 2 giờ'));
+    await tester.pumpAndSettle();
+    expect(find.text('Khung 12:00–14:00 không có giờ rảnh.'), findsOneWidget);
+    await tester.tap(
+        find.byKey(const ValueKey('extend-deadline-warning-edit-availability')));
+    await tester.pumpAndSettle();
+    expect(editCount, 2);
+    expect(picked, isNull);
+  });
+
+  testWidgets(
+      'FeasibilityScreen shows deadlineUnavailableReason under deadline option when suggestion is null',
+      (tester) async {
+    const reason =
+        'Chưa kiểm tra được lịch bận sau hạn cũ. Hãy cập nhật lịch để tìm mốc đủ giờ.';
+    await tester.pumpWidget(MaterialApp(
+      theme: MelbelTheme.themeFor(isDark: false),
+      home: FeasibilityScreen(
+        currentDeadline: deadline,
+        earliestFeasibleEndAt: null,
+        deadlineUnavailableReason: reason,
+        deficitMinutes: 60,
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('feasibility-deadline')),
+        matching: find.textContaining(reason),
+      ),
+      findsOneWidget,
+    );
   });
 }
