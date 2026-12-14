@@ -250,6 +250,8 @@ void main() {
     );
 
     // Open correction sheet -> verifies exact recorded 1 phút 12 giây is shown, then cancel.
+    await tester.tap(find.byKey(const ValueKey('checkin-more-menu')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Sửa giờ'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Đã ghi nhận: 1 phút 12 giây.'), findsOneWidget);
@@ -286,6 +288,8 @@ void main() {
     );
 
     // Adjust to 2 minutes via sheet -> sends 120s correction and updates check-in card.
+    await tester.tap(find.byKey(const ValueKey('checkin-more-menu')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Sửa giờ'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, '2');

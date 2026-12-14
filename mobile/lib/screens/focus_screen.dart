@@ -155,6 +155,44 @@ String? parseCheckInVoiceOutcome(String transcript) {
   return choices.length == 1 ? choices.single : null;
 }
 
+/// Chuyển lỗi kỹ thuật từ Backend lúc bắt đầu phiên sang câu tự nhiên, dễ hiểu (A6).
+@visibleForTesting
+String humanizeFocusRunError(String raw, {String? code}) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return 'Chưa thể bắt đầu phiên ngay lúc này.';
+  final lower = trimmed.toLowerCase();
+  if (lower.contains('bước trước') || lower.contains('chưa hoàn thành')) {
+    return 'Bước trước vẫn đang chờ xử lý. Bạn có thể mở đề xuất xếp lại lịch hoặc hoàn tất bước trước rồi thử lại.';
+  }
+  if (lower.contains('khoảng cách') ||
+      lower.contains('chồng lấn') ||
+      lower.contains('trùng') ||
+      lower.contains('15 phút')) {
+    return 'Giờ phiên này đang sát hoặc trùng với một phiên khác. Hãy xem lại lịch hoặc đổi giờ cho phù hợp nhé.';
+  }
+  if (lower.contains('quá sớm') ||
+      lower.contains('chưa tới giờ') ||
+      lower.contains('chưa đến giờ') ||
+      lower.contains('sớm hơn')) {
+    return 'Chưa tới khung giờ bắt đầu của phiên này. Bạn có thể đợi gần giờ hơn hoặc xếp lại giờ sớm hơn.';
+  }
+  if (code == 'START_REQUIRES_REPLAN') {
+    return 'Phiên này đang lệch giờ hoặc vướng phiên khác. Mở đề xuất xếp lại lịch để cập nhật nhanh nhé.';
+  }
+  return trimmed;
+}
+
+String _replanReasonForError(String? raw) {
+  final lower = (raw ?? '').toLowerCase();
+  if (lower.contains('quá sớm') ||
+      lower.contains('chưa tới giờ') ||
+      lower.contains('chưa đến giờ') ||
+      lower.contains('sớm hơn')) {
+    return 'early_start';
+  }
+  return 'missed_start';
+}
+
 /// UF3–UF4 flow for an already scheduled Session. The session comes from the
 /// confirmed plan; this screen does not create or complete Tasks/Steps.
 class FocusScreen extends StatefulWidget {
@@ -415,7 +453,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     setState(() => _speakingCheckIn = true);
     try {
       await focus.voicePlayback.speakCheckInPrompt(
-        fallbackText: 'Bạn làm đến đâu rồi? Chọn kết quả của phiên vừa rồi.',
+        fallbackText: 'Phiên xong rồi. Bạn làm đến đâu rồi?',
         kind: 'final',
         isFinalSessionOfStep: session?.isLastSessionOfStep ?? false,
         expectedOutput: session?.expectedOutput,
@@ -762,6 +800,22 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final focus = context.watch<FocusProvider>();
     _maybeShowThoughtSavedSnackBar(focus);
+    if (focus.consumeMicroTaskElapsedReady() &&
+        !focus.isActiveRun &&
+        !focus.runCommandBusy &&
+        !focus.startRequiresReplan &&
+        ModalRoute.of(context)?.isCurrent != false) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final current = context.read<FocusProvider>();
+        if (current.stage == FocusStage.ready &&
+            !current.isActiveRun &&
+            !current.runCommandBusy &&
+            !current.startRequiresReplan) {
+          unawaited(current.startRun());
+        }
+      });
+    }
     final session = focus.session;
     final runId = focus.serverRunId;
     final life = WidgetsBinding.instance.lifecycleState;
@@ -778,12 +832,13 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final currentFocus = context.read<FocusProvider>();
-        if (currentFocus.canAnswerCheckIn) {
-          if (!_checkInListening && !_checkInStarting && !_checkInTranscribing &&
-              currentFocus.serverRunId == runId &&
-              ModalRoute.isCurrentOf(context) != false) {
-            unawaited(_speakCheckInPrompt(currentFocus, session));
-          }
+        if (currentFocus.canAnswerCheckIn &&
+            !_checkInListening &&
+            !_checkInStarting &&
+            !_checkInTranscribing &&
+            currentFocus.serverRunId == runId &&
+            ModalRoute.isCurrentOf(context) != false) {
+          unawaited(_speakCheckInPrompt(currentFocus, session));
         }
       });
     }
@@ -883,7 +938,10 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                                     return FocusInfoCard(
                                       icon: meta.icon,
                                       title: meta.title,
-                                      subtitle: focus.runError!,
+                                      subtitle: humanizeFocusRunError(
+                                        focus.runError!,
+                                        code: focus.runErrorCode,
+                                      ),
                                       tone: MelbelCardTone.amber,
                                     );
                                   },
@@ -945,7 +1003,10 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                             return FocusInfoCard(
                               icon: meta.icon,
                               title: meta.title,
-                              subtitle: focus.runError!,
+                              subtitle: humanizeFocusRunError(
+                                focus.runError!,
+                                code: focus.runErrorCode,
+                              ),
                               tone: MelbelCardTone.amber,
                             );
                           },
@@ -957,23 +1018,43 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                         child: PrimaryCta(
                           label: 'Mở đề xuất xếp lại lịch',
                           icon: Icons.event_repeat_rounded,
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => ScheduleChangeReasonScreen(
-                                session: session,
-                                initialReason: 'missed_start',
+                          onPressed: () async {
+                            await Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => ScheduleChangeReasonScreen(
+                                  session: session,
+                                  initialReason:
+                                      _replanReasonForError(focus.runError),
+                                ),
                               ),
-                            ),
-                          ),
+                            );
+                            if (!context.mounted) return;
+                            context.read<FocusProvider>().clearRunError();
+                          },
                         ),
                       ),
                       Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.only(bottom: 10),
                         child: SecondaryCta(
                           label: 'Xem lịch',
                           icon: Icons.calendar_month_outlined,
                           onPressed: () => Navigator.of(context)
                               .pushReplacementNamed('/calendar'),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Center(
+                          child: TextButton.icon(
+                            onPressed: focus.runCommandBusy
+                                ? null
+                                : () {
+                                    focus.clearRunError();
+                                    unawaited(focus.startLateRun());
+                                  },
+                            icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                            label: const Text('Bắt đầu luôn'),
+                          ),
                         ),
                       ),
                     ],
@@ -1205,46 +1286,36 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             ),
           ],
           const SizedBox(height: 14),
-          PrimaryCta(
-            label: 'Bắt đầu · ${focusMinutes(session.plannedDurationSeconds)}p',
-            icon: Icons.play_arrow_rounded,
-            onPressed: focus.runCommandBusy ? null : focus.startRun,
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: MelbelIconObjectButton(
-                  icon: Icons.spa_outlined,
-                  label: 'Khởi động',
-                  tooltip: 'Xem việc khởi động 2 phút',
-                  tone: MelbelCardTone.sage,
-                  onPressed:
-                      focus.runCommandBusy ? null : () => _tryWarmup(focus),
-                ),
+          if (session.microTaskText.trim().isNotEmpty) ...[
+            Tooltip(
+              message: 'Xem việc khởi động 2 phút',
+              child: PrimaryCta(
+                label: 'Khởi động 2 phút',
+                icon: Icons.spa_outlined,
+                onPressed:
+                    focus.runCommandBusy ? null : () => _tryWarmup(focus),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: MelbelIconObjectButton(
-                  icon: Icons.lock_outline_rounded,
-                  label: 'Xem màn khóa',
-                  tooltip: 'Xem thông báo màn khóa',
-                  tone: MelbelCardTone.muted,
-                  onPressed: focus.showLockPreview,
-                ),
+            ),
+            const SizedBox(height: 10),
+            if (!focus.startRequiresReplan)
+              SecondaryCta(
+                label: 'Bắt đầu phiên chính',
+                icon: Icons.play_arrow_rounded,
+                onPressed: focus.runCommandBusy ? null : focus.startRun,
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: MelbelIconObjectButton(
-                  icon: Icons.fast_forward_rounded,
-                  label: 'Xem phiên',
-                  tooltip: 'Đến màn bắt đầu phiên',
-                  tone: MelbelCardTone.amber,
-                  onPressed: focus.skipMicroTask,
-                ),
-              ),
-            ],
-          ),
+          ] else if (!focus.startRequiresReplan) ...[
+            PrimaryCta(
+              label: 'Bắt đầu phiên chính',
+              icon: Icons.play_arrow_rounded,
+              onPressed: focus.runCommandBusy ? null : focus.startRun,
+            ),
+            const SizedBox(height: 10),
+            SecondaryCta(
+              label: 'Xem lịch',
+              icon: Icons.calendar_month_outlined,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
         ],
       ),
     );
@@ -1621,12 +1692,15 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                   : MelbelCardTone.muted,
             ),
           const SizedBox(height: 20),
-          PrimaryCta(
-            label: 'Bắt đầu đếm giờ ${focusMinutes(session.plannedDurationSeconds)} phút',
-            icon: Icons.play_arrow_rounded,
-            onPressed: focus.runCommandBusy ? null : focus.startRun,
-          ),
-          const SizedBox(height: 10),
+          if (!focus.startRequiresReplan) ...[
+            PrimaryCta(
+              label:
+                  'Bắt đầu đếm giờ ${focusMinutes(session.plannedDurationSeconds)} phút',
+              icon: Icons.play_arrow_rounded,
+              onPressed: focus.runCommandBusy ? null : focus.startRun,
+            ),
+            const SizedBox(height: 10),
+          ],
           SecondaryCta(
             label: 'Khởi động 2 phút',
             icon: Icons.spa_outlined,
@@ -1690,12 +1764,14 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           const SizedBox(height: 18),
           FocusSessionSummaryCard(session: session),
           const SizedBox(height: 20),
-          PrimaryCta(
-            label: 'Bắt đầu phiên ngay',
-            icon: Icons.play_arrow_rounded,
-            onPressed: focus.runCommandBusy ? null : focus.startLateRun,
-          ),
-          const SizedBox(height: 6),
+          if (!focus.startRequiresReplan) ...[
+            PrimaryCta(
+              label: 'Bắt đầu phiên ngay',
+              icon: Icons.play_arrow_rounded,
+              onPressed: focus.runCommandBusy ? null : focus.startLateRun,
+            ),
+            const SizedBox(height: 6),
+          ],
           Center(
             child: TextButton(
               onPressed: () => focus.startSession(session),
@@ -2419,49 +2495,91 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
                       : () => _toggleCheckInVoice(focus, session),
                 ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
             ],
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                if (showVoiceDock && !_awaitingStepCompletionConfirm) ...[
-                  _FocusToolbarPill(
-                    icon: isSpeaking
-                        ? Icons.volume_off_rounded
-                        : Icons.volume_up_rounded,
-                    label: isSpeaking ? 'Dừng đọc' : 'Nghe lại',
-                    tooltip: isSpeaking ? 'Dừng đọc' : 'Nghe lại',
-                    tone: MelbelCardTone.muted,
-                    onPressed: focus.runCommandBusy ||
-                            _checkInListening ||
-                            _checkInTranscribing ||
-                            _checkInStarting
-                        ? null
-                        : () => _replayOrStopPrompt(focus, session),
-                  ),
-                  if (_checkInTranscribing)
+            if (_checkInTranscribing ||
+                (showVoiceDock && !_awaitingStepCompletionConfirm) ||
+                focus.serverRunId != null)
+              Row(
+                children: [
+                  if (showVoiceDock &&
+                      !_awaitingStepCompletionConfirm &&
+                      _checkInTranscribing)
                     _FocusToolbarPill(
                       icon: Icons.close_rounded,
                       label: 'Hủy',
                       tooltip: 'Hủy chuyển lời',
                       tone: MelbelCardTone.muted,
                       onPressed: _cancelCheckInVoice,
+                    )
+                  else if (showVoiceDock && !_awaitingStepCompletionConfirm)
+                    Expanded(
+                      child: Text(
+                        'Hoặc chọn nhanh',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: palette.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                    )
+                  else
+                    const Spacer(),
+                  if ((showVoiceDock && !_awaitingStepCompletionConfirm) ||
+                      focus.serverRunId != null)
+                    PopupMenuButton<String>(
+                      key: const ValueKey('checkin-more-menu'),
+                      tooltip: 'Tùy chọn khác',
+                      icon: Icon(
+                        Icons.more_horiz_rounded,
+                        color: palette.onSurfaceVariant,
+                      ),
+                      onSelected: (value) {
+                        if (value == 'replay') {
+                          unawaited(_replayOrStopPrompt(focus, session));
+                        } else if (value == 'edit_duration') {
+                          unawaited(_openActualCorrectionSheet(focus));
+                        }
+                      },
+                      itemBuilder: (context) => [
+                        if (showVoiceDock && !_awaitingStepCompletionConfirm)
+                          PopupMenuItem<String>(
+                            value: 'replay',
+                            enabled: !(focus.runCommandBusy ||
+                                _checkInListening ||
+                                _checkInTranscribing ||
+                                _checkInStarting),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  isSpeaking
+                                      ? Icons.volume_off_rounded
+                                      : Icons.volume_up_rounded,
+                                  size: 18,
+                                ),
+                                const SizedBox(width: 10),
+                                Text(isSpeaking ? 'Dừng đọc' : 'Nghe lại'),
+                              ],
+                            ),
+                          ),
+                        if (focus.serverRunId != null)
+                          PopupMenuItem<String>(
+                            value: 'edit_duration',
+                            enabled: !focus.runCommandBusy,
+                            child: const Tooltip(
+                              message: 'Sửa thời gian thực tế',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.edit_outlined, size: 18),
+                                  SizedBox(width: 10),
+                                  Text('Sửa giờ'),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                 ],
-                if (focus.serverRunId != null)
-                  _FocusToolbarPill(
-                    icon: Icons.edit_outlined,
-                    label: 'Sửa giờ',
-                    tooltip: 'Sửa thời gian thực tế',
-                    tone: MelbelCardTone.muted,
-                    onPressed: focus.runCommandBusy
-                        ? null
-                        : () => _openActualCorrectionSheet(focus),
-                  ),
-              ],
-            ),
+              ),
             if (showVoiceDock && _checkInVoiceHint != null) ...[
               const SizedBox(height: 8),
               Text(
@@ -2796,6 +2914,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     }
     if (outcome == 'busy') {
       final messenger = ScaffoldMessenger.maybeOf(context);
+      final navigator =
+          Navigator.of(context, rootNavigator: MainShellScreen.hasActiveShell);
       final runId = focus.serverRunId;
       await focus.answerCheckIn('busy');
       if (!mounted) return;
@@ -2806,24 +2926,68 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       if (focus.canAnswerCheckIn) return;
       final effectiveRunId = focus.serverRunId ?? runId;
       final adaptation = widget.adaptationApi ?? AdaptationApi(ApiClient());
-      unawaited(
-        _createBusyProposalInBackground(
-          adaptation,
-          runId: effectiveRunId,
-          taskId: session.taskId,
-          onProposalCached: focus.markScheduleSynced,
-        ),
+      final proposalFuture = _createBusyProposal(
+        adaptation,
+        runId: effectiveRunId,
+        taskId: session.taskId,
+        onProposalCached: focus.markScheduleSynced,
       );
+      Map<String, dynamic>? proposal;
+      try {
+        proposal = await proposalFuture.timeout(const Duration(seconds: 3));
+      } on TimeoutException {
+        unawaited(proposalFuture);
+      }
+      final makeupClock = proposal == null ? null : _busyMakeupClock(proposal);
+      final isPending = proposal?['status'] == 'pending';
+      final hasChanges = proposal != null && _busyProposalHasChanges(proposal);
+      final message = makeupClock != null
+          ? 'Mình đã xếp phần còn lại lúc $makeupClock.'
+          : (isPending && hasChanges)
+              ? 'Mình đã chuẩn bị lịch bù cho phần còn lại.'
+              : (proposal != null && isPending)
+                  ? 'Đã ghi bận đột xuất. Giữ nguyên lịch hiện tại.'
+                  : 'Đã ghi bận đột xuất. Bạn có thể xem lịch bù sau.';
+      if (focus.hasVoicePlayback) {
+        unawaited(
+          focus.voicePlayback.speakText(message).then<void>((_) {}, onError: (_) {}),
+        );
+      }
+      if (!mounted) return;
       if (MainShellScreen.hasActiveShell) {
         MainShellScreen.returnHome(context, tabIndex: 0);
       } else {
         Navigator.of(context).maybePop();
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        showMelbelSnackBarWithMessenger(
-          messenger,
-          'Đã ghi bận đột xuất. Lúc bạn quay lại, Melbel đề xuất lịch mới nhé.',
-        );
+        if (messenger == null) return;
+        messenger
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(message),
+              duration: const Duration(seconds: 6),
+              behavior: SnackBarBehavior.floating,
+              action: SnackBarAction(
+                label: 'Xem lịch bù',
+                onPressed: () {
+                  navigator.push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ScheduleComparisonScreen(
+                        reason: 'Việc đột xuất',
+                        session: session,
+                        runId: effectiveRunId,
+                        taskId: session.taskId,
+                        trigger: 'checkin_busy',
+                        proposalId: proposal?['proposal_id'] as String?,
+                        api: adaptation,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          );
       });
       return;
     }
@@ -2889,7 +3053,43 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _createBusyProposalInBackground(
+  String? _busyMakeupClock(Map<String, dynamic> proposal) {
+    final changes = proposal['proposed_changes'];
+    if (changes is! Map) return null;
+    for (final key in const ['sessions_to_add', 'sessions_to_move']) {
+      final list = changes[key];
+      if (list is! List) continue;
+      for (final item in list.whereType<Map>()) {
+        final rawStart = (item['after'] as Map?)?['start'] ??
+            item['to_start'] ??
+            item['scheduled_start'];
+        if (rawStart is! String) continue;
+        final parsed = DateTime.tryParse(rawStart)?.toLocal();
+        if (parsed != null) {
+          return '${parsed.hour.toString().padLeft(2, '0')}:'
+              '${parsed.minute.toString().padLeft(2, '0')}';
+        }
+      }
+    }
+    return null;
+  }
+
+  bool _busyProposalHasChanges(Map<String, dynamic> proposal) {
+    final changes = proposal['proposed_changes'];
+    if (changes is! Map) return false;
+    for (final key in const [
+      'sessions_to_add',
+      'sessions_to_move',
+      'sessions_to_cancel',
+      'steps_to_skip',
+    ]) {
+      final list = changes[key];
+      if (list is List && list.isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  Future<Map<String, dynamic>?> _createBusyProposal(
     AdaptationApi adaptation, {
     required String? runId,
     required String? taskId,
@@ -2916,8 +3116,10 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
         await adaptation.cacheProposal(proposal);
         onProposalCached?.call();
       }
+      return proposal;
     } catch (_) {
       // Người dùng đang có việc gấp → không chặn thoát ra vì lỗi mạng khi tạo đề xuất.
+      return null;
     }
   }
 
@@ -3135,7 +3337,10 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen>
       if (task.candidate != null) {
         screen = const CandidateReviewScreen();
       } else if (draft.stage != 'collecting' ||
-          draft.clarificationIssues.isNotEmpty) {
+          draft.clarificationIssues.isNotEmpty ||
+          task.deadline != null ||
+          task.scope.trim().isNotEmpty ||
+          task.hasAvailability) {
         screen = const TaskSummaryScreen();
       } else {
         screen = const TaskEntryScreen();
@@ -3188,11 +3393,16 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen>
 
   String _draftDisplayTitle(PlanningDraftModel draft, TaskProvider task) {
     if (task.draft?.draftId == draft.draftId && task.title.trim().isNotEmpty) {
-      return task.title;
+      return TaskProvider.conciseDraftTitle(
+        task.title,
+        task.inputText,
+      );
     }
-    if (draft.title.trim().isNotEmpty) return draft.title;
-    final raw = draft.rawInput?.trim() ?? '';
-    return raw.isNotEmpty ? raw : 'Bản nháp chưa đặt tên';
+    final concise = TaskProvider.conciseDraftTitle(
+      draft.title,
+      draft.rawInput ?? '',
+    );
+    return concise.isNotEmpty ? concise : 'Bản nháp chưa đặt tên';
   }
 
   String _draftStageLabel(PlanningDraftModel draft) {

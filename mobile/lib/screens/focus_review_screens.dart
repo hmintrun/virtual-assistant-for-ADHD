@@ -16,7 +16,6 @@ import '../providers/streak_provider.dart';
 import '../services/adaptation_api.dart';
 import '../services/calendar_api.dart';
 import '../services/lock_screen_service.dart';
-import '../services/plan_command_listener.dart';
 import '../services/pre_session_reminder_sync.dart';
 import '../services/schedule_service.dart';
 import '../services/voice_playback_service.dart';
@@ -26,6 +25,8 @@ import '../widgets/melbel_ui.dart';
 import '../widgets/proposal_voice_dialog.dart';
 import '../widgets/streak_widgets.dart';
 import '../widgets/task_delete_sheet.dart';
+import 'calendar_connect_screen.dart';
+import 'candidate_review_screen.dart';
 import 'focus_screen.dart';
 import 'main_shell_screen.dart';
 
@@ -888,6 +889,8 @@ class ScheduleComparisonScreen extends StatefulWidget {
     this.requestText,
     this.manualEdits,
     this.api,
+    this.speaker,
+    this.voicePlayback,
     super.key,
   });
 
@@ -901,6 +904,8 @@ class ScheduleComparisonScreen extends StatefulWidget {
   final Map<String, dynamic>? manualEdits;
   final AdaptationApi? api;
   final PlanCommandListener Function()? createVoiceListener;
+  final PlanSpeaker? speaker;
+  final VoicePlaybackService? voicePlayback;
 
   @override
   State<ScheduleComparisonScreen> createState() =>
@@ -949,7 +954,13 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
   bool _cached = false;
   bool? _explanationExpanded;
   bool _showAllChanges = false;
+  bool _showBudgetDetails = false;
   VoicePlaybackService? _conflictSpeaker;
+  VoicePlaybackService? _summaryVoice;
+  PlanSpeaker? _summarySpeaker;
+  bool _ownsSummaryVoice = false;
+  String? _spokenProposalKey;
+  late final _routeCover = MelbelRouteCoverSubscription(_stopSummarySpeech);
   bool _readingConflict = false;
   final _originalSlots = <String, Map>{};
 
@@ -1014,9 +1025,49 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeCover.bind(ModalRoute.of(context));
+  }
+
+  void _stopSummarySpeech() {
+    if (_summarySpeaker != null) {
+      unawaited(_summarySpeaker!.stop().catchError((_) {}));
+    }
+    if (_summaryVoice != null) {
+      unawaited(_summaryVoice!.stop().catchError((_) {}));
+    }
+    if (_conflictSpeaker != null) {
+      unawaited(_conflictSpeaker!.stop().catchError((_) {}));
+    }
+  }
+
+  Future<void> _speakSummary(String text) async {
+    if (!mounted) return;
+    if (widget.speaker != null ||
+        CandidateReviewScreen.hasCustomDefaultSpeaker) {
+      _summarySpeaker ??= RoutePlanSpeaker(
+        widget.speaker ?? CandidateReviewScreen.defaultSpeaker,
+      );
+      try {
+        await _summarySpeaker!.speak(text);
+      } catch (_) {}
+      return;
+    }
+    final voice = widget.voicePlayback ??
+        (_summaryVoice ??= () {
+          _ownsSummaryVoice = true;
+          return VoicePlaybackService(api: _api.client);
+        }());
+    try {
+      await voice.speakText(text);
+    } catch (_) {}
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
-      unawaited(_conflictSpeaker?.stop().catchError((_) {}));
+      _stopSummarySpeech();
     }
     if (state == AppLifecycleState.resumed &&
         _proposal?['status'] == 'pending') {
@@ -1026,7 +1077,12 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
 
   @override
   void dispose() {
+    _routeCover.dispose();
+    _stopSummarySpeech();
     unawaited(_conflictSpeaker?.dispose().catchError((_) {}));
+    if (_ownsSummaryVoice) {
+      unawaited(_summaryVoice?.dispose().catchError((_) {}));
+    }
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -1072,6 +1128,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               _cached = false;
               _explanationExpanded = null;
               _showAllChanges = false;
+              _showBudgetDetails = false;
               if (rebuilt == null) {
                 _error = 'Lịch đã thay đổi. Phương án cũ không còn để duyệt.';
               } else {
@@ -1103,6 +1160,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               _cached = false;
               _explanationExpanded = null;
               _showAllChanges = false;
+              _showBudgetDetails = false;
               if (latest == null) {
                 _error = 'Lịch đã thay đổi. Phương án cũ không còn để duyệt.';
               } else {
@@ -1186,6 +1244,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
           _cached = false;
           _explanationExpanded = null;
           _showAllChanges = false;
+          _showBudgetDetails = false;
         });
         _originalSlots.clear();
         if (current != null) unawaited(_readOriginalSlots(current));
@@ -1197,6 +1256,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               _proposal = rebuilt;
               _explanationExpanded = null;
               _showAllChanges = false;
+              _showBudgetDetails = false;
             });
           }
           await _api.cacheProposal(rebuilt);
@@ -1205,6 +1265,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
 
   Future<void> _approveByVoice(Map<String, dynamic> target) async {
     if (_busy || !identical(target, _proposal)) return;
+    _stopSummarySpeech();
     final id = target['proposal_id'];
     final revision = target['proposal_revision'];
     final result = await showDialog<bool>(
@@ -1227,6 +1288,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
   }
 
   Future<void> _act(String action) => _perform(() async {
+        _stopSummarySpeech();
         final updated = await _api.updateProposal(action, _proposal!);
         if (!mounted) return;
         if (action == 'approve' && updated['status'] != 'approved') {
@@ -1255,21 +1317,35 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
           } catch (_) {
             // Tests mounting ScheduleComparisonScreen without FocusProvider skip sync bump.
           }
+          final updatedChanges = updated['proposed_changes'] as Map?;
+          final updatedDiff = _buildDiffEntries(
+            updatedChanges,
+            sharedDay: _detectSharedDay(updatedChanges),
+          );
+          final isSettingsProposal =
+              (updated['trigger_reason'] ?? widget.trigger) == 'settings_change';
+          final hasEffectiveChanges = _hasActionableChanges(
+            updated,
+            updatedDiff,
+            isSettingsChange: isSettingsProposal,
+          );
           final syncStatus = (updated['calendar_sync_summary'] ??
                   updated['calendar_sync_status'])
               ?.toString()
               .trim();
-          final message = switch (syncStatus) {
-            'synced' => 'Đã áp dụng lịch mới và đồng bộ Google Calendar.',
-            'pending' ||
-            'queued' ||
-            'outbox_queued' =>
-              'Đã áp dụng lịch mới trên app (đang đồng bộ Google Calendar).',
-            'failed' ||
-            'conflict' =>
-              'Đã áp dụng lịch mới trên app (Google Calendar chưa đồng bộ).',
-            _ => 'Đã áp dụng lịch mới.',
-          };
+          final message = !hasEffectiveChanges
+              ? 'Đã giữ nguyên lịch hiện tại.'
+              : switch (syncStatus) {
+                  'synced' => 'Đã áp dụng lịch mới và đồng bộ Google Calendar.',
+                  'pending' ||
+                  'queued' ||
+                  'outbox_queued' =>
+                    'Đã áp dụng lịch mới trên app (đang đồng bộ Google Calendar).',
+                  'failed' ||
+                  'conflict' =>
+                    'Đã áp dụng lịch mới trên app (Google Calendar chưa đồng bộ).',
+                  _ => 'Đã áp dụng lịch mới.',
+                };
           final messenger = ScaffoldMessenger.maybeOf(context);
           if (MainShellScreen.hasActiveShell) {
             MainShellScreen.returnHome(context, tabIndex: 1);
@@ -1280,6 +1356,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               _proposal = updated;
               _explanationExpanded = null;
               _showAllChanges = false;
+              _showBudgetDetails = false;
             });
           }
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1397,6 +1474,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
   }
 
   Future<void> _openAvailabilityEditor() async {
+    _stopSummarySpeech();
     final taskId = (_proposal?['target_task_id'] as String?) ??
         widget.taskId ??
         widget.session?.taskId;
@@ -1481,6 +1559,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               _cached = false;
               _explanationExpanded = null;
               _showAllChanges = false;
+              _showBudgetDetails = false;
               _error = null;
               _savedAvailabilityStillBlockedReason = null;
               _notice = 'Đã lưu khung giờ rảnh mới'
@@ -1494,6 +1573,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               _cached = false;
               _explanationExpanded = null;
               _showAllChanges = false;
+              _showBudgetDetails = false;
               _error = null;
               _savedAvailabilityStillBlockedReason = reasonText;
               _notice = 'Đã lưu khung giờ rảnh mới'
@@ -1540,7 +1620,8 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               _savedAvailabilityStillBlockedReason = replayError.message;
               _notice = 'Đã lưu khung giờ rảnh mới'
                   '${slotLabel == null ? '' : ' ($slotLabel)'}'
-                  ', nhưng phiên vẫn giữ ở giờ cũ: ${replayError.message}';
+                  ', nhưng phiên vẫn giữ ở giờ cũ: ${replayError.message}. '
+                  'Hãy chọn "Mở thêm giờ rảnh" hoặc "Sửa yêu cầu đổi lịch" để thử lại.';
             });
           }
           return;
@@ -1570,6 +1651,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
           _cached = false;
           _explanationExpanded = null;
           _showAllChanges = false;
+          _showBudgetDetails = false;
           _error = null;
           _savedAvailabilityStillBlockedReason = availConfirmable
               ? null
@@ -1607,6 +1689,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
           _cached = false;
           _explanationExpanded = null;
           _showAllChanges = false;
+          _showBudgetDetails = false;
         });
       });
       return;
@@ -1695,6 +1778,9 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
         ),
       );
     }
+    final targetMoves = <_ScheduleDiffEntry>[];
+    final otherMoves = <_ScheduleDiffEntry>[];
+    final targetSessionId = widget.session?.sessionId;
     for (final item in items('sessions_to_move')) {
       final beforeMap = item['before'] as Map?;
       final afterMap = item['after'] as Map?;
@@ -1703,22 +1789,26 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
       final aStart = _parseLocal(afterMap?['start'] ?? item['to_start']);
       final aEnd = _parseLocal(afterMap?['end'] ?? item['to_end']);
       final baseDay = sharedDay ?? bStart;
-      entries.add(
-        _ScheduleDiffEntry(
-          icon: Icons.swap_horiz_rounded,
-          oldRange: _compactClockSpan(
-            bStart,
-            bEnd,
-            omitDateIfSameAs: sharedDay,
-          ),
-          newRange: _compactClockSpan(
-            aStart,
-            aEnd,
-            omitDateIfSameAs: baseDay,
-          ),
+      final entry = _ScheduleDiffEntry(
+        icon: Icons.swap_horiz_rounded,
+        oldRange: _compactClockSpan(
+          bStart,
+          bEnd,
+          omitDateIfSameAs: sharedDay,
+        ),
+        newRange: _compactClockSpan(
+          aStart,
+          aEnd,
+          omitDateIfSameAs: baseDay,
         ),
       );
+      if (targetSessionId != null && item['session_id'] == targetSessionId) {
+        targetMoves.add(entry);
+      } else {
+        otherMoves.add(entry);
+      }
     }
+    entries..addAll(targetMoves)..addAll(otherMoves);
     for (final item in items('sessions_to_add')) {
       final afterMap = item['after'] as Map?;
       final aStart = _parseLocal(afterMap?['start'] ?? item['scheduled_start']);
@@ -1979,6 +2069,48 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
       statusTone = MelbelCardTone.sage;
     }
 
+    if (proposal != null && !_busy && _error == null) {
+      final speechCategory = manualOverlap
+          ? 'overlap'
+          : isEmptyNoOpProposal
+              ? 'noop'
+              : canApply
+                  ? 'apply'
+                  : needsAdjustment
+                      ? 'adjust'
+                      : null;
+      if (speechCategory != null) {
+        final key =
+            '${proposal['proposal_id']}:${proposal['proposal_revision']}:$speechCategory';
+        final speechText = switch (speechCategory) {
+          'overlap' => 'Giờ này trùng lịch. Bạn chọn giờ khác nhé.',
+          'noop' => 'Lịch hiện tại không có thay đổi nào cần áp dụng.',
+          'apply' => (isCheckInInterruption &&
+                  diffEntries.isNotEmpty &&
+                  diffEntries.first.newRange != null)
+              ? 'Mình đã xếp ${(diffEntries.first.text ?? 'phiên mới').toLowerCase()} lúc ${diffEntries.first.newRange}. Kiểm tra rồi bấm Áp dụng nhé.'
+              : 'Mình đã xếp lại lịch mới cho bạn. Kiểm tra rồi bấm Áp dụng nhé.',
+          _ => reviewSettings
+              ? 'Hãy chỉnh thời lượng trong Cài đặt hoặc giữ lịch hiện tại.'
+              : 'Chưa đủ giờ rảnh trước hạn. Bạn mở thêm giờ rảnh nhé.',
+        };
+        final life = WidgetsBinding.instance.lifecycleState;
+        if (_spokenProposalKey != key &&
+            (life == null || life == AppLifecycleState.resumed) &&
+            ModalRoute.of(context)?.isCurrent != false) {
+          _spokenProposalKey = key;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted ||
+                ModalRoute.of(context)?.isCurrent == false ||
+                _spokenProposalKey != key) {
+              return;
+            }
+            unawaited(_speakSummary(speechText));
+          });
+        }
+      }
+    }
+
     final Widget dock = Container(
       decoration: BoxDecoration(
         color: palette.elevatedSurface,
@@ -2227,34 +2359,101 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                 !(breakdownMap?.values.any((value) => value is num) ?? false)) {
               return const SizedBox.shrink();
             }
+            final hasRealSecDeficit = missing != null &&
+                missing > 0 &&
+                missing < 60 &&
+                !(missing == 1 && feasibility?['status'] != 'deficit');
+            final compactBudgetSummary = (missing != null && missing >= 60)
+                ? 'Thiếu khoảng ${(missing / 60).ceil()} phút trước hạn.'
+                : hasRealSecDeficit
+                    ? 'Còn thiếu $missing giây trước hạn.'
+                    : (longest != null &&
+                            longest >= 0 &&
+                            scoped?['required_slot_seconds'] is num)
+                        ? 'Khung rảnh liên tục dài nhất ${(longest / 60).floor()} phút.'
+                        : (summaryLines.isNotEmpty
+                            ? summaryLines.first
+                            : 'Xem chi tiết thời lượng để biết lý do.');
+            if (!_showBudgetDetails) {
+              return MelbelCard(
+                tone: MelbelCardTone.amber,
+                elevated: false,
+                borderRadius: MelbelMetrics.miniCardRadius,
+                padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        compactBudgetSummary,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: palette.onAmberSoft,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      key: const ValueKey('comparison-budget-info-toggle'),
+                      tooltip: 'Xem chi tiết thời lượng',
+                      onPressed: () => setState(() => _showBudgetDetails = true),
+                      icon: Icon(
+                        Icons.info_outline_rounded,
+                        size: 20,
+                        color: palette.onAmberSoft,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
             return MelbelCard(
               key: const ValueKey('comparison-budget-breakdown'),
               tone: MelbelCardTone.amber,
               elevated: false,
               borderRadius: MelbelMetrics.miniCardRadius,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: const EdgeInsets.fromLTRB(12, 6, 4, 10),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'Vì sao cần điều chỉnh?',
-                    style: textTheme.titleSmall?.copyWith(
-                      color: palette.onAmberSoft,
-                      fontWeight: FontWeight.w700,
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Vì sao cần điều chỉnh?',
+                          style: textTheme.titleSmall?.copyWith(
+                            color: palette.onAmberSoft,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        key: const ValueKey('comparison-budget-info-toggle'),
+                        tooltip: 'Thu gọn chi tiết thời lượng',
+                        onPressed: () =>
+                            setState(() => _showBudgetDetails = false),
+                        icon: Icon(
+                          Icons.info_rounded,
+                          size: 20,
+                          color: palette.onAmberSoft,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 6),
-                  MelbelBudgetBreakdownView(
-                    breakdown: breakdownMap,
-                    showWholePlanTotal: timedDetails.isNotEmpty,
-                    longestSlotMinutes: longest == null || longest < 0
-                        ? null : longest ~/ 60,
-                    summaryLines: summaryLines,
-                    requiredMinutes: reqSec == null ? null : (reqSec / 60).ceil(),
-                    availableMinutes:
-                        availSec == null ? null : (availSec / 60).floor(),
-                    earliestFeasibleEndAt: earliestEnd,
-                    suggestedExtraFreeMinutesPerDay: extraMin,
+                  const SizedBox(height: 4),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: MelbelBudgetBreakdownView(
+                      breakdown: breakdownMap,
+                      showWholePlanTotal: timedDetails.isNotEmpty,
+                      longestSlotMinutes:
+                          longest == null || longest < 0 ? null : longest ~/ 60,
+                      summaryLines: summaryLines,
+                      requiredMinutes:
+                          reqSec == null ? null : (reqSec / 60).ceil(),
+                      availableMinutes:
+                          availSec == null ? null : (availSec / 60).floor(),
+                      earliestFeasibleEndAt: earliestEnd,
+                      suggestedExtraFreeMinutesPerDay: extraMin,
+                    ),
                   ),
                 ],
               ),
@@ -3257,16 +3456,39 @@ class _AvailabilityAdjustmentScreenState
                 ),
               ],
             ),
-            if (canRetry) ...[
+            if (result.status ==
+                    CalendarFreeSlotSuggestionsStatus.needsReconnect ||
+                canRetry) ...[
               const SizedBox(height: 6),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  key: const ValueKey('uf6-calendar-suggestions-retry'),
-                  onPressed: _busy ? null : _loadCalendarSuggestions,
-                  icon: const Icon(Icons.refresh_rounded, size: 16),
-                  label: const Text('Thử lại'),
-                ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  if (result.status ==
+                      CalendarFreeSlotSuggestionsStatus.needsReconnect)
+                    FilledButton.tonalIcon(
+                      key: const ValueKey('uf6-calendar-suggestions-reconnect'),
+                      onPressed: _busy
+                          ? null
+                          : () async {
+                              await Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => const CalendarConnectScreen(),
+                                ),
+                              );
+                              if (mounted) await _loadCalendarSuggestions();
+                            },
+                      icon: const Icon(Icons.link_rounded, size: 16),
+                      label: const Text('Kết nối lại'),
+                    ),
+                  if (canRetry)
+                    TextButton.icon(
+                      key: const ValueKey('uf6-calendar-suggestions-retry'),
+                      onPressed: _busy ? null : _loadCalendarSuggestions,
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: const Text('Thử lại'),
+                    ),
+                ],
               ),
             ],
           ],

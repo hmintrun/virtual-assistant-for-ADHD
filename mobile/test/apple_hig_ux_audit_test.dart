@@ -268,6 +268,11 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
+      final moreMenu = find.byKey(const ValueKey('checkin-more-menu'));
+      await tester.ensureVisible(moreMenu);
+      await tester.tap(moreMenu);
+      await tester.pumpAndSettle();
+
       final trigger = find.byTooltip('Sửa thời gian thực tế');
       await tester.ensureVisible(trigger);
       await tester.tap(trigger);

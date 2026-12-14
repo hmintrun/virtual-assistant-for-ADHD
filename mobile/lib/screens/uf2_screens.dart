@@ -8,6 +8,7 @@ import '../core/theme.dart';
 import '../core/responsive_layout.dart';
 import '../services/voice_playback_service.dart';
 import '../models/focus_session_model.dart';
+import '../models/task_model.dart';
 import '../providers/focus_provider.dart';
 import '../providers/task_provider.dart';
 import '../widgets/calendar_fallback.dart';
@@ -1369,7 +1370,46 @@ class UnconfirmedPlanScreen extends StatelessWidget {
 class PlanLockedScreen extends StatelessWidget {
   const PlanLockedScreen({super.key});
 
-  Future<void> _startFirstSession(BuildContext context) async {
+  static ({List<StepModel> steps, List<SessionModel> sessions})
+      _effectiveConfirmedParts(
+    TaskProvider taskProvider,
+    TaskModel? task,
+  ) {
+    final steps = task?.steps ?? const <StepModel>[];
+    final sessions = task?.sessions ?? const <SessionModel>[];
+    if (sessions.isNotEmpty) {
+      return (steps: steps, sessions: sessions);
+    }
+    final candidate = taskProvider.candidate;
+    if (candidate == null || candidate.sessions.isEmpty) {
+      return (steps: steps, sessions: sessions);
+    }
+    final resolvedSteps = steps.isNotEmpty
+        ? steps
+        : [
+            for (final raw in candidate.steps)
+              StepModel.fromJson({
+                ...raw,
+                if (raw['step_id'] == null && raw['client_step_key'] != null)
+                  'step_id': raw['client_step_key'],
+                if (raw['task_id'] == null && task != null)
+                  'task_id': task.taskId,
+              }),
+          ];
+    final resolvedSessions = [
+      for (final raw in candidate.sessions)
+        SessionModel.fromJson({
+          ...raw,
+          if (raw['session_id'] == null && raw['client_session_key'] != null)
+            'session_id': raw['client_session_key'],
+          if (raw['step_id'] == null && raw['client_step_key'] != null)
+            'step_id': raw['client_step_key'],
+        }),
+    ];
+    return (steps: resolvedSteps, sessions: resolvedSessions);
+  }
+
+  static Future<void> _startFirstSession(BuildContext context) async {
     final focus = context.read<FocusProvider>();
     if (focus.isActiveRun || focus.hasUnfinishedServerRun) {
       showMelbelSnackBar(
@@ -1384,11 +1424,12 @@ class PlanLockedScreen extends StatelessWidget {
     }
     final taskProvider = context.read<TaskProvider>();
     final task = taskProvider.confirmedTask;
-    if (task == null || task.sessions.isEmpty) {
+    final resolved = _effectiveConfirmedParts(taskProvider, task);
+    if (task == null || resolved.sessions.isEmpty) {
       showMelbelSnackBar(context, 'Chưa có phiên đầu tiên trong lịch.');
       return;
     }
-    final session = task.sessions.first;
+    final session = resolved.sessions.first;
     if (session.scheduledStart
         .toLocal()
         .isAfter(DateTime.now().add(const Duration(minutes: 15)))) {
@@ -1396,18 +1437,21 @@ class PlanLockedScreen extends StatelessWidget {
       return;
     }
     final matchingSteps =
-        task.steps.where((step) => step.stepId == session.stepId);
+        resolved.steps.where((step) => step.stepId == session.stepId);
     final step = matchingSteps.isNotEmpty
         ? matchingSteps.first
-        : (task.steps.isEmpty ? null : task.steps.first);
+        : (resolved.steps.isEmpty ? null : resolved.steps.first);
     final focusSession = FocusSessionInfo(
       sessionId: session.sessionId,
       scheduleRevision: session.scheduleRevision,
-      isLastSessionOfStep: !task.sessions.any((other) =>
+      isLastSessionOfStep: !resolved.sessions.any((other) =>
           other.stepId == session.stepId &&
           other.status == 'scheduled' &&
           other.scheduledStart.isAfter(session.scheduledStart)),
-      taskTitle: taskProvider.title,
+      taskTitle: TaskProvider.conciseDraftTitle(
+        taskProvider.title,
+        taskProvider.inputText,
+      ),
       stepTitle: step?.title ?? 'Bước hiện tại',
       expectedOutput:
           matchingSteps.isNotEmpty ? matchingSteps.first.expectedOutput : null,
@@ -1434,18 +1478,14 @@ class PlanLockedScreen extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textTheme = Theme.of(context).textTheme;
     final confirmedTask = task.confirmedTask;
-    final title = (confirmedTask?.title ?? task.title).trim();
-    final input = task.inputText.trim();
-    final firstSentence = input.split(RegExp(r'[.!?](?:\s|$)')).first.trim();
-    final displayTitle = title.isEmpty
-        ? 'Công việc'
-        : input.startsWith(title) &&
-                firstSentence.isNotEmpty &&
-                firstSentence.length < title.length
-            ? firstSentence
-            : title;
-    final confirmedSessions = confirmedTask?.sessions ?? const [];
-    final confirmedSteps = confirmedTask?.steps ?? const [];
+    final rawTitle = (confirmedTask?.title ?? task.title).trim();
+    final conciseTitle =
+        TaskProvider.conciseDraftTitle(rawTitle, task.inputText.trim());
+    final displayTitle = conciseTitle.isEmpty ? 'Công việc' : conciseTitle;
+    final effectiveParts =
+        PlanLockedScreen._effectiveConfirmedParts(task, confirmedTask);
+    final confirmedSessions = effectiveParts.sessions;
+    final confirmedSteps = effectiveParts.steps;
     final firstSession = confirmedSessions.firstOrNull;
     final firstStep = firstSession == null
         ? confirmedSteps.firstOrNull
@@ -1540,9 +1580,7 @@ class PlanLockedScreen extends StatelessWidget {
                             ? null
                             : () => MainShellScreen.returnHome(context,
                                 tabIndex: 1))
-                        : () {
-                            MainShellScreen.returnHome(context);
-                          },
+                        : () => MainShellScreen.returnHome(context),
                   ),
                 ],
               ),
@@ -1947,8 +1985,7 @@ class SessionReminderScreen extends StatelessWidget {
                   icon: Icons.play_arrow_rounded,
                   onPressed: session == null
                       ? () => _open(context, const PlanOverviewScreen())
-                      : () =>
-                          const PlanLockedScreen()._startFirstSession(context)),
+                      : () => PlanLockedScreen._startFirstSession(context)),
               const SizedBox(height: 10),
               SecondaryCta(
                   label: 'Để sau',

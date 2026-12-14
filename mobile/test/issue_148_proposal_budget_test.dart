@@ -35,6 +35,11 @@ Future<void> _show(WidgetTester tester, Map<String, dynamic> input,
             {'status': 'infeasible', 'confirmable': false, ...input}, changes)),
   ));
   await tester.pumpAndSettle();
+  final toggle = find.byKey(const ValueKey('comparison-budget-info-toggle'));
+  if (toggle.evaluate().isNotEmpty) {
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+  }
   expect(tester.takeException(), isNull);
 }
 
