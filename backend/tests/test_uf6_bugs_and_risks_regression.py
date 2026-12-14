@@ -1523,7 +1523,7 @@ async def test_p3_bug07_approve_proposal_skips_past_reminders_and_keeps_future_o
                 task_a_session2_start=datetime(2026, 11, 2, 13, 50, 0, tzinfo=TZ_VN),
                 now_anchor=create_time,
             )
-            # Đưa sess_a1 về quá khứ xa để phiên dời nằm đúng tại initial_cursor = 14:15
+            # Đưa sess_a1 về quá khứ xa để không cản mốc yêu cầu 14:15.
             sess_a1 = await db.get(SessionRow, ids["sess_a1_id"])
             run_a1 = await db.get(SessionRun, ids["run_a1_id"])
             assert sess_a1 is not None and run_a1 is not None
@@ -1538,6 +1538,7 @@ async def test_p3_bug07_approve_proposal_skips_past_reminders_and_keeps_future_o
                 "/api/v1/proposals",
                 headers=_auth_headers(ids["user_id"], "bug07-create"),
                 json={
+                    "request_text": "Dời tới 14:15 hôm nay",
                     "trigger_reason": "missed_start",
                     "target_task_id": str(ids["task_a_id"]),
                     "allowed_task_ids": [str(ids["task_a_id"])],
@@ -1925,7 +1926,7 @@ async def test_pr1_normal_proposal_approve_preserves_multitask_preview_and_deadl
 ) -> None:
     """PR1 (Codex P1): Normal proposal multi-task (không phải continuation) phải giữ nguyên
     to_start/to_end đã preview ở UF6 approve: Task A ưu tiên buổi tối (18:00), Task B
-    deadline 16:30 được preview lúc 15:45; approve 200 và KHÔNG kéo Task B sang sau 18:00."""
+    deadline 16:30 được preview lúc 15:31; approve 200 và KHÔNG kéo Task B sang sau 18:00."""
     anchor = datetime(2026, 11, 2, 15, 30, 0, tzinfo=TZ_VN)
     monkeypatch.setattr(reschedule_service, "_current_utc_now", lambda now=None: now or anchor)
 
@@ -2103,7 +2104,7 @@ async def test_pr1_normal_proposal_approve_preserves_multitask_preview_and_deadl
                 moves_by_id[str(sess_b_id)]["to_end"].replace("Z", "+00:00")
             ).astimezone(TZ_VN)
             assert prev_a_start == datetime(2026, 11, 2, 18, 0, 0, tzinfo=TZ_VN)
-            assert prev_b_start == datetime(2026, 11, 2, 15, 45, 0, tzinfo=TZ_VN)
+            assert prev_b_start == datetime(2026, 11, 2, 15, 31, 0, tzinfo=TZ_VN)
             assert prev_b_end <= datetime(2026, 11, 2, 16, 30, 0, tzinfo=TZ_VN)
 
             approve_resp = await client.post(

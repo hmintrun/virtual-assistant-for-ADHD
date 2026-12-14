@@ -832,6 +832,12 @@ def _resolve_task_availability(
     return None
 
 
+def _expired_for_settings(task: TaskRow, now: datetime) -> bool:
+    """Chỉ UF7 bỏ qua hạn đã qua. UF6 thủ công vẫn cho phép nới hạn."""
+    _, end = _extract_task_time_bounds(task)
+    return end is not None and end <= _ensure_aware(now)
+
+
 def _extract_task_time_bounds(
     task_row: TaskRow | None,
 ) -> tuple[datetime | None, datetime | None]:
