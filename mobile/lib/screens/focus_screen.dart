@@ -60,8 +60,9 @@ final _notYetCheckIn = RegExp(
 // chưa làm xong" hay "Có việc gấp nên phải dừng". Đột xuất vốn là chưa xong
 // nên phần "chưa xong" phía sau không làm câu thành hai lựa chọn.
 const _interruptCause =
-    r'(?:(?:có |bị |đang có |gặp |bận )?(?:việc |chuyện )?'
-    r'(?:đột xuất|gấp|bận đột xuất|bận gấp)(?: rồi)?)';
+    r'(?:(?:có |bị |đang có |gặp |bận )?'
+    r'(?:(?:việc |chuyện )?(?:đột xuất|bận đột xuất|bận gấp)|'
+    r'(?:việc|chuyện) gấp)(?: rồi)?)';
 const _leaveAction =
     r'(?:(?:nên |và |giờ |bây giờ )?(?:phải |cần )?'
     r'(?:đi|ra ngoài|về|dừng|dừng lại|nghỉ|ngưng)'
@@ -111,6 +112,9 @@ String? parseCheckInVoiceOutcome(String transcript) {
     return null;
   }
   if (!hasPercent && _interruptedCheckIn.hasMatch(q)) return 'busy';
+  // "Gấp" cũng có thể chỉ mức độ ưu tiên. Không lấy riêng vế "chưa
+  // xong" để gửi kết quả khi cả câu chưa rõ có phải dừng hay không.
+  if (RegExp(r'(?:^| )gấp(?: |$)').hasMatch(q)) return null;
   if (!hasPercent && (_halfCheckIn.hasMatch(q) || _notYetCheckIn.hasMatch(q))) {
     return 'incomplete';
   }
@@ -260,7 +264,10 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   bool _isPinned = false;
   bool _awaitingStepCompletionConfirm = false;
   String? _spokenCheckInRunId;
+  String? _chimeRunId;
+  Future<bool>? _pendingChime;
   bool _speakingCheckIn = false;
+  bool _busySpeechHandedOff = false;
   Uf1VoiceRecorderService? _checkInRecorder;
   OnDeviceSpeechService? _checkInSpeech;
   TwoTierSttService? _checkInStt;
@@ -469,7 +476,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     unawaited(
         _checkInRecorder?.dispose().catchError((_) {}) ?? Future<void>.value());
     _checkInSpeech?.dispose();
-    if (_observedFocus?.hasVoicePlayback == true) {
+    if (!_busySpeechHandedOff && _observedFocus?.hasVoicePlayback == true) {
       unawaited(_observedFocus!.stopVoicePlayback().catchError((_) {}));
     }
     _thoughtText.dispose();
@@ -503,6 +510,11 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     FocusProvider focus,
     FocusSessionInfo? session,
   ) async {
+    if (_pendingChime != null) {
+      _checkInSpeakTurn++;
+      await SessionEndChime.instance.stop();
+      if (!mounted || !focus.canAnswerCheckIn || _checkInStarting) return;
+    }
     if (_speakingCheckIn ||
         (focus.hasVoicePlayback && focus.voicePlayback.isSpeaking)) {
       _checkInSpeakTurn++;
@@ -563,6 +575,10 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       if (!stopping) {
         await _checkInCleanup;
         if (!current()) return;
+        if (_pendingChime != null) {
+          await SessionEndChime.instance.stop();
+          if (!current()) return;
+        }
         await focus.stopVoicePlayback();
       }
       if (!mounted || !current() || ModalRoute.isCurrentOf(context) == false) {
@@ -751,6 +767,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       if (result.lowConfidence) {
         setState(() => _checkInVoiceHint =
             'Chưa nghe rõ. Bạn nói lại hoặc chọn thẻ nhé.');
+        _askToRepeatCheckIn(focus);
         return;
       }
       await _handleCheckInTranscript(focus, session, result.text, halfHint: result.halfComplete);
@@ -778,6 +795,18 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _askToRepeatCheckIn(FocusProvider focus) {
+    if (!mounted ||
+        ModalRoute.isCurrentOf(context) == false ||
+        !focus.canAnswerCheckIn ||
+        focus.hasPendingCheckInResponse) {
+      return;
+    }
+    unawaited(focus.voicePlayback
+        .speakText(checkInVoiceRetryPrompt)
+        .then((_) {}, onError: (_) {}));
+  }
+
   Future<void> _handleCheckInTranscript(
     FocusProvider focus,
     FocusSessionInfo session,
@@ -793,9 +822,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
             'Nghe được: "$transcript". Hãy nói "Hoàn thành", "Chưa xong", "Việc đột xuất" hoặc "Bỏ qua", hoặc chạm thẻ bên dưới.';
       });
       // #201: voice-first nên Melbel hỏi lại thành tiếng, không chỉ hiện chữ.
-      unawaited(focus.voicePlayback
-          .speakText(checkInVoiceRetryPrompt)
-          .then((_) {}, onError: (_) {}));
+      _askToRepeatCheckIn(focus);
       return;
     }
     setState(() => _checkInVoiceHint = null);
@@ -858,34 +885,50 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     final runId = focus.serverRunId;
     final life = WidgetsBinding.instance.lifecycleState;
     if (focus.stage == FocusStage.ended &&
-        focus.hasOpenCheckIn &&
-        focus.canAnswerCheckIn &&
         runId != null &&
         runId != _spokenCheckInRunId &&
+        ModalRoute.isCurrentOf(context) != false &&
         (life == null || life == AppLifecycleState.resumed)) {
-      _spokenCheckInRunId = runId;
-      // #203: hủy thông báo hết phiên sẽ cắt luôn tiếng chuông của hệ thống,
-      // nên khi phiên vừa tự hết giờ thì app tự rung chuông trước khi hỏi.
-      final ringChime = SessionEndChime.shouldRing(
-        naturalEndAt: focus.naturalEndAt,
-        now: DateTime.now(),
-      );
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-        unawaited(AlarmService.instance.cancelEnd().catchError((_) {}));
-      }
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        if (!mounted) return;
-        final currentFocus = context.read<FocusProvider>();
-        if (ringChime) {
-          await SessionEndChime.instance.ring(runId: runId);
-          if (!mounted) return;
-        }
-        if (currentFocus.canAnswerCheckIn &&
+      final turn = _checkInTurn;
+      final speech = _checkInSpeakTurn;
+      bool stillCurrent() {
+        final state = WidgetsBinding.instance.lifecycleState;
+        return mounted &&
+            (state == null || state == AppLifecycleState.resumed) &&
+            turn == _checkInTurn &&
+            speech == _checkInSpeakTurn &&
+            ModalRoute.isCurrentOf(this.context) != false &&
+            focus.serverRunId == runId &&
+            focus.stage == FocusStage.ended &&
             !_checkInListening &&
             !_checkInStarting &&
-            !_checkInTranscribing &&
-            currentFocus.serverRunId == runId &&
-            ModalRoute.isCurrentOf(this.context) != false) {
+            !_checkInTranscribing;
+      }
+
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!stillCurrent() || _spokenCheckInRunId == runId) return;
+        // Chuông theo giờ kết thúc cục bộ, độc lập với độ trễ của /end.
+        if (_chimeRunId != runId &&
+            SessionEndChime.shouldRing(
+              naturalEndAt: focus.naturalEndAt,
+              now: focus.runClockNow,
+            )) {
+          _chimeRunId = runId;
+          if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+            unawaited(AlarmService.instance.cancelEnd().catchError((_) {}));
+          }
+          final chime = SessionEndChime.instance.ring(runId: runId);
+          _pendingChime = chime;
+          unawaited(chime.then((_) {
+            if (identical(_pendingChime, chime)) _pendingChime = null;
+          }));
+        }
+        if (!focus.hasOpenCheckIn || !focus.canAnswerCheckIn) return;
+        _spokenCheckInRunId = runId;
+        if (_chimeRunId == runId) await _pendingChime;
+        if (!mounted || !stillCurrent()) return;
+        final currentFocus = this.context.read<FocusProvider>();
+        if (currentFocus == focus && currentFocus.canAnswerCheckIn) {
           unawaited(_speakCheckInPrompt(currentFocus, session));
         }
       });
@@ -2996,19 +3039,26 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
               : (proposal != null && isPending)
                   ? 'Đã ghi bận đột xuất. Giữ nguyên lịch hiện tại.'
                   : 'Đã ghi bận đột xuất. Bạn có thể xem lịch bù sau.';
-      if (focus.hasVoicePlayback) {
-        unawaited(
-          focus.voicePlayback.speakText(message).then<void>((_) {}, onError: (_) {}),
-        );
-      }
-      if (!mounted) return;
+      if (!mounted || ModalRoute.isCurrentOf(context) == false) return;
+      // Lời xác nhận đi cùng SnackBar ở Home. Màn check-in được hủy
+      // sau hiệu ứng chuyển trang, không được cắt ngang câu này.
+      _busySpeechHandedOff = focus.hasVoicePlayback;
       if (MainShellScreen.hasActiveShell) {
         MainShellScreen.returnHome(context, tabIndex: 0);
       } else {
         Navigator.of(context).maybePop();
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (messenger == null) return;
+        if (messenger == null || !messenger.mounted) return;
+        final life = WidgetsBinding.instance.lifecycleState;
+        if (_busySpeechHandedOff &&
+            (life == null || life == AppLifecycleState.resumed) &&
+            !VoicePlaybackService.isAnyRecording &&
+            !VoicePlaybackService.isAnySpeaking) {
+          unawaited(focus.voicePlayback
+              .speakText(message)
+              .then<void>((_) {}, onError: (_) {}));
+        }
         messenger
           ..clearSnackBars()
           ..showSnackBar(

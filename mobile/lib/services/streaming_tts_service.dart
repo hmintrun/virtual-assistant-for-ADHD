@@ -9,6 +9,9 @@ import '../core/api_client.dart';
 import '../core/api_session.dart';
 import 'melbel_voice.dart';
 
+/// Ngân sách chung trước khi chuyển sang giọng máy, chừa thời gian mở loa.
+const ttsStartupBudget = Duration(milliseconds: 700);
+
 class _LocalBudgetTimeoutException implements Exception {
   const _LocalBudgetTimeoutException(this.message);
   final String message;
@@ -318,7 +321,7 @@ class StreamingTtsPlayer {
   StreamingTtsPlayer({
     PcmStreamSource? source,
     PcmSink Function()? sinkFactory,
-    this.firstChunkTimeout = const Duration(milliseconds: 2500),
+    this.firstChunkTimeout = ttsStartupBudget,
     Duration outageCooldown = const Duration(seconds: 30),
     this.chunkTimeout = const Duration(seconds: 12),
     this.maxCachedTexts = 8,
@@ -352,9 +355,6 @@ class StreamingTtsPlayer {
 
   /// `true` nếu lượt play gần nhất bị đứt/lỗi SAU khi đã nhận được mẩu đầu.
   bool get lastFailureWasAfterStart => _lastFailureWasAfterStart;
-
-  static Duration _positiveTimeout(Duration remaining, Duration floor) =>
-      remaining > floor ? remaining : floor;
 
   /// Hoàn tất khi lượt phát hiện tại bị dừng → [play] thoát ngay, không treo.
   Completer<void> _cancelled = Completer<void>();
@@ -483,10 +483,7 @@ class StreamingTtsPlayer {
     var started = false;
     try {
       await Future.any([
-        sink.setup(sampleRate).timeout(_positiveTimeout(
-              budget - elapsed.elapsed,
-              const Duration(milliseconds: 500),
-            )),
+        sink.setup(sampleRate).timeout(budget - elapsed.elapsed),
         cancelled.future,
       ]);
       if (turn != _turn) return true; // Bị stop trong lúc mở loa.
@@ -549,12 +546,7 @@ class StreamingTtsPlayer {
             }
           }
           if (block.isEmpty) break;
-          final wait = started
-              ? chunkTimeout
-              : _positiveTimeout(
-                  budget - elapsed.elapsed,
-                  const Duration(milliseconds: 500),
-                );
+          final wait = started ? chunkTimeout : budget - elapsed.elapsed;
           await sink.feed(block.takeBytes()).timeout(wait);
           started = true;
         }
