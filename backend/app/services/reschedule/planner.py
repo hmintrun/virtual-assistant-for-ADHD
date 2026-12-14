@@ -2514,6 +2514,8 @@ async def _build_normal_proposal_plan(
             if (
                 t_uuid in tasks_with_postponed_replacements
                 or (trigger_reason == "missed_start" and t_uuid in task_cursors)
+                or (trigger_reason == "user_reschedule" and not (request_text or "").strip()
+                    and manual_edits is None)
             ):
                 is_targeted_reschedule = False
             is_pull_forward = trigger_reason == "early_completion_pull_forward" and (
@@ -2653,17 +2655,8 @@ async def _build_normal_proposal_plan(
                         s_end + timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS),
                     )
                     continue
-                if (
-                    s_start <= calc_now
-                    or trigger_reason == "missed_start"
-                    or not existing_valid
-                    or s_start < task_cursor
-                    or not is_targeted_reschedule
-                    or parsed_req_cursor is not None
-                ):
-                    candidate_earliest = task_cursor
-                else:
-                    candidate_earliest = max(task_cursor, s_start + timedelta(minutes=30))
+                # Không ngầm hiểu yêu cầu trống là dời từng phiên thêm 30 phút.
+                candidate_earliest = task_cursor
 
             if slot is None:
                 slot = _find_free_slot_with_constraints(

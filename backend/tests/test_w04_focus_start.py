@@ -493,8 +493,8 @@ async def test_grace_900s_allows_late_start_and_blocks_infeasible_late_start(w04
         assert sess is not None
         assert sess.start_state == "not_started"
 
-    # Nếu bấm Start quá muộn lúc 09:40 -> kết thúc 10:50 (chỉ cách phiên 11:00 có 10p < 15p) -> 409 START_REQUIRES_REPLAN
-    late_infeasible = start_time + timedelta(minutes=40)
+    # Quá trễ, lấn phiên 11:00 đúng một phút.
+    late_infeasible = start_time + timedelta(minutes=51)
     r_infeasible = await w04_client.post(
         f"/api/v1/sessions/{session_id}/start",
         headers={"Idempotency-Key": str(uuid4())},
@@ -526,8 +526,8 @@ async def test_grace_900s_allows_late_start_and_blocks_infeasible_late_start(w04
 
 
 @pytest.mark.asyncio
-async def test_start_error_codes_and_899s_vs_900s_cross_task_gap(w04_env, w04_client):
-    """Kiểm chứng D3: tách riêng REVISION_CONFLICT, ACTIVE_RUN_EXISTS, START_REQUIRES_REPLAN và biên 899s vs 900s."""
+async def test_start_error_codes_and_actual_overlap_across_tasks(w04_env, w04_client):
+    """Không bắt buộc nghỉ khi người dùng bấm chạy, chặn lấn dù chỉ một giây."""
     session_1_id = str(w04_env["session_id"])
     start_time = w04_env["scheduled_start"]  # 09:00 -> 10:10 (4200s)
 
@@ -586,36 +586,34 @@ async def test_start_error_codes_and_899s_vs_900s_cross_task_gap(w04_env, w04_cl
         await db.commit()
         session_b_id = str(session_b.id)
 
-    # 3. Nếu Session 1 (dài 4200s = 70p) xin bắt đầu lúc 09:05:01 -> kết thúc 10:15:01.
-    # Khoảng cách tới Session B (10:30:00) chỉ còn 899 giây (< 900s) -> 409 START_REQUIRES_REPLAN!
-    start_899 = datetime(2026, 10, 30, 9, 5, 1, tzinfo=UTC)
-    r_899 = await w04_client.post(
+    # Phiên 70 phút khởi chạy lúc 09:20:01 lấn phiên 10:30:00.
+    overlap_at = datetime(2026, 10, 30, 9, 20, 1, tzinfo=UTC)
+    overlap_resp = await w04_client.post(
         f"/api/v1/sessions/{session_1_id}/start",
         headers={"Idempotency-Key": str(uuid4())},
         json={
             "expected_schedule_revision": 1,
             "device_id": "device-1",
-            "requested_start_at": start_899.isoformat(),
+            "requested_start_at": overlap_at.isoformat(),
         },
     )
-    assert r_899.status_code == 409, r_899.text
-    assert r_899.json()["error"]["code"] == "START_REQUIRES_REPLAN"
-    assert r_899.json()["error"]["next_action"] == "create_proposal"
+    assert overlap_resp.status_code == 409, overlap_resp.text
+    assert overlap_resp.json()["error"]["code"] == "START_REQUIRES_REPLAN"
+    assert overlap_resp.json()["error"]["next_action"] == "create_proposal"
 
-    # 4. Nếu Session 1 xin bắt đầu lúc 09:05:00 -> kết thúc 10:15:00.
-    # Khoảng cách tới Session B (10:30:00) đúng bằng 900 giây -> 201 Created!
-    start_900 = datetime(2026, 10, 30, 9, 5, 0, tzinfo=UTC)
-    r_900 = await w04_client.post(
+    # Cách 899 giây vẫn được chạy.
+    short_gap_at = datetime(2026, 10, 30, 9, 5, 1, tzinfo=UTC)
+    short_gap_resp = await w04_client.post(
         f"/api/v1/sessions/{session_1_id}/start",
         headers={"Idempotency-Key": str(uuid4())},
         json={
             "expected_schedule_revision": 1,
             "device_id": "device-1",
-            "requested_start_at": start_900.isoformat(),
+            "requested_start_at": short_gap_at.isoformat(),
         },
     )
-    assert r_900.status_code == 201, r_900.text
-    run_1_id = r_900.json()["data"]["run_id"]
+    assert short_gap_resp.status_code == 201, short_gap_resp.text
+    run_1_id = short_gap_resp.json()["data"]["run_id"]
 
     # 5. Khi Run 1 đang 'running', cố start Session B -> 409 ACTIVE_RUN_EXISTS
     r_active = await w04_client.post(
@@ -633,9 +631,7 @@ async def test_start_error_codes_and_899s_vs_900s_cross_task_gap(w04_env, w04_cl
 
     # 6. Khi Run 1 kết thúc sớm lúc 10:00:00 và chuyển sang 'awaiting_checkin':
     # - Run 1 đã nhả slot live run.
-    # - Tính gap cho Session B phải dựa trên ended_at thực tế (10:00:00) thay vì scheduled_end (10:10:00):
-    #   + Bấm start Session B lúc 10:14:59 (gap 899s so với ended_at 10:00:00) -> 409 START_REQUIRES_REPLAN
-    #   + Bấm start Session B lúc 10:15:00 (gap 900s so với ended_at 10:00:00) -> 201 Created!
+    # Chặn thời điểm nằm trong lượt chạy thật, cho phép tiếp tục ngay sau khi kết thúc.
     actual_end_1 = datetime(2026, 10, 30, 10, 0, 0, tzinfo=UTC)
     async with w04_env["sessions"]() as db:
         run_row = await db.get(SessionRun, run_service._parse_uuid(run_1_id))
@@ -656,38 +652,38 @@ async def test_start_error_codes_and_899s_vs_900s_cross_task_gap(w04_env, w04_cl
         )
         await db.commit()
 
-    b_899 = datetime(2026, 10, 30, 10, 14, 59, tzinfo=UTC)
-    r_b_899 = await w04_client.post(
+    b_overlap = actual_end_1 - timedelta(seconds=1)
+    r_b_overlap = await w04_client.post(
         f"/api/v1/sessions/{session_b_id}/start",
         headers={"Idempotency-Key": str(uuid4())},
         json={
             "expected_schedule_revision": 1,
             "device_id": "device-1",
-            "requested_start_at": b_899.isoformat(),
+            "requested_start_at": b_overlap.isoformat(),
         },
     )
-    assert r_b_899.status_code == 409
-    assert r_b_899.json()["error"]["code"] == "START_REQUIRES_REPLAN"
+    assert r_b_overlap.status_code == 409
+    assert r_b_overlap.json()["error"]["code"] == "START_REQUIRES_REPLAN"
 
-    b_900 = datetime(2026, 10, 30, 10, 15, 0, tzinfo=UTC)
-    r_b_900 = await w04_client.post(
+    b_touching = actual_end_1
+    r_b_touching = await w04_client.post(
         f"/api/v1/sessions/{session_b_id}/start",
         headers={"Idempotency-Key": str(uuid4())},
         json={
             "expected_schedule_revision": 1,
             "device_id": "device-1",
-            "requested_start_at": b_900.isoformat(),
+            "requested_start_at": b_touching.isoformat(),
         },
     )
-    assert r_b_900.status_code == 201, r_b_900.text
+    assert r_b_touching.status_code == 201, r_b_touching.text
 
 
 @pytest.mark.asyncio
-async def test_step_and_session_dependency_guards(w04_env, w04_client):
-    """Kiểm chứng D3: Bước trước (order_index < current) chưa xong hoặc phiên trước cùng bước chưa chạy -> 409 START_REQUIRES_REPLAN."""
+@pytest.mark.parametrize("second", [False, True])
+async def test_start_chosen_step_and_session_out_of_order(w04_env, w04_client, second):
+    """Vẫn cho chọn cả hai phiên của bước tiếp theo khi không có xung đột."""
     user_id = w04_env["user_id"]
     task_id = w04_env["task_id"]
-    step_0_id = w04_env["step_id"]
     start_time = w04_env["scheduled_start"]
 
     async with w04_env["sessions"]() as db:
@@ -737,52 +733,18 @@ async def test_step_and_session_dependency_guards(w04_env, w04_client):
         s1_a_id = str(sess_step1_a.id)
         s1_b_id = str(sess_step1_b.id)
 
-    # 1. Cố start phiên của Step 1 khi Step 0 chưa hoàn thành -> 409 START_REQUIRES_REPLAN
-    r_step = await w04_client.post(
-        f"/api/v1/sessions/{s1_a_id}/start",
+    chosen = s1_b_id if second else s1_a_id
+    response = await w04_client.post(
+        f"/api/v1/sessions/{chosen}/start",
         headers={"Idempotency-Key": str(uuid4())},
         json={
             "expected_schedule_revision": 1,
             "device_id": "dev-1",
-            "requested_start_at": (start_time + timedelta(hours=2)).isoformat(),
+            "requested_start_at": (start_time + timedelta(hours=4 if second else 2)).isoformat(),
         },
     )
-    assert r_step.status_code == 409
-    assert r_step.json()["error"]["code"] == "START_REQUIRES_REPLAN"
-
-    # 2. Đánh dấu Step 0 completed và Session 0 completed, nhưng cố start phiên thứ 2 của Step 1 (s1_b) trước khi chạy s1_a -> 409 START_REQUIRES_REPLAN
-    async with w04_env["sessions"]() as db:
-        st0 = await db.get(Step, step_0_id)
-        assert st0 is not None
-        st0.status = "completed"
-        sess0 = await db.get(Session, w04_env["session_id"])
-        assert sess0 is not None
-        sess0.status = "completed"
-        await db.commit()
-
-    r_earlier_sess = await w04_client.post(
-        f"/api/v1/sessions/{s1_b_id}/start",
-        headers={"Idempotency-Key": str(uuid4())},
-        json={
-            "expected_schedule_revision": 1,
-            "device_id": "dev-1",
-            "requested_start_at": (start_time + timedelta(hours=4)).isoformat(),
-        },
-    )
-    assert r_earlier_sess.status_code == 409
-    assert r_earlier_sess.json()["error"]["code"] == "START_REQUIRES_REPLAN"
-
-    # 3. Khi s1_a được start đúng thứ tự -> 201 Created!
-    r_s1_a_ok = await w04_client.post(
-        f"/api/v1/sessions/{s1_a_id}/start",
-        headers={"Idempotency-Key": str(uuid4())},
-        json={
-            "expected_schedule_revision": 1,
-            "device_id": "dev-1",
-            "requested_start_at": (start_time + timedelta(hours=2)).isoformat(),
-        },
-    )
-    assert r_s1_a_ok.status_code == 201, r_s1_a_ok.text
+    assert response.status_code == 201, response.text
+    assert response.json()["data"]["session_id"] == chosen
 
 
 @pytest.mark.asyncio
@@ -1560,7 +1522,7 @@ async def test_e2e_uf1_uf2_uf3_w04_system_flow(w04_env, w04_client):
 
 
 @pytest.mark.asyncio
-async def test_w04_start_session_earlier_than_15m_grace_requires_replan(w04_client, w04_env):
+async def test_start_over_15m_early_when_free(w04_client, w04_env):
     too_early = (w04_env["scheduled_start"] - timedelta(seconds=901)).isoformat()
     res = await w04_client.post(
         f"/api/v1/sessions/{w04_env['session_id']}/start",
@@ -1571,8 +1533,7 @@ async def test_w04_start_session_earlier_than_15m_grace_requires_replan(w04_clie
             "requested_start_at": too_early,
         },
     )
-    assert res.status_code == 409, res.text
-    assert res.json()["error"]["code"] == "START_REQUIRES_REPLAN"
+    assert res.status_code == 201, res.text
 
 
 @pytest.mark.asyncio
@@ -1739,14 +1700,11 @@ async def test_early_start_within_15m_grace_at_availability_left_boundary_succee
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("prior", ["incomplete", "scheduled", "skipped"])
 async def test_start_next_step_after_previous_step_session_postponed_or_skipped(
-    w04_client, w04_env, monkeypatch
+    w04_client, w04_env, monkeypatch, prior
 ):
-    """Kiểm chứng BE-BUG-02:
-    - Step 0 có session kết thúc & check-in với outcome='incomplete' -> Step 1 vẫn bị chặn 409.
-    - Step 0 có session check-in skipped/postpone_session (Step 0 vẫn status='pending'), nhưng còn 1 phiên scheduled khác -> Step 1 vẫn bị chặn 409.
-    - Khi mọi session của Step 0 đều ở trạng thái completed/skipped và không còn active run (dù Step 0 vẫn 'pending') -> Start Step 1 thành công 201 Created!
-    """
+    """#199 Chỉ xung đột thực tế mới ngăn bắt đầu bước sau."""
     user_id = w04_env["user_id"]
     task_id = w04_env["task_id"]
     step_0_id = w04_env["step_id"]
@@ -1833,17 +1791,15 @@ async def test_start_next_step_after_previous_step_session_postponed_or_skipped(
     )
     assert r_ci_inc.status_code == 200, r_ci_inc.text
 
-    r_blocked_inc = await w04_client.post(
-        f"/api/v1/sessions/{sess_step1_id}/start",
-        headers={"Idempotency-Key": str(uuid4())},
-        json={
-            "expected_schedule_revision": 1,
-            "device_id": "dev-step-dep",
-            "requested_start_at": sess_step1_start.isoformat(),
-        },
-    )
-    assert r_blocked_inc.status_code == 409, r_blocked_inc.text
-    assert r_blocked_inc.json()["error"]["code"] == "START_REQUIRES_REPLAN"
+    if prior == "incomplete":
+        response = await w04_client.post(
+            f"/api/v1/sessions/{sess_step1_id}/start",
+            headers={"Idempotency-Key": str(uuid4())},
+            json={"expected_schedule_revision": 1, "device_id": "dev-step-dep",
+                  "requested_start_at": sess_step1_start.isoformat()},
+        )
+        assert response.status_code == 201, response.text
+        return
 
     # 3. Sửa check-in Session 0 thành skipped + postpone_session (Step 0 vẫn status='pending')
     r_ci_skip = await w04_client.put(
@@ -1858,7 +1814,7 @@ async def test_start_next_step_after_previous_step_session_postponed_or_skipped(
     )
     assert r_ci_skip.status_code == 200, r_ci_skip.text
 
-    # 4. Nếu Step 0 còn 1 phiên phụ trạng thái 'scheduled' -> Step 1 vẫn bị chặn 409 START_REQUIRES_REPLAN
+    # 4. Còn phiên phụ của bước 0 nhưng không chồng lấn.
     async with w04_env["sessions"]() as db:
         st0 = await db.get(Step, step_0_id)
         s0 = await db.get(Session, w04_env["session_id"])
@@ -1883,26 +1839,12 @@ async def test_start_next_step_after_previous_step_session_postponed_or_skipped(
         await db.commit()
         extra_s0_id = extra_s0.id
 
-    r_blocked_extra = await w04_client.post(
-        f"/api/v1/sessions/{sess_step1_id}/start",
-        headers={"Idempotency-Key": str(uuid4())},
-        json={
-            "expected_schedule_revision": 1,
-            "device_id": "dev-step-dep",
-            "requested_start_at": sess_step1_start.isoformat(),
-        },
-    )
-    assert r_blocked_extra.status_code == 409, r_blocked_extra.text
-    assert r_blocked_extra.json()["error"]["code"] == "START_REQUIRES_REPLAN"
-
-    # 5. Khi phiên phụ cũng skipped (Step 0 vẫn 'pending') -> Start Step 1 thành công 201 Created!
-    async with w04_env["sessions"]() as db:
-        extra_row = await db.get(Session, extra_s0_id)
-        st0 = await db.get(Step, step_0_id)
-        assert extra_row is not None and st0 is not None
-        extra_row.status = "skipped"
-        assert st0.status == "pending"
-        await db.commit()
+    if prior == "skipped":
+        async with w04_env["sessions"]() as db:
+            extra_row = await db.get(Session, extra_s0_id)
+            assert extra_row is not None
+            extra_row.status = "skipped"
+            await db.commit()
 
     r_step1_ok = await w04_client.post(
         f"/api/v1/sessions/{sess_step1_id}/start",

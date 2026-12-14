@@ -14268,6 +14268,19 @@
           },
           "session": {
             "$ref": "#/components/schemas/SessionSnapshot"
+          },
+          "suggested_rest_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Rest Seconds",
+            "description": "Khoảng nghỉ gợi ý theo cài đặt, không chặn bắt đầu phiên."
           }
         },
         "additionalProperties": false,
