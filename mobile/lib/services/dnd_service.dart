@@ -13,6 +13,12 @@ import 'lock_screen_service.dart';
 /// Chỉ khôi phục phần chính app đã bật (owner = `runId`), không đè lựa chọn
 /// của người dùng. Snapshot được lưu xuống máy để vẫn khôi phục được khi
 /// Android kill app giữa phiên.
+/// Loại âm thanh được đi qua DND của phiên (Android 15+).
+const int focusDndPriorityCategories = FlutterDnd.PRIORITY_CATEGORY_CALLS |
+    FlutterDnd.PRIORITY_CATEGORY_REPEAT_CALLERS |
+    FlutterDnd.PRIORITY_CATEGORY_ALARMS |
+    FlutterDnd.PRIORITY_CATEGORY_MEDIA;
+
 class DndService {
   DndService._();
   static final DndService instance = DndService._();
@@ -69,10 +75,10 @@ class DndService {
       // cả cuộc gọi). Nhóm chốt: cho MỌI cuộc gọi + báo thức đi qua, chỉ chặn
       // thông báo/tin nhắn. Dưới Android 15 lệnh này không làm gì (giữ nguyên
       // chính sách DND của user).
+      // #200: cho cả kênh media đi qua, vì giọng Melbel phát trên kênh media.
+      // Nếu chặn, Melbel bị tắt tiếng ở màn check-in (DND vẫn giữ lúc hỏi).
       await FlutterDnd.setAppNotificationPolicy(
-        priorityCategories: FlutterDnd.PRIORITY_CATEGORY_CALLS |
-            FlutterDnd.PRIORITY_CATEGORY_REPEAT_CALLERS |
-            FlutterDnd.PRIORITY_CATEGORY_ALARMS,
+        priorityCategories: focusDndPriorityCategories,
         priorityCallSenders: FlutterDnd.PRIORITY_SENDERS_ANY,
       );
       final ok = await FlutterDnd.setInterruptionFilter(_focusFilter) ?? false;
