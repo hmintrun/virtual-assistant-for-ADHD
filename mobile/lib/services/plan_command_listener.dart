@@ -114,6 +114,8 @@ class TwoTierPlanCommandListener extends PlanCommandListener {
   bool _isProcessing = false;
   bool _usingFallback = false;
   bool _disposed = false;
+  bool _starting = false;
+  bool _turnFinished = false;
   int _turn = 0;
   DateTime? _preferOnDeviceUntil;
   Future<void>? _activeTranscription;
@@ -128,53 +130,90 @@ class TwoTierPlanCommandListener extends PlanCommandListener {
   @override
   bool get isProcessing => _isProcessing;
 
+  void _emitWords(int turn, String words, bool isFinal) {
+    if (turn != _turn || _disposed || _turnFinished) return;
+    if (isFinal) _turnFinished = true;
+    _onWords?.call(words, isFinal);
+  }
+
+  void _emitError(int turn, String message) {
+    if (turn != _turn || _disposed || _turnFinished) return;
+    _turnFinished = true;
+    _onError?.call(message);
+  }
+
+  void _emitDone(int turn) {
+    if (turn != _turn || _disposed || _turnFinished) return;
+    _turnFinished = true;
+    _onDone?.call();
+  }
+
   @override
   Future<bool> start({
     required void Function(String words, bool isFinal) onWords,
     required void Function(String message) onError,
     required void Function() onDone,
   }) async {
-    if (_disposed) return false;
+    if (_disposed || _starting || (!_usingFallback && _recorder?.isRecording == true)) {
+      return false;
+    }
     final turn = ++_turn;
+    _turnFinished = false;
+    _starting = true;
     _stt?.cancel();
     _activeTranscription = null;
     _setProcessing(false, null);
-    _usingFallback = false;
+    if (_usingFallback) {
+      _usingFallback = false;
+      await _fallbackSpeech?.cancel().catchError((_) {});
+      if (turn != _turn || _disposed) {
+        _starting = false;
+        return false;
+      }
+    }
     _onWords = onWords;
     _onError = onError;
     _onDone = onDone;
 
-    if (_preferOnDeviceUntil != null && _clock().isBefore(_preferOnDeviceUntil!)) {
-      return _startFallback(turn);
-    }
-
-    final recorder = _recorder ??= Uf1VoiceRecorderService();
-    _stt ??= TwoTierSttService.fromVoiceService(VoiceTranscriptionService());
-
-    recorder.onAutoStopped = (recording) {
-      unawaited(_transcribeRecording(recording, turn));
-    };
-    recorder.onAutoStopFailed = (error) {
-      if (turn != _turn || _disposed) return;
-      _onError?.call(_friendlyRecorderMessage(error));
-    };
-
     try {
-      await recorder.start(maxDuration: _maxDuration);
-      if (turn != _turn || _disposed) {
-        await recorder.cancel().catchError((_) {});
-        return false;
+      if (_preferOnDeviceUntil != null &&
+          _clock().isBefore(_preferOnDeviceUntil!)) {
+        return await _startFallback(turn);
       }
-      return true;
-    } on RecorderException catch (error) {
-      if (turn != _turn || _disposed) return false;
-      if (Uf1VoiceRecorderService.shouldKeepServerVoice(error)) {
-        return false;
+
+      final recorder = _recorder ??= Uf1VoiceRecorderService();
+      _stt ??= TwoTierSttService.fromVoiceService(VoiceTranscriptionService());
+
+      try {
+        await recorder.start(maxDuration: _maxDuration);
+        if (turn != _turn || _disposed) {
+          await recorder.cancel().catchError((_) {});
+          return false;
+        }
+        // Chỉ gắn callback tự dừng sau khi lượt thu mới bắt đầu thành công,
+        // tránh MIC_BUSY làm cướp callback từ lượt cũ đang đóng file.
+        recorder.onAutoStopped = (recording) {
+          unawaited(_transcribeRecording(recording, turn));
+        };
+        recorder.onAutoStopFailed = (error) {
+          _emitError(turn, _friendlyRecorderMessage(error));
+        };
+        return true;
+      } on RecorderException catch (error) {
+        if (turn != _turn || _disposed) return false;
+        if (Uf1VoiceRecorderService.shouldKeepServerVoice(error)) {
+          if (error.errorCode == 'MIC_PERMISSION_DENIED') {
+            _emitError(turn, error.message);
+          }
+          return false;
+        }
+        return await _startFallback(turn);
+      } catch (_) {
+        if (turn != _turn || _disposed) return false;
+        return await _startFallback(turn);
       }
-      return _startFallback(turn);
-    } catch (_) {
-      if (turn != _turn || _disposed) return false;
-      return _startFallback(turn);
+    } finally {
+      if (turn == _turn) _starting = false;
     }
   }
 
@@ -182,20 +221,24 @@ class TwoTierPlanCommandListener extends PlanCommandListener {
     if (turn != _turn || _disposed) return false;
     _usingFallback = true;
     final speech = _fallbackSpeech ??= OnDeviceSpeechService();
-    return speech.start(
-      onWords: (words, isFinal) {
-        if (turn != _turn || _disposed) return;
-        _onWords?.call(words, isFinal);
-      },
-      onError: (message) {
-        if (turn != _turn || _disposed) return;
-        _onError?.call(message);
-      },
-      onDone: () {
-        if (turn != _turn || _disposed) return;
-        _onDone?.call();
-      },
-    );
+    var started = false;
+    try {
+      started = await speech.start(
+        onWords: (words, isFinal) => _emitWords(turn, words, isFinal),
+        onError: (message) {
+          if (turn == _turn) _preferOnDeviceUntil = null;
+          _emitError(turn, message);
+        },
+        onDone: () => _emitDone(turn),
+      );
+      return started && turn == _turn && !_disposed;
+    } finally {
+      // Không ghim người dùng vào bộ nhận diện thiết bị đang hỏng suốt 60s.
+      if (!started && turn == _turn) {
+        _preferOnDeviceUntil = null;
+        _turnFinished = true;
+      }
+    }
   }
 
   @override
@@ -203,6 +246,7 @@ class TwoTierPlanCommandListener extends PlanCommandListener {
     if (_disposed) return;
     final turn = _turn;
     if (_usingFallback) {
+      _turnFinished = true;
       await _fallbackSpeech?.cancel();
       return;
     }
@@ -212,35 +256,40 @@ class TwoTierPlanCommandListener extends PlanCommandListener {
       return;
     }
     final recorder = _recorder;
-    if (recorder == null) return;
+    if (recorder == null) {
+      if (_starting) await cancel();
+      return;
+    }
     if (!recorder.isRecording && !recorder.isFinalizing) {
+      // Còn đang chờ mở mic (start chưa xong) → hủy hẳn lượt, không để mic bật ngầm.
+      if (_starting || recorder.isStarting) {
+        await cancel();
+      }
       return;
     }
     try {
       final recording = await recorder.stopAndFinalize();
       await _transcribeRecording(recording, turn);
     } on RecorderException catch (error) {
-      if (turn == _turn && !_disposed) {
-        _onError?.call(_friendlyRecorderMessage(error));
-      }
+      _emitError(turn, _friendlyRecorderMessage(error));
     } catch (_) {
-      if (turn == _turn && !_disposed) {
-        _onError?.call(
-          'Chưa xử lý được đoạn ghi âm. Bấm Chỉnh sửa để nói lại hoặc sửa trực tiếp.',
-        );
-      }
+      _emitError(
+        turn,
+        'Chưa xử lý được đoạn ghi âm. Bấm Chỉnh sửa để nói lại hoặc sửa trực tiếp.',
+      );
     }
   }
 
   Future<void> _transcribeRecording(ThoughtRecording recording, int turn) {
+    if (turn != _turn || _disposed || _turnFinished) {
+      unawaited(_safeDelete(recording.path));
+      return Future<void>.value();
+    }
     final existing = _activeTranscription;
     if (existing != null) return existing;
 
-    final future = () async {
-      if (turn != _turn || _disposed) {
-        await _safeDelete(recording.path);
-        return;
-      }
+    late final Future<void> future;
+    future = () async {
       _setProcessing(true, 'Đang chuyển giọng nói thành chữ…');
       try {
         final stt = _stt ??=
@@ -251,40 +300,45 @@ class TwoTierPlanCommandListener extends PlanCommandListener {
         );
         if (turn != _turn || _disposed) return;
         final words = result.text.trim();
-        if (words.isEmpty) {
-          _onError?.call(
+        // Lệnh này có thể chốt hoặc thay đổi lịch ngay. Không chuyển bản chép
+        // thiếu chắc chắn thành kết quả cuối hoặc câu sửa dở dang.
+        if (words.isEmpty || result.lowConfidence) {
+          _emitError(
+            turn,
             'Chưa nghe rõ câu nói. Bấm Chỉnh sửa để nói lại hoặc sửa trực tiếp.',
           );
           return;
         }
         _preferOnDeviceUntil = null;
-        _onWords?.call(words, true);
+        _emitWords(turn, words, true);
       } on SttCancelled {
         // Bị hủy do đóng màn / đi nền / lượt mới → bỏ qua yên lặng.
       } on SttNeedsOnDeviceFallback {
         if (turn != _turn || _disposed) return;
         _preferOnDeviceUntil = _clock().add(_fallbackRememberWindow);
-        _onError?.call(
+        _emitError(
+          turn,
           'Máy chủ chưa nghe được. Bấm Chỉnh sửa để nói lại bằng nhận diện trên máy.',
         );
       } on ApiException catch (error) {
         if (turn != _turn || _disposed) return;
         if (error.code == 'NO_SPEECH_DETECTED') {
-          _onError?.call(
+          _emitError(
+            turn,
             'Chưa nghe rõ câu nói. Bấm Chỉnh sửa để nói lại hoặc sửa trực tiếp.',
           );
         } else {
-          _onError?.call(error.message);
+          _emitError(turn, error.message);
         }
       } catch (_) {
-        if (turn != _turn || _disposed) return;
-        _onError?.call(
+        _emitError(
+          turn,
           'Chưa xử lý được giọng nói. Bấm Chỉnh sửa để nói lại hoặc sửa trực tiếp.',
         );
       } finally {
         await _safeDelete(recording.path);
-        _setProcessing(false, null);
-        _activeTranscription = null;
+        if (turn == _turn) _setProcessing(false, null);
+        if (identical(_activeTranscription, future)) _activeTranscription = null;
       }
     }();
 
@@ -324,17 +378,26 @@ class TwoTierPlanCommandListener extends PlanCommandListener {
   @override
   Future<void> cancel() async {
     _turn++;
+    _starting = false;
+    _turnFinished = true;
     _onWords = null;
     _onError = null;
     _onDone = null;
+    final transcription = _activeTranscription;
     _stt?.cancel();
     _activeTranscription = null;
     _setProcessing(false, null);
-    if (_usingFallback) {
-      _usingFallback = false;
-      await _fallbackSpeech?.cancel();
-    } else {
-      await _recorder?.cancel();
+    try {
+      if (_usingFallback) {
+        _usingFallback = false;
+        await _fallbackSpeech?.cancel();
+      } else {
+        await _recorder?.cancel();
+      }
+    } finally {
+      // STT hủy bằng tín hiệu riêng. Chờ khối finally xóa tệp của lượt này
+      // trước khi báo hủy xong, kể cả khi máy chủ chưa trả kết quả.
+      await transcription;
     }
   }
 

@@ -160,6 +160,30 @@ class FocusNativeController {
     );
   }
 
+  /// Dừng sớm chỉ kết thúc bộ đếm. Hạn trả DND phải tính lại theo lúc
+  /// người dùng dừng, kể cả khi Android đóng tiến trình ở màn check-in.
+  Future<bool> beginEarlyCheckIn({
+    required String runId,
+    required DateTime endedAt,
+  }) async {
+    final active = await _loadActiveRun();
+    if (active == null || active.runId != runId) return false;
+    final end = endedAt.isBefore(active.endsAt) ? endedAt : active.endsAt;
+    await _saveActiveRun(runId, end, active.stepTitle, const []);
+    try {
+      await _alarm.cancelEnd();
+    } catch (_) {}
+    try {
+      await _alarm.cancelPhaseAlarms();
+    } catch (_) {}
+    try {
+      await _lockScreen.stopFocusPinning();
+    } catch (_) {}
+    // Cùng ID báo thức để thay mốc cũ. Nếu Android không thể đặt lại,
+    // bên gọi sẽ trả DND ngay thay vì để thiết bị im lặng ngoài ý muốn.
+    return _scheduleCheckInRelease(runId, end);
+  }
+
   /// Kết thúc phiên `runId`: hủy chuông + báo thức ngầm, trả lại DND, tắt
   /// Wakelock. Gọi nhiều lần vẫn an toàn.
   Future<FocusStopResult> stop({required String runId}) async {
@@ -177,9 +201,15 @@ class FocusNativeController {
 
     // Chỉ hủy chuông nếu đúng phiên đang chạy, tránh hủy nhầm chuông phiên mới.
     if (isActiveRun) {
-      await _alarm.cancelEnd();
-      await _alarm.cancelPhaseAlarms();
-      await AndroidAlarmManager.cancel(_checkInTimeoutAlarmId);
+      try {
+        await _alarm.cancelEnd();
+      } catch (_) {}
+      try {
+        await _alarm.cancelPhaseAlarms();
+      } catch (_) {}
+      try {
+        await AndroidAlarmManager.cancel(_checkInTimeoutAlarmId);
+      } catch (_) {}
     }
     final dndRestoreState = await _dnd.restore(runId: runId);
     if (isActiveRun) {
@@ -325,8 +355,13 @@ class FocusNativeController {
     } catch (_) {
       // Chuông pha là phụ: đồng hồ trên màn hình vẫn chuyển pha.
     }
+    await _scheduleCheckInRelease(runId, endsAt);
+    return endAlarmOk;
+  }
+
+  Future<bool> _scheduleCheckInRelease(String runId, DateTime endsAt) async {
     try {
-      await AndroidAlarmManager.oneShotAt(
+      return await AndroidAlarmManager.oneShotAt(
         endsAt.add(checkInDndTimeout),
         _checkInTimeoutAlarmId,
         releaseDndAfterCheckInTimeout,
@@ -337,9 +372,8 @@ class FocusNativeController {
         params: {'run_id': runId},
       );
     } catch (_) {
-      // Không đặt được: recoverOnAppStart() vẫn dọn DND khi mở app.
+      return false;
     }
-    return endAlarmOk;
   }
 
   Future<bool> _setWakelock(bool on) async {

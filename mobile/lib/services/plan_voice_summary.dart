@@ -32,8 +32,9 @@ class PlanVoiceSummary {
   /// "hôm nay" / "ngày mai" / "thứ … ngày d/m" theo [now].
   static String spokenDay(DateTime time, DateTime now) {
     final local = time.toLocal();
-    final day = DateTime(local.year, local.month, local.day);
-    final today = DateTime(now.year, now.month, now.day);
+    final nowLocal = now.toLocal();
+    final day = DateTime.utc(local.year, local.month, local.day);
+    final today = DateTime.utc(nowLocal.year, nowLocal.month, nowLocal.day);
     final diff = day.difference(today).inDays;
     if (diff == 0) return 'hôm nay';
     if (diff == 1) return 'ngày mai';
@@ -76,7 +77,9 @@ class PlanVoiceSummary {
     final parts = <String>[name == null ? 'Chào bạn!' : 'Chào $name!'];
 
     if (steps.isEmpty) {
-      parts.add('Mình đã xếp lịch cho $title rồi nè.');
+      parts.add(feasible
+          ? 'Mình đã xếp lịch cho $title rồi nè.'
+          : 'Mình chưa xếp đủ lịch cho $title.');
     } else {
       parts.add('Mình đã chia $title thành ${steps.length} bước nè.');
       final spoken = steps.length > maxSpokenSteps
@@ -90,7 +93,7 @@ class PlanVoiceSummary {
         final start = step.start;
         parts.add(start == null
             ? 'Bước $label, $stepTitle.'
-            : 'Bước $label, $stepTitle, lúc ${_spokenStepTime(start, clock, first: i == 0)}.');
+            : 'Bước $label, $stepTitle, lúc ${_spokenStepTime(start, clock, first: i == 0, firstStepStart: spoken.first.start)}.');
       }
       if (steps.length > spoken.length) {
         parts.add('Và ${steps.length - spoken.length} bước nữa ở bên dưới.');
@@ -108,7 +111,10 @@ class PlanVoiceSummary {
           ? 'Còn thiếu khoảng $deficit phút trước hạn, mình nới hạn hoặc thêm giờ rảnh nhé?'
           : 'Mình chưa chắc lịch này vừa trước hạn, mình cùng kiểm tra lại nhé?');
     }
-    return _capForTts(parts.join(' '));
+    return _capForTts(
+      parts.join(' '),
+      priorityPrefixes: const ['Vẫn kịp trước '],
+    );
   }
 
   /// Màn "Tóm tắt công việc" (UF1): Melbel đọc lại những gì đã ghi nhận,
@@ -151,11 +157,13 @@ class PlanVoiceSummary {
       parts.add('Giờ rảnh lấy theo lịch rảnh của bạn.');
     }
     final missing = [
+      if (cleanTitle.isEmpty) 'tên công việc',
       if (cleanScope.isEmpty) 'phạm vi',
       if (slots.isEmpty && !hasAvailability) 'giờ rảnh',
       if (deadline == null) 'hạn chót',
     ];
     final missingFields = <String>{
+      if (cleanTitle.isEmpty) 'title',
       if (cleanScope.isEmpty) 'scope',
       if (slots.isEmpty && !hasAvailability) 'availability',
       if (deadline == null) 'time_constraint',
@@ -177,11 +185,21 @@ class PlanVoiceSummary {
         ? (hasPendingChanges
             ? 'Mình đã cập nhật thông tin mới. Bạn bấm Tạo phương án để kiểm tra lại xem lịch đã đủ giờ chưa nhé.'
             : 'Bạn thêm giờ rảnh hoặc chỉnh phạm vi rồi bấm Tạo phương án để kiểm tra lại lịch nhé.')
-        : 'Đủ rồi nè. Bạn bấm Tạo phương án, hoặc chạm Chỉnh sửa rồi nói thêm với mình nhé.';
+        : 'Đã đủ thông tin. Bạn bấm Tạo phương án, hoặc chạm Chỉnh sửa rồi nói thêm với mình nhé.';
     parts.add(missing.isEmpty && questions.isEmpty
         ? readyPrompt
         : 'Bạn sửa tay ở trên, hoặc chạm Chỉnh sửa rồi nói với mình nhé.');
-    return _capForTts(parts.join(' '));
+    return _capForTts(
+      parts.join(' '),
+      priorityPrefixes: [
+        ...questions,
+        'Bạn còn thiếu ',
+        'Hạn chót ',
+        'Giờ rảnh ',
+        'Bạn muốn bắt đầu lúc ',
+        'Bạn rảnh đến ',
+      ],
+    );
   }
 
   static List<String> _dedupeRecapQuestions(
@@ -228,6 +246,12 @@ class PlanVoiceSummary {
   ) {
     final lower =
         sentence.toLowerCase().replaceAll('kết quả hoặc sản phẩm', '');
+    // “Rảnh từ 22h30 đến mấy giờ?” giữ lại dữ kiện đã nghe. Chỉ bỏ
+    // câu hỏi chung trùng với các trường vừa được liệt kê là còn thiếu.
+    if (RegExp(r'(?:\d+\s*(?:h|giờ|:)|(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười) giờ)')
+        .hasMatch(lower)) {
+      return false;
+    }
     const keepKeywords = [
       'trùng',
       'xung đột',
@@ -254,6 +278,7 @@ class PlanVoiceSummary {
     if (keepKeywords.any(lower.contains)) return false;
 
     final mentioned = <String>{};
+    if (lower.contains('tên công việc')) mentioned.add('title');
     if (const [
       'phạm vi',
       'bao nhiêu chương',
@@ -326,24 +351,57 @@ class PlanVoiceSummary {
     DateTime? now,
   }) {
     final clock = now ?? DateTime.now();
-    final old = {for (final step in before) step.key: step};
-    // Xếp lại sau khi đổi hạn/giờ rảnh → bước có key mới nhưng cùng tên.
+    final matchedBeforeIndices = <int>{};
+    final oldByKey = <String, int>{};
+    final oldIndicesByTitle = <String, List<int>>{};
     String norm(String title) => title.trim().toLowerCase();
-    final oldByTitle = {for (final step in before) norm(step.title): step};
+    for (var i = 0; i < before.length; i++) {
+      oldByKey.putIfAbsent(before[i].key, () => i);
+      (oldIndicesByTitle[norm(before[i].title)] ??= []).add(i);
+    }
+    bool sameMoment(DateTime? a, DateTime? b) {
+      if (a == null && b == null) return true;
+      if (a == null || b == null) return false;
+      return a.isAtSameMomentAs(b);
+    }
+
     final changed = <String>[];
     for (var i = 0; i < after.length; i++) {
       final step = after[i];
       final label = i < _ordinals.length ? _ordinals[i] : '${i + 1}';
       final title =
           step.title.trim().isEmpty ? 'bước chưa có tên' : step.title.trim();
-      final at =
-          step.start == null ? '' : ', lúc ${spokenMoment(step.start!, clock)}';
-      final previous = old[step.key] ?? oldByTitle[norm(step.title)];
+      final at = step.start == null
+          ? ', chưa xếp giờ'
+          : ', lúc ${spokenMoment(step.start!, clock)}';
+      int? matchedIdx;
+      final byKeyIdx = oldByKey[step.key];
+      if (byKeyIdx != null && !matchedBeforeIndices.contains(byKeyIdx)) {
+        matchedIdx = byKeyIdx;
+      } else {
+        final candidates = oldIndicesByTitle[norm(step.title)];
+        if (candidates != null) {
+          for (final idx in candidates) {
+            if (!matchedBeforeIndices.contains(idx)) {
+              matchedIdx = idx;
+              break;
+            }
+          }
+        }
+      }
+      final previous = matchedIdx != null ? before[matchedIdx] : null;
+      if (matchedIdx != null) {
+        matchedBeforeIndices.add(matchedIdx);
+      }
       if (previous == null) {
-        changed.add('Thêm bước $label, $title$at.');
+        changed.add(
+          step.start == null
+              ? 'Thêm bước $label, $title.'
+              : 'Thêm bước $label, $title$at.',
+        );
         continue;
       }
-      final moved = previous.start != step.start;
+      final moved = !sameMoment(previous.start, step.start);
       final resized = previous.minutes != step.minutes && step.minutes > 0;
       final renamed = previous.title.trim() != step.title.trim();
       if (!moved && !resized && !renamed) continue;
@@ -353,10 +411,7 @@ class PlanVoiceSummary {
       detail.write('.');
       changed.add(detail.toString());
     }
-    final removed = before
-        .where((s) =>
-            !after.any((n) => n.key == s.key || norm(n.title) == norm(s.title)))
-        .length;
+    final removed = before.length - matchedBeforeIndices.length;
     final deadlineMoved = deadline != null &&
         previousDeadline != null &&
         !deadline.isAtSameMomentAs(previousDeadline);
@@ -388,10 +443,17 @@ class PlanVoiceSummary {
           ? 'Còn thiếu khoảng $deficit phút trước hạn, mình nới hạn hoặc thêm giờ rảnh nhé?'
           : 'Mình chưa chắc lịch này vừa trước hạn, mình cùng kiểm tra lại nhé?');
     }
-    return _capForTts(parts.join(' '));
+    return _capForTts(
+      parts.join(' '),
+      priorityPrefixes: const ['Hạn mới là '],
+    );
   }
 
-  static String _capForTts(String text, {int maxChars = 580}) {
+  static String _capForTts(
+    String text, {
+    int maxChars = 580,
+    List<String> priorityPrefixes = const [],
+  }) {
     final cleaned = text.trim();
     if (cleaned.length <= maxChars) return cleaned;
     final sentences = cleaned
@@ -402,31 +464,55 @@ class PlanVoiceSummary {
     if (sentences.length >= 2) {
       final tail = sentences.last;
       if (tail.length < maxChars - 20) {
-        final kept = StringBuffer();
+        final selected = <int>{};
+        var usedLen = tail.length;
         for (var i = 0; i < sentences.length - 1; i++) {
-          final next = sentences[i];
-          final addedLen = (kept.isEmpty ? 0 : 1) + next.length;
-          if (kept.length + addedLen + 1 + tail.length <= maxChars) {
-            if (kept.isNotEmpty) kept.write(' ');
-            kept.write(next);
-          } else {
-            break;
+          final s = sentences[i];
+          if (priorityPrefixes.any(s.startsWith) &&
+              usedLen + 1 + s.length <= maxChars) {
+            selected.add(i);
+            usedLen += 1 + s.length;
           }
         }
-        if (kept.isNotEmpty) return '${kept.toString()} $tail';
+        for (var i = 0; i < sentences.length - 1; i++) {
+          if (selected.contains(i)) continue;
+          final next = sentences[i];
+          if (usedLen + 1 + next.length <= maxChars) {
+            selected.add(i);
+            usedLen += 1 + next.length;
+          }
+        }
+        if (selected.isNotEmpty) {
+          final sorted = selected.toList()..sort();
+          final body = sorted.map((i) => sentences[i]).join(' ');
+          return '$body $tail';
+        }
       }
     }
-    final slice = cleaned.substring(0, maxChars - 1);
+    var end = maxChars - 1;
+    if (end > 0 && end < cleaned.length) {
+      final lastUnit = cleaned.codeUnitAt(end - 1);
+      if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
+        end--;
+      }
+    }
+    final slice = cleaned.substring(0, end);
     final lastSpace = slice.lastIndexOf(' ');
     final head = lastSpace > maxChars ~/ 2 ? slice.substring(0, lastSpace) : slice;
     return '${head.replaceFirst(RegExp(r'[,;:\s]+$'), '')}.';
   }
 
   /// Bước đầu đọc kèm ngày; các bước sau chỉ thêm ngày khi khác ngày bước đầu.
-  static String _spokenStepTime(DateTime start, DateTime now,
-      {required bool first}) {
+  static String _spokenStepTime(
+    DateTime start,
+    DateTime now, {
+    required bool first,
+    DateTime? firstStepStart,
+  }) {
     if (first) return spokenMoment(start, now);
     final day = spokenDay(start, now);
-    return day == 'hôm nay' ? spokenTime(start) : '${spokenTime(start)} $day';
+    final anchorDay =
+        firstStepStart != null ? spokenDay(firstStepStart, now) : 'hôm nay';
+    return day == anchorDay ? spokenTime(start) : '${spokenTime(start)} $day';
   }
 }

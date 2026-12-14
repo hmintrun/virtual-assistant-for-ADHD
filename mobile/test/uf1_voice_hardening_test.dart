@@ -129,6 +129,7 @@ class _SlowOrFailingTranscription extends Fake
     String path, {
     required String recordingId,
     String? thoughtId,
+    CancelToken? cancelToken,
   }) {
     calls += 1;
     if (errorToThrow != null) return Future<VoiceTranscriptionResult>.error(errorToThrow!);

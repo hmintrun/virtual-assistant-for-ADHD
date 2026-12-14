@@ -8,11 +8,32 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:proplan_va/core/api_client.dart';
 import 'package:proplan_va/core/theme.dart';
+import 'package:proplan_va/models/focus_session_model.dart';
 import 'package:proplan_va/providers/focus_provider.dart';
 import 'package:proplan_va/screens/focus_review_screens.dart';
 import 'package:proplan_va/services/adaptation_api.dart';
+import 'package:proplan_va/services/plan_command_listener.dart';
+import 'package:proplan_va/widgets/proposal_voice_dialog.dart';
 import 'package:proplan_va/widgets/melbel_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _ProposalListener extends PlanCommandListener {
+  late void Function(String, bool) words;
+  @override
+  Future<bool> start({
+    required void Function(String, bool) onWords,
+    required void Function(String) onError,
+    required VoidCallback onDone,
+  }) async {
+    words = onWords;
+    return true;
+  }
+
+  @override
+  Future<void> stop() async {}
+  @override
+  Future<void> dispose() async {}
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -51,6 +72,27 @@ void main() {
     SharedPreferences.setMockInitialValues({'focus_device_id': 'test-device'});
     MelbelSnackBarGuard.resetForTest();
   });
+
+  const apply = 'Xác nhận áp dụng lịch mới';
+  for (final example in [
+    'Chốt',
+    'Ổn rồi',
+    'Áp dụng',
+    'Đừng $apply',
+    'Không $apply',
+    '$apply?',
+    '$apply？',
+    '$apply được không',
+    '$apply, à không',
+    'Nếu $apply',
+    'Mình đang hỏi về $apply',
+    'Giữ lịch hiện tại',
+    'Xác nhận',
+  ]) {
+    test('QA C5 · no approval for "$example"', () {
+      expect(ProposalVoiceDialog.isApproval(example), isFalse);
+    });
+  }
 
   Map<String, dynamic> pendingProposalJson() {
     final beforeStart = DateTime.now().add(const Duration(hours: 2));
@@ -94,17 +136,39 @@ void main() {
     required bool approveSucceeds,
     required VoidCallback onApproveCalled,
     String calendarSyncSummary = 'failed',
+    Map<String, dynamic>? testProposal,
   }) {
     final dio = Dio();
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
           late Response<dynamic> response;
-          if (options.method == 'GET' && options.path == '/proposals/prop-93') {
+          if (options.method == 'GET' && options.path == '/tasks/task-93') {
+            final day = DateTime.now().add(const Duration(days: 1));
+            response =
+                Response(requestOptions: options, statusCode: 200, data: {
+              'data': {
+                'task_id': 'task-93',
+                'sessions': [
+                  for (final i in [1, 2, 3])
+                    {
+                      'session_id': 'old-$i',
+                      'scheduled_start':
+                          DateTime(day.year, day.month, day.day, 12 + i)
+                              .toIso8601String(),
+                      'scheduled_end':
+                          DateTime(day.year, day.month, day.day, 12 + i, 25)
+                              .toIso8601String(),
+                    },
+                ]
+              }
+            });
+          } else if (options.method == 'GET' &&
+              options.path == '/proposals/prop-93') {
             response = Response(
               requestOptions: options,
               statusCode: 200,
-              data: {'data': pendingProposalJson()},
+              data: {'data': testProposal ?? pendingProposalJson()},
             );
           } else if (options.method == 'POST' &&
               options.path == '/proposals/prop-93/approve') {
@@ -303,6 +367,160 @@ void main() {
       logProof(
         '[CASE_2_APPROVE_ERROR_STAYS_ON_PROPOSAL] Kept ScheduleComparisonScreen open on error\n',
       );
+    });
+
+    for (final action in ['confirm', 'cancel', 'pause', 'question']) {
+      testWidgets('QA C5 · only a current terminal approval is sent ($action)',
+          (tester) async {
+        var approvals = 0;
+        final listener = _ProposalListener();
+        final dio = buildMockDio(
+          scenarioLabel: 'QA_C5',
+          approveSucceeds: true,
+          onApproveCalled: () => approvals++,
+        );
+        await tester.pumpWidget(MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: ScheduleComparisonScreen(
+            reason: 'Đổi giờ',
+            proposalId: 'prop-93',
+            createVoiceListener: () => listener,
+            api: AdaptationApi(ApiClient(dio: dio, bindSession: false)),
+          ),
+        ));
+        await tester.pumpAndSettle();
+        final mic = find.byTooltip('Duyệt bằng giọng nói');
+        await tester.ensureVisible(mic);
+        await tester.tap(mic);
+        await tester.pumpAndSettle();
+        listener.words(apply, false);
+        await tester.pump();
+        expect(approvals, 0);
+        if (action == 'pause') {
+          tester.binding
+              .handleAppLifecycleStateChanged(AppLifecycleState.paused);
+          tester.binding
+              .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          await tester.pumpAndSettle();
+        } else if (action == 'cancel') {
+          await tester.tap(find.text('Hủy'));
+        } else if (action == 'question') {
+          listener.words('$apply?', true);
+        }
+        listener.words(apply, true);
+        listener.words(apply, true);
+        await tester.pumpAndSettle();
+        expect(approvals, action == 'confirm' ? 1 : 0);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
+    for (final mode in ['gap', 'settings', 'other-task']) {
+      testWidgets('QA UF6 · $mode', (tester) async {
+        tester.view.physicalSize = const Size(390, 1200);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final proposal = pendingProposalJson();
+        if (mode == 'gap') {
+          proposal['feasibility'] = {
+            'confirmable': false,
+            'required_seconds': 14880,
+            'blocking_reasons': [
+              {'code': 'OVERLAPS_OTHER_TASK', 'message': 'Số liệu kỹ thuật'}
+            ],
+          };
+        } else if (mode == 'settings') {
+          proposal['trigger_reason'] = 'settings_change';
+          proposal['proposed_changes'] = {
+            'sessions_to_cancel': [
+              for (final i in [1, 2, 3])
+                {
+                  'task_id': 'task-93',
+                  'session_id': 'old-$i',
+                  'reason': 'resegmented_by_settings_change',
+                }
+            ],
+          };
+        } else {
+          proposal['target_task_id'] = 'not-task-93';
+        }
+        final dio = buildMockDio(
+          scenarioLabel: 'QA_UF6',
+          approveSucceeds: true,
+          testProposal: proposal,
+          onApproveCalled: () => fail('review only'),
+        );
+        final session = FocusSessionInfo(
+          sessionId: 'session-93',
+          taskId: 'task-93',
+          scheduleRevision: 5,
+          taskTitle: 'Ôn thi',
+          stepTitle: 'Đọc',
+          scheduledStart: DateTime.now().add(const Duration(hours: 1)),
+          scheduledEnd: DateTime.now().add(const Duration(hours: 2)),
+          workSeconds: 3600,
+          restSeconds: 0,
+          microTaskText: 'Mở sách',
+          segments: const [],
+        );
+        await tester.pumpWidget(MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: true),
+          home: ScheduleComparisonScreen(
+            reason: 'Đổi giờ',
+            proposalId: 'prop-93',
+            session: mode == 'settings' ? null : session,
+            manualEdits: mode == 'settings' ? null : const {},
+            api: AdaptationApi(ApiClient(dio: dio, bindSession: false)),
+          ),
+        ));
+        await tester.pumpAndSettle();
+        if (mode == 'settings') {
+          for (final h in [13, 14, 15]) {
+            expect(find.textContaining('$h:00–$h:25'), findsOneWidget);
+          }
+          expect(find.textContaining('hủy thay đổi cài đặt'), findsOneWidget);
+        } else {
+          expect(find.byTooltip('Duyệt bằng giọng nói'), findsNothing);
+          expect(find.text('Áp dụng lịch mới'), findsNothing);
+          if (mode == 'gap') {
+            expect(find.text('Nghe lý do'), findsOneWidget);
+            expect(find.text('Vì sao cần điều chỉnh?'), findsNothing);
+            expect(find.text('Chọn giờ khác'), findsOneWidget);
+          }
+        }
+      });
+    }
+
+    testWidgets('QA D8 · show the makeup before three shifted sessions',
+        (tester) async {
+      final proposal = pendingProposalJson();
+      final changes =
+          Map<String, dynamic>.from(proposal['proposed_changes'] as Map);
+      proposal['proposed_changes'] = changes;
+      final move = (changes['sessions_to_move'] as List).single as Map;
+      changes['sessions_to_move'] = List.filled(3, move);
+      changes['sessions_to_add'] = [
+        {'after': move['after']}
+      ];
+      proposal['trigger_reason'] = 'checkin_incomplete';
+      final dio = buildMockDio(
+        scenarioLabel: 'QA_D8',
+        approveSucceeds: true,
+        testProposal: proposal,
+        onApproveCalled: () => fail('review only'),
+      );
+      await tester.pumpWidget(MaterialApp(
+        theme: MelbelTheme.themeFor(isDark: false),
+        home: ScheduleComparisonScreen(
+          reason: 'Chưa xong',
+          proposalId: 'prop-93',
+          api: AdaptationApi(ApiClient(dio: dio, bindSession: false)),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Phiên bù:'), findsOneWidget);
+      expect(find.textContaining('Xem thêm 1 thay đổi'), findsOneWidget);
     });
 
     testWidgets(

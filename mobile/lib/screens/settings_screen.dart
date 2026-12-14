@@ -490,6 +490,37 @@ class _SettingsScreenState extends State<SettingsScreen>
     };
   }
 
+  Future<void> _askBeforeLeaving() async {
+    if (_busy || ModalRoute.of(context)?.isCurrent != true) return;
+    final save = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Bạn chưa lưu cài đặt'),
+        content: const Text('Bạn muốn lưu thay đổi nhịp làm việc?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('Tiếp tục chỉnh'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Bỏ thay đổi'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || _busy || save == null) return;
+    if (save) {
+      await _save();
+    } else if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+  }
+
   Future<void> _save() async {
     final changes = _changes;
     if (_busy || changes.isEmpty) return;
@@ -770,8 +801,8 @@ class _SettingsScreenState extends State<SettingsScreen>
 
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
     final bodyInsets = MelbelLayout.pageInsets(context, top: 8, bottom: 32);
-
-    return MelbelPageBackdrop(
+    final dirty = _preferences != null && _changes.isNotEmpty;
+    final page = MelbelPageBackdrop(
       showTopCloud: false,
       showBottomClouds: false,
       child: Scaffold(
@@ -782,6 +813,19 @@ class _SettingsScreenState extends State<SettingsScreen>
           showAccountAction: false,
           showTitleRays: false,
         ),
+        bottomNavigationBar: dirty
+            ? SafeArea(
+                top: false,
+                child: Padding(
+                  padding: MelbelLayout.pageInsets(context, top: 8, bottom: 10),
+                  child: PrimaryCta(
+                    label: 'Lưu cài đặt',
+                    icon: Icons.check_rounded,
+                    onPressed: _busy ? null : _save,
+                  ),
+                ),
+              )
+            : null,
         body: SafeArea(
           child: ListView(
             padding: EdgeInsets.zero,
@@ -1207,14 +1251,6 @@ class _SettingsScreenState extends State<SettingsScreen>
         ],
         const SizedBox(height: 6),
         _buildPermissionsSection(palette, textTheme),
-        if (_preferences != null && _changes.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          PrimaryCta(
-            label: 'Lưu cài đặt',
-            icon: Icons.check_rounded,
-            onPressed: _busy ? null : _save,
-          ),
-        ],
                   ],
                 ),
               ),
@@ -1222,6 +1258,13 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         ),
       ),
+    );
+    return PopScope(
+      canPop: !dirty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && dirty) unawaited(_askBeforeLeaving());
+      },
+      child: page,
     );
   }
 

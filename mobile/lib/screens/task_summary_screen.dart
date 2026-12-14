@@ -11,6 +11,7 @@ import '../models/planning_models.dart';
 import '../providers/task_provider.dart';
 import '../services/voice_endpointing.dart';
 import '../services/calendar_api.dart';
+import '../services/availability_start_hint.dart';
 import '../services/plan_voice_intent.dart';
 import '../services/plan_voice_summary.dart';
 import '../services/schedule_service.dart';
@@ -200,15 +201,23 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   void _invalidateVoice() {
     _voiceToken++;
     _openingMic = false;
-    final wasListening = _listening || _finishListening != null;
+    final wasListening =
+        _listening || _startingMicNative || _finishListening != null;
     _finishListening = null;
-    if (!wasListening) return;
+    if (!wasListening) {
+      _startingMicNative = false;
+      _heard = '';
+      return;
+    }
     unawaited(_listener.cancel().catchError((_) {}));
+    _heard = '';
     if (mounted) {
       setState(() {
         _listening = false;
-        _heard = '';
+        _startingMicNative = false;
       });
+    } else {
+      _startingMicNative = false;
     }
   }
 
@@ -237,7 +246,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   }
 
   PlanSpeaker get _speaker => _speakerInstance ??=
-      widget.speaker ?? CandidateReviewScreen.defaultSpeaker;
+      RoutePlanSpeaker(widget.speaker ?? CandidateReviewScreen.defaultSpeaker);
 
   void _onListenerStatusChanged() {
     if (mounted) setState(() {});
@@ -281,18 +290,52 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final key = _recapKey(draft);
     if (_suppressedInitialRecapKey == key) return;
     if (TaskSummaryScreen._lastRecapKey == key) return;
-    TaskSummaryScreen._lastRecapKey = key;
+    final life = WidgetsBinding.instance.lifecycleState;
+    if (life != null && life != AppLifecycleState.resumed) return;
     final token = _voiceToken;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_canRespondToVoice(token) && !_listening) unawaited(_say(recap));
+      if (!_canRespondToVoice(token) ||
+          _listening ||
+          _openingMic ||
+          _recap != recap ||
+          TaskSummaryScreen._lastRecapKey == key) {
+        return;
+      }
+      TaskSummaryScreen._lastRecapKey = key;
+      unawaited(_say(recap));
     });
   }
 
-  String _recapKey(PlanningDraftModel draft) =>
-      '${draft.draftId}:${draft.summaryRevision}';
+  String _recapKey(PlanningDraftModel draft) {
+    final reviews = draft.clarificationIssues
+        .where((issue) => issue['blocking'] == true && isReviewRequiredIssue(issue))
+        .map((issue) => issue['question'] ?? issue['message'] ?? issue['code']);
+    return '${draft.draftId}:${draft.summaryRevision}:${reviews.join('|')}';
+  }
+
+  // Không áp lệnh thu cho một bản nháp lên nội dung vừa được thay thế.
+  Object _voiceTarget() {
+    final task = context.read<TaskProvider>();
+    final draft = task.draft;
+    return (
+      task,
+      draft?.draftId,
+      draft?.summaryRevision,
+      draft?.planningInputRevision,
+      task.title,
+      _scopeController.text,
+      _clarificationController.text,
+      task.deadline,
+      task.availabilitySummary,
+    );
+  }
 
   Future<void> _toggleListening() async {
     if (_listening) {
+      if (_startingMicNative) {
+        _invalidateVoice();
+        return;
+      }
       if (_listenerInstance?.isProcessing == true) return;
       final finish = _finishListening;
       try {
@@ -305,9 +348,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     _openingMic = true;
     // Token lấy trước khi chờ loa dừng: vào nền giữa chừng → không bật mic.
     final token = ++_voiceToken;
+    final target = _voiceTarget();
     await _hush();
     if (token == _voiceToken) _openingMic = false;
-    if (!_canRespondToVoice(token)) return;
+    if (!_canRespondToVoice(token) || target != _voiceTarget()) return;
     setState(() {
       _listening = true;
       _startingMicNative = true;
@@ -320,7 +364,15 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
       finished = true;
       _finishListening = null;
       setState(() => _listening = false);
-      if (process) unawaited(_handleVoice(_heard, token: token));
+      if (!process) return;
+      if (target != _voiceTarget()) {
+        _heard = '';
+        if (_isCurrentRoute) {
+          showMelbelSnackBar(context, 'Thông tin vừa thay đổi. Bạn kiểm tra lại rồi nói nhé.');
+        }
+        return;
+      }
+      unawaited(_handleVoice(_heard, token: token));
     }
 
     void interrupted([String? customMessage]) {
@@ -367,7 +419,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         kVoicePermissionPromptTimeout + const Duration(seconds: 2),
         onTimeout: () {
           if (!finished && !stale()) {
-            unawaited(_listener.stop().catchError((_) {}));
+            unawaited(_listener.cancel().catchError((_) {}));
           }
           return false;
         },
@@ -375,10 +427,12 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     } catch (_) {
       started = false;
     } finally {
-      if (mounted) {
-        setState(() => _startingMicNative = false);
-      } else {
-        _startingMicNative = false;
+      if (token == _voiceToken) {
+        if (mounted) {
+          setState(() => _startingMicNative = false);
+        } else {
+          _startingMicNative = false;
+        }
       }
     }
     if (!started && !finished && !stale()) {
@@ -472,9 +526,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     unawaited(task.refreshCalendarReviews());
     _initialDeadline = task.deadline;
     _initialSummaryRevision = task.draft?.summaryRevision;
-    if (widget.returnToReview && task.draft != null) {
-      _suppressedInitialRecapKey =
-          '${task.draft!.draftId}:${task.draft!.summaryRevision}';
+    if (widget.returnToReview && task.draft != null &&
+        !task.draft!.clarificationIssues.any(
+            (issue) => issue['blocking'] == true && isReviewRequiredIssue(issue))) {
+      _suppressedInitialRecapKey = _recapKey(task.draft!);
     }
     _scopeController = TextEditingController(text: task.scope);
     _clarificationController = TextEditingController(
@@ -622,11 +677,18 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     unawaited(_hush());
   }
 
+  DateTime? _suggestedStart(TaskProvider task) =>
+      task.hasAvailability || task.availabilityCleared || task.hasConflict
+          ? null
+          : availabilityStartHint(task.inputText,
+              now: _currentNow(), deadline: task.deadline);
+
   Future<void> _pickAvailability(TaskProvider task) async {
     _pauseVoiceForOverlay();
     final picked = await showMelbelAvailabilitySlotsSheet(
       context: context,
       deadline: task.deadline,
+      initialStart: _suggestedStart(task),
       hasExistingSlots: task.editableAvailabilitySlots.isNotEmpty,
     );
     if (picked == null || picked.isEmpty || !mounted) return;
@@ -700,24 +762,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
 
   Future<void> _skipWithDefaults(TaskProvider task) async {
     if (_isSubmitting || task.isApiBusy) return;
-    final blockers = task.draft?.clarificationIssues
-            .where((issue) => issue['blocking'] == true)
-            .toList() ??
-        const <JsonMap>[];
-    final onlyReviewRemaining =
-        blockers.isNotEmpty && blockers.every(isReviewRequiredIssue);
-    if (onlyReviewRemaining) {
-      final onlyAvailReview =
-          blockers.every(isAvailabilityClarificationIssue) &&
-              task.hasAvailability;
-      await _confirmKeepCurrent(
-        task,
-        availabilityOnly: onlyAvailReview,
-        keepAll: blockers.length > 1,
-      );
-      return;
-    }
-
+    _pauseVoiceForOverlay();
     setState(() {
       _clarificationError = null;
       _isSubmitting = true;
@@ -730,21 +775,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         _scopeController.text = task.scope;
       }
       if (task.draft != null) {
+        // Mặc định chỉ điền phần thiếu. Đề xuất chỉnh giờ vẫn chờ người dùng.
         await task.updateDraftOnBackend();
-        if (!task.canPlan) {
-          final remaining = task.draft?.clarificationIssues
-                  .where((issue) => issue['blocking'] == true)
-                  .toList() ??
-              const <JsonMap>[];
-          if (remaining.isNotEmpty && remaining.every(isReviewRequiredIssue)) {
-            if (remaining.every(isAvailabilityClarificationIssue) &&
-                task.hasAvailability) {
-              await task.confirmKeepCurrentAvailabilityOnBackend();
-            } else {
-              await task.submitClarification('giữ nguyên tất cả');
-            }
-          }
-        }
       } else {
         await task.prepareDraftAndAnalyze();
       }
@@ -915,6 +947,17 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         blockers.any(isAvailabilityClarificationIssue) || !task.hasAvailability;
     final useAnswerAsScope = onlyScopeIsMissing && answer.isNotEmpty;
     final scope = useAnswerAsScope ? answer : _scopeController.text.trim();
+    if (answer.isEmpty &&
+        blockers.any(isReviewRequiredIssue) &&
+        _clarificationPlanFor(task, scopeOverride: scope)
+            .reviewQuestions
+            .isNotEmpty) {
+      setState(() {
+        _clarificationError = 'Nhập ngắn gọn hoặc chọn 1 gợi ý ở trên nhé.';
+      });
+      if (fromVoice) await _say(_recap);
+      return;
+    }
     final hasFormChanges = draft != null &&
         (task.title.trim() != draft.title.trim() ||
             scope != draft.scope ||
@@ -1212,6 +1255,10 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final highContrast = MediaQuery.highContrastOf(context);
     final editableSlots = task.editableAvailabilitySlots;
+    final startHint = editableSlots.isEmpty ? _suggestedStart(task) : null;
+    final startQuestion = startHint == null
+        ? null
+        : 'Bạn muốn bắt đầu lúc ${PlanVoiceSummary.spokenMoment(startHint, _currentNow())}. Bạn rảnh đến mấy giờ?';
     final conflictIndex = editableSlots.indexWhere(task.hasCalendarConflict);
     final canUseQuickDefaults = !task.canPlan &&
         (scopeText.isEmpty || task.deadline == null || !task.hasAvailability);
@@ -1233,7 +1280,11 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
           for (final slot in editableSlots) (start: slot.start, end: slot.end),
         ],
         hasAvailability: task.hasAvailability,
-        reviewQuestions: clarificationPlan.spokenQuestions,
+        reviewQuestions: [
+          if (startQuestion != null) startQuestion,
+          ...clarificationPlan.spokenQuestions,
+        ],
+        now: _currentNow(),
         isFeasibilityAdjustment: isFeasibilityAdjustment,
         hasPendingChanges: hasAdjustmentChanges,
       ),
@@ -1566,7 +1617,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                         if (editableSlots.isEmpty) ...[
                                           const SizedBox(height: 2),
                                           Text(
-                                            task.availabilitySummary,
+                                            startQuestion ?? task.availabilitySummary,
                                             style:
                                                 textTheme.bodySmall?.copyWith(
                                               color: palette.onSurfaceVariant,
@@ -1720,7 +1771,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                           if (clarificationPlan
                                   .missingHintsByField['availability']
                               case final List<String> hints
-                              when hints.isNotEmpty)
+                              when hints.isNotEmpty && startQuestion == null)
                             _SummaryFieldHintList(
                               key: const ValueKey(
                                   'summary-field-hint-availability'),
@@ -2323,10 +2374,8 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                 !hasTimeReview &&
                                 !hasFieldReview &&
                                 !hasFallbackReview)
-                              FilledButton.tonalIcon(
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: palette.sageSoft,
-                                  foregroundColor: palette.onSageSoft,
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
                                   shape: const StadiumBorder(),
                                   minimumSize: const Size(48, 44),
                                   padding: const EdgeInsets.symmetric(
@@ -2340,14 +2389,12 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                           task,
                                           availabilityOnly: true,
                                         ),
-                                icon: const Icon(Icons.check_rounded, size: 18),
+                                icon: const Icon(Icons.history_rounded, size: 18),
                                 label: const Text('Giữ giờ rảnh hiện tại'),
                               )
                             else if (hasAnyReview)
-                              FilledButton.tonalIcon(
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: palette.sageSoft,
-                                  foregroundColor: palette.onSageSoft,
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
                                   shape: const StadiumBorder(),
                                   minimumSize: const Size(48, 44),
                                   padding: const EdgeInsets.symmetric(
@@ -2362,7 +2409,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                                           availabilityOnly: false,
                                           keepAll: reviewFieldRoots.length > 1,
                                         ),
-                                icon: const Icon(Icons.check_rounded, size: 18),
+                                icon: const Icon(Icons.history_rounded, size: 18),
                                 label: const Text('Giữ hiện tại'),
                               ),
                             if (hasNonFallbackReview)
@@ -2542,7 +2589,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                   label: _listening
                       ? (_listenerInstance?.isProcessing == true
                           ? 'Đang xử lý…'
-                          : 'Đang nghe…')
+                          : _startingMicNative ? 'Đang mở mic…' : 'Đang nghe…')
                       : _voiceBusy
                           ? 'Đang sửa…'
                           : 'Chỉnh sửa',

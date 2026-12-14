@@ -357,9 +357,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await _reopenFocus(focus);
       return;
     }
-    final imminent = !focusSession.scheduledStart
-        .isAfter(DateTime.now().add(const Duration(minutes: 15)));
-    await focus.startSession(focusSession, skipReminder: imminent);
+    await focus.previewSession(focusSession);
     if (!mounted) return;
     await Navigator.push(
       context,
@@ -595,6 +593,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      _HomeQuickDockCard(
+                        palette: palette,
+                        isDark: isDark,
+                        onAskSchedule: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const CalendarVoiceQuestionScreen(),
+                          ),
+                        ),
+                        onOpenThoughts: () =>
+                            Navigator.of(context).pushNamed('/thoughts'),
+                      ),
+                      const SizedBox(height: 8),
                       if (resumeRun)
                         MelbelCard(
                           flatSpecShadow: true,
@@ -821,30 +831,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           onTap: () => _openAdaptation('/settings'),
                         ),
                       ],
-                      const SizedBox(height: 8),
-                      FutureBuilder<List<Map<String, dynamic>>>(
-                        future: _sessions,
-                        builder: (context, snapshot) {
-                          final hasScheduledSessions = snapshot.data?.any(
-                                (row) => row['status'] == 'scheduled',
-                              ) ??
-                              false;
-                          return _HomeQuickDockCard(
-                            palette: palette,
-                            isDark: isDark,
-                            compact:
-                                hasDraft || resumeRun || hasScheduledSessions,
-                            onAskSchedule: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) =>
-                                    const CalendarVoiceQuestionScreen(),
-                              ),
-                            ),
-                            onOpenThoughts: () =>
-                                Navigator.of(context).pushNamed('/thoughts'),
-                          );
-                        },
-                      ),
                     ],
                   ),
                 ),
@@ -1044,68 +1030,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _HomeLoopStepChip(
-                            icon: Icons.mic_none_rounded,
-                            label: 'Nói/Gõ',
-                            badgeIndex: 0,
-                            isDark: isDark,
-                            palette: palette,
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                          child: Icon(
-                            Icons.arrow_forward_rounded,
-                            size: 16,
-                            color: palette.onSurfaceVariant,
-                          ),
-                        ),
-                        Expanded(
-                          child: _HomeLoopStepChip(
-                            icon: Icons.auto_awesome_rounded,
-                            label: 'Chia nhỏ',
-                            badgeIndex: 1,
-                            isDark: isDark,
-                            palette: palette,
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                          child: Icon(
-                            Icons.arrow_forward_rounded,
-                            size: 16,
-                            color: palette.onSurfaceVariant,
-                          ),
-                        ),
-                        Expanded(
-                          child: _HomeLoopStepChip(
-                            icon: Icons.play_arrow_rounded,
-                            label: 'Tập trung',
-                            badgeIndex: 2,
-                            isDark: isDark,
-                            palette: palette,
-                          ),
-                        ),
-                      ],
+                    const SizedBox(height: 8),
+                    Text(
+                      'Nói hoặc gõ việc cần làm, Melbel sẽ chia nhỏ để bạn dễ bắt đầu.',
+                      style: theme.textTheme.bodyMedium,
                     ),
-                    if (!widget.embeddedInShell) ...[
-                      const SizedBox(height: 14),
-                      PrimaryCta(
-                        label: 'Thêm việc',
-                        icon: Icons.add_rounded,
-                        height: 46,
-                        minHitHeight: 48,
-                        borderRadius: MelbelMetrics.buttonRadius,
-                        flatSpecStyle: true,
-                        backgroundColor: palette.sage,
-                        foregroundColor: palette.onSage,
-                        onPressed: _openNewTask,
-                      ),
-                    ],
+                    const SizedBox(height: 14),
+                    PrimaryCta(
+                      label: 'Thêm việc',
+                      icon: Icons.add_rounded,
+                      height: 46,
+                      minHitHeight: 48,
+                      borderRadius: MelbelMetrics.buttonRadius,
+                      flatSpecStyle: true,
+                      backgroundColor: palette.sage,
+                      foregroundColor: palette.onSage,
+                      onPressed: () => _onTabSelected(2),
+                    ),
                   ],
                 ),
               )
@@ -1794,61 +1735,16 @@ class _AdaptationBanner extends StatelessWidget {
   }
 }
 
-class _HomeLoopStepChip extends StatelessWidget {
-  const _HomeLoopStepChip({
-    required this.icon,
-    required this.label,
-    required this.badgeIndex,
-    required this.isDark,
-    required this.palette,
-  });
-
-  final IconData icon;
-  final String label;
-  final int badgeIndex;
-  final bool isDark;
-  final MelbelPalette palette;
-
-  @override
-  Widget build(BuildContext context) {
-    final (bg, fg) = MelbelFinchColors.stickerPair(badgeIndex, isDark: isDark);
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        MelbelStickerBadge(
-          icon: icon,
-          backgroundColor: bg,
-          iconColor: fg,
-          size: 44,
-        ),
-        const SizedBox(height: 6),
-        Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                fontSize: 13.5,
-                color: palette.onSurface,
-                fontWeight: FontWeight.w700,
-              ),
-        ),
-      ],
-    );
-  }
-}
-
 class _HomeQuickDockCard extends StatelessWidget {
   const _HomeQuickDockCard({
     required this.palette,
     required this.isDark,
     required this.onAskSchedule,
     required this.onOpenThoughts,
-    this.compact = false,
   });
 
   final MelbelPalette palette;
   final bool isDark;
-  final bool compact;
   final VoidCallback onAskSchedule;
   final VoidCallback onOpenThoughts;
 
@@ -1882,10 +1778,7 @@ class _HomeQuickDockCard extends StatelessWidget {
               },
               child: Container(
                 constraints: const BoxConstraints(minHeight: 48),
-                padding: EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: compact ? 10 : 12,
-                ),
+                padding: const EdgeInsets.all(10),
                 decoration: highContrast
                     ? BoxDecoration(
                         borderRadius: BorderRadius.circular(12),
@@ -1905,8 +1798,7 @@ class _HomeQuickDockCard extends StatelessWidget {
                     Flexible(
                       child: Text(
                         label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
                         style:
                             Theme.of(context).textTheme.labelLarge?.copyWith(
                                   color: linkColor,

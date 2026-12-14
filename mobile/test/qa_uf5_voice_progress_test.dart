@@ -1,0 +1,179 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:proplan_va/core/theme.dart';
+import 'package:proplan_va/models/focus_session_model.dart';
+import 'package:proplan_va/providers/focus_provider.dart';
+import 'package:proplan_va/repositories/local_run_repository.dart';
+import 'package:proplan_va/screens/focus_review_screens.dart';
+import 'package:proplan_va/screens/focus_screen.dart';
+import 'package:proplan_va/services/voice_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const _spoken = 'Mình mới làm xong một nửa, chưa có xong.';
+
+class _Focus extends FocusProvider {
+  _Focus() : super(repository: InMemoryRunRepository());
+  final answers = <(String, String?, bool?)>[];
+  @override
+  bool get canAnswerCheckIn => true;
+  @override
+  FocusStage get stage => FocusStage.ended;
+  @override
+  int get actualWorkSeconds => 174;
+  @override
+  final session = FocusSessionInfo(
+    sessionId: 'qa',
+    taskTitle: 'Ôn thi',
+    stepTitle: 'Làm bài tập',
+    scheduledStart: DateTime(2026, 12, 14, 14, 30),
+    scheduledEnd: DateTime(2026, 12, 14, 15, 11),
+    workSeconds: 36 * 60,
+    restSeconds: 5 * 60,
+    microTaskText: 'Mở vở',
+    segments: const [],
+  );
+  @override
+  Future<void> answerCheckIn(
+    String outcome, {
+    String? skipScope,
+    String? remainingNote,
+    bool? stepCompleted,
+  }) async {
+    answers.add((outcome, remainingNote, stepCompleted));
+  }
+}
+
+class _Speech extends Fake implements OnDeviceSpeechService {
+  late void Function(String, bool) emit;
+  @override
+  Future<bool> start({
+    required void Function(String, bool) onWords,
+    required void Function(String) onError,
+    required VoidCallback onDone,
+    void Function(double)? onSoundLevel,
+  }) async {
+    emit = onWords;
+    return true;
+  }
+
+  @override
+  Future<void> dispose() async {}
+  @override
+  Future<void> cancel() async {}
+}
+
+Future<(_Focus, _Speech)> _show(WidgetTester tester) async {
+  SharedPreferences.setMockInitialValues({});
+  tester.view.physicalSize = const Size(390, 845);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  final focus = _Focus();
+  final speech = _Speech();
+  addTearDown(focus.dispose);
+  await tester.pumpWidget(ChangeNotifierProvider<FocusProvider>.value(
+    value: focus,
+    child: MaterialApp(
+      theme: MelbelTheme.themeFor(isDark: true),
+      home: FocusScreen(checkInSpeech: speech),
+    ),
+  ));
+  await tester.pumpAndSettle();
+  return (focus, speech);
+}
+
+void main() {
+  for (final words in [
+    _spoken,
+    'Mình mới làm xong một nửa chưa có xong',
+    'Mình làm được một nửa.',
+    'Đã làm được 1 nửa rồi ạ',
+    'Mình làm được khoảng một nửa bài',
+    'Tôi chưa xong, tôi mới làm được một nửa',
+    'Mình còn lại một nửa công việc',
+    'Còn khoảng một nửa',
+    'Mình làm được một nửa nhưng vẫn chưa xong',
+    'Chưa có xong',
+    'Tui chưa có làm xong đâu',
+  ]) {
+    test('A3/C4 · nhận câu “$words” là chưa xong', () {
+      expect(parseCheckInVoiceOutcome(words), 'incomplete');
+    });
+  }
+  for (final words in [
+    'Làm được một nửa chưa?',
+    'Làm được một nửa chưa',
+    'Mình làm được một nửa hả',
+    'Còn khoảng một nửa hay hơn',
+    'Làm một nửa',
+    'Tôi không làm được một nửa',
+    'Có lẽ còn một nửa',
+    'Nếu làm được một nửa',
+    'Bạn nói mình làm được một nửa',
+    'Mình mới làm xong một nửa, ý mình là xong hết rồi',
+    'Mình làm được một nửa, có việc đột xuất',
+    'Còn khoảng một nửa. Bỏ qua.',
+    'Mình chưa có xong hông',
+    'Mình làm được một nửa, chưa có xong?',
+    '“Chưa có xong”',
+    '“Tôi đã hoàn thành”',
+    '“$_spoken”',
+    'Mình mới làm xong 2 trong 5 câu',
+    'Hoàn thành 1 nửa',
+    'Mình chỉ mới xong 50%',
+    'Mình chưa làm xong một nửa',
+    'Làm được một nửa tiếng',
+  ]) {
+    test('A3 · chưa rõ, không tự chọn “$words”', () {
+      expect(parseCheckInVoiceOutcome(words), isNull);
+    });
+  }
+  testWidgets('B4/C3 · mic chính, phân biệt cả phiên, nghỉ và thực tế',
+      (tester) async {
+    await _show(tester);
+    final mic = find.byKey(const ValueKey('checkin-primary-mic'));
+    final size = tester.getSize(mic);
+    expect(size.height, greaterThanOrEqualTo(56));
+    expect(size.width, greaterThan(300));
+    expect(find.byTooltip('Trả lời bằng giọng nói'), findsOneWidget);
+    expect(find.text('Cả phiên 41 phút · Nghỉ 5 phút'), findsOneWidget);
+    expect(find.text('Đã tập trung 2 phút 54 giây trên 36 phút dự kiến'),
+        findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+  for (final choice in ['Còn khoảng nửa', 'Còn ít', 'Còn nhiều', 'Quay lại']) {
+    testWidgets('C4 · “$_spoken” cho phép chọn $choice trước khi gửi',
+        (tester) async {
+      final (focus, speech) = await _show(tester);
+      await tester.tap(find.text('Nói'));
+      await tester.pumpAndSettle();
+      speech.emit(_spoken, false);
+      await tester.pump();
+      expect(find.byType(UnfinishedReviewScreen), findsNothing);
+      speech.emit(_spoken, true);
+      await tester.pumpAndSettle();
+      expect(focus.answers, isEmpty);
+      final chip = find.widgetWithText(ChoiceChip, 'Còn khoảng nửa');
+      expect(tester.widget<ChoiceChip>(chip).selected, isTrue);
+      expect(find.text('Còn bao nhiêu việc?'), findsNothing);
+      if (choice == 'Quay lại') {
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(focus.answers, isEmpty);
+        await tester.tap(find.text('Chưa xong'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<ChoiceChip>(chip).selected, isFalse);
+        return;
+      }
+      if (choice != 'Còn khoảng nửa') {
+        await tester.tap(find.widgetWithText(ChoiceChip, choice));
+        await tester.pump();
+      }
+      expect(focus.answers, isEmpty);
+      await tester.tap(find.text('Ghi nhận tiến độ'));
+      await tester.pumpAndSettle();
+      expect(focus.answers, [('incomplete', choice, null)]);
+    });
+  }
+}

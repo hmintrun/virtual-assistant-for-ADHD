@@ -33,47 +33,122 @@ import 'task_entry_screen.dart';
 import 'task_summary_screen.dart';
 import '../widgets/hold_to_end_button.dart';
 
+String _checkInWords(String transcript) => transcript
+    .toLowerCase()
+    .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true), ' ')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+// Chỉ gợi ý khi trọn câu mô tả tiến độ của chính người nói. Câu hỏi,
+// trích dẫn và số phần làm được chưa rõ tổng vẫn cần người dùng chọn lại.
+const _speakerPrefix = r'(?:(?:tôi|mình|em|con|anh|chị|tớ|tui) )?';
+const _unfinishedPhrase =
+    r'(?:vẫn )?chưa (?:có )?(?:làm )?(?:xong|hoàn thành)(?: hết)?';
+const _halfPhrase =
+    r'(?:(?:đã |mới |chỉ mới )?làm (?:xong |được |xong được )|'
+    r'còn (?:lại )?)(?:khoảng )?(?:một |1 )?nửa(?: công việc| việc| bài)?(?: rồi)?';
+final _halfCheckIn = RegExp(
+  '^$_speakerPrefix(?:$_halfPhrase(?: (?:nên |nhưng )?$_speakerPrefix$_unfinishedPhrase)?'
+  '|$_unfinishedPhrase $_speakerPrefix$_halfPhrase)(?: ạ| nha| nhé)?\$',
+);
+final _notYetCheckIn = RegExp(
+  '^$_speakerPrefix$_unfinishedPhrase(?: ạ| nha| nhé| đâu)?\$',
+);
+
 /// Phán đoán lựa chọn Check-in UF5 từ lời nói tiếng Việt.
 String? parseCheckInVoiceOutcome(String transcript) {
-  final q = transcript.toLowerCase().replaceAll(
-        RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true),
-        ' ',
-      ).trim();
-  if (q.isEmpty || RegExp(r'[?？%％/⁄]').hasMatch(transcript)) {
+  // Một số bộ nhận dạng xuất thẳng “½”, “¾” hoặc dấu chia Unicode.
+  if (RegExp(r'[?？/⁄∕／¼-¾⅐-⅞"“”‘’«»]').hasMatch(transcript) ||
+      transcript.contains("'")) {
     return null;
   }
+  var normalizedRaw = transcript;
+  // Chấp nhận "hoàn thành 100%" / "xong 100%", nhưng vẫn chặn % khác (vd "50%").
+  final hasPercent = RegExp(r'[%％]').hasMatch(normalizedRaw);
+  if (hasPercent) {
+    final cleaned100 = normalizedRaw.replaceAll(
+      RegExp(r'(?:^|\s)100\s*[%％](?=\s|$|[,.!])'),
+      ' ',
+    );
+    if (cleaned100 == normalizedRaw || RegExp(r'[%％]').hasMatch(cleaned100)) {
+      return null;
+    }
+    normalizedRaw = cleaned100;
+  }
+  var q = _checkInWords(normalizedRaw);
+  if (q.isEmpty) {
+    return null;
+  }
+  if (!hasPercent && (_halfCheckIn.hasMatch(q) || _notYetCheckIn.hasMatch(q))) {
+    return 'incomplete';
+  }
+  if (RegExp(r'(hoàn thành|xong)').hasMatch(q)) {
+    q = q
+        .replaceAll(RegExp(r'(?:^|\s)đúng giờ(?=\s|$)'), ' ')
+        .replaceAll(RegExp(r'(?:^|\s)sớm \d+ phút(?=\s|$)'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+  q = q
+      .replaceAll(
+          RegExp(r'(?:^|\s)đang có việc đột xuất(?=\s|$)'), ' có việc đột xuất ')
+      .replaceAll(RegExp(r'(?:^|\s)đang bận(?=\s|$)'), ' bận rồi ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
   final padded = ' $q ';
   bool has(String pattern) => RegExp(' (?:$pattern) ').hasMatch(padded);
 
   // STT có thể viết phân số bằng chữ và bỏ dấu hỏi ở cuối câu.
   const number =
       r'(?:\d+|một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|mươi|trăm)';
-  if (has('$number (?:mục |câu |bài |việc |bước )?'
-      '(?:trên|trong|phần) (?:tổng số |số )?$number')) {
+  if (has('$number (?:\\S+ ){0,2}'
+      '(?:trên|trong|phần) (?:tổng (?:số |cộng )?|số )?$number|'
+      'còn (?:lại |đến |tới )?$number')) {
     return null;
   }
 
   // Không ghi kết quả từ câu hỏi, câu phủ định, câu bỏ lửng hoặc nhiều lựa chọn.
-  if (has('không|ko|chẳng|đừng|đâu|chớ|chả|khoan|hay|hoặc|nếu|liệu|'
-      'sắp|gần|suýt|muốn|có lẽ|chắc là|nhầm|à|hả|hở|nhỉ|ư|chứ|sao|một phần|'
-      'phần đầu|phần cuối|nửa|chỉ|chờ đã|đợi đã|phút|giờ|tiếng|'
-      'nhưng|sẽ|giả sử|ví dụ|chỉ mới|có thể|định|đang|cần phải|'
-      'bao giờ|nào|bao lâu|bao nhiêu|gì|mấy|nút|nhấn|bấm|'
-      'còn lâu|còn bài|còn bước|còn phần|còn việc|còn câu|còn mục|'
-      'mới xong|mới hoàn thành|một nửa|phần trăm|một ít|thì|'
-      'có nên|nên bỏ qua|nên hoãn|chắc|vẫn còn|chỉ xong|nữa mới|chưa chắc|nửa chừng|'
-      'xong chưa|hoàn thành chưa|đột xuất chưa|bỏ qua chưa|chưa từng|chưa hề') ||
+  if (has('không|ko|khum|hông|hong|chẳng|đừng|đâu có|ở đâu|đâu rồi|đâu phải|đâu được|'
+          'chớ|chả|khoan|hay|hoặc|nếu|liệu|'
+          'nghe nói|coi như|xem như|có vẻ|hình như|dường như|nói thử|'
+          'đọc lại|vừa nói|hãy nói|bạn chọn|bạn nói|hãy chọn|'
+          'một chút|một số|vài|phần lớn|hầu hết|đa số|'
+          'tí nữa|lát nữa|chút nữa|mục tiêu|'
+          '(?:phải|cần|mong|để) (?:làm )?(?:hoàn thành|xong|bỏ qua|hoãn)|'
+          'sắp|gần|suýt|muốn|có lẽ|chắc là|nhầm|à|hả|hở|nhỉ|ư|chứ|sao|một phần|'
+          'phần đầu|phần cuối|nửa|chỉ|chờ đã|đợi đã|phút|giờ|tiếng|'
+          'nhưng|sẽ|giả sử|ví dụ|chỉ mới|có thể|định|đang|cần phải|'
+          'bao giờ|nào|bao lâu|bao nhiêu|gì|mấy|nút|nhấn|bấm|'
+          'còn lâu|còn bài|còn bước|còn phần|còn việc|còn câu|còn mục|'
+          'mới xong|mới hoàn thành|một nửa|phần trăm|một ít|thì|'
+          'có nên|nên bỏ qua|nên hoãn|chắc|vẫn còn|chỉ xong|nữa mới|chưa chắc|nửa chừng|'
+          'xong chưa|hoàn thành chưa|đột xuất chưa|bỏ qua chưa|chưa từng|chưa hề') ||
       q.endsWith(' chưa')) {
     return null;
   }
-  const unfinished = 'chưa (?:(?:làm|thể|kịp) )*(?:xong|hoàn thành)(?: rồi| hết)?';
-  final remaining = padded.replaceAll(RegExp(' $unfinished '), ' ');
+  const unfinished =
+      'chưa (?:(?:làm|thể|kịp) )*(?:xong|hoàn thành)(?: rồi| hết| đâu)?|'
+      'chưa làm hết';
+  final remaining = padded.replaceAll(RegExp(' (?:$unfinished) '), ' ');
+  // “Xong, bỏ qua” có hai kết quả, dù riêng chữ “xong” nằm giữa
+  // câu không đủ để khẳng định hoàn thành. Hỏi lại thay vì tự bỏ phiên.
+  if (remaining.contains(' xong ') &&
+      has('bỏ qua|hoãn|đột xuất|bận|$unfinished|dang dở|còn thiếu')) {
+    return null;
+  }
+  final standaloneXong = RegExp(
+    r'^(?:(?:tôi|mình|em|con|anh|chị)\s+)?(?:đã\s+)?xong(?:\s+(?:rồi|hết|ạ|nha|nhé|luôn|ngay))*$',
+  ).hasMatch(q);
   final choices = {
     if (has('$unfinished|dang dở|còn thiếu|chưa kịp')) 'incomplete',
-    if (has('đột xuất|việc bận|bận rồi|bận việc')) 'busy',
+    if (has('đột xuất|việc bận|bận rồi|bận việc|bận quá|bận mất rồi|'
+        '(?:mình|tôi|em|anh|chị) bận'))
+      'busy',
     if (has('bỏ qua|hoãn')) 'skipped',
     if (!remaining.contains(' chưa ') &&
-        RegExp(' (?:hoàn thành|xong rồi|đã xong|xong hết) ').hasMatch(remaining))
+        (standaloneXong ||
+            RegExp(' (?:hoàn thành|xong rồi|đã xong|xong hết) ')
+                .hasMatch(remaining)))
       'completed',
   };
   if (remaining.contains(' chưa ') && !has('chưa kịp')) return null;
@@ -88,10 +163,12 @@ class FocusScreen extends StatefulWidget {
     this.adaptationApi,
     this.checkInRecorder,
     this.checkInStt,
+    this.checkInSpeech,
   });
 
   final Uf1VoiceRecorderService? checkInRecorder;
   final TwoTierSttService? checkInStt;
+  final OnDeviceSpeechService? checkInSpeech;
 
   /// Tùy chọn cho test tiêm fake [AdaptationApi] (luồng Đột xuất UF5 → UF6).
   final AdaptationApi? adaptationApi;
@@ -126,7 +203,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   bool _checkInTranscribing = false;
   bool _checkInOnDeviceOnly = false;
   String? _checkInVoiceHint;
-  String _checkInHeardWords = '';
   int? _seenThoughtSavedSignal;
   late final _routeCover = MelbelRouteCoverSubscription(_pauseVoiceForOverlay);
 
@@ -257,9 +333,10 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       _pauseVoiceForOverlay();
       final focus = context.read<FocusProvider>();
       focus.reportAppVisibility(foreground: false);
-      if (focus.isRecording &&
-          (kIsWeb || defaultTargetPlatform != TargetPlatform.android)) {
+      if (focus.isRecording) {
         unawaited(focus.stopAndSaveThought());
+      } else if (focus.isStartingRecording) {
+        focus.cancelPendingStartRecording();
       }
       if (!kIsWeb &&
           defaultTargetPlatform == TargetPlatform.android &&
@@ -368,7 +445,6 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
 
   void _cancelCheckInVoice() {
     ++_checkInTurn;
-    _checkInHeardWords = '';
     _stopCheckInPlayback();
     _checkInVoiceOwner = null;
     _checkInStt?.cancel();
@@ -376,10 +452,11 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       _checkInCleanup ??=
           _cancelCheckInCapture().whenComplete(() => _checkInCleanup = null);
     }
-    if (_checkInListening || _checkInTranscribing) {
+    if (_checkInListening || _checkInTranscribing || _checkInStarting) {
       setState(() {
         _checkInListening = false;
         _checkInTranscribing = false;
+        _checkInStarting = false;
       });
     }
   }
@@ -423,7 +500,9 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       }
       await _listenForCheckIn(focus, session, current);
     } finally {
-      if (mounted) setState(() => _checkInStarting = false);
+      if (mounted && turn == _checkInTurn) {
+        setState(() => _checkInStarting = false);
+      }
     }
   }
 
@@ -437,6 +516,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     }
 
     final useNativeRecorder = !kIsWeb &&
+        widget.checkInSpeech == null &&
         defaultTargetPlatform == TargetPlatform.android &&
         !_checkInOnDeviceOnly;
 
@@ -531,69 +611,52 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
       return;
     }
 
-    final speech = _checkInSpeech ??= OnDeviceSpeechService();
+    final speech =
+        _checkInSpeech ??= widget.checkInSpeech ?? OnDeviceSpeechService();
+    // "Hoàn thành" có thể chỉ là phần đầu của "Hoàn thành chưa?".
+    // Chỉ kết quả cuối mới được đổi trạng thái phiên, kể cả khi chạm Dừng.
+    void retry([String? hint]) {
+      if (!current() || !_checkInListening) return;
+      setState(() {
+        _checkInListening = false;
+        _checkInVoiceHint =
+            hint ?? 'Chưa nghe rõ. Bạn nói lại hoặc chọn thẻ nhé.';
+      });
+    }
+
     if (_checkInListening) {
-      final heard = _checkInHeardWords.trim();
-      _checkInHeardWords = '';
-      await speech.stop();
-      if (current()) setState(() => _checkInListening = false);
-      if (heard.isNotEmpty && current()) {
-        unawaited(_handleCheckInTranscript(focus, session, heard));
+      try {
+        await speech.finishListening();
+      } catch (_) {
+        await speech.cancel().catchError((_) {});
+      } finally {
+        retry();
       }
       return;
     }
-    _checkInHeardWords = '';
     setState(() {
       _checkInListening = true;
       _checkInVoiceHint = null;
     });
-    void retry() {
-      if (!current() || !_checkInListening) return;
-      final heard = _checkInHeardWords.trim();
-      _checkInHeardWords = '';
-      setState(() {
-        _checkInListening = false;
-        if (heard.isEmpty) {
-          _checkInVoiceHint = 'Chưa nghe rõ. Bạn nói lại hoặc chọn thẻ nhé.';
-        }
-      });
-      if (heard.isNotEmpty) {
-        unawaited(_handleCheckInTranscript(focus, session, heard));
-      }
-    }
-
+    const unavailable = 'Chưa bật được mic. Bạn chạm trực tiếp thẻ bên dưới nhé.';
     try {
       final started = await speech.start(
         onWords: (words, isFinal) {
-          if (!current() || !_checkInListening) return;
+          if (!current() || !_checkInListening || !isFinal) return;
           final cleaned = words.trim();
-          if (cleaned.isNotEmpty) _checkInHeardWords = cleaned;
-          if (!isFinal) return;
           if (cleaned.isEmpty) return retry();
-          _checkInHeardWords = '';
           setState(() => _checkInListening = false);
           unawaited(_handleCheckInTranscript(focus, session, cleaned));
         },
         onError: (_) => retry(),
         onDone: retry,
       );
-      if (!started && current()) {
-        setState(() {
-          _checkInListening = false;
-          _checkInVoiceHint =
-              'Chưa bật được mic. Bạn chạm trực tiếp thẻ bên dưới nhé.';
-        });
-      }
+      if (!started) retry(unavailable);
     } catch (_) {
-      if (current()) {
-        setState(() {
-          _checkInListening = false;
-          _checkInVoiceHint =
-              'Chưa bật được mic. Bạn chạm trực tiếp thẻ bên dưới nhé.';
-        });
-      }
+      retry(unavailable);
     }
   }
+
 
   Future<void> _transcribeCheckInRecording(
     FocusProvider focus,
@@ -663,7 +726,13 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     if (outcome == 'skipped') {
       await _chooseSkip(focus);
     } else {
-      await _reviewOutcome(focus, session, outcome);
+      await _reviewOutcome(
+        focus,
+        session,
+        outcome,
+        halfRemaining: outcome == 'incomplete' &&
+            _halfCheckIn.hasMatch(_checkInWords(transcript)),
+      );
     }
   }
 
@@ -695,11 +764,13 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     _maybeShowThoughtSavedSnackBar(focus);
     final session = focus.session;
     final runId = focus.serverRunId;
+    final life = WidgetsBinding.instance.lifecycleState;
     if (focus.stage == FocusStage.ended &&
         focus.hasOpenCheckIn &&
         focus.canAnswerCheckIn &&
         runId != null &&
-        runId != _spokenCheckInRunId) {
+        runId != _spokenCheckInRunId &&
+        (life == null || life == AppLifecycleState.resumed)) {
       _spokenCheckInRunId = runId;
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         unawaited(AlarmService.instance.cancelEnd().catchError((_) {}));
@@ -1156,7 +1227,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
               Expanded(
                 child: MelbelIconObjectButton(
                   icon: Icons.lock_outline_rounded,
-                  label: 'Màn khóa',
+                  label: 'Xem màn khóa',
                   tooltip: 'Xem thông báo màn khóa',
                   tone: MelbelCardTone.muted,
                   onPressed: focus.showLockPreview,
@@ -1166,7 +1237,7 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
               Expanded(
                 child: MelbelIconObjectButton(
                   icon: Icons.fast_forward_rounded,
-                  label: 'Vào ngay',
+                  label: 'Xem phiên',
                   tooltip: 'Đến màn bắt đầu phiên',
                   tone: MelbelCardTone.amber,
                   onPressed: focus.skipMicroTask,
@@ -1507,8 +1578,11 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           ),
           const SizedBox(height: 8),
           SecondaryCta(
-            label: 'Để sau · đến phiên chính',
-            onPressed: focus.skipMicroTask,
+            label: 'Bắt đầu phiên chính',
+            onPressed: focus.runCommandBusy ? null : () {
+              focus.skipMicroTask();
+              unawaited(focus.startRun());
+            },
           ),
         ],
       ),
@@ -2316,37 +2390,43 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
           ),
           if (showVoiceDock || focus.serverRunId != null) ...[
             const SizedBox(height: 12),
+            if (showVoiceDock && !_awaitingStepCompletionConfirm) ...[
+              Tooltip(
+                message: _checkInListening
+                    ? 'Dừng nghe'
+                    : _checkInTranscribing
+                        ? 'Đang chuyển lời…'
+                        : _checkInOnDeviceOnly
+                            ? 'Nói trên máy để trả lời'
+                            : 'Trả lời bằng giọng nói',
+                child: PrimaryCta(
+                  key: const ValueKey('checkin-primary-mic'),
+                  height: 58,
+                  icon: _checkInListening
+                      ? Icons.stop_rounded
+                      : Icons.mic_rounded,
+                  label: _checkInListening
+                      ? 'Dừng'
+                      : _checkInTranscribing
+                          ? 'Đang chuyển lời…'
+                          : _checkInStarting
+                              ? 'Đang mở mic…'
+                              : 'Nói',
+                  onPressed: focus.runCommandBusy ||
+                          _checkInTranscribing ||
+                          _checkInStarting
+                      ? null
+                      : () => _toggleCheckInVoice(focus, session),
+                ),
+              ),
+              const SizedBox(height: 6),
+            ],
             Wrap(
               spacing: 8,
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 if (showVoiceDock && !_awaitingStepCompletionConfirm) ...[
-                  _FocusToolbarPill(
-                    icon: _checkInListening
-                        ? Icons.stop_rounded
-                        : Icons.mic_rounded,
-                    label: _checkInListening
-                        ? 'Dừng'
-                        : _checkInTranscribing
-                            ? 'Nghe…'
-                            : 'Nói',
-                    tooltip: _checkInListening
-                        ? 'Dừng nghe'
-                        : _checkInTranscribing
-                            ? 'Đang chuyển lời…'
-                            : _checkInOnDeviceOnly
-                                ? 'Nói trên máy để trả lời'
-                                : 'Trả lời bằng giọng nói',
-                    tone: _checkInListening
-                        ? MelbelCardTone.amber
-                        : MelbelCardTone.sage,
-                    onPressed: focus.runCommandBusy ||
-                            _checkInTranscribing ||
-                            _checkInStarting
-                        ? null
-                        : () => _toggleCheckInVoice(focus, session),
-                  ),
                   _FocusToolbarPill(
                     icon: isSpeaking
                         ? Icons.volume_off_rounded
@@ -2530,7 +2610,8 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
               ],
             ),
           ],
-          if (!focus.canAnswerCheckIn && focus.serverRunId != null) ...[
+          if (!focus.canAnswerCheckIn &&
+              focus.serverRunId != null && !focus.skippedWholeStep) ...[
             SecondaryCta(
               label: 'Xem phương án đổi lịch',
               onPressed: () => Navigator.of(context).push(
@@ -2699,8 +2780,9 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
   Future<void> _reviewOutcome(
     FocusProvider focus,
     FocusSessionInfo session,
-    String outcome,
-  ) async {
+    String outcome, {
+    bool halfRemaining = false,
+  }) async {
     _cancelCheckInVoice();
     await focus.stopVoicePlayback();
     if (!mounted || focus.session?.sessionId != session.sessionId) return;
@@ -2747,12 +2829,22 @@ class _FocusScreenState extends State<FocusScreen> with WidgetsBindingObserver {
     }
     String? note;
     if (outcome == 'incomplete') {
+      final runId = focus.serverRunId;
       note = await Navigator.of(context).push<String>(
         MaterialPageRoute(
-          builder: (_) => UnfinishedReviewScreen(session: session),
+          builder: (_) => UnfinishedReviewScreen(
+            session: session,
+            halfRemaining: halfRemaining,
+          ),
         ),
       );
-      if (!mounted || note == null) return;
+      if (!mounted ||
+          note == null ||
+          focus.session?.sessionId != session.sessionId ||
+          runId != focus.serverRunId ||
+          !focus.canAnswerCheckIn) {
+        return;
+      }
     }
     await focus.answerCheckIn(outcome, remainingNote: note);
     if (!mounted) return;
@@ -2908,8 +3000,10 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen>
   List<PlanningDraftModel> _serverDrafts = const [];
   bool _loadingDrafts = false;
   Timer? _autoSyncTimer;
+  StreamSubscription<void>? _audioCompleteSub;
   static const String _inboxWhisper = 'Cất ý tưởng';
   FocusProvider? _focusForRecording;
+  late final _routeCover = MelbelRouteCoverSubscription(_pauseInboxOverlay);
 
   /// Khoảng thử đồng bộ lại khi Hộp đang mở mà còn ghi chú chữ chưa lên
   /// server (#91): có mạng lại là nhãn tự chuyển "Đã đồng bộ", không cần chạm.
@@ -2919,6 +3013,11 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _audioCompleteSub = _audioPlayer.onPlayerComplete.listen((_) {
+      if (mounted && _playingThoughtId != null) {
+        setState(() => _playingThoughtId = null);
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_syncAndLoadThoughts());
     });
@@ -2935,6 +3034,7 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _routeCover.bind(ModalRoute.of(context));
     final focus = context.read<FocusProvider>();
     if (!identical(focus, _focusForRecording)) {
       _detachRecordingCallbacks();
@@ -3182,12 +3282,7 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen>
     await focus.saveQuickThought(text);
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.paused &&
-        state != AppLifecycleState.detached) {
-      return;
-    }
+  void _pauseInboxOverlay() {
     unawaited(_audioPlayer.stop().catchError((_) {}));
     if (mounted && _playingThoughtId != null) {
       setState(() => _playingThoughtId = null);
@@ -3199,9 +3294,21 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.hidden &&
+        state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    _pauseInboxOverlay();
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _routeCover.dispose();
     _autoSyncTimer?.cancel();
+    unawaited(_audioCompleteSub?.cancel());
     final focus = _focusForRecording;
     _detachRecordingCallbacks();
     if (focus != null) {
@@ -3239,21 +3346,28 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen>
           padding: const EdgeInsets.fromLTRB(2, 4, 2, 2),
         );
 
-    Widget buildThoughtItem(ThoughtRecord thought) => FocusThoughtTile(
+    Widget buildThoughtItem(ThoughtRecord thought) {
+      final canConvert = !focus.isActiveRun &&
+          !focus.hasUnfinishedServerRun &&
+          !focus.awaitingCheckIn &&
+          !focus.needsEndSync &&
+          !focus.runCommandBusy &&
+          !focus.isRecording &&
+          !focus.isStartingRecording &&
+          focus.inboxRecordingState == InboxRecordingState.idle &&
+          !task.hasUnconfirmedDraft &&
+          thought.serverThoughtId != null &&
+          !_isConverting &&
+          !task.isApiBusy;
+      return FocusThoughtTile(
           thought: thought,
           isPlaying: _playingThoughtId == thought.id,
           onPlay:
               thought.audioPath == null ? null : () => _playThought(thought),
-          onConvert: (!focus.isActiveRun &&
-                  !focus.hasUnfinishedServerRun &&
-                  !focus.awaitingCheckIn &&
-                  !focus.needsEndSync &&
-                  !focus.runCommandBusy &&
-                  !task.hasUnconfirmedDraft &&
-                  thought.serverThoughtId != null &&
-                  !_isConverting &&
-                  !task.isApiBusy)
-              ? () => _convertThought(focus, task, thought)
+          onConvert: canConvert ? () => _convertThought(focus, task, thought) : null,
+          onTranscribe: canConvert && !kIsWeb && thought.isAudio &&
+                  thought.localAudioPath != null && (thought.text ?? '').trim().isEmpty
+              ? () => _convertThought(focus, task, thought, sendAudio: true)
               : null,
           onDelete: () async {
             if (_playingThoughtId == thought.id) {
@@ -3269,6 +3383,7 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen>
             );
           },
         );
+    }
 
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
     final captureCardBg =
@@ -3591,13 +3706,18 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen>
   Future<void> _convertThought(
     FocusProvider focus,
     TaskProvider task,
-    ThoughtRecord thought,
-  ) async {
+    ThoughtRecord thought, {
+    bool sendAudio = false,
+  }) async {
+    if (!mounted || _isConverting || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     final text = await Navigator.of(context).push<String>(
       MaterialPageRoute(
         builder: (_) => _ThoughtDraftEntry(
           initialText: thought.text ?? '',
-          transcribe: thought.localAudioPath == null
+          sendAudio: sendAudio,
+          transcribe: kIsWeb || thought.localAudioPath == null
               ? null
               : (stt) => focus.transcribeThought(thought, stt: stt),
         ),
@@ -3640,12 +3760,18 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen>
   Future<void> _playThought(ThoughtRecord thought) async {
     final path = thought.audioPath;
     if (path == null) return;
+    final focus = context.read<FocusProvider>();
+    if (focus.inboxRecordingState != InboxRecordingState.idle) {
+      showMelbelSnackBar(context, 'Hãy dừng ghi âm trước khi nghe lại.');
+      return;
+    }
     try {
       if (_playingThoughtId == thought.id) {
         await _audioPlayer.stop();
         setState(() => _playingThoughtId = null);
       } else {
         await VoicePlaybackService.stopAny();
+        if (!mounted) return;
         setState(() => _playingThoughtId = thought.id);
         if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
           try {
@@ -3661,11 +3787,6 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen>
           } catch (_) {}
         }
         await _audioPlayer.play(DeviceFileSource(path));
-        _audioPlayer.onPlayerComplete.first.then((_) {
-          if (mounted && _playingThoughtId == thought.id) {
-            setState(() => _playingThoughtId = null);
-          }
-        });
       }
     } catch (_) {
       if (mounted) {
@@ -3676,10 +3797,24 @@ class _ThoughtInboxScreenState extends State<ThoughtInboxScreen>
   }
 }
 
+@visibleForTesting
+Widget debugThoughtDraftEntry({
+  required Future<String> Function(TwoTierSttService stt) transcribe,
+  OnDeviceSpeechService? speech,
+}) =>
+    _ThoughtDraftEntry(initialText: '', transcribe: transcribe, speech: speech);
+
 class _ThoughtDraftEntry extends StatefulWidget {
-  const _ThoughtDraftEntry({required this.initialText, this.transcribe});
+  const _ThoughtDraftEntry({
+    required this.initialText,
+    this.transcribe,
+    this.speech,
+    this.sendAudio = false,
+  });
+  final bool sendAudio;
   final String initialText;
   final Future<String> Function(TwoTierSttService stt)? transcribe;
+  final OnDeviceSpeechService? speech;
 
   @override
   State<_ThoughtDraftEntry> createState() => _ThoughtDraftEntryState();
@@ -3695,29 +3830,61 @@ class _ThoughtDraftEntryState extends State<_ThoughtDraftEntry>
   bool _listeningFallback = false;
   bool _startingMic = false;
   bool _showOnDeviceMic = false;
+  int _voiceTurn = 0;
   String? _hint;
-  final String _melbelWhisper = 'Biến thành việc nhé!';
+  String get _melbelWhisper => widget.transcribe == null
+      ? 'Biến thành việc nhé!'
+      : widget.sendAudio
+          ? 'Bạn có thể sửa nội dung trước khi tạo việc.'
+          : 'Nhập nội dung bên dưới. Chỉ khi chọn chuyển thành chữ, bạn mới gửi ghi âm cho máy chủ.';
+  late final _routeCover = MelbelRouteCoverSubscription(_pauseVoiceForOverlay);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Only the explicit send action on the audio tile opts into STT.
+    if (widget.sendAudio && widget.transcribe != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            _voiceTurn != 0 ||
+            _text.text.trim().isNotEmpty ||
+            ModalRoute.isCurrentOf(context) != true ||
+            WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+          return;
+        }
+        unawaited(_transcribe());
+      });
+    }
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.paused &&
-        state != AppLifecycleState.detached) {
-      return;
-    }
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeCover.bind(ModalRoute.of(context));
+  }
+
+  void _pauseVoiceForOverlay() {
+    ++_voiceTurn;
     _stt.cancel();
     unawaited(_speech?.cancel().catchError((_) {}) ?? Future<void>.value());
-    if (mounted && (_listeningFallback || _startingMic)) {
+    if (mounted && (_transcribing || _listeningFallback || _startingMic)) {
       setState(() {
+        _transcribing = false;
         _listeningFallback = false;
         _startingMic = false;
       });
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.hidden &&
+        state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    _pauseVoiceForOverlay();
   }
 
   void _appendQuickTag(String tag) {
@@ -3733,44 +3900,54 @@ class _ThoughtDraftEntryState extends State<_ThoughtDraftEntry>
   }
 
   Future<void> _transcribe() async {
+    if (_transcribing || _startingMic || _listeningFallback) return;
+    final turn = ++_voiceTurn;
+    final original = _text.text;
+    bool current() => mounted && turn == _voiceTurn &&
+        ModalRoute.isCurrentOf(context) != false;
     setState(() {
       _transcribing = true;
       _hint = null;
     });
     try {
       final text = await widget.transcribe!(_stt);
-      if (mounted) _text.text = text;
+      if (current() && _text.text == original && text.trim().isNotEmpty) {
+        _text.text = text;
+      }
     } on SttCancelled {
-      if (mounted) setState(() => _hint = null);
+      if (current()) setState(() => _hint = null);
     } on SttNeedsOnDeviceFallback catch (e) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _showOnDeviceMic = true;
           _hint = e.userMessage;
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && current()) {
         showMelbelSnackBar(
           context,
           'Chưa chuyển được ghi âm. Bạn có thể nhập chữ.',
         );
       }
     } finally {
-      if (mounted) setState(() => _transcribing = false);
+      if (current()) setState(() => _transcribing = false);
     }
   }
 
   Future<void> _toggleOnDeviceMic() async {
-    if (_startingMic) return;
-    final speech = _speech ??= OnDeviceSpeechService();
+    if (_startingMic || _transcribing) return;
+    final speech = _speech ??= widget.speech ?? OnDeviceSpeechService();
     if (_listeningFallback) {
+      final turn = _voiceTurn;
       setState(() => _startingMic = true);
       try {
-        await speech.stop();
+        await speech.finishListening();
+      } catch (_) {
       } finally {
-        if (mounted) {
+        if (mounted && turn == _voiceTurn) {
           setState(() {
+            ++_voiceTurn;
             _listeningFallback = false;
             _startingMic = false;
           });
@@ -3778,47 +3955,58 @@ class _ThoughtDraftEntryState extends State<_ThoughtDraftEntry>
       }
       return;
     }
+    final turn = ++_voiceTurn;
+    bool current() => mounted && turn == _voiceTurn &&
+        ModalRoute.isCurrentOf(context) != false;
+    var lastText = _text.text;
+    void done([String? hint]) {
+      if (!current()) return;
+      // Không nhận callback muộn, kể cả khi start() trả về sau kết quả cuối.
+      setState(() {
+        ++_voiceTurn;
+        _startingMic = false;
+        _listeningFallback = false;
+        _hint = hint;
+      });
+    }
+    const unavailable = 'Chưa bật được mic trên máy. Bạn có thể nhập chữ bên dưới.';
     setState(() {
       _startingMic = true;
-      _listeningFallback = true;
+      _listeningFallback = false;
       _hint = null;
     });
     try {
       await VoicePlaybackService.stopAny();
+      if (!current()) return;
       final started = await speech.start(
         onWords: (words, isFinal) {
-          if (!mounted) return;
-          if (words.trim().isNotEmpty) _text.text = words;
-          if (isFinal) setState(() => _listeningFallback = false);
-        },
-        onError: (_) {
-          if (mounted) {
-            setState(() {
-              _listeningFallback = false;
-              _hint = 'Chưa nhận được giọng nói. Bạn có thể nhập chữ bên dưới.';
-            });
+          if (!current()) return;
+          if (words.trim().isNotEmpty && _text.text == lastText) {
+            _text.text = lastText = words;
           }
+          if (isFinal) done();
         },
-        onDone: () {
-          if (mounted) setState(() => _listeningFallback = false);
-        },
+        onError: (_) => done('Chưa nhận được giọng nói. Bạn có thể nhập chữ bên dưới.'),
+        onDone: done,
       );
-      if (!started && mounted) {
-        setState(() {
-          _listeningFallback = false;
-          _hint = 'Chưa bật được mic trên máy. Bạn có thể nhập chữ bên dưới.';
-        });
+      if (!current()) return;
+      if (started) {
+        setState(() => _listeningFallback = true);
+      } else {
+        done(unavailable);
       }
     } catch (_) {
-      if (mounted) setState(() => _listeningFallback = false);
+      done(unavailable);
     } finally {
-      if (mounted) setState(() => _startingMic = false);
+      if (current()) setState(() => _startingMic = false);
     }
   }
 
   @override
   void dispose() {
+    ++_voiceTurn;
     WidgetsBinding.instance.removeObserver(this);
+    _routeCover.dispose();
     _stt.cancel();
     _speech?.dispose();
     _text.dispose();
@@ -3882,11 +4070,13 @@ class _ThoughtDraftEntryState extends State<_ThoughtDraftEntry>
                 label: _transcribing
                     ? 'Đang chuyển…'
                     : 'Chuyển ghi âm thành chữ',
-                onPressed: _transcribing ? null : _transcribe,
+                onPressed: _transcribing || _startingMic || _listeningFallback
+                    ? null
+                    : _transcribe,
               ),
               if (_transcribing)
                 TextButton(
-                  onPressed: _stt.cancel,
+                  onPressed: _pauseVoiceForOverlay,
                   child: const Text('Hủy'),
                 ),
             ],
@@ -3897,7 +4087,14 @@ class _ThoughtDraftEntryState extends State<_ThoughtDraftEntry>
                 ? 'Dừng nói trên máy'
                 : 'Nói lại bằng mic trên máy',
             icon: _listeningFallback ? Icons.stop_rounded : Icons.mic_rounded,
-            onPressed: _transcribing ? null : _toggleOnDeviceMic,
+            onPressed: _transcribing || _startingMic ? null : _toggleOnDeviceMic,
+          ),
+        if (_startingMic && !_listeningFallback)
+          Text(
+            'Đang mở micro…',
+            style: textTheme.bodySmall?.copyWith(
+              color: palette.onSurfaceVariant,
+            ),
           ),
         if (_hint != null)
           Text(
@@ -3959,11 +4156,19 @@ class _ThoughtDraftEntryState extends State<_ThoughtDraftEntry>
                         ),
                         const SizedBox(height: 10),
                         TextField(
-                          enabled: !_transcribing,
+                          enabled: !_listeningFallback && !_startingMic,
                           controller: _text,
                           minLines: 2,
                           maxLines: 5,
-                          onChanged: (_) => setState(() {}),
+                          onChanged: (_) {
+                            // Editing takes ownership even if the user clears
+                            // the field again before the response arrives.
+                            if (_transcribing) {
+                              _pauseVoiceForOverlay();
+                            } else {
+                              setState(() {});
+                            }
+                          },
                           decoration: const InputDecoration(
                             labelText: 'Nội dung công việc',
                             hintText: 'VD: Sửa slide trước 18:00 mai',
@@ -3995,7 +4200,7 @@ class _ThoughtDraftEntryState extends State<_ThoughtDraftEntry>
                                   color: palette.onSageSoft,
                                   fontWeight: FontWeight.w600,
                                 ),
-                                onPressed: _transcribing
+                                onPressed: (_transcribing || _listeningFallback || _startingMic)
                                     ? null
                                     : () => _appendQuickTag(chip.$2),
                               ),
@@ -4010,7 +4215,10 @@ class _ThoughtDraftEntryState extends State<_ThoughtDraftEntry>
         PrimaryCta(
           label: 'Tạo bản nháp',
           icon: Icons.auto_awesome_rounded,
-          onPressed: _transcribing || _text.text.trim().isEmpty
+          onPressed: (_transcribing ||
+                  _listeningFallback ||
+                  _startingMic ||
+                  _text.text.trim().isEmpty)
               ? null
               : () => Navigator.pop(context, _text.text.trim()),
         ),

@@ -12,6 +12,7 @@ import 'package:proplan_va/models/task_model.dart';
 import 'package:proplan_va/providers/focus_provider.dart';
 import 'package:proplan_va/providers/task_provider.dart';
 import 'package:proplan_va/screens/candidate_review_screen.dart';
+import 'package:proplan_va/screens/task_entry_screen.dart';
 import 'package:proplan_va/screens/uf2_screens.dart';
 import 'package:proplan_va/services/calendar_api.dart';
 import 'package:proplan_va/services/planning_api.dart';
@@ -316,6 +317,59 @@ void main() {
   }
 
   group('Issue #84 — Prevent returning to planning wizard after confirm', () {
+    testWidgets('QA A1 · removing voice entry after an edit keeps saved sessions',
+        (tester) async {
+      final deadline = DateTime.now().add(const Duration(days: 2));
+      final dio = buildMockDio(
+        scenarioLabel: 'VOICE_EDIT_AND_CONFIRM',
+        deadline: deadline,
+        sessionStart: DateTime.now().add(const Duration(hours: 3)),
+        confirmSucceeds: true,
+        onConfirmCalled: () {},
+      );
+      final api = ApiClient(dio: dio, bindSession: false);
+      final task = TaskProvider(
+        planningApi: PlanningApi(client: api),
+        calendarApi: CalendarApi(client: api),
+      );
+      addTearDown(task.dispose);
+      task.setTitle('Tổng hợp báo cáo tuần, làm slide, hạn tối mai',
+          fromVoice: true);
+      final nav = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(ChangeNotifierProvider<TaskProvider>.value(
+        value: task,
+        child: MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          navigatorKey: nav,
+          home: const TaskEntryScreen(),
+        ),
+      ));
+      await tester.pump();
+      nav.currentState!.push(MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('Tóm tắt')),
+      ));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        task.setTitle('Tổng hợp báo cáo tuần');
+        task.setDeadline(deadline);
+        await task.saveDraftToBackend();
+        await task.confirmDraftSummaryOnBackend();
+        await task.generateCandidateOnBackend();
+        await task.confirmCandidateOnBackend();
+      });
+      expect(task.confirmedTask?.sessions.single.sessionId, 'sess-db-1');
+      nav.currentState!.pushAndRemoveUntil(
+        MaterialPageRoute<void>(builder: (_) => const PlanLockedScreen()),
+        (_) => false,
+      );
+      await tester.pumpAndSettle();
+      expect(task.planLocked, isTrue);
+      expect(task.confirmedTask?.sessions.single.sessionId, 'sess-db-1');
+      expect(find.text('Tổng hợp báo cáo tuần'), findsWidgets);
+      expect(find.text('1 phiên đã xếp'), findsOneWidget);
+      expect(find.text('Chưa có giờ'), findsNothing);
+    });
+
     testWidgets(
         '1. Confirm success clears UF1/UF2 wizard stack & Back returns directly to Home',
         (tester) async {

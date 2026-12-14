@@ -8,6 +8,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import '../core/api_client.dart';
 import '../core/api_session.dart';
 import '../repositories/local_database_manager.dart';
+import 'melbel_voice.dart';
 import 'pre_session_reminder_sync.dart';
 
 class AuthService extends ChangeNotifier {
@@ -333,6 +334,7 @@ class AuthService extends ChangeNotifier {
       session?.active = false;
       session = null;
       ApiSession.current = null;
+      await MelbelVoice.resetForSession();
       user = null;
       error = null;
       needsSignIn = false;

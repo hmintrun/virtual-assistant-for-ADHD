@@ -414,7 +414,7 @@ class _ProPlanAppState extends State<ProPlanApp> {
         if (matched == null || !mounted) {
           return;
         }
-        await focus.startSession(FocusSessionInfo.fromJson(matched));
+        await focus.previewSession(FocusSessionInfo.fromJson(matched));
       }
       if (!mounted) {
         return;

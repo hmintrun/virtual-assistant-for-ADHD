@@ -703,7 +703,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
     if (selected is FocusSessionInfo) {
       final focus = context.read<FocusProvider>();
       if (!focus.isActiveRun && !focus.hasUnfinishedServerRun) {
-        await focus.startSession(selected);
+        await focus.previewSession(selected);
       }
       await focus.refreshRunCheckIn();
       if (!mounted) return;

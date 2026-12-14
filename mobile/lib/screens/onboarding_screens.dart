@@ -498,6 +498,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
         appBar: MelbelAppBar(
           title: _title,
           showBack: true,
+          showThemePill: _step != 0,
           showGlobalActions: false,
           showTitleRays: false,
           onBack: _requestingPermission ? () {} : _back,
@@ -1014,7 +1015,7 @@ class _SetupFlowScreenState extends State<SetupFlowScreen>
           const _GuideTile(
               number: '4',
               title: 'Giữ nhịp 3 ngày mở Streak',
-              detail: '≥ 2 phút/ngày · có Khiên giữ chuỗi.'),
+              detail: 'Mỗi ngày hoàn thành một phiên từ 2 phút.'),
         ],
       );
 

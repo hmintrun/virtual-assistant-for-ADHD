@@ -1025,7 +1025,7 @@ void main() {
     );
 
     testWidgets(
-      'MelbelFloatingNavBar renders icon-only tabs with tooltips and no visible text labels',
+      'MelbelFloatingNavBar displays each tab name and keeps its tooltip',
       (tester) async {
         var selected = 0;
         await tester.pumpWidget(
@@ -1043,7 +1043,7 @@ void main() {
 
         for (final label
             in const ['Hôm nay', 'Lịch', 'Thêm việc', 'Nhật ký', 'Tài khoản']) {
-          expect(find.text(label), findsNothing);
+          expect(find.text(label), findsOneWidget);
           expect(find.byTooltip(label), findsOneWidget);
         }
         await tester.tap(find.byTooltip('Thêm việc'));

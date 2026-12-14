@@ -767,7 +767,7 @@ void main() {
   group('Issue #26 Items 5, 6, 7: 5-tab Nav, Nhật ký toggle -> Home, Account',
       () {
     testWidgets(
-        '5-tab MainShellScreen uses icon-only nav bar, declutters Nhật ký, and streamlines Account',
+        '5-tab MainShellScreen labels all destinations, declutters Nhật ký, and streamlines Account',
         (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
@@ -803,11 +803,11 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Initially Home hides locked streak prompt and hides redundant inline Thêm việc CTA.
+        // Initially Home hides the locked streak prompt.
         expect(find.text('Mở chuỗi tập trung'), findsNothing);
         expect(find.byIcon(Icons.local_fire_department_rounded), findsNothing);
         expect(find.byTooltip('Thêm việc'), findsOneWidget);
-        // Bottom navigation bar renders icons only (no visible text labels).
+        // Each destination has a visible label as well as a tooltip.
         for (final label
             in const ['Hôm nay', 'Lịch', 'Thêm việc', 'Nhật ký', 'Tài khoản']) {
           expect(
@@ -815,7 +815,7 @@ void main() {
               of: find.byType(MelbelFloatingNavBar),
               matching: find.text(label),
             ),
-            findsNothing,
+            findsOneWidget,
           );
           expect(find.byTooltip(label), findsOneWidget);
         }

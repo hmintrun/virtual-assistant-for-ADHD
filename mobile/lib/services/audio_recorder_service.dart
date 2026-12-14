@@ -50,9 +50,20 @@ Future<bool> cancelFailedRecording(AudioRecorder recorder) async {
     await recorder.cancel().timeout(const Duration(milliseconds: 150));
     return true;
   } catch (_) {
-    unawaited(recorder.dispose().catchError((_) {}));
+    unawaited(Future<void>.sync(recorder.dispose).catchError((_) {}));
     return false;
   }
+}
+
+/// Lỗi đóng luồng trạng thái/âm lượng không được giữ mic, khóa giọng đọc
+/// hoặc làm mất một tệp âm thanh mà bộ thu native vẫn lưu được.
+Future<void> cancelRecorderSubscription(
+  StreamSubscription<Object?>? subscription,
+) async {
+  if (subscription == null) return;
+  try {
+    await subscription.cancel().timeout(const Duration(milliseconds: 150));
+  } catch (_) {}
 }
 
 /// Thu âm thô cho UF4 "Cất suy nghĩ".
@@ -84,12 +95,25 @@ class AudioRecorderService {
   Future<ThoughtRecording>? _finalization;
   int _captureTurn = 0;
   bool _starting = false;
+  bool _disposed = false;
+  bool _recordingActivityCounted = false;
+  Future<void>? _cancellation;
 
   String? _currentPath;
   DateTime? _startedAt;
   Timer? _maxDurationTimer;
   StreamSubscription<RecordState>? _stateSub;
   int _failedAttempts = 0;
+
+  void _markRecordingActive(bool active) {
+    if (active == _recordingActivityCounted) return;
+    _recordingActivityCounted = active;
+    if (active) {
+      VoicePlaybackService.beginRecordingActivity();
+    } else {
+      VoicePlaybackService.endRecordingActivity();
+    }
+  }
 
   /// Gọi khi bản thu tự dừng vì chạm giới hạn thời lượng.
   void Function(ThoughtRecording recording)? onAutoStopped;
@@ -130,6 +154,9 @@ class AudioRecorderService {
 
   /// Bắt đầu thu (khi user bấm nút "Cất suy nghĩ").
   Future<void> start({Duration maxDuration = defaultMaxDuration}) async {
+    if (_disposed) {
+      throw const RecorderException('Bộ thu đã đóng.', countsAsFailure: false);
+    }
     if (isRecording) return;
     if (_starting || _finalizing) {
       throw const RecorderException(
@@ -143,10 +170,13 @@ class AudioRecorderService {
     String? path;
     var started = false;
     try {
-      if (VoicePlaybackService.isAnySpeaking) {
+      // Chờ hủy xong để lệnh cancel cũ không đóng lượt vừa mở trên cùng mic.
+      final releasing = _cancellation;
+      if (releasing != null) await releasing;
+      if (VoicePlaybackService.hasAudibleOutput) {
         await VoicePlaybackService.stopAny();
       }
-      if (turn != _captureTurn) {
+      if (_disposed || turn != _captureTurn) {
         throw const RecorderException('Đã dừng thu âm.', countsAsFailure: false);
       }
       if (!await hasPermission().timeout(kVoicePermissionPromptTimeout)) {
@@ -163,10 +193,14 @@ class AudioRecorderService {
         // Test fake không cài isRecording().
       }
       path = await _newRecordingPath();
-      if (turn != _captureTurn) {
+      if (VoicePlaybackService.hasAudibleOutput && turn == _captureTurn) {
+        await VoicePlaybackService.stopAny();
+      }
+      if (_disposed || turn != _captureTurn) {
         throw const RecorderException('Đã dừng thu âm.', countsAsFailure: false);
       }
       started = true;
+      _markRecordingActive(true);
       await _recorder.start(
         RecordConfig(
           encoder: AudioEncoder.aacLc,
@@ -183,7 +217,7 @@ class AudioRecorderService {
         ),
         path: path,
       ).timeout(startTimeout);
-      if (turn != _captureTurn) {
+      if (_disposed || turn != _captureTurn) {
         throw const RecorderException('Đã dừng thu âm.', countsAsFailure: false);
       }
       try {
@@ -197,10 +231,13 @@ class AudioRecorderService {
       } on UnimplementedError {
         // Test fake không cài isRecording().
       }
+      await cancelRecorderSubscription(_stateSub);
+      _stateSub = null;
+      if (_disposed || turn != _captureTurn) {
+        throw const RecorderException('Đã dừng thu âm.', countsAsFailure: false);
+      }
       _currentPath = path;
       _startedAt = DateTime.now();
-      await _stateSub?.cancel();
-      _stateSub = null;
       try {
         _stateSub = _recorder.onStateChanged().listen(
           (state) {
@@ -222,11 +259,19 @@ class AudioRecorderService {
       }
       _maxDurationTimer = Timer(maxDuration, _autoStop);
     } catch (error) {
-      final stateSub = _stateSub;
+      final cleanup = cancelRecorderSubscription(_stateSub);
       _stateSub = null;
-      await stateSub?.cancel();
-      if (started) await _cancelNative();
-      if (path != null) await _deleteIfExists(path);
+      _maxDurationTimer?.cancel();
+      _maxDurationTimer = null;
+      _currentPath = null;
+      _startedAt = null;
+      try {
+        if (started) await _cancelNative();
+      } finally {
+        _markRecordingActive(false);
+        await cleanup;
+        if (path != null) await _deleteIfExists(path);
+      }
       throw _recordFailure(
         error,
         fallback: 'Chưa bắt đầu thu được.',
@@ -238,7 +283,7 @@ class AudioRecorderService {
   }
 
   Future<void> _cancelNative() async {
-    if (await cancelFailedRecording(_recorder)) return;
+    if (await cancelFailedRecording(_recorder) || _disposed) return;
     _recorder = AudioRecorder();
     _amplitudeDb = null;
   }
@@ -252,6 +297,7 @@ class AudioRecorderService {
   Future<ThoughtRecording> _finalizeRecording() async {
     final expectedPath = _currentPath;
     final startedAt = _startedAt;
+    final turn = _captureTurn;
     if (_finalizing || expectedPath == null || startedAt == null) {
       throw const RecorderException(
         'Không có bản thu nào đang chạy.',
@@ -260,20 +306,30 @@ class AudioRecorderService {
     }
     _finalizing = true;
     _maxDurationTimer?.cancel();
+    _maxDurationTimer = null;
     _currentPath = null;
     _startedAt = null;
-    final stateSub = _stateSub;
+    final cleanup = cancelRecorderSubscription(_stateSub);
     _stateSub = null;
 
     try {
-      await stateSub?.cancel().timeout(startTimeout);
       final path = await _recorder.stop().timeout(startTimeout) ?? expectedPath;
       final duration = DateTime.now().difference(startedAt);
+      await cleanup;
+      if (_disposed || turn != _captureTurn) {
+        await _deleteIfExists(path);
+        await _deleteIfExists(expectedPath);
+        throw const RecorderException(
+          'Đã dừng thu âm.',
+          countsAsFailure: false,
+        );
+      }
       if (duration < minDuration) {
         await _deleteIfExists(path);
         throw const RecorderException(
           'Bản ghi quá ngắn. Nói lâu hơn một chút nhé.',
           countsAsFailure: false,
+          errorCode: 'MIC_TOO_SHORT',
         );
       }
       final file = File(path);
@@ -302,23 +358,34 @@ class AudioRecorderService {
         errorCode: 'MIC_WRITE_FAILED',
       );
     } finally {
+      _markRecordingActive(false);
       _finalizing = false;
     }
   }
 
   /// Hủy bản đang thu và xóa file dở. Không tính là lỗi.
-  Future<void> cancel() async {
+  Future<void> cancel() {
     ++_captureTurn;
+    return _cancellation ??=
+        _cancelRecording().whenComplete(() => _cancellation = null);
+  }
+
+  Future<void> _cancelRecording() async {
     final path = _currentPath;
     _maxDurationTimer?.cancel();
+    _maxDurationTimer = null;
     _currentPath = null;
     _startedAt = null;
-    final stateSub = _stateSub;
+    final cleanup = cancelRecorderSubscription(_stateSub);
     _stateSub = null;
-    await stateSub?.cancel();
-    if (path == null) return;
-    await _cancelNative();
-    await _deleteIfExists(path);
+    if (path == null) return cleanup;
+    try {
+      await _cancelNative();
+    } finally {
+      _markRecordingActive(false);
+      await cleanup;
+      await _deleteIfExists(path);
+    }
   }
 
   /// Xóa file của một suy nghĩ đã cất (dùng cho Undo / xóa trong Hộp nháp).
@@ -363,16 +430,25 @@ class AudioRecorderService {
   void resetFailures() => _failedAttempts = 0;
 
   Future<void> dispose() async {
+    _disposed = true;
     await cancel();
     await _recorder.dispose();
   }
 
   Future<void> _autoStop() async {
+    if (!isRecording || _finalizing) return;
+    final turn = _captureTurn;
     try {
       final recording = await stopAndFinalize();
+      if (_disposed || turn != _captureTurn) {
+        await _deleteIfExists(recording.path);
+        return;
+      }
       onAutoStopped?.call(recording);
     } on RecorderException catch (error) {
-      onAutoStopFailed?.call(error);
+      if (!_disposed && turn == _captureTurn) {
+        onAutoStopFailed?.call(error);
+      }
     }
   }
 

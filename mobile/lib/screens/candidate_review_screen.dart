@@ -46,6 +46,32 @@ abstract class PlanSpeaker {
   Future<void> prefetch(String text);
 }
 
+/// UF1 và UF2 dùng chung loa và cache. Khi animation chuyển màn kết thúc,
+/// dispose của màn cũ chỉ được dừng lượt đọc mà chính nó khởi tạo.
+class RoutePlanSpeaker implements PlanSpeaker {
+  RoutePlanSpeaker(this._speaker);
+
+  final PlanSpeaker _speaker;
+  final Object _owner = Object();
+  static final _owners = Expando<Object>();
+
+  @override
+  Future<void> speak(String text) {
+    _owners[_speaker] = _owner;
+    return _speaker.speak(text);
+  }
+
+  @override
+  Future<void> stop() {
+    if (!identical(_owners[_speaker], _owner)) return Future<void>.value();
+    _owners[_speaker] = null;
+    return _speaker.stop();
+  }
+
+  @override
+  Future<void> prefetch(String text) => _speaker.prefetch(text);
+}
+
 /// Giọng Melbel dùng chung cả app ([VoicePlaybackService]): Gemini stream →
 /// Edge-TTS → giọng máy, cùng nhịp đọc với UF5 Check-in và màn hỏi lịch.
 class VoicePlaybackPlanSpeaker implements PlanSpeaker {
@@ -309,8 +335,8 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     return created;
   }
 
-  PlanSpeaker get _voice =>
-      _speaker ??= widget.speaker ?? CandidateReviewScreen.defaultSpeaker;
+  PlanSpeaker get _voice => _speaker ??=
+      RoutePlanSpeaker(widget.speaker ?? CandidateReviewScreen.defaultSpeaker);
 
   @override
   void initState() {
@@ -395,7 +421,10 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   void _announceIfFresh(TaskProvider task, String speech) {
     if (_suppressAnnouncement || !_isCurrentRoute) return;
     final candidate = task.candidate;
-    if (candidate == null || !task.takeCandidateAnnouncement(candidate)) return;
+    if (candidate == null) return;
+    final life = WidgetsBinding.instance.lifecycleState;
+    if (life != null && life != AppLifecycleState.resumed) return;
+    if (!task.takeCandidateAnnouncement(candidate)) return;
     final token = _voiceToken;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _isCurrentRoute && token == _voiceToken) {
@@ -420,16 +449,23 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
   void _invalidateVoice() {
     _voiceToken++;
     _openingMic = false;
-    final wasListening = _listening || _finishListening != null;
+    final wasListening =
+        _listening || _startingMicNative || _finishListening != null;
     _finishListening = null;
     if (wasListening) {
       unawaited(_listener.cancel().catchError((_) {}));
+      _heard = '';
       if (mounted) {
         setState(() {
           _listening = false;
-          _heard = '';
+          _startingMicNative = false;
         });
+      } else {
+        _startingMicNative = false;
       }
+    } else {
+      _startingMicNative = false;
+      _heard = '';
     }
   }
 
@@ -472,6 +508,10 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
 
   Future<void> _toggleListening() async {
     if (_listening) {
+      if (_startingMicNative) {
+        _invalidateVoice();
+        return;
+      }
       if (_commandListener?.isProcessing == true) return;
       return _stopListening();
     }
@@ -481,11 +521,15 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     // Lấy token TRƯỚC khi chờ loa dừng: app vào nền lúc đang chờ sẽ đổi token
     // → không bật mic khi app đã ở nền.
     final token = ++_voiceToken;
+    final target = _candidateKey(context.read<TaskProvider>().candidate);
     // Mic và loa không chạy chồng: Melbel im trước khi nghe.
     await _stopSpeaking();
     if (token == _voiceToken) _openingMic = false;
     if (!mounted || token != _voiceToken || !_isCurrentRoute) return;
-    final target = _candidateKey(context.read<TaskProvider>().candidate);
+    if (target == null ||
+        target != _candidateKey(context.read<TaskProvider>().candidate)) {
+      return;
+    }
     setState(() {
       _listening = true;
       _startingMicNative = true;
@@ -548,7 +592,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         kVoicePermissionPromptTimeout + const Duration(seconds: 2),
         onTimeout: () {
           if (!finished && !stale()) {
-            unawaited(_listener.stop().catchError((_) {}));
+            unawaited(_listener.cancel().catchError((_) {}));
           }
           return false;
         },
@@ -556,10 +600,12 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
     } catch (_) {
       started = false;
     } finally {
-      if (mounted) {
-        setState(() => _startingMicNative = false);
-      } else {
-        _startingMicNative = false;
+      if (token == _voiceToken) {
+        if (mounted) {
+          setState(() => _startingMicNative = false);
+        } else {
+          _startingMicNative = false;
+        }
       }
     }
     if (!started && !finished && !stale()) {
@@ -909,6 +955,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
         .whereType<String>()
         .toList();
     final unexpandedScope = candidate.unexpandedScope?.trim() ?? '';
+    final deficit = (candidate.feasibility['deficit_seconds'] as num?)?.ceil() ?? 0;
     final hasRemainder =
         unexpandedScope.isNotEmpty || stepsWithoutFullSchedule.isNotEmpty;
     final hasPastSession = CandidateReviewScreen.hasPastSession(candidate, now);
@@ -1050,6 +1097,16 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                   ),
                 ],
               ),
+              if (remainingSeconds > 0 && timing.seconds > 0)
+                Text(
+                  'Đã xếp ${timing.duration} trong tổng số $planDuration dự kiến.',
+                  style: textTheme.bodyMedium,
+                ),
+              if (timing.restSeconds > 0)
+                Text(
+                  'Phiên dài được chia thành các chặng. Thời lượng đã gồm nghỉ giữa chặng.',
+                  style: textTheme.bodyMedium,
+                ),
               if (candidate.stale || hasPastSession) ...[
                 const SizedBox(height: 10),
                 MelbelCard(
@@ -1198,7 +1255,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                     ),
                   );
                 }),
-              if (hasRemainder) ...[
+              if (hasRemainder || deficit > 0) ...[
                 const SizedBox(height: 8),
                 MelbelCard(
                   padding: const EdgeInsets.all(14),
@@ -1215,6 +1272,14 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                         ),
                       ),
                       const SizedBox(height: 6),
+                      if (deficit > 0)
+                        Text(
+                          'Còn thiếu ${CandidateTiming.label(deficit)} trước hạn chót.',
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: palette.onAmberSoft,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       if (unexpandedScope.isNotEmpty)
                         Text(
                           'Chưa chia thành bước: $unexpandedScope',
@@ -1397,7 +1462,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                       label: _listening
                           ? (_commandListener?.isProcessing == true
                               ? 'Đang xử lý…'
-                              : 'Đang nghe…')
+                              : _startingMicNative ? 'Đang mở mic…' : 'Đang nghe…')
                           : _applyingVoice
                               ? 'Đang xếp lại…'
                               : 'Chỉnh sửa',

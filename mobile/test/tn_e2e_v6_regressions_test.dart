@@ -576,7 +576,8 @@ void main() {
       await tester.pump();
 
       expect(find.text('Đang mở micro… chờ một chút nhé'), findsOneWidget);
-      expect(find.text('Đang nghe…'), findsOneWidget);
+      expect(find.text('Đang mở mic…'), findsOneWidget);
+      expect(find.text('Đang nghe…'), findsNothing);
 
       listener.startGate.complete(true);
       await tester.pump();

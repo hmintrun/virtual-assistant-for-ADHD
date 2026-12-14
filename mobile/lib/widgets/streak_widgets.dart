@@ -2209,7 +2209,7 @@ class MelbelStreakIntroCard extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            '≥ 2 phút/ngày · có Khiên & nối nhịp 24h.',
+            'Mỗi ngày hoàn thành một phiên từ 2 phút.',
             style: theme.textTheme.bodySmall?.copyWith(
               color: palette.onSurfaceVariant,
               height: 1.4,
@@ -2390,7 +2390,7 @@ Future<void> showMelbelStreakGuide(
                                 title:
                                     '3 ngày liên tiếp mở chuỗi (≥ 2 phút/ngày)',
                                 description:
-                                    'Làm ≥ 2 phút/ngày trong 3 ngày liên tiếp để bật chuỗi.',
+                                    'Mỗi ngày, tập trung ít nhất 2 phút trong một phiên rồi chọn “Hoàn thành” khi báo cáo.',
                               ),
                               MelbelFlatDivider(indent: 40),
                               _GuideRuleCard(

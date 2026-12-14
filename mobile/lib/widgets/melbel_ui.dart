@@ -4010,6 +4010,69 @@ class MelbelFloatingNavBar extends StatelessWidget {
     (Icons.person_outline_rounded, Icons.person_rounded, 'Tài khoản'),
   ];
 
+  Widget _tab(
+    BuildContext context,
+    int index,
+    MelbelPalette palette,
+    bool reducedMotion,
+  ) {
+    final (idleIcon, activeIcon, label) = _items[index];
+    final selected = selectedIndex == index;
+    final add = index == 2;
+    final color = add
+        ? palette.onSage
+        : selected
+            ? palette.onAmberSoft
+            : palette.onSurface;
+    final tab = Material(
+      color: add ? palette.sage : Colors.transparent,
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => onSelected(index),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              AnimatedScale(
+                scale: selected ? 1.06 : 1,
+                duration: reducedMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 180),
+                child: Icon(selected ? activeIcon : idleIcon,
+                    size: 24, color: color),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      fontSize: 12,
+                      color: color,
+                      fontWeight:
+                          selected || add ? FontWeight.w800 : FontWeight.w600,
+                    ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Tooltip(
+        message: label,
+        excludeFromSemantics: true,
+        child: add
+            ? _MelbelPressScale(enabled: true, pressTranslateY: 1.5, child: tab)
+            : tab,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.melbel;
@@ -4041,138 +4104,51 @@ class MelbelFloatingNavBar extends StatelessWidget {
                     : BorderSide.none,
               ),
               clipBehavior: Clip.antiAlias,
-              child: SizedBox(
-                height: 60,
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: AnimatedOpacity(
-                          opacity: showCapsuleThumb ? 1.0 : 0.0,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: AnimatedOpacity(
+                        opacity: showCapsuleThumb ? 1.0 : 0.0,
+                        duration: reducedMotion
+                            ? Duration.zero
+                            : const Duration(milliseconds: 180),
+                        child: AnimatedAlign(
+                          alignment: Alignment(thumbAlignX, 0),
                           duration: reducedMotion
                               ? Duration.zero
-                              : const Duration(milliseconds: 180),
-                          child: AnimatedAlign(
-                            alignment: Alignment(thumbAlignX, 0),
-                            duration: reducedMotion
-                                ? Duration.zero
-                                : const Duration(milliseconds: 220),
-                            curve: Curves.easeOutCubic,
-                            child: FractionallySizedBox(
-                              widthFactor: 1 / _items.length,
-                              heightFactor: 1.0,
-                              child: Center(
-                                child: SizedBox(
-                                  width: 56,
-                                  height: 48,
-                                  child: DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      color: palette.amberSoft,
-                                      borderRadius: BorderRadius.circular(18),
-                                    ),
-                                  ),
-                                ),
+                              : const Duration(milliseconds: 220),
+                          curve: Curves.easeOutCubic,
+                          child: FractionallySizedBox(
+                            widthFactor: 1 / _items.length,
+                            heightFactor: 1,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: palette.amberSoft,
+                                borderRadius: BorderRadius.circular(18),
                               ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                    Row(
+                  ),
+                  // Allow a second line on narrow devices and at large text sizes.
+                  IntrinsicHeight(
+                    child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         for (var i = 0; i < _items.length; i++)
                           Expanded(
-                            child: Semantics(
-                              label: _items[i].$3,
-                              selected: i == selectedIndex,
-                              button: true,
-                              child: Tooltip(
-                                message: _items[i].$3,
-                                child: Center(
-                                  child: SizedBox(
-                                    width: 56,
-                                    height: 48,
-                                    child: i == 2
-                                        ? _MelbelPressScale(
-                                            enabled: true,
-                                            pressTranslateY: 1.5,
-                                            child: Material(
-                                              color: palette.sage,
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(18),
-                                                side: highContrast
-                                                    ? BorderSide(
-                                                        color: palette
-                                                            .controlOutline,
-                                                        width: 1.5,
-                                                      )
-                                                    : BorderSide.none,
-                                              ),
-                                              clipBehavior: Clip.antiAlias,
-                                              child: InkWell(
-                                                onTap: () => onSelected(i),
-                                                borderRadius:
-                                                    BorderRadius.circular(18),
-                                                child: SizedBox.expand(
-                                                  child: Center(
-                                                    child: Icon(
-                                                      i == selectedIndex
-                                                          ? _items[i].$2
-                                                          : _items[i].$1,
-                                                      size: 24,
-                                                      color: palette.onSage,
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          )
-                                        : Material(
-                                            type: MaterialType.transparency,
-                                            borderRadius:
-                                                BorderRadius.circular(18),
-                                            clipBehavior: Clip.antiAlias,
-                                            child: InkWell(
-                                              onTap: () => onSelected(i),
-                                              borderRadius:
-                                                  BorderRadius.circular(18),
-                                              child: SizedBox.expand(
-                                                child: Center(
-                                                  child: AnimatedScale(
-                                                    scale: i == selectedIndex
-                                                        ? 1.06
-                                                        : 1.0,
-                                                    duration: reducedMotion
-                                                        ? Duration.zero
-                                                        : const Duration(
-                                                            milliseconds: 180,
-                                                          ),
-                                                    curve: Curves.easeOutCubic,
-                                                    child: Icon(
-                                                      i == selectedIndex
-                                                          ? _items[i].$2
-                                                          : _items[i].$1,
-                                                      size: 24,
-                                                      color: i == selectedIndex
-                                                          ? palette.onAmberSoft
-                                                          : palette.onSurface,
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                  ),
-                                ),
-                              ),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 56),
+                              child: _tab(context, i, palette, reducedMotion),
                             ),
                           ),
                       ],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -6457,7 +6433,14 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
   late TimeOfDay startTime;
   late TimeOfDay endTime;
 
-  if (initialStart != null &&
+  // Mốc nghe được chỉ là gợi ý, chưa phải một khoảng rảnh để gửi đi.
+  var needsEnd = initialStart != null && initialEnd == null;
+  if (initialStart != null && needsEnd) {
+    final local = initialStart.toLocal();
+    selectedDay = DateUtils.dateOnly(local);
+    startTime = TimeOfDay.fromDateTime(local);
+    endTime = startTime;
+  } else if (initialStart != null &&
       initialEnd != null &&
       initialEnd.isAfter(initialStart)) {
     final sLocal = initialStart.toLocal();
@@ -6606,7 +6589,9 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
               )
             : const <({DateTime start, DateTime end})>[];
 
-        final invalidReason = repeatDaily
+        final invalidReason = needsEnd
+            ? 'Chọn giờ kết thúc để thêm khung giờ.'
+            : repeatDaily
             ? (!toLocal.isAfter(fromLocal)
                 ? 'Giờ kết thúc phải sau giờ bắt đầu.'
                 : expandedSlots.isEmpty
@@ -6835,7 +6820,9 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
                                     }
                                     setSheetState(() {
                                       startTime = picked;
-                                      if (toMin(startTime) >= toMin(endTime)) {
+                                      if (needsEnd) {
+                                        endTime = startTime;
+                                      } else if (toMin(startTime) >= toMin(endTime)) {
                                         endTime =
                                             fromMin(toMin(startTime) + 120);
                                       }
@@ -6921,7 +6908,10 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
                                     if (picked == null || !context.mounted) {
                                       return;
                                     }
-                                    setSheetState(() => endTime = picked);
+                                    setSheetState(() {
+                                      endTime = picked;
+                                      needsEnd = false;
+                                    });
                                   },
                                   child: Padding(
                                     padding: const EdgeInsets.symmetric(
@@ -6959,7 +6949,7 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
                                         ),
                                         const SizedBox(height: 4),
                                         Text(
-                                          clock(endTime),
+                                          needsEnd ? '––:––' : clock(endTime),
                                           style:
                                               textTheme.headlineSmall?.copyWith(
                                             fontSize: 26,
@@ -7031,8 +7021,10 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
                                     'availability-step-plus-1h',
                                   ),
                                   label: const Text('+1 giờ'),
-                                  onPressed: toMin(endTime) < 23 * 60 + 55
+                                  onPressed: toMin(endTime) < 23 * 60 + 55 &&
+                                          (!needsEnd || toMin(endTime) + 60 <= 23 * 60 + 55)
                                       ? () => setSheetState(() {
+                                            needsEnd = false;
                                             endTime =
                                                 fromMin(toMin(endTime) + 60);
                                           })
@@ -7106,6 +7098,7 @@ Future<List<({DateTime start, DateTime end})>?> showMelbelAvailabilitySlotsSheet
                                 ActionChip(
                                   label: Text(preset.$1),
                                   onPressed: () => setSheetState(() {
+                                    needsEnd = false;
                                     startTime = TimeOfDay(
                                       hour: preset.$2,
                                       minute: preset.$3,

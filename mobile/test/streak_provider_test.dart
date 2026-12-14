@@ -355,6 +355,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Nhịp cùng Melbel (Streak)'), findsOneWidget);
+    expect(find.textContaining('rồi chọn “Hoàn thành” khi báo cáo'), findsOneWidget);
     expect(find.text('3 ngày liên tiếp mở chuỗi (≥ 2 phút/ngày)'),
         findsOneWidget);
 

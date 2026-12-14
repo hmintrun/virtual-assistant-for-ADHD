@@ -16,13 +16,14 @@ import '../providers/streak_provider.dart';
 import '../services/adaptation_api.dart';
 import '../services/calendar_api.dart';
 import '../services/lock_screen_service.dart';
+import '../services/plan_command_listener.dart';
 import '../services/pre_session_reminder_sync.dart';
 import '../services/schedule_service.dart';
 import '../services/voice_playback_service.dart';
-import '../services/voice_service.dart';
 import '../widgets/countdown_timer_widget.dart';
 import '../widgets/melbel_budget_breakdown.dart';
 import '../widgets/melbel_ui.dart';
+import '../widgets/proposal_voice_dialog.dart';
 import '../widgets/streak_widgets.dart';
 import '../widgets/task_delete_sheet.dart';
 import 'focus_screen.dart';
@@ -164,13 +165,29 @@ class ReviewSessionCard extends StatelessWidget {
                   ?.copyWith(color: palette.onSurfaceVariant)),
           if (actualSeconds case final actual?) ...[
             const SizedBox(height: 12),
-            Text(
-              'Kế hoạch: ${formatFocusDuration(session.workSeconds)} · '
-              'Thực tế: ${formatFocusDuration(actual)}',
-              style: textTheme.bodySmall?.copyWith(
-                color: palette.onSurfaceVariant,
+            if (session.plannedDurationSeconds != session.workSeconds) ...[
+              Text(
+                [
+                  'Cả phiên ${formatFocusDuration(session.plannedDurationSeconds)}',
+                  if (session.restSeconds > 0)
+                    'Nghỉ ${formatFocusDuration(session.restSeconds)}',
+                ].join(' · '),
+                style: textTheme.bodySmall?.copyWith(color: palette.onSurfaceVariant),
               ),
-            ),
+              const SizedBox(height: 4),
+              Text(
+                'Đã tập trung ${formatFocusDuration(actual)} '
+                'trên ${formatFocusDuration(session.workSeconds)} dự kiến',
+                style: textTheme.bodyMedium?.copyWith(color: palette.onSurface),
+              ),
+            ] else
+              Text(
+                'Kế hoạch: ${formatFocusDuration(session.workSeconds)} · '
+                'Thực tế: ${formatFocusDuration(actual)}',
+                style: textTheme.bodySmall?.copyWith(
+                  color: palette.onSurfaceVariant,
+                ),
+              ),
             if (session.workSeconds > 0) ...[
               const SizedBox(height: 8),
               MelbelAnimatedProgressBar(
@@ -233,9 +250,16 @@ class FocusReviewPage extends StatelessWidget {
 }
 
 class UnfinishedReviewScreen extends StatefulWidget {
-  const UnfinishedReviewScreen({required this.session, super.key});
+  const UnfinishedReviewScreen({
+    required this.session,
+    this.halfRemaining = false,
+    this.listener,
+    super.key,
+  });
 
   final FocusSessionInfo session;
+  final bool halfRemaining;
+  final PlanCommandListener? listener;
 
   @override
   State<UnfinishedReviewScreen> createState() => _UnfinishedReviewScreenState();
@@ -244,24 +268,38 @@ class UnfinishedReviewScreen extends StatefulWidget {
 class _UnfinishedReviewScreenState extends State<UnfinishedReviewScreen>
     with WidgetsBindingObserver {
   final _note = TextEditingController();
-  final _speech = OnDeviceSpeechService();
+  late final PlanCommandListener _listener =
+      widget.listener ?? PlanCommandListener.createDefault();
+  late final bool _ownsListener = widget.listener == null;
+  late final _routeCover =
+      MelbelRouteCoverSubscription(_pauseVoiceForOverlay);
   bool _listening = false;
   bool _starting = false;
+  int _voiceTurn = 0;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _listener.statusNotice?.addListener(_refreshVoiceControls);
+  }
+
+  // Tệp tạm được dọn sau khi có bản chép. Mở lại cả form khi dọn xong.
+  void _refreshVoiceControls() {
+    if (mounted) setState(() {});
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.paused &&
-        state != AppLifecycleState.detached) {
-      return;
-    }
-    _speech.cancel();
-    if (mounted && (_listening || _starting)) {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeCover.bind(ModalRoute.of(context));
+  }
+
+  void _pauseVoiceForOverlay() {
+    ++_voiceTurn;
+    final wasActive = _listening || _starting;
+    unawaited(_listener.cancel().catchError((_) {}));
+    if (mounted && wasActive) {
       setState(() {
         _listening = false;
         _starting = false;
@@ -269,15 +307,28 @@ class _UnfinishedReviewScreenState extends State<UnfinishedReviewScreen>
     }
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.hidden &&
+        state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    _pauseVoiceForOverlay();
+  }
+
   Future<void> _toggleVoice() async {
-    if (_starting) return;
+    if (_starting || _listener.isProcessing) return;
     if (_listening) {
+      final turn = _voiceTurn;
       setState(() => _starting = true);
       try {
-        await _speech.stop();
+        await _listener.stop();
+      } catch (_) {
       } finally {
-        if (mounted) {
+        if (mounted && turn == _voiceTurn) {
           setState(() {
+            ++_voiceTurn;
             _listening = false;
             _starting = false;
           });
@@ -285,103 +336,155 @@ class _UnfinishedReviewScreenState extends State<UnfinishedReviewScreen>
       }
       return;
     }
+    final turn = ++_voiceTurn;
+    bool current() => mounted && turn == _voiceTurn &&
+        ModalRoute.isCurrentOf(context) != false;
+    var lastText = _note.text;
+    FocusProvider? focus;
+    try {
+      focus = context.read<FocusProvider?>();
+    } catch (_) {}
     setState(() {
       _starting = true;
-      _listening = true;
+      _listening = false;
     });
     void done() {
-      if (mounted) setState(() => _listening = false);
+      if (!current()) return;
+      // Android có thể trả kết quả cuối trước khi start() hoàn tất.
+      setState(() {
+        ++_voiceTurn;
+        _listening = false;
+        _starting = false;
+      });
     }
 
     void voiceUnavailable(String _) {
+      if (!current()) return;
       done();
-      if (mounted) {
-        showMelbelSnackBar(
-          context,
-          'Chưa nhận được giọng nói. Bạn có thể nhập ghi chú.',
-        );
-      }
+      showMelbelSnackBar(
+        context,
+        'Chưa nhận được giọng nói. Bạn có thể nhập ghi chú.',
+      );
     }
 
     try {
       await VoicePlaybackService.stopAny();
+      if (!current()) return;
       try {
-        await context.read<FocusProvider?>()?.stopVoicePlayback();
+        await focus?.stopVoicePlayback();
       } catch (_) {}
-      final started = await _speech.start(
+      if (!current()) return;
+      final started = await _listener.start(
         onWords: (words, isFinal) {
-          if (!mounted) return;
-          _note.text = words;
+          if (!current()) return;
+          if (words.trim().isNotEmpty && _note.text == lastText) {
+            _note.text = lastText = words;
+          }
           if (isFinal) done();
         },
         onError: voiceUnavailable,
         onDone: done,
       );
-      if (!started && _listening) voiceUnavailable('');
+      // Lượt cũ không được hủy mic của lượt mới.
+      if (!current()) return;
+      if (started) {
+        setState(() => _listening = true);
+      } else {
+        voiceUnavailable('');
+      }
     } catch (_) {
       voiceUnavailable('');
     } finally {
-      if (mounted) setState(() => _starting = false);
+      if (current()) setState(() => _starting = false);
     }
   }
 
-  String? _estimate;
+  static const _half = 'Còn khoảng nửa';
+  late String? _estimate = widget.halfRemaining ? _half : null;
 
   @override
   void dispose() {
+    ++_voiceTurn;
     WidgetsBinding.instance.removeObserver(this);
-    _speech.dispose();
+    _listener.statusNotice?.removeListener(_refreshVoiceControls);
+    _routeCover.dispose();
+    if (_ownsListener) {
+      unawaited(_listener.dispose().catchError((_) {}));
+    } else {
+      unawaited(_listener.cancel().catchError((_) {}));
+    }
     _note.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => FocusReviewPage(
-        title: 'Chưa xong',
-        children: [
+  Widget build(BuildContext context) {
+    final busyVoice = _listening || _starting || _listener.isProcessing;
+    final statusNotice = _listener.statusNotice?.value;
+    return FocusReviewPage(
+      title: 'Chưa xong',
+      children: [
+        if (widget.halfRemaining && _estimate == _half)
+          const ReviewHeader(
+            'Còn khoảng một nửa',
+            'Bạn có thể chỉnh lại trước khi ghi nhận.',
+          )
+        else
           const ReviewHeader(
               'Còn bao nhiêu việc?', 'Bạn có thể ước lượng hoặc để trống.'),
-          ReviewSessionCard(session: widget.session),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final option in const [
-                'Còn ít',
-                'Còn khoảng nửa',
-                'Còn nhiều'
-              ])
-                ChoiceChip(
-                    label: Text(option),
-                    selected: _estimate == option,
-                    onSelected: (selected) =>
-                        setState(() => _estimate = selected ? option : null)),
-            ],
+        ReviewSessionCard(session: widget.session),
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final option in const [
+              'Còn ít',
+              _half,
+              'Còn nhiều'
+            ])
+              ChoiceChip(
+                label: Text(option),
+                selected: _estimate == option,
+                onSelected: busyVoice
+                    ? null
+                    : (selected) =>
+                        setState(() => _estimate = selected ? option : null),
+              ),
+          ],
+        ),
+        TextField(
+          enabled: !busyVoice,
+          controller: _note,
+          maxLines: 3,
+          decoration:
+              const InputDecoration(labelText: 'Ghi chú (không bắt buộc)'),
+        ),
+        TextButton.icon(
+          onPressed: (_starting || _listener.isProcessing) ? null : _toggleVoice,
+          icon:
+              Icon(_listening ? Icons.stop_circle_outlined : Icons.mic_none),
+          label: Text(_listening ? 'Dừng nghe' : 'Nói nhanh ghi chú'),
+        ),
+        if (_starting && !_listening)
+          Text(
+            'Đang mở micro…',
+            style: Theme.of(context).textTheme.bodySmall,
           ),
-          TextField(
-            controller: _note,
-            maxLines: 3,
-            decoration:
-                const InputDecoration(labelText: 'Ghi chú (không bắt buộc)'),
-          ),
-          TextButton.icon(
-            onPressed: _starting ? null : _toggleVoice,
-            icon:
-                Icon(_listening ? Icons.stop_circle_outlined : Icons.mic_none),
-            label: Text(_listening ? 'Dừng nghe' : 'Nói nhanh ghi chú'),
-          ),
-          PrimaryCta(
-            label: 'Ghi nhận tiến độ',
-            onPressed: _listening
-                ? null
-                : () => Navigator.pop(
-                    context,
-                    [
-                      if (_estimate != null) _estimate!,
-                      if (_note.text.trim().isNotEmpty) _note.text.trim()
-                    ].join(' · ')),
-          ),
-        ],
-      );
+        if (statusNotice != null && statusNotice.isNotEmpty)
+          Text(statusNotice, style: Theme.of(context).textTheme.bodySmall),
+        PrimaryCta(
+          label: 'Ghi nhận tiến độ',
+          onPressed: busyVoice
+              ? null
+              : () => Navigator.pop(
+                  context,
+                  [
+                    if (_estimate != null) _estimate!,
+                    if (_note.text.trim().isNotEmpty) _note.text.trim()
+                  ].join(' · ')),
+        ),
+      ],
+    );
+  }
 }
 
 class NextFocusActionScreen extends StatefulWidget {
@@ -776,6 +879,7 @@ class _ScheduleChangeReasonScreenState
 class ScheduleComparisonScreen extends StatefulWidget {
   const ScheduleComparisonScreen({
     required this.reason,
+    this.createVoiceListener,
     this.session,
     this.runId,
     this.taskId,
@@ -796,6 +900,7 @@ class ScheduleComparisonScreen extends StatefulWidget {
   final String? requestText;
   final Map<String, dynamic>? manualEdits;
   final AdaptationApi? api;
+  final PlanCommandListener Function()? createVoiceListener;
 
   @override
   State<ScheduleComparisonScreen> createState() =>
@@ -813,12 +918,13 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
 
   // A task-level response can contain other sessions. Check the selected one.
   String? _requestProblem(Map? proposal) {
-    if (proposal == null || _activeManualEdits != null) return null;
+    if (proposal == null) return null;
     final task = widget.taskId ?? widget.session?.taskId;
     final target = proposal['target_task_id'];
     if (task != null && target != null && task != target) {
       return 'Phương án này thuộc công việc khác. Lịch hiện tại vẫn được giữ nguyên.';
     }
+    if (_activeManualEdits != null) return null;
     final day = _requestedDay.day;
     if (day == null) return null;
     final changes = proposal['proposed_changes'] as Map?;
@@ -843,6 +949,57 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
   bool _cached = false;
   bool? _explanationExpanded;
   bool _showAllChanges = false;
+  VoicePlaybackService? _conflictSpeaker;
+  bool _readingConflict = false;
+  final _originalSlots = <String, Map>{};
+
+  // Các mục huỷ do đổi nhịp chỉ chứa ID. Lấy giờ cũ từ lịch đã lưu,
+  // không suy ra từ giờ mới và không chặn thao tác duyệt nếu mất mạng.
+  Future<void> _readOriginalSlots(Map<String, dynamic> proposal) async {
+    final changes = proposal['proposed_changes'] as Map?;
+    final rows = (changes?['sessions_to_cancel'] as List? ?? const []).whereType<Map>();
+    final taskIds = <String>{
+      for (final row in rows)
+        if (row['reason'] == 'resegmented_by_settings_change' &&
+            row['before'] == null && row['scheduled_start'] == null &&
+            row['task_id'] is String)
+          row['task_id'] as String,
+    };
+    for (final taskId in taskIds) {
+      if (!mounted || !identical(_proposal, proposal)) return;
+      if (taskId.isEmpty) continue;
+      try {
+        final task = await _api.client.getData('/tasks/${Uri.encodeComponent(taskId)}');
+        if (!mounted || !identical(_proposal, proposal)) return;
+        if (task['task_id'] != taskId) continue;
+        final slots = (task['sessions'] as List? ?? const []).whereType<Map>();
+        setState(() {
+          for (final slot in slots) {
+            final id = slot['session_id'];
+            if (id is String) _originalSlots[id] = slot;
+          }
+        });
+      } catch (_) {
+        // Vẫn hiển thị thứ tự các phiên bị thay nếu thiếu chi tiết.
+      }
+    }
+  }
+
+  Future<void> _readConflict(String message) async {
+    if (_readingConflict) {
+      await _conflictSpeaker?.stop();
+      return;
+    }
+    setState(() => _readingConflict = true);
+    try {
+      final voice = _conflictSpeaker ??= VoicePlaybackService(api: _api.client);
+      await voice.speakText(message);
+    } catch (_) {
+      // Lời nhắc bằng chữ vẫn ở trên màn hình khi máy không phát được.
+    } finally {
+      if (mounted) setState(() => _readingConflict = false);
+    }
+  }
 
   @override
   void initState() {
@@ -858,6 +1015,9 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      unawaited(_conflictSpeaker?.stop().catchError((_) {}));
+    }
     if (state == AppLifecycleState.resumed &&
         _proposal?['status'] == 'pending') {
       _load();
@@ -866,6 +1026,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
 
   @override
   void dispose() {
+    unawaited(_conflictSpeaker?.dispose().catchError((_) {}));
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -878,6 +1039,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
 
   Future<void> _perform(Future<void> Function() operation) async {
     if (_busy) return;
+    if (_readingConflict) unawaited(_conflictSpeaker?.stop().catchError((_) {}));
     setState(() {
       _busy = true;
       _error = null;
@@ -970,7 +1132,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               widget.taskId == null && widget.runId == null
           ? await _api.cachedProposal()
           : null;
-      if (mounted)
+      if (mounted) {
         setState(() {
           final requested = _requestedDay.day;
           _error = error.code == 'INVALID_STATE_TRANSITION' &&
@@ -985,6 +1147,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
             _cached = true;
           }
         });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -1024,6 +1187,8 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
           _explanationExpanded = null;
           _showAllChanges = false;
         });
+        _originalSlots.clear();
+        if (current != null) unawaited(_readOriginalSlots(current));
         await _api.cacheProposal(current);
         if (run == null && taskId == null && _needsRebuild(current)) {
           final rebuilt = await _api.updateProposal('rebuild', current!);
@@ -1037,6 +1202,29 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
           await _api.cacheProposal(rebuilt);
         }
       });
+
+  Future<void> _approveByVoice(Map<String, dynamic> target) async {
+    if (_busy || !identical(target, _proposal)) return;
+    final id = target['proposal_id'];
+    final revision = target['proposal_revision'];
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (_) => ProposalVoiceDialog(createListener: widget.createVoiceListener),
+    );
+    if (!mounted || result != true || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    // Trong lúc nghe, một lần resume có thể đã tải lại phương án khác.
+    if (_busy || _cached || _error != null || !identical(target, _proposal) ||
+        target['proposal_id'] != id || target['proposal_revision'] != revision ||
+        target['status'] != 'pending' || _needsRebuild(target) ||
+        _requestProblem(target) != null ||
+        !ProposalBlockers(target['feasibility'] as Map?).canConfirm) {
+      showMelbelSnackBar(context, 'Lịch vừa thay đổi. Bạn kiểm tra lại trước khi duyệt nhé.');
+      return;
+    }
+    await _act('approve');
+  }
 
   Future<void> _act(String action) => _perform(() async {
         final updated = await _api.updateProposal(action, _proposal!);
@@ -1497,6 +1685,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
     Iterable<Map> items(String key) =>
         (changes?[key] as List? ?? const []).whereType<Map>();
     final entries = <_ScheduleDiffEntry>[];
+    final additions = <_ScheduleDiffEntry>[];
 
     for (final item in items('steps_to_add')) {
       entries.add(
@@ -1532,9 +1721,9 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
     }
     for (final item in items('sessions_to_add')) {
       final afterMap = item['after'] as Map?;
-      final aStart = _parseLocal(afterMap?['start']);
-      final aEnd = _parseLocal(afterMap?['end']);
-      entries.add(
+      final aStart = _parseLocal(afterMap?['start'] ?? item['scheduled_start']);
+      final aEnd = _parseLocal(afterMap?['end'] ?? item['scheduled_end']);
+      additions.add(
         _ScheduleDiffEntry(
           icon: Icons.add_circle_outline_rounded,
           newRange: _compactClockSpan(
@@ -1542,17 +1731,32 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
             aEnd,
             omitDateIfSameAs: sharedDay,
           ),
-          text: 'Thêm phiên',
+          text: (_proposal?['trigger_reason'] ?? widget.trigger) == 'checkin_incomplete'
+              ? 'Phiên bù'
+              : 'Thêm phiên',
         ),
       );
     }
-    for (final item in items('sessions_to_cancel')) {
+    // Phiên cần làm tiếp phải thấy được ngay cả khi còn nhiều phiên bị dời.
+    entries.insertAll(0, additions);
+    final cancelled = items('sessions_to_cancel');
+    final resegmented = cancelled
+        .where((item) => item['reason'] == 'resegmented_by_settings_change')
+        .toList();
+    for (final item in cancelled) {
+      final before = item['before'] as Map?;
+      final slot = _originalSlots[item['session_id']];
+      final start = _parseLocal(before?['start'] ?? item['scheduled_start'] ?? slot?['scheduled_start']);
+      final end = _parseLocal(before?['end'] ?? item['scheduled_end'] ?? slot?['scheduled_end']);
+      final changed = item['reason'] == 'resegmented_by_settings_change';
+      final order = resegmented.indexOf(item) + 1;
       entries.add(
         _ScheduleDiffEntry(
           icon: Icons.event_busy_outlined,
-          text: item['reason'] == 'resegmented_by_settings_change'
-              ? 'Chia lại theo cài đặt mới'
+          text: changed
+              ? 'Chia lại phiên cũ $order/${resegmented.length}'
               : 'Bỏ 1 phiên',
+          newRange: start == null ? null : _compactClockSpan(start, end),
         ),
       );
     }
@@ -1684,6 +1888,12 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
         _error == null;
     final needsAdjustment =
         pending && !isStale && (!confirmable || blockedAfterAvailability);
+    final manualOverlap = needsAdjustment && requestProblem == null &&
+        _error == null && widget.session != null && _activeManualEdits != null &&
+        blockers.codes.contains('OVERLAPS_OTHER_TASK') &&
+        blockers.codes.every((code) => code == 'OVERLAPS_OTHER_TASK');
+    const overlapHint =
+        'Giờ này trùng lịch hoặc chưa cách phiên khác đủ 15 phút. Bạn chọn giờ khác nhé.';
 
     final targetTaskId = proposal?['target_task_id'] as String? ??
         widget.taskId ??
@@ -1717,7 +1927,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
         : (proposal?['explanation'] as String?)?.trim());
     final hasExplanation = explanation != null && explanation.isNotEmpty;
     final explanationExpanded = _explanationExpanded ??
-        (contextLines.isNotEmpty ||
+        (isCheckInInterruption || contextLines.isNotEmpty ||
             (hasExplanation && explanation.length <= 80));
 
     final fallbackReason =
@@ -1732,6 +1942,10 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
       statusHeadline = fallbackReason;
       statusHint = null;
       statusTone = MelbelCardTone.sage;
+    } else if (manualOverlap) {
+      statusHeadline = 'Chưa thể dùng giờ này';
+      statusHint = overlapHint;
+      statusTone = MelbelCardTone.amber;
     } else if (needsAdjustment) {
       statusHeadline = requestProblem != null ? 'Phương án chưa khớp yêu cầu' : blockers.headline;
       statusHint = requestProblem != null
@@ -1834,6 +2048,19 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
                   height: 48,
                   onPressed: _busy ? null : () => _act('reject'),
                 ),
+              ] else if (manualOverlap) ...[
+                PrimaryCta(
+                  label: 'Chọn giờ khác',
+                  icon: Icons.edit_calendar_outlined,
+                  onPressed: _busy ? null : () async {
+                    await _conflictSpeaker?.stop();
+                    if (mounted) await _continueRescheduleForSameSession();
+                  },
+                ),
+                SecondaryCta(
+                  label: 'Giữ lịch hiện tại',
+                  onPressed: _busy ? null : () => _act('reject'),
+                ),
               ] else if (needsAdjustment && reviewSettings) ...[
                 PrimaryCta(
                   label: 'Giữ lịch hiện tại',
@@ -1898,17 +2125,25 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
           tone: statusTone,
           expression:
               needsAdjustment ? CatExpression.sleepy : CatExpression.neutral,
-          explanation: hasExplanation ? explanation : null,
+          explanation: hasExplanation && !manualOverlap ? explanation : null,
           expanded: explanationExpanded,
-          onToggleExplanation: hasExplanation
+          onToggleExplanation: hasExplanation && !manualOverlap
               ? () => setState(
                     () => _explanationExpanded = !explanationExpanded,
                   )
               : null,
         ),
-        if (widget.session case final session?)
+        if (manualOverlap)
+          TextButton.icon(
+            onPressed: _busy ? null : () => _readConflict(overlapHint),
+            icon: Icon(_readingConflict ? Icons.stop_rounded : Icons.volume_up_rounded),
+            label: Text(_readingConflict ? 'Dừng đọc' : 'Nghe lý do'),
+          )
+        else if (widget.session case final session?)
           ReviewSessionCard(session: session, showSchedule: true),
-        if (needsAdjustment &&
+        if (pending && settingsChange)
+          const Text('Chọn “Giữ lịch hiện tại” cũng sẽ hủy thay đổi cài đặt đang chờ duyệt.'),
+        if (needsAdjustment && !manualOverlap &&
             (feasibility?['breakdown'] is Map ||
                 feasibility?['earliest_feasible_end_at'] is String ||
                 feasibility?['suggested_extra_free_seconds_per_day'] is num ||
@@ -2091,10 +2326,16 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               tone: MelbelCardTone.muted,
             ),
           ),
-        if (_error == null || diffEntries.isNotEmpty)
+        if (!manualOverlap && (_error == null || diffEntries.isNotEmpty))
         Row(
           children: [
             const Expanded(child: Eyebrow('Lịch đề xuất')),
+            if (canApply && !isEmptyNoOpProposal && proposal != null)
+              IconButton(
+                tooltip: 'Duyệt bằng giọng nói',
+                icon: const Icon(Icons.mic_rounded),
+                onPressed: _busy ? null : () => _approveByVoice(proposal),
+              ),
             if (diffEntries.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(right: 4),
@@ -2146,7 +2387,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               ),
             );
           }),
-        if (proposal != null && diffEntries.isEmpty)
+        if (proposal != null && diffEntries.isEmpty && !manualOverlap)
           MelbelCard(
             key: const ValueKey('comparison-empty-changes'),
             tone: needsAdjustment ? MelbelCardTone.amber : MelbelCardTone.sage,
@@ -2177,7 +2418,7 @@ class _ScheduleComparisonScreenState extends State<ScheduleComparisonScreen>
               ],
             ),
           ),
-        if (proposal != null && diffEntries.isNotEmpty)
+        if (proposal != null && diffEntries.isNotEmpty && !manualOverlap)
           Builder(builder: (context) {
             final isDark = Theme.of(context).brightness == Brightness.dark;
             return MelbelCard(
@@ -3354,18 +3595,46 @@ Future<bool> showMelbelSessionManageSheet(
   return false;
 }
 
-Future<String?> _askReschedulePreference(BuildContext context, {DateTime? deadline, String? initial}) async =>
+@visibleForTesting
+Future<String?> debugAskReschedulePreference(
+  BuildContext context, {
+  DateTime? deadline,
+  String? initial,
+  PlanCommandListener? listener,
+}) =>
+    _askReschedulePreference(
+      context,
+      deadline: deadline,
+      initial: initial,
+      listener: listener,
+    );
+
+Future<String?> _askReschedulePreference(
+  BuildContext context, {
+  DateTime? deadline,
+  String? initial,
+  PlanCommandListener? listener,
+}) async =>
     showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (_) => _ReschedulePreferenceSheet(deadline: deadline, initial: initial),
+      builder: (_) => _ReschedulePreferenceSheet(
+        deadline: deadline,
+        initial: initial,
+        listener: listener,
+      ),
     );
 
 class _ReschedulePreferenceSheet extends StatefulWidget {
-  const _ReschedulePreferenceSheet({this.deadline, this.initial});
+  const _ReschedulePreferenceSheet({
+    this.deadline,
+    this.initial,
+    this.listener,
+  });
   final DateTime? deadline;
   final String? initial;
+  final PlanCommandListener? listener;
 
   @override
   State<_ReschedulePreferenceSheet> createState() =>
@@ -3376,25 +3645,38 @@ class _ReschedulePreferenceSheetState
     extends State<_ReschedulePreferenceSheet>
     with WidgetsBindingObserver {
   late final _controller = TextEditingController(text: widget.initial);
-  final OnDeviceSpeechService _speech = OnDeviceSpeechService();
+  late final PlanCommandListener _listener =
+      widget.listener ?? PlanCommandListener.createDefault();
+  late final bool _ownsListener = widget.listener == null;
+  late final _routeCover =
+      MelbelRouteCoverSubscription(_pauseVoiceForOverlay);
   bool _listening = false;
   bool _starting = false;
+  int _voiceTurn = 0;
   String? _voiceError;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _listener.statusNotice?.addListener(_refreshVoiceControls);
+  }
+
+  void _refreshVoiceControls() {
+    if (mounted) setState(() {});
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.paused &&
-        state != AppLifecycleState.detached) {
-      return;
-    }
-    _speech.cancel();
-    if (mounted && (_listening || _starting)) {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeCover.bind(ModalRoute.of(context));
+  }
+
+  void _pauseVoiceForOverlay() {
+    ++_voiceTurn;
+    final wasActive = _listening || _starting;
+    unawaited(_listener.cancel().catchError((_) {}));
+    if (mounted && wasActive) {
       setState(() {
         _listening = false;
         _starting = false;
@@ -3403,79 +3685,104 @@ class _ReschedulePreferenceSheetState
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.hidden &&
+        state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    _pauseVoiceForOverlay();
+  }
+
+  @override
   void dispose() {
+    ++_voiceTurn;
     WidgetsBinding.instance.removeObserver(this);
-    unawaited(_speech.dispose().catchError((_) {}));
+    _listener.statusNotice?.removeListener(_refreshVoiceControls);
+    _routeCover.dispose();
+    if (_ownsListener) {
+      unawaited(_listener.dispose().catchError((_) {}));
+    } else {
+      unawaited(_listener.cancel().catchError((_) {}));
+    }
     _controller.dispose();
     super.dispose();
   }
 
   Future<void> _toggleMic() async {
-    if (_starting) return;
+    if (_starting || _listener.isProcessing) return;
     if (_listening) {
-      setState(() {
-        _starting = true;
-        _listening = false;
-      });
+      final turn = _voiceTurn;
+      setState(() => _starting = true);
       try {
-        await _speech.stop();
+        await _listener.stop();
       } catch (_) {
       } finally {
-        if (mounted) setState(() => _starting = false);
+        if (mounted && turn == _voiceTurn) {
+          setState(() {
+            ++_voiceTurn;
+            _listening = false;
+            _starting = false;
+          });
+        }
       }
       return;
     }
+    final turn = ++_voiceTurn;
+    bool current() => mounted && turn == _voiceTurn &&
+        ModalRoute.isCurrentOf(context) != false;
+    var lastText = _controller.text;
+    const unavailable = 'Chưa bật được mic. Bạn có thể gõ bàn phím.';
+    void done([String? error]) {
+      if (!current()) return;
+      setState(() {
+        ++_voiceTurn;
+        _starting = false;
+        _listening = false;
+        _voiceError = error;
+      });
+    }
     setState(() {
       _starting = true;
-      _listening = true;
+      _listening = false;
       _voiceError = null;
     });
     try {
       await VoicePlaybackService.stopAny();
-      final ok = await _speech.start(
+      if (!current()) return;
+      final ok = await _listener.start(
         onWords: (words, isFinal) {
-          if (!mounted) return;
-          _controller.text = words;
-          setState(() {
-            if (isFinal) _listening = false;
-          });
+          if (!current()) return;
+          if (words.trim().isNotEmpty && _controller.text == lastText) {
+            _controller.text = lastText = words;
+          }
+          if (isFinal) done();
         },
-        onError: (msg) {
-          if (!mounted) return;
-          setState(() {
-            _listening = false;
-            _voiceError =
-                msg.trim().isNotEmpty && !msg.trim().startsWith('error_')
-                    ? msg
-                    : 'Chưa nghe rõ. Bạn có thể gõ bàn phím.';
-          });
-        },
-        onDone: () {
-          if (!mounted) return;
-          setState(() => _listening = false);
-        },
+        onError: (msg) => done(
+            msg.trim().isNotEmpty && !msg.trim().startsWith('error_')
+                ? msg
+                : 'Chưa nghe rõ. Bạn có thể gõ bàn phím.'),
+        onDone: done,
       );
-      if (!ok && mounted) {
-        setState(() {
-          _listening = false;
-          _voiceError = 'Chưa bật được mic. Bạn có thể gõ bàn phím.';
-        });
+      if (!current()) return;
+      if (ok) {
+        setState(() => _listening = true);
+      } else {
+        done(unavailable);
       }
     } catch (_) {
-      if (mounted) {
-        setState(() {
-          _listening = false;
-          _voiceError = 'Chưa bật được mic. Bạn có thể gõ bàn phím.';
-        });
-      }
+      done(unavailable);
     } finally {
-      if (mounted) setState(() => _starting = false);
+      if (current()) setState(() => _starting = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final requested = RescheduleDay.parse(_controller.text, deadline: widget.deadline);
+    final requested =
+        RescheduleDay.parse(_controller.text, deadline: widget.deadline);
+    final busyVoice = _listening || _starting || _listener.isProcessing;
+    final statusNotice = _listener.statusNotice?.value;
     return SafeArea(
       child: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
@@ -3503,6 +3810,7 @@ class _ReschedulePreferenceSheetState
               children: [
                 Expanded(
                   child: TextField(
+                    enabled: !busyVoice,
                     controller: _controller,
                     textCapitalization: TextCapitalization.sentences,
                     maxLines: 3,
@@ -3523,13 +3831,29 @@ class _ReschedulePreferenceSheetState
                     minWidth: 48,
                     minHeight: 48,
                   ),
-                  onPressed: _starting ? null : _toggleMic,
+                  onPressed:
+                      (_starting || _listener.isProcessing) ? null : _toggleMic,
                   icon: Icon(
                     _listening ? Icons.stop_rounded : Icons.mic_none,
                   ),
                 ),
               ],
             ),
+            if (_starting && !_listening) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Đang mở micro…',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+            if (statusNotice != null && statusNotice.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  statusNotice,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
             if (_voiceError != null) ...[
               const SizedBox(height: 6),
               Text(
@@ -3548,18 +3872,21 @@ class _ReschedulePreferenceSheetState
                 ])
                   ActionChip(
                     label: Text(quick),
-                    onPressed: () {
-                      _controller.text = quick;
-                      setState(() {});
-                    },
+                    onPressed: busyVoice
+                        ? null
+                        : () {
+                            _controller.text = quick;
+                            setState(() {});
+                          },
                   ),
               ],
             ),
             const SizedBox(height: 16),
             PrimaryCta(
               label: 'Tìm phương án mới',
-              onPressed: requested.error != null || _listening || _starting
-                  ? null : () => Navigator.pop(context, _controller.text),
+              onPressed: requested.error != null || busyVoice
+                  ? null
+                  : () => Navigator.pop(context, _controller.text),
             ),
           ],
         ),

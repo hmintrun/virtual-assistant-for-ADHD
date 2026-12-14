@@ -175,13 +175,20 @@ class ApiClient {
     String? idempotencyKey,
     bool idempotent = true,
     Duration? receiveTimeout,
+    Duration? sendTimeout,
+    CancelToken? cancelToken,
   }) async {
     try {
       final response = await dio.post<Map<String, dynamic>>(
         path,
         data: data,
+        cancelToken: cancelToken,
         options: Options(
             receiveTimeout: receiveTimeout ??
+                (path == '/voice/transcriptions'
+                    ? const Duration(seconds: 45)
+                    : null),
+            sendTimeout: sendTimeout ??
                 (path == '/voice/transcriptions'
                     ? const Duration(seconds: 45)
                     : null),
@@ -345,6 +352,7 @@ class ApiException implements Exception {
         (legacyDetail is String ? legacyDetail : null);
     final message = serverMessage ??
         switch (error.type) {
+          DioExceptionType.cancel => 'Yêu cầu đã được hủy.',
           DioExceptionType.connectionTimeout =>
             'Kết nối đến máy chủ quá lâu. Kiểm tra mạng và thử lại.',
           DioExceptionType.sendTimeout =>
@@ -360,7 +368,8 @@ class ApiException implements Exception {
         };
     return ApiException(
       message,
-      code: detail?['code'] as String?,
+      code: (detail?['code'] as String?) ??
+          (error.type == DioExceptionType.cancel ? 'REQUEST_CANCELLED' : null),
       statusCode: error.response?.statusCode,
       fieldErrors: (detail?['field_errors'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()

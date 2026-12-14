@@ -89,7 +89,9 @@ class _RecordingApiClient extends ApiClient {
     Object? data,
     String? idempotencyKey,
     bool idempotent = true,
+    Duration? sendTimeout,
     Duration? receiveTimeout,
+    CancelToken? cancelToken,
   }) async {
     calls.add({
       'method': 'POST',
@@ -197,7 +199,9 @@ class _FailingAnalyzeApiClient extends _RecordingApiClient {
     Object? data,
     String? idempotencyKey,
     bool idempotent = true,
+    Duration? sendTimeout,
     Duration? receiveTimeout,
+    CancelToken? cancelToken,
   }) async {
     if (path == '/drafts') {
       return {

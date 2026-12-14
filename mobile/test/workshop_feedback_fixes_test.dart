@@ -90,6 +90,7 @@ void main() {
 
     final api = _mockApi();
     final theme = ThemeProvider();
+    final selectedTabs = <int>[];
     final task = TaskProvider(
       planningApi: PlanningApi(client: api, ownerId: 'home-trailing-toggle'),
       ownerId: 'home-trailing-toggle',
@@ -107,7 +108,11 @@ void main() {
           child: Consumer<ThemeProvider>(
             builder: (context, tp, _) => MaterialApp(
               theme: MelbelTheme.themeFor(isDark: tp.isDark),
-              home: HomeScreen(api: api, embeddedInShell: true),
+              home: HomeScreen(
+                api: api,
+                embeddedInShell: true,
+                onSwitchTab: selectedTabs.add,
+              ),
             ),
           ),
         ),
@@ -130,6 +135,12 @@ void main() {
       await tester.tap(find.byTooltip('Bật chế độ sáng'));
       await tester.pumpAndSettle();
       expect(theme.appearance, 'light');
+      expect(find.text('Nói/Gõ'), findsNothing);
+      expect(find.text('Chưa có phiên'), findsOneWidget);
+      await tester.ensureVisible(find.text('Thêm việc'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Thêm việc'));
+      expect(selectedTabs, [2]);
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
@@ -447,6 +458,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Dùng mặc định'), findsOneWidget);
+    expect(find.byType(MelbelThemeTogglePill), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -1102,6 +1114,12 @@ void main() {
         expect(find.byType(MelbelHabitatBanner), findsOneWidget);
         expect(find.text('Hôm nay'), findsOneWidget);
         expect(find.text('Đọc lướt lý thuyết 3 trang'), findsOneWidget);
+        for (final label in ['Hỏi lịch', 'Kho lưu trữ']) {
+          expect(
+            tester.getTopLeft(find.byTooltip(label)).dy,
+            lessThan(tester.getTopLeft(find.text('Đọc lướt lý thuyết 3 trang')).dy),
+          );
+        }
         expect(find.text('Bắt đầu · 15p'), findsOneWidget);
         if (sameDay2) {
           expect(find.text('Làm bài tập chương bộ nhớ'), findsOneWidget);
@@ -2529,7 +2547,7 @@ void main() {
   );
 
   testWidgets(
-    'NavBar Dark shell removes outer card, nav pills stay 56x48, ThemeTogglePill aligns across all screens, and Calendar paws render unclipped',
+    'NavBar Dark shell removes outer card, labeled tabs have equal touch areas, ThemeTogglePill aligns across all screens, and Calendar paws render unclipped',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       FlutterSecureStorage.setMockInitialValues({});
@@ -2565,7 +2583,7 @@ void main() {
           );
 
       try {
-        // 1. Dark Mode NavBar: transparent outer Material + uniform 56x48 InkWells
+        // 1. Dark Mode NavBar: transparent outer Material + uniform hit targets
         await tester.pumpWidget(
           wrapScreen(
             Scaffold(
@@ -2595,8 +2613,10 @@ void main() {
         expect(navInkWells, findsNWidgets(5));
         for (final inkWell in tester.widgetList<InkWell>(navInkWells)) {
           final size = tester.getSize(find.byWidget(inkWell));
-          expect(size.width, 56.0);
-          expect(size.height, 48.0);
+          expect(size.width, greaterThanOrEqualTo(48.0));
+          expect(size.height, greaterThanOrEqualTo(48.0));
+          expect(size.width, closeTo(tester.getSize(navInkWells.first).width, 0.01));
+          expect(size.height, tester.getSize(navInkWells.first).height);
         }
         expect(tester.takeException(), isNull);
 

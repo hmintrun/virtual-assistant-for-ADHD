@@ -100,6 +100,21 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
     setState(() => _showEditor = true);
   }
 
+  void _switchToKeyboard() {
+    // Không để mic tiếp tục thu lời bình hay trả kết quả đè lên chữ gõ tay.
+    _persistInProgressInput();
+    _pauseVoiceForOverlay();
+    setState(() {
+      _showEditor = true;
+      _voiceHint = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_isListening && !_startingSpeech) {
+        _titleFocusNode.requestFocus();
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -176,7 +191,9 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
 
   void _persistInProgressInput() {
     final task = _taskProvider ?? (mounted ? context.read<TaskProvider>() : null);
-    if (task == null) return;
+    // Khi đóng cả luồng sau khi chốt, ô nhập còn giữ câu nói trước lúc sửa.
+    // Ghi ngược lại lúc dispose sẽ làm setTitle xoá phiên vừa chốt.
+    if (task == null || task.planLocked || task.confirmedTask != null) return;
     var value = _titleController.text.trim();
     if ((_isListening || _startingSpeech) &&
         _recognizedWords.trim().isNotEmpty) {
@@ -423,6 +440,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
 
   void _cancelPendingTranscription() {
     if (!_isTranscribing) return;
+    ++_voiceTurn;
     _stt.cancel();
     _stopRecordingFeedback();
     setState(() {
@@ -543,7 +561,17 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
     _voiceHint = null;
     setState(() => _startingSpeech = true);
     try {
-      await _recordingStart?.timeout(kVoicePermissionPromptTimeout);
+      try {
+        await _recordingStart?.timeout(kVoicePermissionPromptTimeout);
+      } on TimeoutException {
+        if (current()) {
+          setState(() {
+            _voiceHint =
+                'Micro đang bận mở từ lượt trước. Chạm mic để thử lại nhé.';
+          });
+        }
+        return;
+      }
       if (!current()) return;
       // Chờ cả việc hủy lượt cũ trước khi cho phép bật lại sau resume.
       final start = recorder.start(maxDuration: const Duration(seconds: 45))
@@ -729,10 +757,7 @@ class _TaskEntryScreenState extends State<TaskEntryScreen>
                                               )
                                             : BorderSide.none,
                                       ),
-                                      onPressed: busy
-                                          ? null
-                                          : () =>
-                                              setState(() => _showEditor = true),
+                                      onPressed: busy ? null : _switchToKeyboard,
                                       icon: Icon(
                                         Icons.keyboard_alt_outlined,
                                         size: 20,

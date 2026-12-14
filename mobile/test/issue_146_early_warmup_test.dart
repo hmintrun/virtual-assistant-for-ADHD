@@ -29,15 +29,20 @@ void main() {
   late FakeClock clock;
   late FocusProvider focus;
   late int requests;
+  late List<String> requestedStarts;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     clock = FakeClock(start.subtract(const Duration(minutes: 15, seconds: 1)));
     requests = 0;
+    requestedStarts = [];
     final dio = Dio()
       ..interceptors.add(InterceptorsWrapper(
         onRequest: (options, handler) {
           requests++;
+          if (options.path.endsWith('/start')) {
+            requestedStarts.add((options.data as Map)['requested_start_at'] as String);
+          }
           handler.reject(DioException(
             requestOptions: options,
             response: Response(
@@ -119,6 +124,34 @@ void main() {
       await tester.pumpAndSettle();
       expect(focus.stage, FocusStage.microTask);
       expect(find.text('Bắt đầu 2 phút'), findsOneWidget);
+    });
+  }
+
+  for (final offset in [-901, -900, -1, 0, 899, 900, 901]) {
+    test('QA A7 · preview at ${offset}s never auto-starts the run', () async {
+      clock.setTime(start.add(Duration(seconds: offset)));
+      await focus.previewSession(session);
+      expect(focus.stage, offset < -900 ? FocusStage.reminder
+          : offset > 900 ? FocusStage.ready : FocusStage.microTask);
+      expect(focus.isMicroTaskRunning, isFalse);
+      expect(requests, 0);
+    });
+  }
+  for (final second in [0, 15, 30, 59]) {
+    test('TN-07 sends the tap time at second $second, even if device ID is slow',
+        () async {
+      final tap = start.add(Duration(seconds: second));
+      clock.setTime(tap);
+      await focus.startSession(session, skipReminder: true);
+      final pending = focus.startRun();
+      clock.advance(const Duration(seconds: 2));
+      await pending;
+      expect(requestedStarts, [tap.toUtc().toIso8601String()]);
+      expect(focus.startRequiresReplan, isTrue);
+      expect(focus.isActiveRun, isFalse);
+      await focus.startRun();
+      expect(requestedStarts.last, clock.now().toUtc().toIso8601String());
+      expect(requestedStarts.length, 2);
     });
   }
 

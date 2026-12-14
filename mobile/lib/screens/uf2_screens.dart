@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -5,7 +7,6 @@ import 'package:provider/provider.dart';
 import '../core/theme.dart';
 import '../core/responsive_layout.dart';
 import '../services/voice_playback_service.dart';
-import '../services/voice_service.dart';
 import '../models/focus_session_model.dart';
 import '../providers/focus_provider.dart';
 import '../providers/task_provider.dart';
@@ -328,10 +329,12 @@ class VoiceAssistantModal extends StatefulWidget {
   const VoiceAssistantModal({
     required this.onApply,
     this.applyLabel = 'Tạo phương án mới',
+    this.listener,
     super.key,
   });
   final String applyLabel;
   final ValueChanged<String> onApply;
+  final PlanCommandListener? listener;
 
   @override
   State<VoiceAssistantModal> createState() => _VoiceAssistantModalState();
@@ -341,29 +344,33 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal>
     with WidgetsBindingObserver {
   final _controller = TextEditingController();
   final _inputFocusNode = FocusNode();
-  final _speech = OnDeviceSpeechService();
+  late final PlanCommandListener _listener =
+      widget.listener ?? PlanCommandListener.createDefault();
+  late final bool _ownsListener = widget.listener == null;
+  late final _routeCover =
+      MelbelRouteCoverSubscription(_pauseVoiceForOverlay);
   bool _listening = false;
   bool _starting = false;
-  double _level = 0;
+  int _voiceTurn = 0;
   String? _error;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _speech.requestAndroidPermission();
-    });
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.paused &&
-        state != AppLifecycleState.detached) {
-      return;
-    }
-    _speech.cancel();
-    if (mounted && (_listening || _starting)) {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeCover.bind(ModalRoute.of(context));
+  }
+
+  void _pauseVoiceForOverlay() {
+    ++_voiceTurn;
+    final wasActive = _listening || _starting;
+    unawaited(_listener.cancel().catchError((_) {}));
+    if (mounted && wasActive) {
       setState(() {
         _listening = false;
         _starting = false;
@@ -372,22 +379,40 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.hidden &&
+        state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    _pauseVoiceForOverlay();
+  }
+
+  @override
   void dispose() {
+    ++_voiceTurn;
     WidgetsBinding.instance.removeObserver(this);
-    _speech.dispose();
+    _routeCover.dispose();
+    if (_ownsListener) {
+      unawaited(_listener.dispose().catchError((_) {}));
+    } else {
+      unawaited(_listener.cancel().catchError((_) {}));
+    }
     _inputFocusNode.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   Future<void> _toggleMic() async {
-    if (_starting) return;
+    if (_starting || _listener.isProcessing) return;
     if (_listening) {
+      final turn = _voiceTurn;
       setState(() => _starting = true);
       try {
-        await _speech.stop();
+        await _listener.stop();
+      } catch (_) {
       } finally {
-        if (mounted) {
+        if (mounted && turn == _voiceTurn) {
           setState(() {
             _listening = false;
             _starting = false;
@@ -396,14 +421,15 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal>
       }
       return;
     }
+    final turn = ++_voiceTurn;
+    bool current() => mounted && turn == _voiceTurn;
     setState(() {
       _starting = true;
-      _listening = true;
+      _listening = false;
       _error = null;
-      _level = 0;
     });
     void stop([String? error]) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _listening = false;
         if (error != null) _error = error;
@@ -412,11 +438,14 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal>
 
     try {
       await VoicePlaybackService.stopAny();
-      final started = await _speech.start(
+      if (!current()) return;
+      final started = await _listener.start(
         onWords: (words, isFinal) {
-          if (!mounted || words.trim().isEmpty) return;
-          setState(() => _controller.text = words);
-          if (isFinal) stop();
+          if (!current() || words.trim().isEmpty) return;
+          setState(() {
+            _controller.text = words;
+            if (isFinal) _listening = false;
+          });
         },
         onError: (msg) => stop(
           msg.trim().isNotEmpty && !msg.trim().startsWith('error_')
@@ -424,138 +453,130 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal>
               : 'Chưa nhận được giọng nói. Bạn có thể gõ yêu cầu.',
         ),
         onDone: stop,
-        onSoundLevel: (level) {
-          if (!mounted || !_listening) return;
-          final fraction = (level / 10).clamp(0.0, 1.0).toDouble();
-          if ((fraction - _level).abs() > 0.05) {
-            setState(() => _level = fraction);
-          }
-        },
       );
-      if (!started) stop('Chưa bật được mic. Bạn có thể gõ yêu cầu.');
+      if (!current()) {
+        if (started) unawaited(_listener.cancel().catchError((_) {}));
+        return;
+      }
+      if (started) {
+        setState(() => _listening = true);
+      } else {
+        stop('Chưa bật được mic. Bạn có thể gõ yêu cầu.');
+      }
     } catch (_) {
       stop('Chưa bật được mic. Bạn có thể gõ yêu cầu.');
     } finally {
-      if (mounted) setState(() => _starting = false);
+      if (current()) setState(() => _starting = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) => SafeArea(
-        child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            8,
-            20,
-            20 + MediaQuery.viewInsetsOf(context).bottom,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('Tùy chỉnh phương án',
-                  style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 4),
-              Text(
-                'Nhập bằng bàn phím bên dưới hoặc chạm mic để nói',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                alignment: WrapAlignment.center,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  IconButton.filled(
-                    tooltip: _listening ? 'Dừng nói' : 'Bắt đầu nói',
-                    onPressed: _starting ? null : _toggleMic,
-                    icon: Icon(_listening ? Icons.graphic_eq : Icons.mic_none),
-                  ),
-                  Tooltip(
-                    message: 'Nhập bằng bàn phím',
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        backgroundColor: MelbelCalmSurface.warmCard(
-                          Theme.of(context).brightness == Brightness.dark,
-                        ),
-                        elevation: 0,
-                        minimumSize: const Size(48, 44),
-                        shape: const StadiumBorder(),
-                        side: MediaQuery.highContrastOf(context)
-                            ? BorderSide(
-                                color: context.melbel.controlOutline,
-                                width: 1.5,
-                              )
-                            : BorderSide.none,
+  Widget build(BuildContext context) {
+    final busyVoice = _listening || _starting || _listener.isProcessing;
+    final statusNotice = _listener.statusNotice;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          8,
+          20,
+          20 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Tùy chỉnh phương án',
+                style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 4),
+            Text(
+              'Nhập bằng bàn phím bên dưới hoặc chạm mic để nói',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                IconButton.filled(
+                  tooltip: _listening ? 'Dừng nói' : 'Bắt đầu nói',
+                  onPressed:
+                      (_starting || _listener.isProcessing) ? null : _toggleMic,
+                  icon: Icon(_listening ? Icons.graphic_eq : Icons.mic_none),
+                ),
+                Tooltip(
+                  message: 'Nhập bằng bàn phím',
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: MelbelCalmSurface.warmCard(
+                        Theme.of(context).brightness == Brightness.dark,
                       ),
-                      onPressed: () => _inputFocusNode.requestFocus(),
-                      icon: const Icon(Icons.keyboard_alt_outlined, size: 20),
-                      label: const Text('Nhập bằng bàn phím'),
+                      elevation: 0,
+                      minimumSize: const Size(48, 44),
+                      shape: const StadiumBorder(),
+                      side: MediaQuery.highContrastOf(context)
+                          ? BorderSide(
+                              color: context.melbel.controlOutline,
+                              width: 1.5,
+                            )
+                          : BorderSide.none,
                     ),
-                  ),
-                ],
-              ),
-              if (_listening) ...[
-                const Text('Đang nghe · tự dừng khi bạn nói xong'),
-                ExcludeSemantics(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: SizedBox(
-                      height: 28,
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          for (final height in const [
-                            8.0,
-                            16.0,
-                            24.0,
-                            16.0,
-                            8.0
-                          ])
-                            AnimatedContainer(
-                              duration: MediaQuery.disableAnimationsOf(context)
-                                  ? Duration.zero
-                                  : const Duration(milliseconds: 90),
-                              width: 4,
-                              height: 5 + height * _level,
-                              margin: const EdgeInsets.symmetric(horizontal: 3),
-                              decoration: BoxDecoration(
-                                color: Theme.of(context).colorScheme.primary,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
+                    onPressed:
+                        busyVoice ? null : () => _inputFocusNode.requestFocus(),
+                    icon: const Icon(Icons.keyboard_alt_outlined, size: 20),
+                    label: const Text('Nhập bằng bàn phím'),
                   ),
                 ),
               ],
-              if (_error != null) Text(_error!),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _controller,
-                focusNode: _inputFocusNode,
-                decoration: const InputDecoration(
-                  labelText: 'Yêu cầu chỉnh các bước',
-                  hintText: 'Ví dụ: Tách bước viết thành hai phần.',
-                ),
-                onChanged: (_) => setState(() {}),
+            ),
+            if (_starting && !_listening)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text('Đang mở micro…'),
               ),
-              const SizedBox(height: 12),
-              PrimaryCta(
-                label: widget.applyLabel,
-                onPressed: _listening || _controller.text.trim().isEmpty
-                    ? null
-                    : () => widget.onApply(_controller.text.trim()),
+            if (_listening) const Text('Đang nghe · tự dừng khi bạn nói xong'),
+            if (statusNotice != null)
+              ValueListenableBuilder<String?>(
+                valueListenable: statusNotice,
+                builder: (_, notice, __) => notice == null || notice.isEmpty
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          notice,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
               ),
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Hủy'),
+            if (_error != null) Text(_error!),
+            const SizedBox(height: 12),
+            TextField(
+              enabled: !busyVoice,
+              controller: _controller,
+              focusNode: _inputFocusNode,
+              decoration: const InputDecoration(
+                labelText: 'Yêu cầu chỉnh các bước',
+                hintText: 'Ví dụ: Tách bước viết thành hai phần.',
               ),
-            ],
-          ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 12),
+            PrimaryCta(
+              label: widget.applyLabel,
+              onPressed: busyVoice || _controller.text.trim().isEmpty
+                  ? null
+                  : () => widget.onApply(_controller.text.trim()),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Hủy'),
+            ),
+          ],
         ),
-      );
+      ),
+    );
+  }
 }
 
 enum FeasibilityAdjustment {
@@ -1398,7 +1419,7 @@ class PlanLockedScreen extends StatelessWidget {
       segments: session.segments,
       deadline: taskProvider.deadline,
     );
-    await focus.startSession(focusSession);
+    await focus.previewSession(focusSession);
     if (!context.mounted) return;
     await Navigator.pushReplacement<void, void>(
       context,

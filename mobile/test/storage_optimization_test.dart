@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:proplan_va/core/api_client.dart';
@@ -44,7 +45,9 @@ class _FakeDraftApiClient extends ApiClient {
     Object? data,
     String? idempotencyKey,
     bool idempotent = true,
+    Duration? sendTimeout,
     Duration? receiveTimeout,
+    CancelToken? cancelToken,
   }) async {
     if (failDraftPost) {
       throw const ApiException('Mất kết nối máy chủ');

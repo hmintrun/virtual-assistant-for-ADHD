@@ -106,6 +106,14 @@ class _FakeUf1VoiceRecorderService extends Fake
   int deleteCount = 0;
   int disposeCount = 0;
   String nextPath = '/tmp/uf1_fake_recording.m4a';
+  int cancellations = 0;
+
+  @override
+  Future<void> cancel() async {
+    cancellations++;
+    _recording = false;
+    _finalizing = false;
+  }
 
   @override
   bool get isRecording => _recording;
@@ -180,6 +188,7 @@ class _FakeVoiceTranscriptionService extends Fake
     String path, {
     required String recordingId,
     String? thoughtId,
+    CancelToken? cancelToken,
   }) async {
     callCount++;
     final error = errorToThrow;
@@ -796,6 +805,39 @@ void main() {
   });
 
   group('TaskEntryScreen Widget Tests (T1.1, T1.2, T1.3, W3C COGA)', () {
+    testWidgets('TN-02 chuyển sang bàn phím dừng mic và bỏ callback cũ',
+        (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final task = TaskProvider();
+      final recorder = _FakeUf1VoiceRecorderService();
+      final stt = _FakeVoiceTranscriptionService();
+      await _pumpTaskEntryScreen(
+        tester,
+        taskProvider: task,
+        recorder: recorder,
+        transcriptionService: stt,
+        speechService: _FakeOnDeviceSpeechService(),
+      );
+      await tester.tap(find.byTooltip('Bắt đầu nói'));
+      await tester.pump();
+      expect(recorder.isRecording, isTrue);
+      final lateCallback = recorder.onAutoStopped!;
+      await tester.tap(find.byTooltip('Nhập bằng bàn phím'));
+      await tester.pump();
+      expect(recorder.isRecording, isFalse);
+      expect(recorder.cancellations, 1);
+      expect(tester.widget<TextField>(find.byType(TextField)).enabled, isTrue);
+      await tester.enterText(find.byType(TextField), 'Nội dung gõ tay');
+      lateCallback(const ThoughtRecording(
+        path: 'late.aac',
+        duration: Duration(seconds: 3),
+        sizeBytes: 128,
+      ));
+      await tester.pump();
+      expect(task.inputText, 'Nội dung gõ tay');
+      expect(stt.callCount, 0);
+      expect(recorder.deleteCount, 1);
+    });
     testWidgets(
       'low_confidence transcript populates TextField, shows banner without auto-navigating, focuses on tap, and dismisses banner on edit',
       (tester) async {

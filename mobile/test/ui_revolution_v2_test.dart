@@ -221,7 +221,7 @@ void main() {
       );
     }
 
-    expect(find.text('Lịch'), findsNothing);
+    expect(find.text('Lịch'), findsOneWidget);
     await tester.tap(find.byTooltip('Lịch'));
     await tester.pumpAndSettle();
 
@@ -608,8 +608,8 @@ void main() {
     expect(find.text('Nhắc chuẩn bị lúc 08:45'), findsOneWidget);
     expect(find.text('Bắt đầu · 25p'), findsOneWidget);
     expect(find.text('Khởi động'), findsOneWidget);
-    expect(find.text('Màn khóa'), findsOneWidget);
-    expect(find.text('Vào ngay'), findsOneWidget);
+    expect(find.text('Xem màn khóa'), findsOneWidget);
+    expect(find.text('Xem phiên'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -657,7 +657,7 @@ void main() {
     expect(find.text('Mở Figma và xem lại flow chính'), findsOneWidget);
     expect(find.byType(FocusSessionSummaryCard), findsOneWidget);
     expect(find.text('Bắt đầu 2 phút'), findsOneWidget);
-    expect(find.text('Để sau · đến phiên chính'), findsOneWidget);
+    expect(find.text('Bắt đầu phiên chính'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(MultiProvider(

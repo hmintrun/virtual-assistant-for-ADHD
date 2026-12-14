@@ -1150,9 +1150,16 @@ class TaskProvider extends ChangeNotifier {
     final previous = _candidate;
     if (before == null) throw const ApiException('Chưa có bản nháp để sửa.');
     String fingerprint(PlanningDraftModel? draft) => jsonEncode([
+          draft?.title,
           draft?.summary['time_constraint'],
           draft?.summary['availability'],
+          draft?.summary['availability_ref'],
           draft?.summary['scope'],
+          // Khi cần duyệt, server giữ nguyên giờ cũ và chỉ trả câu hỏi mới.
+          // Quay lại UF1 để người dùng chọn, không khôi phục phương án cũ.
+          for (final issue in draft?.clarificationIssues ?? const <JsonMap>[])
+            if (issue['blocking'] == true && isReviewRequiredIssue(issue))
+              [issue['code'], issue['field_path'], issue['question'] ?? issue['message']],
         ]);
     final beforeKey = fingerprint(before);
     try {

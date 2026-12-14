@@ -43,9 +43,23 @@ abstract final class PlanVoiceIntentParser {
     // cầu sửa không: "xếp lịch đi rồi sửa bước 2", "để sau và sửa lại" → sửa.
     final remainder = padded.replaceAll(_intentPhrasePattern, ' ');
     final changeTarget = remainder.replaceAll(_nonChangePhrases, ' ');
-    final hasChange =
-        hasIn(changeTarget, _changeWords) || _digit.hasMatch(changeTarget);
+    final preStripTarget = padded.replaceAll(_nonChangePhrases, ' ');
+    final hasChange = hasIn(changeTarget, _changeWords) ||
+        hasIn(preStripTarget, _recreatePlanPhrases) ||
+        _digit.hasMatch(changeTarget);
 
+    // Không gửi “đừng xoá bước một” như lệnh sửa. Vẫn giữ câu có yêu cầu
+    // độc lập (“đừng xoá bước một, chỉ đổi tên bước hai”) và dấu ngắt trước
+    // động từ (“không được, dời sang chiều” khác “không được dời sang chiều”).
+    if (_prohibitedEdit.hasMatch(padded)) {
+      final clauses = transcript.split(RegExp(r'[,;.!…]')).map(
+          (clause) => ' ${_fold(clause, keepIntentAccents: true)} ');
+      if (!clauses.any((clause) =>
+          _editVerb.allMatches(clause).length >
+          _prohibitedEdit.allMatches(clause).length)) {
+        return PlanVoiceIntent.needsDetail;
+      }
+    }
     // Câu hỏi ("có chốt được à", "chốt hả bạn") → không bao giờ tự chốt/để sau.
     if (_isQuestion(transcript, text)) {
       return hasChange && words.length >= 3
@@ -58,6 +72,7 @@ abstract final class PlanVoiceIntentParser {
           ? PlanVoiceIntent.adjust
           : PlanVoiceIntent.unclear;
     }
+    if (has(_hesitation)) return PlanVoiceIntent.unclear;
     if (hasChange && words.length >= 2) return PlanVoiceIntent.adjust;
     if (has(_negations) ||
         _negatedAction.hasMatch(padded) ||
@@ -65,20 +80,37 @@ abstract final class PlanVoiceIntentParser {
         text == 'thoi') {
       return PlanVoiceIntent.needsDetail;
     }
-    if (has(_hesitation)) return PlanVoiceIntent.unclear;
     final later = has(_later);
-    if (later || has(_proceed) || has(_confirm)) {
-      var glue = remainder.replaceAll(' bay gio ', ' ');
+    final sanitizedForConfirm = padded.replaceAll(_nonConfirmCompounds, ' ');
+    final proceed = hasIn(sanitizedForConfirm, _proceed);
+    final strongConfirm = hasIn(sanitizedForConfirm, _confirm);
+    final weakConfirm = hasIn(sanitizedForConfirm, _weakConfirm);
+    if (later || proceed || strongConfirm || weakConfirm) {
+      // Không biến “chuẩn bị chốt” thành “chốt” sau khi lọc cụm từ.
+      // Phân biệt hai lệnh trái ý với câu hẹn “lát nữa mình chốt”.
+      if (sanitizedForConfirm != padded ||
+          (later && has(_commitActions) && !_deferredCommit.hasMatch(padded))) {
+        return PlanVoiceIntent.unclear;
+      }
+      final hasPrimaryAction = later || proceed || strongConfirm;
+      var glue = hasPrimaryAction
+          ? sanitizedForConfirm.replaceAll(_intentPhrasePattern, ' ')
+          : sanitizedForConfirm.replaceAll(_weakConfirmPattern, ' ');
+      glue = glue.replaceAll(' bay gio ', ' ');
       if (_allowedLeadingThoi.hasMatch(padded)) {
         glue = glue.replaceFirst(' thoi ', ' ');
       }
       glue = glue.trim();
-      final allowedGlue = later ? _laterGlue : _confirmGlue;
+      final allowedGlue = later
+          ? _laterGlue
+          : (hasPrimaryAction ? _confirmGlue : _weakConfirmGlue);
       final onlyGlue = glue.split(' ').where((word) => word.isNotEmpty).every(
             (word) =>
                 allowedGlue.contains(word) ||
-                (word == 'ma' && words.last == 'ma') ||
-                (word == 'co' && has(const ['duoc roi'])),
+                (hasPrimaryAction && word == 'ma' && words.last == 'ma') ||
+                (hasPrimaryAction &&
+                    word == 'co' &&
+                    hasIn(sanitizedForConfirm, const ['duoc roi'])),
           );
       if (!onlyGlue) return PlanVoiceIntent.unclear;
       return later ? PlanVoiceIntent.later : PlanVoiceIntent.confirm;
@@ -95,10 +127,38 @@ abstract final class PlanVoiceIntentParser {
   ]..sort((a, b) => b.length.compareTo(a.length));
   static final _intentPhrasePattern =
       RegExp(' (?:${_intentPhrases.join('|')})(?= )');
+  static final _weakConfirmPattern =
+      RegExp(' (?:${_weakConfirm.join('|')})(?= )');
+  static final _nonConfirmCompounds =
+      RegExp(r'\b(?:tot nghiep|tot hon|tot nhat|chuan bi)\b');
+  static const _commitActions = ['chot', 'xac nhan', 'duyet', ..._proceed];
+  static final _deferredCommit = RegExp(
+    r' (?:lat nua|chut nua|de mai|de sau) (?:minh|toi|em|to) (?:chot|xac nhan|duyet) ',
+  );
+  static const _editVerbs =
+      'xoa|doi|gop|tach|them|bo|bot|sua|chinh|chuyen|lui|tang|giam|xep lai';
+  static final _editVerb = RegExp(' (?:$_editVerbs)(?= )');
+  static final _prohibitedEdit = RegExp(
+    ' (?:đừng|chớ|khoan|khong|khoi|chua)(?: (?:co|voi|duoc|can|nen|muon|hang))* '
+    '(?:$_editVerbs)(?= )',
+  );
 
   /// Từ đệm, xưng hô và đối tượng trong lệnh như "chốt kế hoạch này giúp mình".
+  static const _weakConfirmGlue = {
+    ..._trailingFillers,
+    'mọi',
+  };
+
   static const _confirmGlue = {
     ..._trailingFillers,
+    'mọi',
+    'dạ',
+    'da',
+    'vâng',
+    'vang',
+    'ừ',
+    'u',
+    'uh',
     'đúng',
     'dung',
     'roi',
@@ -154,7 +214,7 @@ abstract final class PlanVoiceIntentParser {
   );
 
   static bool _isQuestion(String raw, String normalized) {
-    if (raw.contains('?')) return true;
+    if (raw.contains('?') || raw.contains('？')) return true;
     if (normalized.split(' ').any(_questionParticles.contains)) return true;
     // Bỏ từ xưng hô/đệm cuối câu: "chốt hả bạn", "có được không nhé".
     final core = normalized.replaceFirst(_trailingFillerPattern, '').split(' ');
@@ -176,7 +236,7 @@ abstract final class PlanVoiceIntentParser {
   }
 
   /// Từ mở đầu câu hỏi: "liệu…", "sao…", "tại sao…".
-  static const _questionStarts = {'lieu', 'tai', 'sao', 'vi'};
+  static const _questionStarts = {'lieu', 'sao'};
 
   static const _questionPhrases = [
     'co nen',
@@ -212,6 +272,7 @@ abstract final class PlanVoiceIntentParser {
 
   static const _trailingFillers = {
     'ban',
+    'bạn',
     'nhe',
     'nha',
     'oi',
@@ -228,6 +289,7 @@ abstract final class PlanVoiceIntentParser {
     'bro',
     'melbel',
     'moi nguoi',
+    'mọi nguoi',
     'ạ',
   };
   static final _trailingFillerPattern =
@@ -279,16 +341,16 @@ abstract final class PlanVoiceIntentParser {
   /// "thôi chốt đi" và "thôi để sau đi" vẫn là chỉ dẫn rõ ràng.
   static final _negatedAction = RegExp(
     r' (?:dung(?! roi\b)(?: \S+)*|'
-    r'thoi(?! (?:chot(?: luon)?|de sau) (?:di|nha|nhe) )(?: \S+){0,3}) '
+    r'thoi(?! (?:chot(?: luon)?|de sau|de mai|lat nua) (?:di|nha|nhe) )(?: \S+){0,3}) '
     '(?:${_intentPhrases.where((phrase) => phrase.length > 2).join('|')}) ',
   );
 
   static final _dismissiveRefusal = RegExp(
-    r' (?:(?:da|dạ|vang|u|uh|um|ok|oke|okay|oki|duoc|on) thoi|'
-    r'thoi (?:da|dạ|vang|u|uh|um|ok|oke|okay|oki|duoc|on)) ',
+    r' (?:(?:da|dạ|vang|vâng|u|ừ|ừm|uh|um|ok|oke|okay|oki|duoc|on|ổn) thoi|'
+    r'thoi (?:da|dạ|vang|vâng|u|ừ|ừm|uh|um|ok|oke|okay|oki|duoc|on|ổn)) ',
   );
   static final _allowedLeadingThoi = RegExp(
-    r' thoi (?:chot(?: luon)?|de sau) (?:di|nha|nhe) ',
+    r' thoi (?:chot(?: luon)?|de sau|de mai|lat nua) (?:di|nha|nhe) ',
   );
 
   static const _hesitation = [
@@ -296,8 +358,10 @@ abstract final class PlanVoiceIntentParser {
     'can nhac',
     'xem da',
     'suy nghi',
+    'ừm',
     'chờ',
     'chờ đã',
+    'chờ mình đã',
     'đợi đã',
     'doi đã',
     'chờ chút',
@@ -310,14 +374,16 @@ abstract final class PlanVoiceIntentParser {
   /// máy để phạm vi vẫn được ghi khi AI phân tích câu đang lỗi/quá tải.
   static String? scopeFrom(String transcript) {
     final match = RegExp(
-      r'(?:phạm vi|pham vi)\s*(?:là|la|gồm|gom|:)?\s*(.+)',
+      r'(?:^|[\s,.;:])(?:phạm vi|pham vi)(?:\s*[:\-]\s*|\s+(?:là|la|gồm|gom)\s+|\s+)(.+)',
       caseSensitive: false,
+      unicode: true,
     ).firstMatch(transcript);
     if (match == null) return null;
     var value = match.group(1)!;
     final stop = RegExp(
-      r'[,.;]?\s*(?:hạn chót|han chot|hạn|deadline|giờ rảnh|gio ranh|rảnh|ranh)\b',
+      r'(?:^|[\s,.;]+)(?:hạn chót|han chot|hạn|deadline|giờ rảnh|gio ranh|rảnh|ranh|giới hạn|gioi han)(?=\s|[,.;]|$)',
       caseSensitive: false,
+      unicode: true,
     ).firstMatch(value);
     if (stop != null) value = value.substring(0, stop.start);
     value = value.replaceAll(RegExp(r'[\s,.;]+$'), '').trim();
@@ -327,15 +393,27 @@ abstract final class PlanVoiceIntentParser {
   /// Câu đổi hạn chót / giờ rảnh / làm sớm-muộn hơn: thuộc bản tóm tắt UF1
   /// (không sửa được bằng lệnh sửa bước UF2) → sửa tóm tắt rồi xếp lại.
   static bool touchesDraft(String transcript) {
-    final padded = ' ${_fold(transcript)} ';
+    final padded = ' ${_fold(transcript, keepIntentAccents: true)} ';
     return _draftWords.any((phrase) => padded.contains(' $phrase '));
   }
 
   static const _draftWords = [
-    'han',
+    'hạn',
+    'hạn chot',
     'han chot',
+    'hạn chót',
+    'han chót',
     'deadline',
+    'gia hạn',
     'gia han',
+    'noi hạn',
+    'noi han',
+    'doi hạn',
+    'doi han',
+    'lui hạn',
+    'lui han',
+    'sua hạn',
+    'sua han',
     'ranh',
     'gio ranh',
     'them gio',
@@ -373,6 +451,7 @@ abstract final class PlanVoiceIntentParser {
     'toi tinh',
     'luu nhap',
     'luu ban nhap',
+    'luu bản nhap',
   ];
 
   static const _negations = [
@@ -381,6 +460,7 @@ abstract final class PlanVoiceIntentParser {
     'khoan',
     'ko',
     'k on',
+    'k ổn',
     'hong',
     'khoi',
     'đừng',
@@ -391,6 +471,22 @@ abstract final class PlanVoiceIntentParser {
     'ai bao',
   ];
 
+  static const _weakConfirm = [
+    'dạ',
+    'da',
+    'vâng',
+    'vang',
+    'ừ',
+    'u',
+    'uh',
+  ];
+
+  static const _recreatePlanPhrases = [
+    'phuong an mới',
+    'phuong an khac',
+    'cach khac',
+  ];
+
   static const _confirm = [
     'ok',
     'oke',
@@ -398,6 +494,8 @@ abstract final class PlanVoiceIntentParser {
     'okela',
     'on',
     'on roi',
+    'ổn',
+    'ổn roi',
     'duoc',
     'duoc roi',
     'dung roi',
@@ -412,12 +510,7 @@ abstract final class PlanVoiceIntentParser {
     'tot roi',
     'chuan',
     'yes',
-    'u',
-    'uh',
     'um',
-    'vang',
-    'da',
-    'dạ',
     'oki',
   ];
 
@@ -461,6 +554,24 @@ abstract final class PlanVoiceIntentParser {
     'lam lai',
     'xep lai',
     'tuan',
+    'pham vi',
+    'tieu de',
+    'ten viec',
+    'ten cong viec',
+    'hạn',
+    'han chot',
+    'hạn chot',
+    'hạn chót',
+    'han chót',
+    'deadline',
+    'gio ranh',
+    'ranh',
+    'phuong an mới',
+    'phuong an khac',
+    'cach khac',
+    'hạ',
+    'tang',
+    'giam',
   ];
 
   static final _wordPattern = RegExp('[a-z0-9${_plain.keys.join()}]+');
@@ -482,6 +593,28 @@ abstract final class PlanVoiceIntentParser {
     'đã',
     'dạ',
     'chờ',
+    'ổn',
+    'ồn',
+    'ôn',
+    'dừng',
+    'dùng',
+    'đợi',
+    'ừ',
+    'ứ',
+    'ừm',
+    'vâng',
+    'vắng',
+    'vàng',
+    'mới',
+    'mọi',
+    'bản',
+    'bạn',
+    'đà',
+    'hạ',
+    'hạn',
+    'hẳn',
+    'chót',
+    'dược',
   };
 
   static String _fold(String input, {bool keepIntentAccents = false}) =>

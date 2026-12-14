@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 /// Mốc thời gian dùng chung cho mọi nút mic trong app (#142).
 ///
 /// Người ADHD-I hay ngừng 2–3 giây để nghĩ, nên chỉ tự dừng khi đã im
@@ -22,7 +24,7 @@ const Duration kVoicePermissionPromptTimeout = Duration(seconds: 30);
 /// - Ngưỡng im lặng không cố định: micro điện thoại thường đo tiếng nền
 ///   khoảng -40…-35 dB, nên ngưỡng -45 dB cố định không bao giờ "im". Ngưỡng
 ///   im lặng nâng theo giọng to nhất đã nghe (thấp hơn 15 dB), trong khoảng
-///   -45…-30 dB.
+///   -45…-30 dB, có thể tăng trong phòng ồn.
 /// - Chỉ tính là đã nói khi có ít nhất 2 mẫu to hơn tiếng nền trong 1 giây,
 ///   để một tiếng động lẻ (cộc, gõ bàn) không bị tính là giọng nói.
 /// - [onSample] trả `true` khi nên dừng: im [silenceTimeout] sau khi đã nói,
@@ -85,23 +87,34 @@ class SilenceEndpointTracker {
     if (db.isNaN || db == double.infinity) return false;
     // Lọc ồn làm khoảng lặng thành im tuyệt đối: micro báo -Infinity. Đó là
     // im lặng thật, phải được đếm, nếu không phòng yên tĩnh sẽ không tự dừng.
-    if (db == double.negativeInfinity) db = -160;
-    if (db != 0.0) _hasNonZeroSample = true;
+    final isNegInf = db == double.negativeInfinity;
+    if (isNegInf) db = -160;
+    // Một số máy gửi nhiều mẫu 0 xen giữa các frame thực lúc khởi tạo.
+    // Không để hai mẫu trống đó được tính là hai âm tiết.
+    if (db >= 0.0 && !_heardSpeech) return false;
+    if (db > 0.0) db = 0.0;
+    _hasNonZeroSample = true;
 
     if (!_heardSpeech) {
       final firstAt = _firstSampleAt ??= timestamp;
+      final limit = noSpeechTimeout;
+      final noSpeechExpired =
+          limit != null && timestamp.difference(firstAt) >= limit;
       if (_noiseDb == null) {
-        // Mẫu đầu tiên (~0,2 giây sau khi bấm) lấy làm tiếng nền ban đầu: phòng
-        // ồn -38 dB vượt ngưỡng cố định -40 dB nên không thể coi là giọng nói.
-        _noiseDb = db;
-        return false;
+        // Bỏ qua 0.0 dB hoặc mẫu chưa khởi tạo (-160..-120 dB) của record_android
+        // trước khi đọc frame PCM thật đầu tiên (giữ nguyên -Infinity vì đó là lọc ồn im lặng).
+        if (isNegInf || db > -120.0) {
+          _noiseDb = db;
+        }
+        // Nếu máy tiếp tục trả mức sàn, vẫn dừng khi hết thời gian chờ nói.
+        return noSpeechExpired;
       }
       _loudAt.removeWhere((t) => timestamp.difference(t) > speechWindow);
       if (_loudAt.isEmpty) _candidatePeakDb = -160;
-      // If speech begins before the first sample, that sample overestimates
-      // ambient noise. Require repeated strong, varying samples to distinguish
-      // immediate speech from a steady loud background or a single click.
-      final strongVariation = db >= maxSilenceDb && (db - _noiseDb!).abs() >= 2;
+      // Chỉ coi là biến thiên giọng nói khi âm lượng VƯỢT LÊN trên tiếng nền;
+      // phòng đột ngột dịu xuống (ví dụ -22 -> -26 dB) phải hạ _noiseDb, không bật nói.
+      // Dao động trong 2 dB vẫn có thể là quạt ở phòng ồn.
+      final strongVariation = db >= maxSilenceDb && db > _noiseDb! + 2;
       if (db >= _speechGateDb || strongVariation) {
         _loudAt.add(timestamp);
         if (db > _candidatePeakDb) _candidatePeakDb = db;
@@ -115,17 +128,21 @@ class SilenceEndpointTracker {
         final noise = _noiseDb!;
         _noiseDb = noise * 0.8 + db * 0.2;
       }
-      if (!_hasNonZeroSample) return false;
-      final limit = noSpeechTimeout;
-      return limit != null && timestamp.difference(firstAt) >= limit;
+      return noSpeechExpired;
     }
 
     if (db > _peakDb) _peakDb = db;
-    final adaptiveCeil = (_noiseDb != null && _noiseDb! > maxSilenceDb)
-        ? (_noiseDb! + 2).clamp(maxSilenceDb, -15.0)
-        : maxSilenceDb;
+    // Tránh bước nhảy ngay tại -30 dB khiến quạt dao động 1–2 dB liên tục
+    // đặt lại đồng hồ im lặng.
+    final adaptiveCeil = ((_noiseDb ?? minSilenceDb) + 3.0)
+        .clamp(maxSilenceDb, -15.0);
+    // Giữ ngưỡng im lặng cao hơn tiếng nền phòng 3 dB (nhưng tối đa kém đỉnh 5 dB)
+    // để người nói nhỏ trong phòng -38 dB hay phòng ồn -26 dB vẫn tự dừng sau 4s.
+    final floorBased = _noiseDb == null
+        ? minSilenceDb
+        : math.min(_noiseDb! + 3.0, _peakDb - 5.0);
     final silenceDb =
-        (_peakDb - dropFromPeakDb).clamp(minSilenceDb, adaptiveCeil);
+        math.max(_peakDb - dropFromPeakDb, floorBased).clamp(minSilenceDb, adaptiveCeil);
     if (db <= silenceDb) {
       _silenceStartedAt ??= timestamp;
       return timestamp.difference(_silenceStartedAt!) >= silenceTimeout;

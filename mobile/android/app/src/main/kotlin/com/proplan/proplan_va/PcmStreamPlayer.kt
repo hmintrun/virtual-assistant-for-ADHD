@@ -22,24 +22,33 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * Thay plugin flutter_pcm_sound vì plugin dùng bộ đệm AudioTrack tối thiểu (~20–40 ms)
  * và khóa chung giữa luồng phát với lệnh feed → loa cạn dữ liệu, nghe rè.
- * Ở đây: bộ đệm ~0,5 s, luồng ghi riêng ưu tiên âm thanh, giải phóng track an toàn
- * trong chính writeLoop để không va chạm AudioTrack.write() / release().
+ * Ở đây: bộ đệm ~0,5 s, luồng ghi riêng ưu tiên âm thanh, trạng thái theo từng session
+ * cô lập bằng khóa riêng để pause()/flush()/release() không bao giờ va chạm giữa 2 lượt.
  */
 class PcmStreamPlayer(
     private val context: Context,
     messenger: BinaryMessenger,
 ) : MethodChannel.MethodCallHandler {
+    private class PlaybackSession(
+        val id: Int,
+        val track: AudioTrack,
+    ) {
+        val stateLock = Any()
+        // Có trần: Dart feed khối <=500 ms nên 1 câu dài vài chục khối; vượt trần là bất thường.
+        val queue = LinkedBlockingQueue<ByteArray>(MAX_QUEUED_CHUNKS)
+        @Volatile var endRequested = false
+        @Volatile var released = false
+        @Volatile var writer: Thread? = null
+        var focusRequest: AudioFocusRequest? = null
+        var focusGranted = false
+        var legacyFocusGranted = false
+    }
+
     private val channel = MethodChannel(messenger, "proplan/pcm_player")
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
-    // Có trần: Dart feed khối ≤500 ms nên 1 câu dài vài chục khối; vượt trần là bất thường.
-    private val queue = LinkedBlockingQueue<ByteArray>(MAX_QUEUED_CHUNKS)
-    @Volatile private var track: AudioTrack? = null
-    @Volatile private var writer: Thread? = null
-    private val session = AtomicInteger(0)
-    // "end" được ghi nhận kể cả khi hàng đợi đầy (offer(END) trả false) → luồng
-    // ghi thấy cờ này khi đã cạn hàng đợi, không chờ take() vô hạn.
-    @Volatile private var endRequested = false
+    private val sessionSeq = AtomicInteger(0)
+    @Volatile private var active: PlaybackSession? = null
 
     init {
         channel.setMethodCallHandler(this)
@@ -53,13 +62,21 @@ class PcmStreamPlayer(
                 result.success(setup(rate, speed))
             }
             "feed" -> {
+                val s = active
+                if (s == null || s.released || s.id != sessionSeq.get()) {
+                    result.success(false)
+                    return
+                }
                 val bytes = call.argument<ByteArray>("bytes")
-                val ok = bytes == null || bytes.isEmpty() || queue.offer(bytes)
+                val ok = bytes == null || bytes.isEmpty() || s.queue.offer(bytes)
                 result.success(ok)
             }
             "end" -> {
-                endRequested = true
-                queue.offer(END)
+                val s = active
+                if (s != null && !s.released) {
+                    s.endRequested = true
+                    s.queue.offer(END)
+                }
                 result.success(true)
             }
             "release" -> {
@@ -77,27 +94,35 @@ class PcmStreamPlayer(
             sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
         )
         if (minSize <= 0) return 0
-        // ~0,5 s đệm trong loa (tối thiểu 4 lần mức min) → luồng ghi chậm chút không bị cạn.
-        val bufferSize = maxOf(minSize * 4, sampleRate * 2 / 2)
-        val newTrack = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build(),
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build(),
-            )
-            .setBufferSizeInBytes(bufferSize)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
+        // ~0,5 s đệm trong loa (tối thiểu 4 lần mức min), làm chẵn theo frame 16-bit (2 bytes).
+        val bufferSize = maxOf(minSize * 4, sampleRate * 2 / 2) and 1.inv()
+        if (bufferSize <= 0) return 0
+        val newTrack = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(bufferSize)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } catch (_: RuntimeException) {
+            return 0
+        }
         if (newTrack.state != AudioTrack.STATE_INITIALIZED) {
-            newTrack.release()
+            try {
+                newTrack.release()
+            } catch (_: Throwable) {
+            }
             return 0
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -117,17 +142,15 @@ class PcmStreamPlayer(
                 // Máy không hỗ trợ đổi tốc độ → đọc tốc độ gốc, vẫn có tiếng.
             }
         }
-        val stateLock = Any()
-        track = newTrack
-        queue.clear()
-        endRequested = false
-        val mySession = session.incrementAndGet()
-        writer = Thread({ writeLoop(newTrack, mySession, stateLock) }, "ProPlanPcmWriter").apply { start() }
+        val mySession = sessionSeq.incrementAndGet()
+        val playbackSession = PlaybackSession(mySession, newTrack)
+        active = playbackSession
+        playbackSession.writer = Thread({ writeLoop(playbackSession) }, "ProPlanPcmWriter").apply { start() }
         return mySession
     }
 
-    private fun requestFocus(): AudioFocusRequest? {
-        val am = audioManager ?: return null
+    private fun requestFocus(s: PlaybackSession): Boolean {
+        val am = audioManager ?: return true
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -138,28 +161,45 @@ class PcmStreamPlayer(
                             .build(),
                     )
                     .build()
-                am.requestAudioFocus(req)
-                req
+                val res = am.requestAudioFocus(req)
+                if (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    s.focusRequest = req
+                    s.focusGranted = true
+                    true
+                } else {
+                    false
+                }
             } else {
                 @Suppress("DEPRECATION")
-                am.requestAudioFocus(
+                val res = am.requestAudioFocus(
                     null,
                     AudioManager.STREAM_MUSIC,
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
                 )
-                null
+                if (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    s.legacyFocusGranted = true
+                    true
+                } else {
+                    false
+                }
             }
         } catch (_: RuntimeException) {
-            null
+            true
         }
     }
 
-    private fun abandonFocus(focusRequest: AudioFocusRequest?) {
+    private fun abandonFocus(s: PlaybackSession) {
         val am = audioManager ?: return
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (focusRequest != null) am.abandonAudioFocusRequest(focusRequest)
-            } else {
+                val req = s.focusRequest
+                s.focusRequest = null
+                if (s.focusGranted && req != null) {
+                    s.focusGranted = false
+                    am.abandonAudioFocusRequest(req)
+                }
+            } else if (s.legacyFocusGranted) {
+                s.legacyFocusGranted = false
                 @Suppress("DEPRECATION")
                 am.abandonAudioFocus(null)
             }
@@ -167,30 +207,49 @@ class PcmStreamPlayer(
         }
     }
 
-    private fun writeLoop(audio: AudioTrack, mySession: Int, stateLock: Any) {
+    private fun postError(s: PlaybackSession) {
+        if (s.released || s.id != sessionSeq.get()) return
+        mainHandler.post {
+            if (!s.released && s.id == sessionSeq.get()) {
+                channel.invokeMethod("onError", s.id)
+            }
+        }
+    }
+
+    private fun writeLoop(s: PlaybackSession) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        val audio = s.track
         var framesWritten = 0L
         var started = false
         var writeFailed = false
-        var focusRequest: AudioFocusRequest? = null
         try {
-            while (mySession == session.get() && !Thread.currentThread().isInterrupted) {
-                val chunk = queue.poll(POLL_MS, TimeUnit.MILLISECONDS)
+            while (!s.released && s.id == sessionSeq.get() && !Thread.currentThread().isInterrupted) {
+                val chunk = s.queue.poll(POLL_MS, TimeUnit.MILLISECONDS)
                 if (chunk == null) {
-                    if (endRequested) break
+                    if (s.endRequested) break
                     continue
                 }
                 if (chunk === END) break
                 if (!started) {
-                    synchronized(stateLock) {
-                        if (mySession != session.get() || Thread.currentThread().isInterrupted) return
-                        focusRequest = requestFocus()
-                        audio.play()
-                        started = true
+                    var denied = false
+                    synchronized(s.stateLock) {
+                        if (s.released || s.id != sessionSeq.get() || Thread.currentThread().isInterrupted) {
+                            return
+                        }
+                        if (!requestFocus(s)) {
+                            denied = true
+                        } else {
+                            audio.play()
+                            started = true
+                        }
+                    }
+                    if (denied) {
+                        writeFailed = true
+                        break
                     }
                 }
                 var offset = 0
-                while (offset < chunk.size && mySession == session.get() && !Thread.currentThread().isInterrupted) {
+                while (offset < chunk.size && !s.released && s.id == sessionSeq.get() && !Thread.currentThread().isInterrupted) {
                     val step = minOf(WRITE_SLICE_BYTES, chunk.size - offset)
                     val n = audio.write(chunk, offset, step, AudioTrack.WRITE_BLOCKING)
                     if (n < 0) {
@@ -205,17 +264,13 @@ class PcmStreamPlayer(
                 if (writeFailed) break
             }
             if (writeFailed) {
-                if (mySession == session.get()) {
-                    mainHandler.post {
-                        if (mySession == session.get()) channel.invokeMethod("onError", mySession)
-                    }
-                }
+                postError(s)
                 return
             }
             // Gọi stop() khi hết dữ liệu để Android đẩy nốt phần đệm cuối (< 500 ms) ra loa.
-            if (started && mySession == session.get() && !Thread.currentThread().isInterrupted) {
-                synchronized(stateLock) {
-                    if (mySession == session.get() && !Thread.currentThread().isInterrupted) {
+            if (started && !s.released && s.id == sessionSeq.get() && !Thread.currentThread().isInterrupted) {
+                synchronized(s.stateLock) {
+                    if (!s.released && s.id == sessionSeq.get() && !Thread.currentThread().isInterrupted) {
                         try {
                             audio.stop()
                         } catch (_: IllegalStateException) {
@@ -224,12 +279,13 @@ class PcmStreamPlayer(
                 }
                 var lastHead = -1L
                 var stalledMs = 0L
-                while (mySession == session.get() && !Thread.currentThread().isInterrupted) {
+                while (!s.released && s.id == sessionSeq.get() && !Thread.currentThread().isInterrupted) {
                     val head = audio.playbackHeadPosition.toLong() and 0xFFFFFFFFL
                     if (head >= framesWritten) break
                     if (head == lastHead) {
                         stalledMs += 20
-                        if (stalledMs >= STALL_MS) break
+                        val stallCap = if (head > 0L) ACTIVE_STALL_MS else STALL_MS
+                        if (stalledMs >= stallCap) break
                     } else {
                         lastHead = head
                         stalledMs = 0
@@ -237,45 +293,52 @@ class PcmStreamPlayer(
                     Thread.sleep(20)
                 }
             }
-            if (mySession == session.get()) {
+            if (!s.released && s.id == sessionSeq.get()) {
                 mainHandler.post {
                     // Kiểm lại trên luồng chính: release()/setup() có thể chen vào trước khi chạy.
-                    if (mySession == session.get()) channel.invokeMethod("onDrained", mySession)
+                    if (!s.released && s.id == sessionSeq.get()) {
+                        channel.invokeMethod("onDrained", s.id)
+                    }
                 }
             }
         } catch (_: InterruptedException) {
             // release() giữa chừng.
-        } catch (_: IllegalStateException) {
-            // AudioTrack đã bị dừng/nhả.
+        } catch (_: RuntimeException) {
+            // AudioTrack / HAL lỗi giữa chừng → báo ngay về Dart, tránh chờ timeout tới hếtduration+12s.
+            postError(s)
         } finally {
-            abandonFocus(focusRequest)
-            // Luôn nhả AudioTrack từ chính writer thread để không bao giờ race với write().
-            try {
-                audio.release()
-            } catch (_: Throwable) {
+            abandonFocus(s)
+            // Luôn nhả AudioTrack dưới stateLock để không bao giờ race với release()'s pause()/flush().
+            synchronized(s.stateLock) {
+                s.released = true
+                if (active === s) active = null
+                try {
+                    audio.release()
+                } catch (_: Throwable) {
+                }
             }
         }
     }
 
     fun release() {
-        session.incrementAndGet()
-        val oldWriter = writer
-        val oldTrack = track
-        writer = null
-        track = null
-        oldWriter?.interrupt()
-        queue.clear()
-        // pause()+flush() để write(WRITE_BLOCKING) thoát ngay mà không block UI thread bằng join().
-        // writeLoop().finally chịu trách nhiệm audio.release() an toàn.
-        oldTrack?.let {
+        sessionSeq.incrementAndGet()
+        val old = active ?: return
+        active = null
+        synchronized(old.stateLock) {
+            if (old.released) return
+            old.released = true
+            old.writer?.interrupt()
+            old.queue.clear()
+            // pause()+flush() để write(WRITE_BLOCKING) thoát ngay mà không block UI thread bằng join().
+            // writeLoop().finally chịu trách nhiệm audio.release() dưới cùng stateLock.
             try {
-                it.pause()
-                it.flush()
+                old.track.pause()
+                old.track.flush()
             } catch (_: IllegalStateException) {
             }
-            if (oldWriter == null) {
+            if (old.writer == null) {
                 try {
-                    it.release()
+                    old.track.release()
                 } catch (_: Throwable) {
                 }
             }
@@ -287,6 +350,7 @@ class PcmStreamPlayer(
         private const val MAX_QUEUED_CHUNKS = 512
         private const val WRITE_SLICE_BYTES = 4096
         private const val STALL_MS = 1500L
+        private const val ACTIVE_STALL_MS = 350L
         private const val POLL_MS = 50L
     }
 }

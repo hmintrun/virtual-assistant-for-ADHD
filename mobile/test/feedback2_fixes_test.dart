@@ -112,7 +112,9 @@ class _Feedback2ApiClient extends ApiClient {
     Object? data,
     String? idempotencyKey,
     bool idempotent = true,
+    Duration? sendTimeout,
     Duration? receiveTimeout,
+    CancelToken? cancelToken,
   }) async {
     calls.add((
       method: 'POST',

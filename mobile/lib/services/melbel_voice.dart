@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import 'streaming_tts_service.dart';
+import 'voice_playback_service.dart';
 
 /// Nhịp đọc chung của Melbel cho cả 3 giọng (Gemini, Edge, giọng máy).
 ///
@@ -26,5 +29,14 @@ abstract final class MelbelVoice {
       return null;
     }
     return _shared ??= StreamingTtsPlayer();
+  }
+
+  /// Đặt lại stream & cache TTS khi người dùng đăng xuất hoặc đổi tài khoản.
+  static Future<void> resetForSession() async {
+    // Hủy cả Edge và giọng máy đang chờ, kể cả trên nền tảng không có PCM.
+    await VoicePlaybackService.stopAny();
+    final streaming = _shared;
+    if (streaming == null) return;
+    await streaming.resetSession();
   }
 }

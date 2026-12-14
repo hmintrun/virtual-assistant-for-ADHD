@@ -561,13 +561,15 @@ void main() {
         final listener = _ScriptedListener(hangOnStart: true);
         final task = await screen.open(tester, listener);
         await _tapMic(tester, screen.buttonKey);
-        expect(find.text('Đang nghe…'), findsOneWidget);
+        expect(find.text('Đang mở mic…'), findsOneWidget);
+        expect(find.text('Đang nghe…'), findsNothing);
 
         await tester.pump(const Duration(seconds: 15));
         await tester.pump(kVoicePermissionPromptTimeout);
         await tester.pump();
 
         expect(find.text('Đang nghe…'), findsNothing);
+        expect(find.text('Đang mở mic…'), findsNothing);
         expect(find.text(planVoiceMicUnavailableMessage), findsOneWidget);
         expect(listener.stops, greaterThanOrEqualTo(1));
         expect(screen.handled(task), isEmpty);

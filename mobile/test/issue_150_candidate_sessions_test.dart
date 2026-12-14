@@ -107,7 +107,12 @@ void main() {
       (tester) async {
     await render(tester, [part(17, 25, 35)]);
     expect(find.text('1 phiên · 35 phút'), findsOneWidget);
-    expect(find.textContaining('Ước lượng toàn kế hoạch · 70 phút'), findsOneWidget);
+    expect(find.text('Đã xếp 35 phút trong tổng số 70 phút dự kiến.'),
+        findsOneWidget);
+    expect(find.text('Còn thiếu 35 phút trước hạn chót.'), findsOneWidget);
+    expect(find.textContaining('nghỉ giữa chặng'), findsNothing);
+    expect(find.textContaining('Ước lượng toàn kế hoạch · 70 phút'),
+        findsOneWidget);
     expect(find.text('Chưa xếp giờ'), findsOneWidget);
     expect(find.text('${date(day)} 17:25 – 18:00'), findsOneWidget);
   });
@@ -121,8 +126,20 @@ void main() {
         find.text(
             '2 phiên\n${date(day)} 18:30\n${date(day)} 23:50 – ${date(day.add(const Duration(days: 1)))} 00:10'),
         findsOneWidget);
-    expect(find.textContaining('Ước lượng toàn kế hoạch · 70 phút'), findsOneWidget);
+    expect(find.textContaining('Ước lượng toàn kế hoạch · 70 phút'),
+        findsOneWidget);
     final scheduled = tester.widget<Text>(find.text('2 phiên · 35 phút'));
     expect(scheduled.maxLines, isNull);
+  });
+
+  testWidgets('QA B3 · long session accounts for a break only once',
+      (tester) async {
+    await render(tester, [
+      {...part(17, 0, 40), 'work_seconds': 2100, 'rest_seconds': 300},
+    ]);
+    expect(find.textContaining('nghỉ giữa chặng'), findsOneWidget);
+    expect(find.text('1 phiên · 40 phút'), findsOneWidget);
+    expect(find.text('Đã xếp 40 phút trong tổng số 75 phút dự kiến.'),
+        findsOneWidget);
   });
 }

@@ -102,7 +102,7 @@ void main() {
     ));
     expect(tester.takeException(), isNull);
     expect(find.byTooltip('Tài khoản'), findsOneWidget);
-    expect(find.text('Tài khoản'), findsNothing);
+    expect(find.text('Tài khoản').hitTestable(), findsOneWidget);
     await tester.tap(find.byTooltip('Lịch'));
     expect(selected, 1);
   });
@@ -437,7 +437,7 @@ void main() {
 
     for (final label
         in const ['Hôm nay', 'Lịch', 'Thêm việc', 'Nhật ký', 'Tài khoản']) {
-      expect(find.text(label), findsNothing);
+      expect(find.text(label), findsOneWidget);
       expect(find.byTooltip(label), findsOneWidget);
     }
     await tester.tap(find.byTooltip('Lịch'));

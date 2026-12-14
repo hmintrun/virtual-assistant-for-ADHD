@@ -39,7 +39,7 @@ class _HelpScreenState extends State<HelpScreen> {
   static const _faqEntries = [
     (
       'Chuỗi tập trung (Streak) hoạt động thế nào?',
-      'Tập trung ≥ 2 phút/ngày trong 3 ngày liên tiếp để mở chuỗi & Khiên.',
+      'Mỗi ngày, tập trung ít nhất 2 phút trong một phiên rồi chọn “Hoàn thành”. Duy trì 3 ngày liên tiếp để mở chuỗi và Khiên.',
     ),
     (
       'Nếu tôi trễ giờ hẹn thì sao?',
@@ -355,7 +355,7 @@ class _HelpScreenState extends State<HelpScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Khi đang tập trung, hãy bấm nút mic rồi nói (im 4 giây là tự lưu) hoặc bấm "Gõ nhanh suy nghĩ" để cất ý tưởng chợt nảy ra. Ghi chú chữ được đồng bộ theo tài khoản, còn ghi âm chỉ lưu trên máy này. Hết phiên, bạn có thể chuyển chúng thành công việc.',
+                'Khi đang tập trung, hãy bấm nút mic rồi nói (im 4 giây là tự lưu) hoặc bấm "Gõ nhanh suy nghĩ" để cất ý tưởng chợt nảy ra. Ghi chú chữ được đồng bộ theo tài khoản, còn ghi âm chỉ lưu trên máy này. Hết phiên, chọn “Gửi ghi âm để chuyển thành chữ” để gửi tệp cho máy chủ xử lý hoặc chọn “Tự nhập công việc” trong menu của ghi âm.',
                 style: Theme.of(sheetContext).textTheme.bodyMedium?.copyWith(
                       color: palette.onSurfaceVariant,
                       height: 1.4,
@@ -810,10 +810,20 @@ class _AccountScreenState extends State<AccountScreen> {
 /// D-14. The screen is navigable without STT or Calendar APIs and shows no
 /// fabricated answer data.
 class CalendarVoiceQuestionScreen extends StatefulWidget {
-  const CalendarVoiceQuestionScreen({super.key, this.recorder, this.client});
+  const CalendarVoiceQuestionScreen({
+    super.key,
+    this.recorder,
+    this.client,
+    this.speech,
+    this.voice,
+    this.now,
+  });
 
   final Uf1VoiceRecorderService? recorder;
   final ApiClient? client;
+  final OnDeviceSpeechService? speech;
+  final VoicePlaybackService? voice;
+  final DateTime Function()? now;
 
   @override
   State<CalendarVoiceQuestionScreen> createState() =>
@@ -823,7 +833,7 @@ class CalendarVoiceQuestionScreen extends StatefulWidget {
 class _CalendarVoiceQuestionScreenState
     extends State<CalendarVoiceQuestionScreen> with WidgetsBindingObserver {
   final _controller = TextEditingController();
-  final _speech = OnDeviceSpeechService();
+  late final _speech = widget.speech ?? OnDeviceSpeechService();
   late final _schedule = ScheduleService(widget.client ?? ApiClient());
   late final _stt = TwoTierSttService.fromVoiceService(
     VoiceTranscriptionService(api: widget.client),
@@ -837,10 +847,15 @@ class _CalendarVoiceQuestionScreenState
   bool _transcribing = false;
   bool _useOnDevice = false;
   bool _speaking = false;
+  bool _heardInCurrentTurn = false;
   String? _hint;
+  late final _routeCover = MelbelRouteCoverSubscription(_pauseVoiceForOverlay);
 
-  VoicePlaybackService _ensureVoice() => _voice ??=
-      VoicePlaybackService(cache: kIsWeb ? MemoryTtsAudioCache() : null);
+  VoicePlaybackService _ensureVoice() => _voice ??= widget.voice ??
+      VoicePlaybackService(
+        api: widget.client,
+        cache: kIsWeb ? MemoryTtsAudioCache() : null,
+      );
 
   int _micTurn = 0;
   int _speakTurn = 0;
@@ -852,14 +867,17 @@ class _CalendarVoiceQuestionScreenState
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.paused && state != AppLifecycleState.detached) {
-      return;
-    }
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeCover.bind(ModalRoute.of(context));
+  }
+
+  void _pauseVoiceForOverlay() {
     ++_micTurn;
+    _heardInCurrentTurn = false;
     unawaited(_stopPlaybackIfAny());
     _stt.cancel();
-    unawaited(_speech.cancel());
+    unawaited(_speech.cancel().catchError((_) {}));
     unawaited(_recorder?.cancel().catchError((_) {}));
     if (mounted && (_listening || _transcribing || _starting)) {
       setState(() {
@@ -868,13 +886,26 @@ class _CalendarVoiceQuestionScreenState
         _transcribing = false;
         _hint = 'Đã dừng mic. Bạn chạm để nói lại nhé.';
       });
+    } else {
+      _starting = false;
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.hidden &&
+        state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    _pauseVoiceForOverlay();
   }
 
   @override
   void dispose() {
     ++_micTurn;
     WidgetsBinding.instance.removeObserver(this);
+    _routeCover.dispose();
     _stt.cancel();
     if (_voice != null) {
       unawaited(_voice!.dispose().catchError((_) {}));
@@ -889,27 +920,28 @@ class _CalendarVoiceQuestionScreenState
 
   Future<void> _stopPlaybackIfAny() async {
     _speakTurn++;
-    if (_voice != null) {
-      await _voice!.stop();
-    }
     if (mounted && _speaking) {
       setState(() => _speaking = false);
     }
+    await _voice?.stop();
   }
 
   Future<void> _toggleMic() async {
     if (_starting || _transcribing) return;
     final turn = _listening ? _micTurn : ++_micTurn;
     bool current() => mounted && turn == _micTurn;
-    _starting = true;
-    try {
-      await _stopPlaybackIfAny();
-    } finally {
-      _starting = false;
+    if (!_listening) {
+      setState(() => _starting = true);
+      try {
+        await _stopPlaybackIfAny();
+      } finally {
+        if (current()) setState(() => _starting = false);
+      }
+      if (!current()) return;
     }
-    if (!current()) return;
 
     final useNative = !kIsWeb &&
+        widget.speech == null &&
         defaultTargetPlatform == TargetPlatform.android &&
         !_useOnDevice;
     if (useNative) {
@@ -965,8 +997,7 @@ class _CalendarVoiceQuestionScreenState
             });
           }
         } finally {
-          // Đổi app làm tăng _micTurn, nhưng lượt cũ vẫn phải mở khóa nút mic.
-          if (mounted) setState(() => _starting = false);
+          if (current()) setState(() => _starting = false);
         }
         return;
       }
@@ -1000,7 +1031,7 @@ class _CalendarVoiceQuestionScreenState
           });
         }
       } finally {
-        if (mounted) setState(() => _starting = false);
+        if (current()) setState(() => _starting = false);
       }
       return;
     }
@@ -1012,23 +1043,31 @@ class _CalendarVoiceQuestionScreenState
       });
       try {
         await _speech.stop();
-        if (mounted && _controller.text.trim().isNotEmpty) {
-          _lookup();
+        if (current() &&
+            _heardInCurrentTurn &&
+            _controller.text.trim().isNotEmpty) {
+          _lookup(spoken: true);
         }
       } catch (_) {
-        if (mounted) setState(() => _hint = 'Bạn có thể nhập bằng chữ.');
+        if (current()) setState(() => _hint = 'Bạn có thể nhập bằng chữ.');
       } finally {
-        if (mounted) setState(() => _starting = false);
+        _heardInCurrentTurn = false;
+        if (current()) setState(() => _starting = false);
       }
       return;
     }
+    _heardInCurrentTurn = false;
     setState(() {
       _starting = true;
-      _listening = true;
+      _listening = false;
       _hint = null;
     });
+    // Máy có thể trả kết quả hoặc báo lỗi trước khi start() hoàn tất.
+    var ended = false;
     void done([String? hint]) {
-      if (!current()) return;
+      if (ended || !current()) return;
+      ended = true;
+      _heardInCurrentTurn = false;
       setState(() {
         _listening = false;
         _hint = hint;
@@ -1038,30 +1077,40 @@ class _CalendarVoiceQuestionScreenState
     try {
       final started = await _speech.start(
         onWords: (words, isFinal) {
-          if (!current() || !_listening) return;
+          if (ended || !current() || (!_starting && !_listening)) return;
+          if (words.trim().isEmpty) {
+            if (isFinal) done('Chưa nghe rõ. Kiểm tra câu hỏi rồi bấm gửi nhé.');
+            return;
+          }
+          _heardInCurrentTurn = true;
           setState(() => _controller.text = words);
-          if (isFinal && words.trim().isNotEmpty) {
+          if (isFinal) {
             done();
-            _lookup();
+            _lookup(spoken: true);
           }
         },
         onError: (_) =>
             done('Chưa nhận được giọng nói. Bạn có thể nhập bằng chữ.'),
         onDone: () {
-          if (!current() || !_listening) return;
-          if (_controller.text.trim().isNotEmpty) {
+          if (ended || !current() || (!_starting && !_listening)) return;
+          if (_heardInCurrentTurn && _controller.text.trim().isNotEmpty) {
             done();
-            _lookup();
+            _lookup(spoken: true);
           } else {
             done('Chưa nghe rõ. Kiểm tra câu hỏi rồi bấm gửi nhé.');
           }
         },
       );
-      if (!started) done('Chưa bật được mic. Bạn có thể nhập bằng chữ.');
+      if (!current() || ended) return;
+      if (started) {
+        setState(() => _listening = true);
+      } else {
+        done('Chưa bật được mic. Bạn có thể nhập bằng chữ.');
+      }
     } catch (_) {
       done('Chưa bật được mic. Bạn có thể nhập bằng chữ.');
     } finally {
-      if (mounted) setState(() => _starting = false);
+      if (current()) setState(() => _starting = false);
     }
   }
 
@@ -1084,7 +1133,7 @@ class _CalendarVoiceQuestionScreenState
       if (transcript.lowConfidence) {
         setState(() => _hint = 'Kiểm tra câu hỏi rồi bấm gửi nhé.');
       } else if (transcript.text.trim().isNotEmpty) {
-        _lookup();
+        _lookup(spoken: true);
       }
     } on SttCancelled {
       if (current()) setState(() => _hint = null);
@@ -1110,28 +1159,18 @@ class _CalendarVoiceQuestionScreenState
     }
   }
 
-  Future<void> _speakSessionsSummary(
-    BuildContext context,
-    List<Map<String, dynamic>> sessions,
-  ) async {
-    if (_listening || _starting || _transcribing) return;
+  Future<void> _speakAnswer(String answer) async {
+    if (_listening || ModalRoute.of(context)?.isCurrent != true) return;
     if (_speaking || (_voice?.isSpeaking ?? false)) {
       await _stopPlaybackIfAny();
       return;
     }
-    if (sessions.isEmpty) return;
-    final first = sessions.first;
-    final firstTitle =
-        (first['step_title'] as String?)?.trim().isNotEmpty == true
-            ? (first['step_title'] as String).trim()
-            : 'phiên tập trung';
-    final firstStart = _time(context, first['scheduled_start']);
-    final summary =
-        'Ngày này bạn có ${sessions.length} phiên trong lịch. Phiên đầu tiên là $firstTitle lúc $firstStart.';
     final speakTurn = ++_speakTurn;
     setState(() => _speaking = true);
     try {
-      await _ensureVoice().speakText(summary);
+      await _ensureVoice().speakText(answer);
+    } catch (_) {
+      // The text and replay button remain available if playback fails.
     } finally {
       if (mounted && speakTurn == _speakTurn) {
         setState(() => _speaking = false);
@@ -1139,10 +1178,76 @@ class _CalendarVoiceQuestionScreenState
     }
   }
 
-  void _lookup() {
+  DateTime get _now => widget.now?.call() ?? DateTime.now();
+
+  String _answer(DateTime day, List<Map<String, dynamic>> sessions) {
+    final today = DateUtils.dateOnly(_now);
+    final isToday = day == today;
+    final label = isToday
+        ? 'Hôm nay'
+        : day == DateTime(today.year, today.month, today.day + 1)
+            ? 'Ngày mai'
+            : 'Ngày ${day.day} tháng ${day.month}';
+    final verb = isToday ? 'còn' : 'có';
+    if (sessions.isEmpty) return '$label bạn không $verb phiên nào.';
+    final count = '$label bạn $verb ${sessions.length} phiên.';
+    final first = sessions.first;
+    final title = first['step_title']?.toString().trim() ?? '';
+    final start = _time(context, first['scheduled_start']);
+    return '$count ${title.isEmpty ? 'Phiên đầu tiên' : title} lúc $start.';
+  }
+
+  Future<List<Map<String, dynamic>>> _loadDay(DateTime day, int? speechTurn) async {
+    final rows = await _schedule.loadSessions(
+      day,
+      DateTime(day.year, day.month, day.day + 1),
+      includeTitles: true,
+    );
+    if (!mounted) return const [];
+    final now = _now;
+    final historical = day.isBefore(DateUtils.dateOnly(now));
+    final focus = context.read<FocusProvider?>();
+    final hiddenId = focus != null &&
+            (focus.stage == FocusStage.ended || focus.isActiveRun)
+        ? focus.session?.sessionId
+        : null;
+    DateTime? parse(Object? value) =>
+        value is String ? DateTime.tryParse(value)?.toLocal() : null;
+    final ids = <String>{};
+    final sessions = rows.where((row) {
+      final start = parse(row['scheduled_start']);
+      final end = parse(row['scheduled_end']);
+      if (start == null ||
+          end == null ||
+          !end.isAfter(start) ||
+          !DateUtils.isSameDay(start, day)) {
+        return false;
+      }
+      // As on Home, a replaced or already finished slot isn't upcoming.
+      if (historical) {
+        if (const {'cancelled', 'canceled', 'skipped'}.contains(row['status'])) {
+          return false;
+        }
+      } else if (row['status'] != 'scheduled' || !end.isAfter(now) ||
+          (hiddenId != null && row['session_id'] == hiddenId)) {
+        return false;
+      }
+      final id = row['session_id']?.toString();
+      return id == null || id.isEmpty || ids.add(id);
+    }).toList()
+      ..sort((a, b) => parse(a['scheduled_start'])!
+          .compareTo(parse(b['scheduled_start'])!));
+    if (speechTurn == _speakTurn) {
+      unawaited(_speakAnswer(_answer(day, sessions)));
+    }
+    return sessions;
+  }
+
+  void _lookup({bool spoken = false}) {
     unawaited(_stopPlaybackIfAny());
     final query = _controller.text.toLowerCase();
-    final now = DateTime.now();
+    final now = _now;
+    final readAnswer = spoken || query.contains('?') || query.contains('phiên');
     final offset = query.contains('ngày kia')
         ? 2
         : query.contains('ngày mai')
@@ -1152,11 +1257,20 @@ class _CalendarVoiceQuestionScreenState
                 : null;
     final date =
         RegExp(r'\b(\d{1,2})/(\d{1,2})(?:/(\d{4}))?\b').firstMatch(query);
+    final naturalDate = RegExp(
+      r'(?:ngày\s+)?(\d{1,2})\s+tháng\s+(\d{1,2})(?:\s+năm\s+(\d{4}))?(?=\s|$|[,.?!])',
+    ).firstMatch(query);
     DateTime? day;
     if (date != null) {
       final d = int.parse(date[1]!);
       final m = int.parse(date[2]!);
       final parsed = DateTime(int.tryParse(date[3] ?? '') ?? now.year, m, d);
+      if (parsed.day == d && parsed.month == m) day = parsed;
+    } else if (naturalDate != null) {
+      final d = int.parse(naturalDate[1]!);
+      final m = int.parse(naturalDate[2]!);
+      final parsed =
+          DateTime(int.tryParse(naturalDate[3] ?? '') ?? now.year, m, d);
       if (parsed.day == d && parsed.month == m) day = parsed;
     } else if (offset != null) {
       day = DateTime(now.year, now.month, now.day + offset);
@@ -1168,9 +1282,9 @@ class _CalendarVoiceQuestionScreenState
       _queriedDay = day;
       _result = day == null
           ? null
-          : _schedule.loadSessions(
-              day, DateTime(day.year, day.month, day.day + 1),
-              includeTitles: true);
+          : _loadDay(day, readAnswer ? _speakTurn : null);
+      // A quick second question may replace this future before the next frame.
+      _result?.ignore();
     });
   }
 
@@ -1274,7 +1388,9 @@ class _CalendarVoiceQuestionScreenState
                             ? 'Đang chuyển giọng nói…'
                             : _listening
                                 ? 'Đang nghe · tự dừng khi bạn nói xong'
-                                : 'Chạm để hỏi lịch',
+                                : _starting
+                                    ? 'Đang mở micro…'
+                                    : 'Chạm để hỏi lịch',
                         style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w700,
                           color: palette.onSurface,
@@ -1300,7 +1416,7 @@ class _CalendarVoiceQuestionScreenState
                           ])
                             ActionChip(
                               label: Text(quick),
-                              onPressed: _listening || _transcribing
+                              onPressed: _listening || _transcribing || _starting
                                   ? null
                                   : () {
                                       _controller.text = quick;
@@ -1313,7 +1429,7 @@ class _CalendarVoiceQuestionScreenState
                               size: 16,
                             ),
                             label: const Text('Chọn ngày'),
-                            onPressed: _listening || _transcribing
+                            onPressed: _listening || _transcribing || _starting
                                 ? null
                                 : () async {
                                     unawaited(_stopPlaybackIfAny());
@@ -1348,7 +1464,7 @@ class _CalendarVoiceQuestionScreenState
                       const SizedBox(height: 12),
                       TextField(
                         controller: _controller,
-                        enabled: !_listening && !_transcribing,
+                        enabled: !_listening && !_transcribing && !_starting,
                         decoration: const InputDecoration(
                           labelText: 'Hỏi lịch theo ngày',
                           hintText: 'Ngày mai tôi có lịch lúc mấy giờ?',
@@ -1357,21 +1473,26 @@ class _CalendarVoiceQuestionScreenState
                         onSubmitted: (_) {
                           if (!_listening &&
                               !_transcribing &&
+                              !_starting &&
                               _controller.text.trim().isNotEmpty) {
                             _lookup();
                           }
                         },
-                        onChanged: (_) => setState(() {
-                          _result = null;
-                          _queriedDay = null;
-                          _hint = null;
-                        }),
+                        onChanged: (_) {
+                          unawaited(_stopPlaybackIfAny());
+                          setState(() {
+                            _result = null;
+                            _queriedDay = null;
+                            _hint = null;
+                          });
+                        },
                       ),
                       const SizedBox(height: 14),
                       PrimaryCta(
                         label: 'Xem lịch ngày này',
                         onPressed: _listening ||
                                 _transcribing ||
+                                _starting ||
                                 _controller.text.trim().isEmpty
                             ? null
                             : _lookup,
@@ -1434,28 +1555,8 @@ class _CalendarVoiceQuestionScreenState
                   }
                   final sessions = snapshot.data ?? const [];
                   final queriedDay = _queriedDay;
-                  if (sessions.isEmpty) {
-                    return MelbelCard(
-                      color: MelbelCalmSurface.warmCard(isDark),
-                      elevated: false,
-                      flatSpecShadow: false,
-                      borderRadius: MelbelMetrics.cardRadius,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (queriedDay != null) ...[
-                            MelbelStatusPill(
-                              label: _dayBadgeText(queriedDay),
-                              icon: Icons.calendar_today_rounded,
-                              tone: MelbelCardTone.sage,
-                            ),
-                            const SizedBox(height: 8),
-                          ],
-                          const Text('Ngày này chưa có phiên trong lịch.'),
-                        ],
-                      ),
-                    );
-                  }
+                  if (queriedDay == null) return const SizedBox.shrink();
+                  final answer = _answer(queriedDay, sessions);
                   return MelbelCard(
                     color: MelbelCalmSurface.warmCard(isDark),
                     elevated: false,
@@ -1465,15 +1566,18 @@ class _CalendarVoiceQuestionScreenState
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (queriedDay != null)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-                            child: MelbelStatusPill(
-                              label: _dayBadgeText(queriedDay),
-                              icon: Icons.calendar_today_rounded,
-                              tone: MelbelCardTone.sage,
-                            ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                          child: MelbelStatusPill(
+                            label: _dayBadgeText(queriedDay),
+                            icon: Icons.calendar_today_rounded,
+                            tone: MelbelCardTone.sage,
                           ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                          child: Text(answer, style: theme.textTheme.titleMedium),
+                        ),
                         for (final session in sessions)
                           ListTile(
                             leading: Container(
@@ -1505,8 +1609,9 @@ class _CalendarVoiceQuestionScreenState
                           child: Align(
                             alignment: Alignment.centerRight,
                             child: TextButton.icon(
-                              onPressed: () =>
-                                  _speakSessionsSummary(context, sessions),
+                              onPressed: _starting || _listening || _transcribing
+                                  ? null
+                                  : () => _speakAnswer(answer),
                               icon: Icon(
                                 _speaking
                                     ? Icons.volume_off_rounded

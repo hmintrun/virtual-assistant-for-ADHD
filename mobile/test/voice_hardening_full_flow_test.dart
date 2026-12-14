@@ -761,7 +761,7 @@ void main() {
     expect(fake.stopCalls, 1);
   });
 
-  test('FocusProvider clears _isRecording on endEarly and Work->Break transition',
+  test('Early end cancels an unfinished recording even when awaiting check-in',
       () async {
     final clock = FakeClock(DateTime.utc(2026, 12, 14, 10));
     final rec = _ProbeFocusRecorder();
@@ -804,7 +804,9 @@ void main() {
 
     await focus.endEarly();
     expect(focus.isRecording, isFalse);
-    expect(rec.cancels, greaterThanOrEqualTo(1));
+    expect(rec.cancels, 1);
+    expect(rec.stops, 0);
+    expect(rec.active, isFalse);
   });
 
   testWidgets(

@@ -52,6 +52,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     ApiSession.current = ApiSession('test_owner', token: 'valid_test_token');
   });
 
@@ -383,6 +384,60 @@ void main() {
   });
 
   group('Test Case 3: Crash Recovery Sequence (TD-B4)', () {
+    for (final entry in [
+      (age: 301, native: FocusRecoveryState.running, expired: true),
+      (age: 120, native: FocusRecoveryState.running, expired: false),
+      (age: 120, native: FocusRecoveryState.checkInExpired, expired: false),
+      (age: 301, native: FocusRecoveryState.awaitingCheckIn, expired: true),
+    ]) {
+      test('Ignore ${entry.native.name} snapshot from another run at +${entry.age}s', () async {
+        final now = DateTime.now().toUtc();
+        final end = now.subtract(Duration(seconds: entry.age));
+        final nativeEnd = switch (entry.native) {
+          FocusRecoveryState.running => now.add(const Duration(minutes: 25)),
+          FocusRecoveryState.checkInExpired => now.subtract(const Duration(minutes: 8)),
+          _ => now.subtract(const Duration(minutes: 1)),
+        };
+        final repository = InMemoryRunRepository();
+        final session = FocusSessionInfo(
+          sessionId: 'current-session',
+          scheduleRevision: 1,
+          taskTitle: 'Việc hiện tại',
+          stepTitle: 'Đọc tài liệu',
+          scheduledStart: end.subtract(const Duration(minutes: 25)),
+          scheduledEnd: end,
+          workSeconds: 1500,
+          restSeconds: 0,
+          microTaskText: 'Mở tài liệu',
+          segments: const [],
+        );
+        await repository.saveActiveRun({
+          'session': session.toJson(),
+          'server_run': {
+            'run_id': 'current-run',
+            'device_id': 'device',
+            'run_revision': 1,
+          },
+          'run_ends_at': end.toIso8601String(),
+          'stage': 'active',
+        });
+        final provider = FocusProvider(
+          repository: repository,
+          nativeRecoveryChecker: NativeRecoveryChecker.fromCallback(
+            () async => FocusRecovery(
+              entry.native,
+              runId: 'other-run',
+              endsAt: nativeEnd,
+            ),
+          ),
+        );
+        addTearDown(provider.dispose);
+        await provider.restore();
+        expect(provider.checkInExpired, entry.expired);
+        expect(provider.awaitingCheckIn, !entry.expired);
+      });
+    }
+
     test('Restore checks checkInExpired (>= 300s) BEFORE runEndedWhileClosed', () async {
       final now = DateTime.now();
       final runEndedAt = now.subtract(const Duration(seconds: 301)); // 301s ago (> 300s)

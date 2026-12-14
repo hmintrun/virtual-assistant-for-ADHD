@@ -16,6 +16,10 @@ class _VoiceSummaryTask extends TaskProvider {
   _VoiceSummaryTask();
 
   bool withDeadline = false;
+  String? rawInput;
+
+  @override
+  String get inputText => rawInput ?? super.inputText;
   bool readyToPlan = false;
   int revision = 1;
   int confirms = 0;
@@ -284,6 +288,48 @@ void main() {
   });
 
   group('TaskSummaryScreen — giọng Melbel', () {
+    testWidgets('TN-06 chỉ gợi ý giờ bắt đầu, đợi chọn giờ kết thúc',
+        (tester) async {
+      final task = _VoiceSummaryTask()
+        ..rawInput = 'Ngày mai tôi muốn học lúc 22h30, khoảng một tiếng.';
+      final speaker = _FakeSpeaker();
+      await _open(tester, task, speaker, _FakeListener());
+      expect(speaker.spoken.single, contains('22 giờ 30 ngày mai'));
+      expect(speaker.spoken.single, contains('Bạn rảnh đến mấy giờ?'));
+      expect(speaker.spoken.single, isNot(contains('23 giờ 30')));
+      expect(find.textContaining('Bạn rảnh đến mấy giờ?'), findsOneWidget);
+      await tester.tap(find.text('Thêm khung giờ'));
+      await tester.pumpAndSettle();
+      expect(find.text('22:30'), findsOneWidget);
+      expect(find.text('––:––'), findsOneWidget);
+      expect(find.text('Chọn giờ kết thúc để thêm khung giờ.'), findsOneWidget);
+      expect(task.availabilitySlots, isEmpty);
+      await tester.tap(find.byKey(const ValueKey('availability-step-plus-1h')));
+      await tester.pumpAndSettle();
+      expect(find.text('23:30'), findsOneWidget);
+      expect(task.availabilitySlots, isEmpty);
+      Navigator.pop(tester.element(find.text('23:30')));
+      await tester.pumpAndSettle();
+      expect(task.availabilitySlots, isEmpty);
+    });
+    for (final words in ['Tạo phương án', 'Dời hạn sang ngày mai']) {
+      testWidgets('Bỏ câu nói khi bản nháp đã đổi phiên bản: $words',
+          (tester) async {
+        final task = _VoiceSummaryTask()
+          ..readyToPlan = true
+          ..withDeadline = true;
+        final listener = _FakeListener();
+        await _open(tester, task, _FakeSpeaker(), listener);
+        await _startSummaryMic(tester);
+        task.revision++;
+        listener.say(words);
+        await tester.pump();
+        expect(task.messages, isEmpty);
+        expect(task.confirms, 0);
+        expect(task.generations, 0);
+        expect(find.text('Đang nghe…'), findsNothing);
+      });
+    }
     testWidgets('Summary stops on a mic tap and cancels an abandoned turn',
         (tester) async {
       final task = _VoiceSummaryTask();

@@ -581,6 +581,7 @@ class FocusThoughtTile extends StatelessWidget {
     required this.onPlay,
     required this.onDelete,
     this.onConvert,
+    this.onTranscribe,
     super.key,
   });
 
@@ -589,6 +590,7 @@ class FocusThoughtTile extends StatelessWidget {
   final VoidCallback? onPlay;
   final VoidCallback onDelete;
   final VoidCallback? onConvert;
+  final VoidCallback? onTranscribe;
 
   @override
   Widget build(BuildContext context) {
@@ -611,9 +613,9 @@ class FocusThoughtTile extends StatelessWidget {
         isDark ? palette.sageSoft : const Color(0xFFF0DEFC);
     final lilacInk =
         isDark ? palette.accentInk : const Color(0xFF7040B5);
-    final (badgeBg, badgeFg) = (thought.id.hashCode.abs() % 2 == 0)
-        ? (goldTint, goldInk)
-        : (lilacTint, lilacInk);
+    final (badgeBg, badgeFg) = thought.isAudio
+        ? (lilacTint, lilacInk)
+        : (goldTint, goldInk);
     const noteIcon = Icons.inbox_outlined;
 
     return DecoratedBox(
@@ -747,7 +749,8 @@ class FocusThoughtTile extends StatelessWidget {
                     const SizedBox(height: 6),
                     Material(
                       color: badgeBg,
-                      shape: StadiumBorder(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
                         side: MediaQuery.highContrastOf(context)
                             ? BorderSide(
                                 color: context.melbel.controlOutline,
@@ -757,14 +760,18 @@ class FocusThoughtTile extends StatelessWidget {
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: InkWell(
-                        onTap: onConvert,
-                        child: Padding(
+                        onTap: onTranscribe ?? onConvert,
+                        child: Container(
+                          constraints: const BoxConstraints(minHeight: 48),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 13,
-                            vertical: 5,
+                            vertical: 12,
                           ),
                           child: Text(
-                            'Tạo công việc →',
+                            onTranscribe == null
+                                ? 'Tạo công việc →'
+                                : 'Gửi ghi âm để chuyển thành chữ →',
+                            textAlign: TextAlign.center,
                             style: text.labelMedium?.copyWith(
                               fontSize: 14,
                               color: badgeFg,
@@ -796,13 +803,17 @@ class FocusThoughtTile extends StatelessWidget {
                       },
                       itemBuilder: (_) => [
                         if (onConvert != null)
-                          const PopupMenuItem<String>(
+                          PopupMenuItem<String>(
                             value: 'convert',
                             child: Row(
                               children: [
-                                Icon(Icons.playlist_add_rounded, size: 18),
-                                SizedBox(width: 8),
-                                Text('Tạo việc từ suy nghĩ'),
+                                const Icon(Icons.playlist_add_rounded, size: 18),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: Text(onTranscribe == null
+                                      ? 'Tạo việc từ suy nghĩ'
+                                      : 'Tự nhập công việc'),
+                                ),
                               ],
                             ),
                           ),
