@@ -171,6 +171,12 @@ class Settings(BaseSettings):
     VOICE_TTS_CACHE_SIZE: int = Field(default=64, ge=0, le=512)
     # Edge-TTS ~0,6s/câu nhưng có đợt chậm 4–10s → sau mốc này gửi thêm 1 request song song (0 = tắt).
     VOICE_TTS_HEDGE_DELAY_SECONDS: float = Field(default=1.2, ge=0.0, le=10.0)
+    # Số lần thử nội bộ của Edge khi tắt hedge; khi bật hedge luôn khóa về 1 để tránh nhân 2x2=4 lượt lỗi.
+    VOICE_TTS_EDGE_MAX_ATTEMPTS: int = Field(default=2, ge=1, le=3)
+    # Circuit breaker riêng cho Edge-TTS: mở cầu dao sau N lỗi liên tiếp để trả 503 nhanh thay vì treo 6–10s.
+    VOICE_TTS_FAILURE_THRESHOLD: int = Field(default=2, ge=1, le=20)
+    VOICE_TTS_COOLDOWN_SECONDS: float = Field(default=30.0, ge=0.0, le=600.0)
+    VOICE_TTS_MAX_COOLDOWN_SECONDS: float = Field(default=120.0, ge=0.0, le=1800.0)
     # Tổng hợp sẵn các câu hỏi Check-in UF5 (mẫu cố định, không gọi LLM) khi server khởi động.
     VOICE_TTS_PREWARM: bool = True
     # Gemini TTS stream (UF2 Melbel đọc kế hoạch): giọng tự nhiên, phát sau ~1–2s nhờ stream.
@@ -185,6 +191,10 @@ class Settings(BaseSettings):
     GEMINI_TTS_FIRST_CHUNK_TIMEOUT_SECONDS: float = Field(default=4.0, gt=0.0, le=30.0)
     GEMINI_TTS_TOTAL_TIMEOUT_SECONDS: float = Field(default=40.0, gt=0.0, le=120.0)
     GEMINI_TTS_CACHE_SIZE: int = Field(default=32, ge=0, le=256)
+    # Circuit breaker riêng cho Gemini TTS: gặp 429/401/403 tạm ngưng gọi mới ngay, ưu tiên cache và thử lại có kiểm soát.
+    GEMINI_TTS_COOLDOWN_SECONDS: float = Field(default=60.0, ge=0.0, le=3600.0)
+    GEMINI_TTS_MAX_COOLDOWN_SECONDS: float = Field(default=300.0, ge=0.0, le=3600.0)
+    GEMINI_TTS_FAILURE_THRESHOLD: int = Field(default=3, ge=1, le=20)
 
     # UF1: trần cơ sở, ưu tiên Gemini và mốc hedge là ba giới hạn riêng.
     UF1_AUDIO_NATIVE_ENABLED: bool = False

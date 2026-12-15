@@ -193,3 +193,203 @@ async def test_hedge_consumes_sibling_exception_on_same_tick_win() -> None:
         assert not loop_errors
     finally:
         loop.set_exception_handler(prev_handler)
+
+
+@pytest.mark.asyncio
+async def test_build_tts_service_limits_edge_internal_retries_when_hedged(monkeypatch) -> None:
+    """Khi bật hedge song song, mỗi nhánh Edge chỉ thử 1 lần để tránh nhân 2x2=4 lần NoAudioReceived."""
+    from app.services.voice_service import EdgeTtsProvider
+
+    hedged_cfg = Settings(_env_file=None, VOICE_TTS_PROVIDER="edge_tts", VOICE_TTS_HEDGE_DELAY_SECONDS=1.2)
+    hedged_svc = build_tts_service(hedged_cfg)
+    assert isinstance(hedged_svc._provider, EdgeTtsProvider)
+    assert hedged_svc._provider._max_attempts == 1
+
+    unhedged_cfg = Settings(_env_file=None, VOICE_TTS_PROVIDER="edge_tts", VOICE_TTS_HEDGE_DELAY_SECONDS=0.0)
+    unhedged_svc = build_tts_service(unhedged_cfg)
+    assert isinstance(unhedged_svc._provider, EdgeTtsProvider)
+    assert unhedged_svc._provider._max_attempts == 2
+
+    # Mô phỏng Edge chậm > hedge_delay rồi ném NoAudioReceived: tối đa 2 lần gọi tổng (không còn 4 lần)
+    class NoAudioReceived(Exception):
+        pass
+
+    stream_calls = 0
+
+    class _SlowFailingCommunicate:
+        def __init__(self, text: str, voice: str, receive_timeout: int = 15) -> None:
+            del text, voice, receive_timeout
+
+        async def stream(self):  # type: ignore[no-untyped-def]
+            nonlocal stream_calls
+            stream_calls += 1
+            await asyncio.sleep(0.06)
+            raise NoAudioReceived("No audio was received")
+            if False:  # pragma: no cover
+                yield {}
+
+    monkeypatch.setattr("app.services.voice_service.edge_tts.Communicate", _SlowFailingCommunicate)
+    fast_hedged_cfg = Settings(
+        _env_file=None,
+        VOICE_TTS_PROVIDER="edge_tts",
+        VOICE_TTS_HEDGE_DELAY_SECONDS=0.02,
+        VOICE_TTS_TIMEOUT_SECONDS=2.0,
+    )
+    svc = build_tts_service(fast_hedged_cfg)
+    with pytest.raises(TtsError) as exc_info:
+        await svc.synthesize("Kiểm tra không nhân đôi retry")
+    assert exc_info.value.code == TtsErrorCode.EMPTY_AUDIO
+    assert stream_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_edge_circuit_breaker_opens_serves_cache_skips_hedge_on_probe_and_recovers() -> None:
+    """Sau N lỗi liên tiếp: Edge mở cầu dao, ưu tiên cache, probe phục hồi chỉ gửi 1 request không hedge."""
+    now = [200.0]
+    provider = _ScriptedProvider(
+        [
+            (0.0, b"cached-ok"),
+            (0.0, TtsError(TtsErrorCode.EMPTY_AUDIO, "NoAudioReceived")),
+            (0.0, TtsError(TtsErrorCode.EMPTY_AUDIO, "NoAudioReceived")),
+            # Probe phục hồi chậm hơn hedge_delay (0.08 > 0.02) nhưng không được bắn thêm hedge
+            (0.08, b"probe-recovered"),
+        ]
+    )
+    svc = TtsService(
+        provider,
+        timeout_seconds=2.0,
+        hedge_delay_seconds=0.02,
+        failure_threshold=2,
+        cooldown_seconds=30.0,
+        max_cooldown_seconds=120.0,
+        clock=lambda: now[0],
+    )
+
+    first = await svc.synthesize("Câu có cache")
+    assert first.audio_bytes == b"cached-ok"
+    assert provider.calls == 1
+
+    # 2 lỗi liên tiếp -> mở cầu dao Edge
+    for idx in range(2):
+        with pytest.raises(TtsError) as err:
+            await svc.synthesize(f"Câu lỗi {idx}")
+        assert err.value.code == TtsErrorCode.EMPTY_AUDIO
+    assert provider.calls == 3
+    assert svc.health_snapshot()["state"] == "open"
+    assert svc.health_snapshot()["cooldown_remaining_s"] == pytest.approx(30.0)
+
+    # Request mới fail-fast (<1ms), không gọi thêm provider
+    with pytest.raises(TtsError) as blocked:
+        await svc.synthesize("Câu bị chặn nhanh")
+    assert blocked.value.code == TtsErrorCode.PROVIDER_UNAVAILABLE
+    assert blocked.value.detail == "circuit_open:NoAudioReceived"
+    assert provider.calls == 3
+
+    # Câu trong cache vẫn trả 200
+    hit = await svc.synthesize("Câu có cache")
+    assert hit.cached is True
+    assert hit.audio_bytes == b"cached-ok"
+    assert provider.calls == 3
+
+    # Hết 30s -> probe half-open thành công mà không bắn hedge song song
+    now[0] += 30.0
+    recovered = await svc.synthesize("Câu phục hồi Edge")
+    assert recovered.audio_bytes == b"probe-recovered"
+    assert provider.calls == 4
+    assert svc.hedges_started == 0
+    assert svc.health_snapshot()["state"] == "closed"
+    assert svc.health_snapshot()["healthy"] is True
+
+
+@pytest.mark.asyncio
+async def test_edge_prewarm_stops_early_when_circuit_opens() -> None:
+    """Prewarm dừng sớm ngay khi Edge mở cầu dao thay vì lặp qua toàn bộ câu mẫu."""
+    provider = _ScriptedProvider([(0.0, TtsError(TtsErrorCode.EMPTY_AUDIO, "NoAudioReceived"))])
+    svc = TtsService(
+        provider,
+        timeout_seconds=1.0,
+        hedge_delay_seconds=0.0,
+        failure_threshold=2,
+        cooldown_seconds=30.0,
+    )
+    ready = await svc.prewarm(["Câu 1", "Câu 2", "Câu 3", "Câu 4", "Câu 5"])
+    assert ready == 0
+    assert provider.calls == 2
+    assert svc.health_snapshot()["state"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_provider_health_tracked_independently_for_gemini_and_edge() -> None:
+    """Lỗi 429 của Gemini TTS và lỗi NoAudio của Edge TTS được theo dõi tách biệt hoàn toàn."""
+    from types import SimpleNamespace
+
+    from app.services.voice_service import GeminiTtsStreamer
+
+    class _FailingGeminiModels:
+        async def generate_content_stream(self, **kwargs):
+            del kwargs
+            raise type("ClientError", (Exception,), {"code": 429})()
+
+    gemini = GeminiTtsStreamer(
+        api_key="fake",
+        model="gemini-3.8-flash-lite-tts",
+        voice="Sulafat",
+        style="",
+        client=SimpleNamespace(aio=SimpleNamespace(models=_FailingGeminiModels())),
+        rate_limit_cooldown_seconds=60.0,
+    )
+    edge_provider = _ScriptedProvider([(0.0, b"edge-healthy")])
+    edge = TtsService(edge_provider, timeout_seconds=2.0, hedge_delay_seconds=0.0)
+
+    with pytest.raises(TtsError):
+        await gemini.open_stream("Kích hoạt 429")
+    assert gemini.health_snapshot()["state"] == "open"
+    assert edge.health_snapshot()["state"] == "closed"
+
+    # Edge vẫn chạy bình thường khi Gemini đang mở circuit
+    edge_res = await edge.synthesize("Edge vẫn khỏe")
+    assert edge_res.audio_bytes == b"edge-healthy"
+    assert edge.health_snapshot()["healthy"] is True
+    assert gemini.health_snapshot()["healthy"] is False
+
+
+@pytest.mark.asyncio
+async def test_edge_timeout_counts_once_and_late_success_heals_circuit() -> None:
+    """Timeout từ caller chỉ tính 1 lần lỗi (không cộng đúp khi task nền lỗi) và kết quả về muộn tự phục hồi circuit."""
+    provider = _ScriptedProvider([(0.12, b"late-healed")])
+    svc = TtsService(
+        provider,
+        timeout_seconds=0.03,
+        hedge_delay_seconds=0.0,
+        failure_threshold=1,
+        cooldown_seconds=30.0,
+    )
+    with pytest.raises(TtsError) as exc_info:
+        await svc.synthesize("Câu chậm tự phục hồi")
+    assert exc_info.value.code == TtsErrorCode.TIMEOUT
+    assert svc.health_snapshot()["state"] == "open"
+    assert svc.health_snapshot()["consecutive_failures"] == 1
+
+    # Khi task nền hoàn tất muộn -> lưu cache và tự đóng cầu dao lại
+    await asyncio.sleep(0.18)
+    assert svc.health_snapshot()["state"] == "closed"
+    assert svc.health_snapshot()["consecutive_failures"] == 0
+    cached = await svc.synthesize("Câu chậm tự phục hồi")
+    assert cached.cached is True
+    assert cached.audio_bytes == b"late-healed"
+
+    # Trường hợp task nền cũng lỗi sau khi caller timeout -> vẫn chỉ đếm đúng 1 lỗi
+    fail_provider = _ScriptedProvider([(0.08, TtsError(TtsErrorCode.EMPTY_AUDIO, "late-empty"))])
+    fail_svc = TtsService(
+        fail_provider,
+        timeout_seconds=0.02,
+        hedge_delay_seconds=0.0,
+        failure_threshold=2,
+        cooldown_seconds=30.0,
+    )
+    with pytest.raises(TtsError) as err2:
+        await fail_svc.synthesize("Câu chậm rồi lỗi")
+    assert err2.value.code == TtsErrorCode.TIMEOUT
+    await asyncio.sleep(0.12)
+    assert fail_svc.health_snapshot()["consecutive_failures"] == 1
+    assert fail_svc.health_snapshot()["state"] == "closed"

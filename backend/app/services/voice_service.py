@@ -30,7 +30,7 @@ import time
 import unicodedata
 from array import array
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
@@ -2435,6 +2435,181 @@ def _silent_wav(duration_ms: int = 160, sample_rate: int = 16000) -> bytes:
     return header + (b"\x00\x00" * num_samples)
 
 
+_TTS_RETRY_AFTER_RE = re.compile(
+    r"(?:try again|retry)\s+in\s+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds)?",
+    re.IGNORECASE,
+)
+
+
+def _extract_tts_retry_after_seconds(exc: BaseException) -> float | None:
+    """Trích thời gian chờ gợi ý từ header Retry-After hoặc chuỗi lỗi upstream (nếu có)."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None) if response is not None else None
+    if headers is not None and hasattr(headers, "get"):
+        raw_header = headers.get("retry-after") or headers.get("Retry-After")
+        if raw_header is not None:
+            try:
+                parsed = float(str(raw_header).strip())
+                if math.isfinite(parsed) and parsed > 0:
+                    return parsed
+            except ValueError:
+                pass
+    match = _TTS_RETRY_AFTER_RE.search(str(exc))
+    if match:
+        value = float(match.group(1))
+        unit = (match.group(2) or "s").lower()
+        if math.isfinite(value) and value > 0:
+            return value / 1000.0 if unit == "ms" else value
+    return None
+
+
+class _TtsCircuitBreaker:
+    """Theo dõi sức khỏe và tạm ngưng gọi mới riêng cho từng nhà cung cấp TTS (closed/open/half_open)."""
+
+    def __init__(
+        self,
+        provider: str,
+        *,
+        failure_threshold: int = 3,
+        cooldown_seconds: float = 30.0,
+        max_cooldown_seconds: float = 120.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.provider = provider
+        self._failure_threshold = max(1, failure_threshold)
+        self._cooldown_seconds = max(0.0, cooldown_seconds)
+        self._max_cooldown_seconds = max(self._cooldown_seconds, max_cooldown_seconds)
+        self._clock = clock
+        self._state: Literal["closed", "open", "half_open"] = "closed"
+        self._consecutive_failures = 0
+        self._open_strikes = 0
+        self._open_until: float | None = None
+        self._probe_in_flight = False
+        self._last_error_detail: str | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self._cooldown_seconds > 0.0
+
+    def remaining_cooldown_seconds(self) -> float:
+        if self._state != "open" or self._open_until is None:
+            return 0.0
+        return max(0.0, self._open_until - self._clock())
+
+    def is_open(self) -> bool:
+        if not self.enabled:
+            return False
+        if self._state == "open":
+            return self._open_until is not None and self._clock() < self._open_until
+        return self._state == "half_open" and self._probe_in_flight
+
+    def open_detail(self) -> str:
+        if self._last_error_detail:
+            return f"circuit_open:{self._last_error_detail}"
+        return "circuit_open"
+
+    def acquire_attempt(self) -> tuple[bool, bool]:
+        """Trả ``(allowed, is_probe)``; luôn fail-fast khi đang mở cầu dao hoặc đang có 1 probe."""
+        if not self.enabled or self._state == "closed":
+            return True, False
+        now = self._clock()
+        if self._state == "open":
+            if self._open_until is not None and now >= self._open_until:
+                self._state = "half_open"
+                self._probe_in_flight = True
+                return True, True
+            return False, False
+        if not self._probe_in_flight:
+            self._probe_in_flight = True
+            return True, True
+        return False, False
+
+    def release_probe(self) -> None:
+        """Giải phóng slot thăm dò khi tác vụ bị hủy bởi client mà chưa xác định lỗi upstream."""
+        if self._probe_in_flight:
+            self._probe_in_flight = False
+            if self._state == "half_open":
+                self._state = "open"
+                self._open_until = self._clock()
+
+    def record_success(self) -> None:
+        was_recovering = self._state != "closed" or self._consecutive_failures > 0
+        self._state = "closed"
+        self._consecutive_failures = 0
+        self._open_strikes = 0
+        self._open_until = None
+        self._probe_in_flight = False
+        self._last_error_detail = None
+        if was_recovering:
+            logger.info("TTS circuit breaker phục hồi: provider=%s state=closed", self.provider)
+
+    def record_failure(
+        self,
+        *,
+        detail: str = "",
+        immediate: bool = False,
+        cooldown_override: float | None = None,
+    ) -> float:
+        """Ghi nhận lỗi provider; trả số giây cooldown nếu cầu dao mở (0.0 nếu vẫn đóng)."""
+        was_half_open = self._state == "half_open"
+        self._consecutive_failures += 1
+        self._probe_in_flight = False
+        self._last_error_detail = detail or self._last_error_detail
+
+        if not self.enabled:
+            return 0.0
+
+        should_open = (
+            was_half_open or immediate or self._consecutive_failures >= self._failure_threshold
+        )
+        if not should_open:
+            return 0.0
+
+        self._open_strikes += 1
+        if cooldown_override is not None and cooldown_override > 0:
+            cooldown = min(self._max_cooldown_seconds, max(self._cooldown_seconds, cooldown_override))
+        else:
+            factor = 2 ** min(self._open_strikes - 1, 4)
+            cooldown = min(self._max_cooldown_seconds, self._cooldown_seconds * factor)
+        self._state = "open"
+        self._open_until = self._clock() + cooldown
+        logger.warning(
+            "TTS circuit breaker MỞ: provider=%s detail=%s failures=%d strikes=%d cooldown_s=%.1f",
+            self.provider,
+            self._last_error_detail or "unknown",
+            self._consecutive_failures,
+            self._open_strikes,
+            cooldown,
+        )
+        return cooldown
+
+    def reset(self) -> None:
+        self._state = "closed"
+        self._consecutive_failures = 0
+        self._open_strikes = 0
+        self._open_until = None
+        self._probe_in_flight = False
+        self._last_error_detail = None
+
+    def snapshot(self) -> dict[str, Any]:
+        remaining = round(self.remaining_cooldown_seconds(), 3)
+        effective_state: Literal["closed", "open", "half_open"] = (
+            "half_open"
+            if self._state == "open" and self._open_until is not None and self._clock() >= self._open_until
+            else self._state
+        )
+        return {
+            "provider": self.provider,
+            "state": effective_state,
+            "healthy": effective_state != "open",
+            "consecutive_failures": self._consecutive_failures,
+            "open_strikes": self._open_strikes,
+            "cooldown_remaining_s": remaining,
+            "probe_in_flight": self._probe_in_flight,
+            "last_error_detail": self._last_error_detail,
+        }
+
+
 class EdgeTtsProvider:
     """Tổng hợp giọng nói tiếng Việt qua ``edge-tts`` (mặc định ``vi-VN-HoaiMyNeural``)."""
 
@@ -2445,9 +2620,11 @@ class EdgeTtsProvider:
         *,
         receive_timeout: int = 15,
         retry_delay_seconds: float = 0.15,
+        max_attempts: int = 2,
     ) -> None:
         self._receive_timeout = receive_timeout
         self._retry_delay_seconds = retry_delay_seconds
+        self._max_attempts = max(1, max_attempts)
 
     async def _synthesize_once(self, cleaned: str, voice: str) -> bytes:
         communicate = edge_tts.Communicate(
@@ -2483,18 +2660,19 @@ class EdgeTtsProvider:
         cleaned = (text or "").strip()
         if not cleaned:
             raise TtsError(TtsErrorCode.INVALID_INPUT, "empty_text")
-        for attempt in range(2):
+        for attempt in range(self._max_attempts):
             try:
                 audio_bytes = await self._synthesize_once(cleaned, voice)
                 return audio_bytes, "audio/mpeg"
             except TtsError as exc:
-                if attempt == 0 and exc.code in (
+                if attempt + 1 < self._max_attempts and exc.code in (
                     TtsErrorCode.EMPTY_AUDIO,
                     TtsErrorCode.PROVIDER_ERROR,
                 ):
                     logger.warning(
-                        "EdgeTTS lỗi %s ở lần thử 1; chờ %.2fs và thử lại lần 2.",
+                        "EdgeTTS lỗi %s ở lần thử %d; chờ %.2fs và thử lại.",
                         exc.code,
+                        attempt + 1,
                         self._retry_delay_seconds,
                     )
                     await asyncio.sleep(self._retry_delay_seconds)
@@ -2546,6 +2724,10 @@ class TtsService:
         max_chars: int = 600,
         cache_size: int = 64,
         hedge_delay_seconds: float = 0.0,
+        failure_threshold: int = 2,
+        cooldown_seconds: float = 30.0,
+        max_cooldown_seconds: float = 120.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._provider = provider
         self._default_voice = default_voice
@@ -2554,12 +2736,22 @@ class TtsService:
         self._cache_size = max(0, cache_size)
         self._cache: OrderedDict[str, tuple[bytes, str, str]] = OrderedDict()
         self._hedge_delay_seconds = max(0.0, hedge_delay_seconds)
-        self._inflight: dict[str, asyncio.Future[tuple[bytes, str]]] = {}
+        self._inflight: dict[str, tuple[asyncio.Future[tuple[bytes, str]], list[bool]]] = {}
         self.hedges_started = 0
+        self._circuit = _TtsCircuitBreaker(
+            provider.name,
+            failure_threshold=failure_threshold,
+            cooldown_seconds=cooldown_seconds,
+            max_cooldown_seconds=max_cooldown_seconds,
+            clock=clock,
+        )
 
     @property
     def provider_name(self) -> str:
         return self._provider.name
+
+    def health_snapshot(self) -> dict[str, Any]:
+        return self._circuit.snapshot()
 
     def _cache_key(self, normalized: str, voice: str) -> str:
         return hashlib.sha256(f"{self._provider.name}|{voice}|{normalized}".encode()).hexdigest()
@@ -2571,6 +2763,12 @@ class TtsService:
         self._cache[cache_key] = (audio_bytes, mime_type, voice)
         while len(self._cache) > self._cache_size:
             self._cache.popitem(last=False)
+
+    def _record_provider_error(self, exc: TtsError) -> None:
+        if exc.code in (TtsErrorCode.INVALID_INPUT, TtsErrorCode.TEXT_TOO_LONG):
+            return
+        detail = exc.detail or str(exc.code)
+        self._circuit.record_failure(detail=detail)
 
     async def synthesize(
         self,
@@ -2596,11 +2794,28 @@ class TtsService:
             )
 
         started = time.perf_counter()
-        task = self._inflight.get(cache_key)
-        if task is None:
-            task = asyncio.ensure_future(self._produce(cache_key, normalized, target_voice))
-            self._inflight[cache_key] = task
+        inflight_entry = self._inflight.get(cache_key)
+        if inflight_entry is None:
+            allowed, is_probe = self._circuit.acquire_attempt()
+            if not allowed:
+                exc = TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, self._circuit.open_detail())
+                self._log_tts_failure(exc, started, target_voice)
+                raise exc
+            settled = [False]
+            task = asyncio.ensure_future(
+                self._produce(
+                    cache_key,
+                    normalized,
+                    target_voice,
+                    allow_hedge=not is_probe,
+                    is_probe=is_probe,
+                    settled=settled,
+                )
+            )
+            self._inflight[cache_key] = (task, settled)
             task.add_done_callback(lambda t, key=cache_key: self._on_produce_done(key, t))
+        else:
+            task, settled = inflight_entry
         try:
             # shield: người gọi hết timeout không hủy task dùng chung; task chạy tiếp để lưu cache.
             audio_bytes, mime_type = await asyncio.wait_for(
@@ -2611,12 +2826,18 @@ class TtsService:
             raise
         except TimeoutError as exc:
             mapped = TtsError(TtsErrorCode.TIMEOUT, type(exc).__name__)
+            if not settled[0]:
+                settled[0] = True
+                self._record_provider_error(mapped)
             self._log_tts_failure(mapped, started, target_voice)
             if mapped is exc:
                 raise
             raise mapped from exc
         except Exception as exc:
             mapped = TtsError(TtsErrorCode.PROVIDER_ERROR, type(exc).__name__)
+            if not settled[0]:
+                settled[0] = True
+                self._record_provider_error(mapped)
             self._log_tts_failure(mapped, started, target_voice)
             if mapped is exc:
                 raise
@@ -2644,16 +2865,51 @@ class TtsService:
         if not task.cancelled():
             task.exception()  # đánh dấu đã đọc lỗi, tránh cảnh báo "never retrieved"
 
-    async def _produce(self, cache_key: str, normalized: str, voice: str) -> tuple[bytes, str]:
-        audio_bytes, mime_type = await self._hedged_synthesize(normalized, voice)
-        if not audio_bytes:
-            raise TtsError(TtsErrorCode.EMPTY_AUDIO, "empty_audio")
-        self._cache_put(cache_key, audio_bytes, mime_type, voice)
-        return audio_bytes, mime_type
+    async def _produce(
+        self,
+        cache_key: str,
+        normalized: str,
+        voice: str,
+        *,
+        allow_hedge: bool = True,
+        is_probe: bool = False,
+        settled: list[bool] | None = None,
+    ) -> tuple[bytes, str]:
+        flag = settled if settled is not None else [False]
+        try:
+            audio_bytes, mime_type = await self._hedged_synthesize(
+                normalized, voice, allow_hedge=allow_hedge
+            )
+            if not audio_bytes:
+                raise TtsError(TtsErrorCode.EMPTY_AUDIO, "empty_audio")
+            self._cache_put(cache_key, audio_bytes, mime_type, voice)
+            flag[0] = True
+            self._circuit.record_success()
+            return audio_bytes, mime_type
+        except asyncio.CancelledError:
+            if not flag[0] and is_probe:
+                self._circuit.release_probe()
+            raise
+        except TtsError as exc:
+            if not flag[0]:
+                flag[0] = True
+                self._record_provider_error(exc)
+            raise
+        except Exception as exc:
+            mapped = TtsError(
+                TtsErrorCode.TIMEOUT if isinstance(exc, TimeoutError) else TtsErrorCode.PROVIDER_ERROR,
+                type(exc).__name__,
+            )
+            if not flag[0]:
+                flag[0] = True
+                self._record_provider_error(mapped)
+            raise mapped from exc
 
-    async def _hedged_synthesize(self, normalized: str, voice: str) -> tuple[bytes, str]:
+    async def _hedged_synthesize(
+        self, normalized: str, voice: str, *, allow_hedge: bool = True
+    ) -> tuple[bytes, str]:
         """Gọi provider; nếu quá ``hedge_delay`` chưa xong thì gửi thêm 1 request, lấy cái về trước."""
-        if self._hedge_delay_seconds <= 0:
+        if not allow_hedge or self._hedge_delay_seconds <= 0:
             return await self._provider.synthesize(normalized, voice)
 
         tasks: set[asyncio.Future[tuple[bytes, str]]] = {
@@ -2689,14 +2945,20 @@ class TtsService:
                     pending.cancel()
 
     async def prewarm(self, texts: list[str], *, voice: str | None = None) -> int:
-        """Tổng hợp sẵn các câu cố định vào cache (tuần tự, lỗi bỏ qua). Trả về số câu sẵn sàng."""
+        """Tổng hợp sẵn các câu cố định vào cache (tuần tự, dừng sớm nếu provider mở circuit)."""
         ready = 0
         for text in texts:
             try:
                 await self.synthesize(text, voice=voice)
                 ready += 1
             except TtsError as exc:
-                logger.warning("Prewarm TTS bỏ qua 1 câu: code=%s", exc.code)
+                logger.warning("Prewarm TTS bỏ qua 1 câu: code=%s detail=%s", exc.code, exc.detail)
+                if exc.detail.startswith("circuit_open") or self._circuit.is_open():
+                    logger.warning(
+                        "Prewarm TTS dừng sớm vì provider=%s đang tạm ngưng.",
+                        self._provider.name,
+                    )
+                    break
         return ready
 
     def _log_tts_failure(self, exc: TtsError, started: float, voice: str) -> None:
@@ -2739,6 +3001,10 @@ class GeminiTtsStreamer:
         max_chars: int = 600,
         cache_size: int = 32,
         client: Any | None = None,
+        rate_limit_cooldown_seconds: float = 60.0,
+        max_cooldown_seconds: float = 300.0,
+        failure_threshold: int = 3,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._api_key = api_key
         self._model = model
@@ -2750,10 +3016,20 @@ class GeminiTtsStreamer:
         self._cache_size = max(0, cache_size)
         self._cache: OrderedDict[str, bytes] = OrderedDict()
         self._client = client
+        self._circuit = _TtsCircuitBreaker(
+            self.name,
+            failure_threshold=failure_threshold,
+            cooldown_seconds=rate_limit_cooldown_seconds,
+            max_cooldown_seconds=max_cooldown_seconds,
+            clock=clock,
+        )
 
     @property
     def voice(self) -> str:
         return self._voice
+
+    def health_snapshot(self) -> dict[str, Any]:
+        return self._circuit.snapshot()
 
     def _get_client(self) -> Any:
         if self._client is None:
@@ -2798,7 +3074,31 @@ class GeminiTtsStreamer:
             return TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, f"http_{status}")
         if status in (400, 404, 422):
             return TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, f"http_{status}")
+        msg_lower = str(exc).lower()
+        if "resource_exhausted" in msg_lower or "rate_limit" in msg_lower or "rate limit" in msg_lower:
+            return TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, "http_429")
         return TtsError(TtsErrorCode.PROVIDER_ERROR, type(exc).__name__)
+
+    def _record_upstream_failure(self, exc: BaseException, mapped: TtsError) -> None:
+        if mapped.code in (TtsErrorCode.INVALID_INPUT, TtsErrorCode.TEXT_TOO_LONG):
+            return
+        detail = mapped.detail or str(mapped.code)
+        if detail == "http_429":
+            retry_after = _extract_tts_retry_after_seconds(exc)
+            self._circuit.record_failure(
+                detail=detail,
+                immediate=True,
+                cooldown_override=retry_after,
+            )
+            return
+        if detail in ("http_401", "http_403", "missing_api_key"):
+            self._circuit.record_failure(
+                detail=detail,
+                immediate=True,
+                cooldown_override=self._circuit._max_cooldown_seconds,
+            )
+            return
+        self._circuit.record_failure(detail=detail)
 
     @staticmethod
     async def _aclose_iterator(iterator: Any) -> None:
@@ -2859,6 +3159,15 @@ class GeminiTtsStreamer:
             self._cache.move_to_end(key)
             return self._replay(cached), True
 
+        allowed, is_probe = self._circuit.acquire_attempt()
+        if not allowed:
+            logger.info(
+                "Gemini TTS bỏ qua gọi mới (circuit open): detail=%s remaining_s=%.1f",
+                self._circuit.open_detail(),
+                self._circuit.remaining_cooldown_seconds(),
+            )
+            raise TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, self._circuit.open_detail())
+
         started = time.perf_counter()
         iterator: AsyncIterator[Any] | None = None
         try:
@@ -2887,12 +3196,17 @@ class GeminiTtsStreamer:
                 first = self._pcm_chunks(response)
         except StopAsyncIteration as exc:
             await self._aclose_iterator(iterator)
-            raise TtsError(TtsErrorCode.EMPTY_AUDIO, "no_audio_chunks") from exc
+            mapped = TtsError(TtsErrorCode.EMPTY_AUDIO, "no_audio_chunks")
+            self._record_upstream_failure(exc, mapped)
+            raise mapped from exc
         except BaseException as exc:
             await self._aclose_iterator(iterator)
             if not isinstance(exc, Exception):
+                if is_probe:
+                    self._circuit.release_probe()
                 raise
             mapped = self._map_error(exc)
+            self._record_upstream_failure(exc, mapped)
             logger.warning(
                 "Gemini TTS stream lỗi trước mẩu đầu: code=%s detail=%s elapsed_ms=%d",
                 mapped.code,
@@ -2901,6 +3215,7 @@ class GeminiTtsStreamer:
             )
             raise mapped from exc
 
+        self._circuit.record_success()
         logger.info(
             "Gemini TTS mẩu đầu sau %d ms (model=%s voice=%s)",
             int((time.perf_counter() - started) * 1000),
@@ -2975,6 +3290,9 @@ class _GeminiTtsStream(AsyncIterator[bytes]):
         except BaseException as exc:
             # Không nuốt lỗi thành EOF sạch và không lưu audio dở vào cache (BE-05/BE-06).
             if isinstance(exc, Exception):
+                mapped = self._owner._map_error(exc)
+                if mapped.detail in ("http_429", "http_401", "http_403"):
+                    self._owner._record_upstream_failure(exc, mapped)
                 logger.warning("Gemini TTS stream lỗi giữa chừng: %s", type(exc).__name__)
             await self.aclose()
             raise
@@ -3006,6 +3324,9 @@ def get_gemini_tts_streamer() -> GeminiTtsStreamer | None:
         total_timeout=settings.GEMINI_TTS_TOTAL_TIMEOUT_SECONDS,
         max_chars=settings.VOICE_TTS_MAX_CHARS,
         cache_size=settings.GEMINI_TTS_CACHE_SIZE,
+        rate_limit_cooldown_seconds=settings.GEMINI_TTS_COOLDOWN_SECONDS,
+        max_cooldown_seconds=settings.GEMINI_TTS_MAX_COOLDOWN_SECONDS,
+        failure_threshold=settings.GEMINI_TTS_FAILURE_THRESHOLD,
     )
 
 
@@ -3017,7 +3338,14 @@ def build_tts_service(app_settings: Settings | None = None) -> TtsService:
         provider = FakeTtsProvider()
     else:
         receive_timeout = max(5, int(cfg.VOICE_TTS_TIMEOUT_SECONDS))
-        provider = EdgeTtsProvider(receive_timeout=receive_timeout)
+        # Khi bật hedge song song, mỗi nhánh Edge chỉ thử 1 lần để tránh khuếch đại 2x2=4 lượt lỗi.
+        edge_max_attempts = (
+            1 if cfg.VOICE_TTS_HEDGE_DELAY_SECONDS > 0 else cfg.VOICE_TTS_EDGE_MAX_ATTEMPTS
+        )
+        provider = EdgeTtsProvider(
+            receive_timeout=receive_timeout,
+            max_attempts=edge_max_attempts,
+        )
     return TtsService(
         provider,
         default_voice=cfg.VOICE_TTS_DEFAULT_VOICE,
@@ -3025,6 +3353,9 @@ def build_tts_service(app_settings: Settings | None = None) -> TtsService:
         max_chars=cfg.VOICE_TTS_MAX_CHARS,
         cache_size=cfg.VOICE_TTS_CACHE_SIZE,
         hedge_delay_seconds=cfg.VOICE_TTS_HEDGE_DELAY_SECONDS,
+        failure_threshold=cfg.VOICE_TTS_FAILURE_THRESHOLD,
+        cooldown_seconds=cfg.VOICE_TTS_COOLDOWN_SECONDS,
+        max_cooldown_seconds=cfg.VOICE_TTS_MAX_COOLDOWN_SECONDS,
     )
 
 
@@ -3032,3 +3363,17 @@ def build_tts_service(app_settings: Settings | None = None) -> TtsService:
 def get_tts_service() -> TtsService:
     """Singleton TtsService dùng chung cho Router."""
     return build_tts_service()
+
+
+def get_tts_health_snapshot() -> dict[str, dict[str, Any]]:
+    """Ảnh chụp sức khỏe tách riêng theo từng nhà cung cấp TTS (Gemini stream & Edge/TtsService)."""
+    streamer = get_gemini_tts_streamer()
+    tts = get_tts_service()
+    return {
+        "gemini_tts": (
+            streamer.health_snapshot()
+            if streamer is not None
+            else {"provider": "gemini_tts", "state": "disabled", "healthy": False}
+        ),
+        tts.provider_name: tts.health_snapshot(),
+    }

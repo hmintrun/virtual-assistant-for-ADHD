@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -43,7 +44,7 @@ class _FakeModels:
         return gen()
 
 
-def _streamer(models: _FakeModels, **kwargs) -> GeminiTtsStreamer:
+def _streamer(models: Any, **kwargs: Any) -> GeminiTtsStreamer:
     client = SimpleNamespace(aio=SimpleNamespace(models=models))
     return GeminiTtsStreamer(
         api_key="fake",
@@ -190,3 +191,175 @@ def test_default_settings_have_no_style_prefix() -> None:
     from app.core.config import Settings
 
     assert Settings().GEMINI_TTS_STYLE == ""
+
+
+def test_429_opens_cooldown_serves_cache_and_recovers_after_probe() -> None:
+    """Sau 429: tạm dừng gọi mới, vẫn phục vụ câu có cache, backoff khi probe tiếp tục 429 và hồi phục khi thành công."""
+    now = [100.0]
+
+    class _ClockedModels:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+            self.mode: str = "ok"
+
+        async def generate_content_stream(self, **kwargs):
+            self.calls.append(kwargs)
+            if self.mode == "429":
+                raise type("ClientError", (Exception,), {"code": 429})()
+            chunks = [_response(b"\x01\x00\x02\x00")]
+
+            async def gen():
+                for item in chunks:
+                    yield item
+
+            return gen()
+
+    models = _ClockedModels()
+    streamer = _streamer(
+        models,
+        rate_limit_cooldown_seconds=60.0,
+        max_cooldown_seconds=300.0,
+        clock=lambda: now[0],
+    )
+
+    async def run() -> None:
+        # 1. Nạp sẵn 1 câu vào cache
+        first, cached = await streamer.open_stream("Câu đã có cache")
+        assert cached is False
+        assert await _drain(first) == b"\x01\x00\x02\x00"
+        assert len(models.calls) == 1
+
+        # 2. Upstream báo 429 -> mở cầu dao ngay (60s)
+        models.mode = "429"
+        with pytest.raises(TtsError) as err1:
+            await streamer.open_stream("Câu mới 1")
+        assert err1.value.code == TtsErrorCode.PROVIDER_UNAVAILABLE
+        assert err1.value.detail == "http_429"
+        assert len(models.calls) == 2
+        assert streamer.health_snapshot()["state"] == "open"
+        assert streamer.health_snapshot()["cooldown_remaining_s"] == pytest.approx(60.0)
+
+        # 3. 3 câu chưa có cache liên tiếp bị chặn ngay không gọi upstream
+        for idx in range(2, 5):
+            with pytest.raises(TtsError) as blocked:
+                await streamer.open_stream(f"Câu mới {idx}")
+            assert blocked.value.code == TtsErrorCode.PROVIDER_UNAVAILABLE
+            assert blocked.value.detail == "circuit_open:http_429"
+        assert len(models.calls) == 2
+
+        # 4. Câu đã có cache vẫn trả 200 ngay khi circuit đang mở
+        replay, is_cached = await streamer.open_stream("Câu đã có cache")
+        assert is_cached is True
+        assert await _drain(replay) == b"\x01\x00\x02\x00"
+        assert len(models.calls) == 2
+
+        # 5. Validate input vẫn trả INVALID_INPUT khi circuit mở
+        with pytest.raises(TtsError) as invalid:
+            await streamer.open_stream("   ")
+        assert invalid.value.code == TtsErrorCode.INVALID_INPUT
+
+        # 6. Hết 60s -> probe half-open gặp 429 tiếp -> backoff lên 120s
+        now[0] += 60.0
+        with pytest.raises(TtsError) as err_probe:
+            await streamer.open_stream("Câu probe 1")
+        assert err_probe.value.detail == "http_429"
+        assert len(models.calls) == 3
+        assert streamer.health_snapshot()["cooldown_remaining_s"] == pytest.approx(120.0)
+
+        # Trước 120s vẫn fail-fast
+        now[0] += 119.0
+        with pytest.raises(TtsError) as still_open:
+            await streamer.open_stream("Câu giữa backoff")
+        assert still_open.value.detail == "circuit_open:http_429"
+        assert len(models.calls) == 3
+
+        # 7. Hết 120s và upstream hồi phục -> 1 probe thành công đóng lại cầu dao
+        now[0] += 1.0
+        models.mode = "ok"
+        recovered, rec_cached = await streamer.open_stream("Câu phục hồi")
+        assert rec_cached is False
+        assert await _drain(recovered) == b"\x01\x00\x02\x00"
+        assert len(models.calls) == 4
+        snap = streamer.health_snapshot()
+        assert snap["state"] == "closed"
+        assert snap["healthy"] is True
+        assert snap["open_strikes"] == 0
+
+    asyncio.run(run())
+
+
+def test_half_open_blocks_concurrent_stampede_and_releases_on_cancel() -> None:
+    """Khi đang có 1 probe half-open: request song song fail-fast; nếu probe bị hủy thì nhả slot."""
+    now = [50.0]
+    probe_started = asyncio.Event()
+    release_probe = asyncio.Event()
+    calls = 0
+
+    class _GatedModels:
+        async def generate_content_stream(self, **kwargs):
+            nonlocal calls
+            del kwargs
+            calls += 1
+            if calls == 1:
+                raise type("ClientError", (Exception,), {"code": 429})()
+            if calls == 2:
+                probe_started.set()
+                await release_probe.wait()
+            chunks = [_response(b"\x01\x00")]
+
+            async def gen():
+                for item in chunks:
+                    yield item
+
+            return gen()
+
+    streamer = _streamer(
+        _GatedModels(),
+        rate_limit_cooldown_seconds=10.0,
+        clock=lambda: now[0],
+    )
+
+    async def run() -> None:
+        with pytest.raises(TtsError):
+            await streamer.open_stream("Mở cầu dao")
+        assert calls == 1
+
+        now[0] += 10.0
+        probe_task = asyncio.create_task(streamer.open_stream("Probe 1"))
+        await probe_started.wait()
+
+        # Request đồng thời trong lúc probe đang chạy phải fail-fast (không gọi thêm upstream)
+        with pytest.raises(TtsError) as concurrent_err:
+            await streamer.open_stream("Song song lúc probe")
+        assert concurrent_err.value.code == TtsErrorCode.PROVIDER_UNAVAILABLE
+        assert concurrent_err.value.detail == "circuit_open:http_429"
+        assert calls == 2
+
+        # Hủy probe -> slot thăm dò được nhả cho request tiếp theo
+        probe_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await probe_task
+        assert streamer.health_snapshot()["probe_in_flight"] is False
+
+        ok_stream, cached = await streamer.open_stream("Probe sau hủy")
+        assert cached is False
+        assert await _drain(ok_stream) == b"\x01\x00"
+        assert calls == 3
+        assert streamer.health_snapshot()["state"] == "closed"
+
+    asyncio.run(run())
+
+
+def test_endpoint_429_cooldown_returns_503_fast_without_rehitting_upstream(client) -> None:
+    """4 yêu cầu không có cache liên tiếp sau 429 chỉ gọi Gemini đúng 1 lần và đều trả 503 JSON."""
+    quota = type("ClientError", (Exception,), {"code": 429})()
+    models = _FakeModels(error=quota)
+    streamer = _streamer(models, rate_limit_cooldown_seconds=60.0)
+    with patch.object(voice_router, "get_gemini_tts_streamer", return_value=streamer):
+        for idx in range(4):
+            resp = client.post("/api/v1/voice/tts/stream", json={"text": f"Chào bạn {idx}"})
+            assert resp.status_code == 503
+            body = resp.json()["error"]
+            assert body["code"] == "TTS_UNAVAILABLE"
+            assert body["next_action"] == "use_on_device_tts"
+    assert len(models.calls) == 1
