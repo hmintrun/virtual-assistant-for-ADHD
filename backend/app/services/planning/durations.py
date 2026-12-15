@@ -32,25 +32,10 @@ def round_up_to_minute_dt(dt: datetime) -> datetime:
     return dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
 
 
-def calculate_buffered_work(
-    estimated_base_seconds: int,
-    buffer_multiplier: float,
-    *,
-    pace_multiplier: float = 1.0,
-) -> int:
-    """Tính thời lượng làm việc chính sau khi nhân hệ số tốc độ nhóm & dự phòng (A05 + FB22).
-
-    Công thức: làm tròn lên theo từng giây với `c_pace(g) * k_buffer`, sau đó làm tròn lên
-    bội số 60 giây để thời lượng và mốc phiên luôn chẵn phút.
-
-    Args:
-        estimated_base_seconds: Ước lượng làm việc chính gốc (giây) > 0.
-        buffer_multiplier: Hệ số đệm k > 0 (lấy từ cấu hình effective).
-        pace_multiplier: Hệ số tốc độ cá nhân hóa theo nhóm nhận thức c_pace(g) > 0 (mặc định 1.0).
-
-    Returns:
-        Thời lượng làm việc chính sau điều chỉnh tốc độ & buffer (giây, bội số 60).
-    """
+def buffered_work_budget(
+    estimated_base_seconds: int, buffer_multiplier: float, *, pace_multiplier: float = 1.0
+) -> Decimal:
+    """Khối lượng FB22 trước khi làm tròn. Lịch sử phải được trừ trên cùng đơn vị này."""
     if estimated_base_seconds <= 0:
         raise ValueError("estimated_base_seconds phải là số nguyên dương (> 0).")
     if buffer_multiplier <= 0:
@@ -58,15 +43,20 @@ def calculate_buffered_work(
     if pace_multiplier <= 0:
         raise ValueError("pace_multiplier phải là số dương (> 0).")
 
-    if pace_multiplier == 1.0:
-        raw_seconds = int(math.ceil(estimated_base_seconds * buffer_multiplier))
-    else:
-        raw_seconds = math.ceil(
-            Decimal(estimated_base_seconds)
-            * Decimal(str(pace_multiplier))
-            * Decimal(str(buffer_multiplier))
-        )
-    return round_up_to_minute_seconds(raw_seconds)
+    return Decimal(estimated_base_seconds) * Decimal(str(pace_multiplier)) * Decimal(str(buffer_multiplier))
+
+
+def calculate_buffered_work(
+    estimated_base_seconds: int,
+    buffer_multiplier: float,
+    *,
+    pace_multiplier: float = 1.0,
+) -> int:
+    """Làm tròn lên một lần khi xếp việc mới, giữ nguyên ước lượng gốc."""
+    target = buffered_work_budget(
+        estimated_base_seconds, buffer_multiplier, pace_multiplier=pace_multiplier
+    )
+    return round_up_to_minute_seconds(math.ceil(target))
 
 
 def build_session_segments(
@@ -172,51 +162,25 @@ def fit_session_to_slot(
 ) -> tuple[list[SessionSegment], int, int, int]:
     """Tìm lượng work lớn nhất vừa khe; nghỉ chỉ chèn giữa hai quãng work.
 
-    Khi work/rest tương thích đơn vị phút (`work_interval_seconds >= 60` và
-    `rest_interval_seconds % 60 == 0`), ưu tiên binary search theo từng bội số
-    60 giây để mọi phiên và phần dư chưa xếp đều chẵn phút; giữ fallback 1 giây
-    cho cấu hình vi mô `< 60s` hoặc khoảng nghỉ lẻ giây.
+    Với cấu hình theo phút, chỉ dùng số phút trọn vẹn trong cả khe rảnh
+    và hạn mức công việc của ngày. Cấu hình vi mô vẫn dùng độ chính xác giây.
     """
     if work_interval_seconds <= 0 or rest_interval_seconds < 0:
         raise ValueError("Cấu hình work/rest không hợp lệ.")
     if remaining_work_seconds < 0 or slot_seconds < 0:
         raise ValueError("Khối lượng và sức chứa không được âm.")
 
-    full_rest = (
-        ((remaining_work_seconds - 1) // work_interval_seconds) * rest_interval_seconds
-        if remaining_work_seconds > 0
-        else 0
-    )
-    can_take_full = remaining_work_seconds + full_rest <= slot_seconds
-    use_minute_steps = (
-        work_interval_seconds >= 60
-        and rest_interval_seconds % 60 == 0
-        and remaining_work_seconds >= 60
-        and slot_seconds >= 60
-        and (remaining_work_seconds % 60 == 0 or not can_take_full)
-    )
-
-    if use_minute_steps:
-        lower_u, upper_u = 0, min(remaining_work_seconds, slot_seconds) // 60
-        while lower_u < upper_u:
-            mid = (lower_u + upper_u + 1) // 2
-            work = mid * 60
-            rest = ((work - 1) // work_interval_seconds) * rest_interval_seconds
-            if work + rest <= slot_seconds:
-                lower_u = mid
-            else:
-                upper_u = mid - 1
-        lower = lower_u * 60
-    else:
-        lower, upper = 0, min(remaining_work_seconds, slot_seconds)
-        while lower < upper:
-            work = (lower + upper + 1) // 2
-            rest = ((work - 1) // work_interval_seconds) * rest_interval_seconds
-            if work + rest <= slot_seconds:
-                lower = work
-            else:
-                upper = work - 1
-
+    unit = 60 if work_interval_seconds >= 60 and rest_interval_seconds % 60 == 0 else 1
+    lower, upper = 0, min(remaining_work_seconds, slot_seconds) // unit
+    while lower < upper:
+        mid = (lower + upper + 1) // 2
+        work = mid * unit
+        rest = ((work - 1) // work_interval_seconds) * rest_interval_seconds
+        if work + rest <= slot_seconds:
+            lower = mid
+        else:
+            upper = mid - 1
+    lower *= unit
     if lower == 0:
         return [], 0, 0, 0
     segments, work, rest, duration = build_session_segments(
@@ -229,7 +193,6 @@ def fit_session_to_slot(
         and segments[-1].duration_seconds < min(120, work_interval_seconds)
     ):
         trimmed = (work // work_interval_seconds) * work_interval_seconds
-        if use_minute_steps and trimmed % 60 != 0:
-            trimmed = (trimmed // 60) * 60
+        trimmed = (trimmed // unit) * unit
         return build_session_segments(trimmed, work_interval_seconds, rest_interval_seconds)
     return segments, work, rest, duration

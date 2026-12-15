@@ -11,14 +11,23 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.core.config import settings
+from app.core.database import make_engine, session_factory
 from app.models.execution import SessionRun
 from app.models.session import Session as SessionRow
 from app.models.step import Step as StepRow
 from app.schemas.common import EstimationBasis, SessionSegment, TimeConstraint, TimeInterval
 from app.schemas.draft import PlanningDraft, TaskSummary
 from app.schemas.planning import CandidateStep
+from app.schemas.reschedule import (
+    ApproveProposalRequest,
+    CreateProposalRequest,
+    ManualRescheduleEdits,
+    ManualSessionMoveRequest,
+    ProposalSourceRevisions,
+)
 from app.schemas.settings import UserPreference
 from app.schemas.task import Session
+from app.services import reschedule_service
 from app.services.plan import helpers as plan_helpers
 from app.services.planning.durations import (
     calculate_buffered_work,
@@ -31,9 +40,11 @@ from app.services.planning.scheduling import ExtraSchedulingConstraints, schedul
 from app.services.planning.work_progress import unscheduled_step_work
 from app.services.reschedule.availability import (
     _find_free_slot,
+    _find_free_slot_with_constraints,
     _plan_step_sessions_with_constraints,
 )
 from app.services.reschedule.staleness import _interrupted_work_seconds
+from tests.test_issue74_uf6_reschedule_edge_cases import TZ_VN, _seed_edge_case_env
 
 
 def test_round_up_helpers_and_fb22_buffer_cases() -> None:
@@ -345,3 +356,102 @@ def test_uf6_shift_and_reschedule_helpers_align_starts_to_minutes() -> None:
     assert planned[0][0] == datetime(2026, 12, 15, 9, 13, 0, tzinfo=UTC)
     assert planned[0][1] == datetime(2026, 12, 15, 9, 34, 0, tzinfo=UTC)
     assert planned[0][4] % 60 == 0
+
+
+def test_exact_minute_grid_for_all_user_buffers() -> None:
+    for minutes in range(1, 181):
+        for percent in range(100, 201):
+            # Oracle bằng số nguyên, độc lập với phép nhân Decimal trong scheduler.
+            expected = (minutes * percent + 99) // 100 * 60
+            assert calculate_buffered_work(minutes * 60, percent / 100) == expected
+
+
+@pytest.mark.parametrize(("daily_limit", "expected"), [(630, [600, 600]), (1188, [1140, 60])])
+def test_daily_limit_is_capacity_not_work_to_round_up(daily_limit, expected):
+    start = datetime(2026, 12, 15, 8, tzinfo=UTC)
+    free = [(start + timedelta(days=d), start + timedelta(days=d, hours=1)) for d in range(2)]
+    planned, rem, _ = _plan_step_sessions_with_constraints(
+        target_work=1200, task_free=free, fixed_intervals=[], start_cursor=start,
+        work_interval=1500, rest_interval=300, daily_work_used={}, local_tz=ZoneInfo("UTC"),
+        constraints=ExtraSchedulingConstraints(max_daily_work_seconds=daily_limit),
+    )
+    assert rem == 0
+    assert [item[2] for item in planned] == expected
+    assert all(item[2] <= daily_limit for item in planned)
+    assert all(not edge.second for item in planned for edge in item[:2])
+    assert fit_session_to_slot(1200, 59, 1500, 300)[1] == 0
+    assert fit_session_to_slot(59, 1200, 1500, 300)[1] == 0
+
+
+def test_legacy_move_rounds_before_checking_space_and_daily_limit():
+    start = datetime(2026, 12, 15, 9, 12, 41, tzinfo=UTC)
+    minute = start.replace(minute=13, second=0)
+    end = minute + timedelta(minutes=18)
+    assert _find_free_slot([(start, end)], [], start, 1026) == (minute, end)
+    assert _find_free_slot([(start, end - timedelta(seconds=1))], [], start, 1026) is None
+    assert _find_free_slot_with_constraints(
+        [(start, end)], [], start, 1026, work_seconds=1026, daily_work_used={},
+        constraints=ExtraSchedulingConstraints(max_daily_work_seconds=1079),
+        local_tz=ZoneInfo("UTC"),
+    ) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual", [True, False])
+async def test_legacy_session_only_changes_after_approval(manual):
+    engine = make_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(SessionRow.metadata.create_all)
+        async with session_factory(engine)() as db:
+            now = datetime(2026, 12, 10, 8, tzinfo=TZ_VN)
+            original = now + timedelta(hours=1)
+            env = await _seed_edge_case_env(
+                db, now_ref=now, task1_deadline=now + timedelta(days=2),
+                task1_sessions=[(1, original, original + timedelta(seconds=1926), "scheduled")],
+            )
+            sid = env["t1_session_ids"][0]
+            row = await db.get(SessionRow, sid)
+            row.work_seconds = 1626
+            row.rest_seconds = 300
+            row.segments = [
+                {"order_index": 0, "kind": "work", "duration_seconds": 1500},
+                {"order_index": 1, "kind": "rest", "duration_seconds": 300},
+                {"order_index": 2, "kind": "work", "duration_seconds": 126},
+            ]
+            await db.commit()
+            uid, tid = str(env["user_id"]), str(env["task1_id"])
+            dest = now.replace(hour=10)
+            proposal = await reschedule_service.create_proposal(
+                db, user_id=uid, idempotency_key="move-legacy-session", now=now,
+                payload=CreateProposalRequest(
+                    trigger_reason="user_reschedule", target_task_id=tid, allowed_task_ids=[tid],
+                    expected_base_schedule_revision=1,
+                    expected_source_revisions=ProposalSourceRevisions(
+                        task=1, schedule=1, availability=1, settings=1, calendar=1,
+                    ),
+                    manual_edits=ManualRescheduleEdits(session_moves=[
+                        ManualSessionMoveRequest(session_id=str(sid), target_start=dest),
+                    ]) if manual else None,
+                    request_text=None if manual else "Đổi sang 10:00",
+                ),
+            )
+            move, = proposal.proposed_changes.sessions_to_move
+            assert (move.to_start, move.to_end) == (dest, dest + timedelta(minutes=33))
+            assert row.scheduled_start == original and row.duration_seconds == 1926
+            assert row.segments[-1]["duration_seconds"] == 126
+            await reschedule_service.approve_proposal(
+                db, user_id=uid, proposal_id=proposal.proposal_id,
+                idempotency_key="approve-legacy-session", now=now,
+                payload=ApproveProposalRequest(
+                    expected_proposal_revision=proposal.proposal_revision,
+                    expected_base_schedule_revision=proposal.base_schedule_revision,
+                    expected_source_revisions=proposal.source_revisions,
+                ),
+            )
+            await db.refresh(row)
+            assert (row.scheduled_start, row.scheduled_end) == (move.to_start, move.to_end)
+            assert (row.work_seconds, row.rest_seconds, row.duration_seconds) == (1680, 300, 1980)
+            assert [seg["duration_seconds"] for seg in row.segments] == [1500, 300, 180]
+    finally:
+        await engine.dispose()

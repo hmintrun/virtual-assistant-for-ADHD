@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 
 from app.schemas.common import TimeInterval
 from app.schemas.task import Session
-from app.services.planning.durations import round_up_to_minute_dt
+from app.services.planning.durations import round_up_to_minute_dt, round_up_to_minute_seconds
 
 
 def shift_elapsed_sessions(
@@ -84,11 +84,11 @@ def shift_elapsed_sessions(
 
     moved_results: list[dict] = []
     last_end = anchor_utc
-    total_req_sec = sum(s.duration_seconds for s in sessions_to_move)
+    total_req_sec = sum(round_up_to_minute_seconds(s.duration_seconds) for s in sessions_to_move)
     all_shifted = True
 
     for session in sessions_to_move:
-        duration_sec = session.duration_seconds
+        duration_sec = round_up_to_minute_seconds(session.duration_seconds)
         placed = False
 
         for slot_idx, slot in enumerate(future_free_slots):

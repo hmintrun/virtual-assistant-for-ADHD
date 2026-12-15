@@ -36,6 +36,7 @@ from app.schemas.reschedule import (
 from app.services.planning.durations import (
     fit_session_to_slot,
     round_up_to_minute_dt,
+    round_up_to_minute_seconds,
 )
 from app.services.planning.scheduling import (
     ExtraSchedulingConstraints,
@@ -933,6 +934,26 @@ def _subtract_blocked_from_free(
     return [(s, e) for s, e in result if e > s]
 
 
+def _moved_work_seconds(session: SessionRow) -> int:
+    """Phần lẻ chỉ được bù vào quãng làm cuối của phiên tương lai khi duyệt dời."""
+    return round_up_to_minute_seconds(session.duration_seconds) - session.rest_seconds
+
+
+def _moved_segments(session: SessionRow) -> list[SessionSegment]:
+    """Tạo bản sao cho đề xuất, giữ nguyên các quãng nghỉ và lịch đã chốt."""
+    segments = [SessionSegment.model_validate(seg) for seg in session.segments]
+    padding = _moved_work_seconds(session) - session.work_seconds
+    if padding:
+        for idx in range(len(segments) - 1, -1, -1):
+            seg = segments[idx]
+            if seg.kind == "work":
+                segments[idx] = seg.model_copy(update={"duration_seconds": seg.duration_seconds + padding})
+                break
+        else:
+            raise _validation_error("Phiên thiếu quãng làm việc.", "session_id")
+    return segments
+
+
 def _find_free_slot(
     free_intervals: list[tuple[datetime, datetime]],
     fixed_intervals: list[tuple[datetime, datetime, str]],
@@ -940,6 +961,7 @@ def _find_free_slot(
     duration_seconds: int,
 ) -> tuple[datetime, datetime] | None:
     """Tìm khoảng trống đầu tiên >= earliest_start vừa duration_seconds và giữ gap 900s."""
+    duration_seconds = round_up_to_minute_seconds(duration_seconds)
     available_slots = _subtract_blocked_from_free(free_intervals, fixed_intervals)
     for slot_s, slot_e in available_slots:
         cand_s = round_up_to_minute_dt(max(earliest_start, slot_s))
@@ -994,6 +1016,9 @@ def _find_free_slot_with_constraints(
     local_tz: zoneinfo.ZoneInfo,
 ) -> tuple[datetime, datetime] | None:
     """Tìm khe rảnh cho phiên có tôn trọng extra_requirements (daily cap, min slot, preferred windows)."""
+    padding = round_up_to_minute_seconds(duration_seconds) - duration_seconds
+    duration_seconds += padding
+    work_seconds += padding
     if not _has_extra_constraints(constraints):
         return _find_free_slot(free_intervals, fixed_intervals, earliest_start, duration_seconds)
 
@@ -1060,6 +1085,8 @@ def _plan_step_sessions_with_constraints(
     local_tz: zoneinfo.ZoneInfo,
 ) -> tuple[list[tuple[datetime, datetime, int, int, int, list[SessionSegment]]], int, datetime]:
     """Phân đoạn & xếp phiên cho 1 Step có tôn trọng extra_requirements (UF6-BUG-05 / A4)."""
+    if work_interval >= 60 and rest_interval % 60 == 0:
+        target_work = round_up_to_minute_seconds(target_work)
     raw_avail = _subtract_blocked_from_free(task_free, fixed_intervals)
     avail_slots = _filter_min_contiguous_slots(raw_avail, constraints.min_contiguous_slot_seconds)
     daily_cap = constraints.max_daily_work_seconds

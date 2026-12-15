@@ -54,6 +54,8 @@ from app.services.planning.calendar_ingestion import ingest_calendar_sources
 from app.services.planning.durations import (
     build_session_segments,
     calculate_buffered_work,
+    round_up_to_minute_dt,
+    round_up_to_minute_seconds,
 )
 from app.services.planning.scheduling import (
     ExtraSchedulingConstraints,
@@ -78,6 +80,8 @@ from app.services.reschedule.availability import (
     _is_scheduled_session_parent_active,
     _load_external_and_manual_busy_items,
     _load_google_busy_items,
+    _moved_segments,
+    _moved_work_seconds,
     _plan_step_sessions_with_constraints,
     _resolve_task_availability,
     _subtract_blocked_from_free,
@@ -1257,7 +1261,9 @@ async def _build_normal_proposal_plan(
             for start, end in remaining_slots
             if end > earliest_req
         ]
-        work = session.work_seconds if session is not None else needed_secs
+        if session is not None:
+            needed_secs = round_up_to_minute_seconds(needed_secs)
+        work = _moved_work_seconds(session) if session is not None else needed_secs
         limits = task_constraints_cache.get(task_id, ExtraSchedulingConstraints())
         slots = (
             _split_intervals_by_local_day(windows, local_tz)
@@ -1626,8 +1632,8 @@ async def _build_normal_proposal_plan(
                         "Công việc hoặc bước chứa phiên này đã hoàn thành hoặc đã đóng nên không thể dời phiên.",
                         "manual_edits.session_moves",
                     )
-                mv_start = _ensure_aware(mv_req.target_start).astimezone(UTC)
-                mv_end = mv_start + timedelta(seconds=s_obj.duration_seconds)
+                mv_start = round_up_to_minute_dt(_ensure_aware(mv_req.target_start).astimezone(UTC))
+                mv_end = mv_start + timedelta(seconds=round_up_to_minute_seconds(s_obj.duration_seconds))
                 if s_obj.status != "scheduled" or s_obj.id in active_run_session_ids:
                     _add_blocking_reason(
                         "SESSION_RUNNING_OR_PAUSED",
@@ -1904,7 +1910,7 @@ async def _build_normal_proposal_plan(
                 constraints = _get_constraints(s_tid_u, t_obj)
                 daily_used = daily_work_by_task.setdefault(s_tid_u, {})
                 if not _fits_daily_cap(
-                    mv_start, mv_end, s_obj.work_seconds, constraints.max_daily_work_seconds, daily_used
+                    mv_start, mv_end, _moved_work_seconds(s_obj), constraints.max_daily_work_seconds, daily_used
                 ):
                     _add_blocking_reason(
                         "MAX_DAILY_WORK_EXCEEDED",
@@ -1927,7 +1933,7 @@ async def _build_normal_proposal_plan(
                         )
                     )
                 fixed_intervals.append((mv_start, mv_end, f"session:{s_obj.id}"))
-                _record_daily_work(s_tid_u, mv_start, s_obj.work_seconds)
+                _record_daily_work(s_tid_u, mv_start, _moved_work_seconds(s_obj))
 
         # 4. Với các phiên chưa dời của công việc mục tiêu: chỉ tự động dời nếu nay vi phạm deadline/availability mới hoặc đã trôi qua
         #    (TUYỆT ĐỐI không đẩy +30p vô cớ; mọi phiên auto-shift BẮT BUỘC nằm trong weekly_rules + date_overrides)
@@ -2075,7 +2081,7 @@ async def _build_normal_proposal_plan(
             if s_task_id and s_task_id not in affected_tasks:
                 affected_tasks.append(s_task_id)
             fixed_intervals.append((candidate_start, candidate_end, f"session:{sess.id}"))
-            _record_daily_work(t_uuid, candidate_start, sess.work_seconds)
+            _record_daily_work(t_uuid, candidate_start, _moved_work_seconds(sess))
             task_cursors[t_uuid] = max(
                 candidate_earliest,
                 candidate_end + gap_td,
@@ -2236,7 +2242,7 @@ async def _build_normal_proposal_plan(
                         )
                     )
                     fixed_intervals.append((cand_s, cand_e, f"session:{old_s.id}"))
-                    _record_daily_work(t_uuid, cand_s, old_s.work_seconds)
+                    _record_daily_work(t_uuid, cand_s, _moved_work_seconds(old_s))
                     task_cursors[t_uuid] = max(
                         cur_cursor,
                         cand_e + timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS),
@@ -2456,15 +2462,12 @@ async def _build_normal_proposal_plan(
                             title=orig_sess.title,
                             session_goal=orig_sess.session_goal,
                             expected_output=orig_sess.expected_output,
-                            work_seconds=orig_sess.work_seconds,
+                            work_seconds=_moved_work_seconds(orig_sess),
                             rest_seconds=orig_sess.rest_seconds,
-                            duration_seconds=orig_sess.duration_seconds,
+                            duration_seconds=round_up_to_minute_seconds(orig_sess.duration_seconds),
                             micro_task_text=orig_sess.micro_task_text,
                             micro_task_seconds=int(orig_sess.micro_task_seconds or 0),
-                            segments=[
-                                SessionSegment.model_validate(seg)
-                                for seg in (orig_sess.segments or [])
-                            ],
+                            segments=_moved_segments(orig_sess),
                         ),
                         reason="postpone_session_replacement",
                     )
@@ -2474,7 +2477,7 @@ async def _build_normal_proposal_plan(
                 fixed_intervals.append(
                     (candidate_start, candidate_end, f"postpone:{orig_sess.id}")
                 )
-                _record_daily_work(t_uuid, candidate_start, orig_sess.work_seconds)
+                _record_daily_work(t_uuid, candidate_start, _moved_work_seconds(orig_sess))
                 task_cursors[t_uuid] = max(
                     task_cursor,
                     candidate_end + timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS),
@@ -2571,7 +2574,7 @@ async def _build_normal_proposal_plan(
                         fixed_intervals.append(
                             (candidate_start, candidate_end, f"session:{sess.id}")
                         )
-                        _record_daily_work(t_uuid, candidate_start, sess.work_seconds)
+                        _record_daily_work(t_uuid, candidate_start, _moved_work_seconds(sess))
                         task_cursors[t_uuid] = max(
                             task_cursor,
                             candidate_end + timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS),
@@ -2597,8 +2600,8 @@ async def _build_normal_proposal_plan(
             slot: tuple[datetime, datetime] | None = None
             if use_explicit_req_clock and parsed_req_cursor is not None:
                 explicit_req_time_used.add(t_uuid)
-                req_start = parsed_req_cursor
-                req_end = req_start + timedelta(seconds=dur)
+                req_start = round_up_to_minute_dt(parsed_req_cursor)
+                req_end = req_start + timedelta(seconds=round_up_to_minute_seconds(dur))
                 t_start_lim, t_end_lim = _effective_task_bounds(task_row)
                 gap_req_td = timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS)
                 cur_step_ord = (
@@ -2624,7 +2627,7 @@ async def _build_normal_proposal_plan(
                     and (t_end_lim is None or req_end <= t_end_lim)
                     and (target_end is None or req_end <= target_end)
                     and _fits_daily_cap(
-                        req_start, req_end, sess.work_seconds, constraints.max_daily_work_seconds, t_daily_used
+                        req_start, req_end, _moved_work_seconds(sess), constraints.max_daily_work_seconds, t_daily_used
                     )
                     and not any(
                         not (req_end <= b.start or b.end <= req_start)
@@ -2713,7 +2716,7 @@ async def _build_normal_proposal_plan(
                 if s_task_id and s_task_id not in affected_tasks:
                     affected_tasks.append(s_task_id)
             fixed_intervals.append((candidate_start, candidate_end, f"session:{sess.id}"))
-            _record_daily_work(t_uuid, candidate_start, sess.work_seconds)
+            _record_daily_work(t_uuid, candidate_start, _moved_work_seconds(sess))
             task_cursors[t_uuid] = max(
                 task_cursor,
                 candidate_end + timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS),

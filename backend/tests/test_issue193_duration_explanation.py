@@ -8,7 +8,7 @@ from app.schemas.settings import UserPreference
 from app.services.scheduler_engine import schedule_candidate_sessions
 
 
-def measure(works, minutes, rest=300, buffer=1.0):
+def measure(works, minutes, rest=300, buffer=1.0, *, extra_requirements=None):
     start = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
     end = start + timedelta(minutes=minutes)
     pref = UserPreference(
@@ -42,6 +42,7 @@ def measure(works, minutes, rest=300, buffer=1.0):
             kind="deadline", start_at=start, deadline_at=end, input_timezone="UTC"
         ),
         pref=pref,
+        extra_requirements=extra_requirements,
     )
 
 
@@ -86,3 +87,20 @@ def test_real_shortage_before_deadline():
     reason = f.blocking_reasons[0].message
     assert all(t in reason for t in ["15 phút", "30 phút", "45 phút", "trước hạn"])
     assert reason in f.breakdown.summary_lines
+
+
+@pytest.mark.parametrize(("base", "exact"), [(30, 33), (50, 55)])
+def test_exact_fit_with_ten_percent_buffer(base, exact):
+    sessions, report = measure([base * 60], exact, rest=0, buffer=1.1)
+    assert report.fully_scheduled
+    assert report.deficit_seconds == report.unscheduled_seconds == 0
+    assert sessions[0].work_seconds == exact * 60
+
+
+@pytest.mark.parametrize(("limit", "expected"), [("10,5 phút", [600, 600]), ("0,33 giờ", [1140, 60])])
+def test_daily_cap_with_fractional_minutes(limit, expected):
+    sessions, report = measure([1200], 2 * 1440, extra_requirements=[f"Mỗi ngày tối đa {limit}"])
+    assert report.fully_scheduled
+    assert [s.work_seconds for s in sessions] == expected
+    assert sessions[0].scheduled_start.date() != sessions[1].scheduled_start.date()
+    assert sum(expected) == report.required_seconds == 1200
