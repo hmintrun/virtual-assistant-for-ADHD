@@ -489,7 +489,7 @@ class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
                       if (isRecording) ...[
                         const SizedBox(height: 6),
                         Text(
-                          'Đang thu · im 4 giây tự lưu',
+                          'Đang thu · bấm để lưu',
                           key: const ValueKey('focus-record-status'),
                           textAlign: TextAlign.center,
                           style: text.labelSmall?.copyWith(
@@ -559,7 +559,7 @@ class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
                                 ? 'Nhấn Enter để lưu'
                                 : 'Nhấn Enter để nói')
                             : (isRecording
-                                ? 'Im 4 giây tự lưu · bấm để lưu ngay'
+                                ? 'Bấm để dừng và lưu ngay'
                                 : 'Bấm để nói'),
                         style: text.bodySmall?.copyWith(
                           color: palette.onSurfaceVariant,

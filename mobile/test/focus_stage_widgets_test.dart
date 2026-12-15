@@ -63,7 +63,7 @@ void main() {
       expect(calls, ['start']);
       expect(find.byIcon(Icons.graphic_eq_rounded), findsOneWidget);
       expect(
-        find.textContaining(RegExp('im 4 giây tự lưu', caseSensitive: false)),
+        find.textContaining(RegExp('bấm để (?:dừng và )?lưu', caseSensitive: false)),
         findsOneWidget,
       );
 

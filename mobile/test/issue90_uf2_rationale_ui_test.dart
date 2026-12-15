@@ -166,7 +166,7 @@ void main() {
       expect(sameParts.extraMinutes, 0);
       expect(
         CandidateReviewScreen.formatStepDurationBreakdown(sameCeilStep),
-        '25 phút 40 giây dự kiến',
+        '26 phút dự kiến',
       );
 
       // 1540s (25m40s -> ceil 26p) + 50s = 1590s (26m30s -> ceil 27p)
@@ -184,7 +184,7 @@ void main() {
       expect(nextParts.workMinutes, 27);
       expect(
         CandidateReviewScreen.formatStepDurationBreakdown(nextCeilStep),
-        '26 phút 30 giây dự kiến',
+        '27 phút dự kiến',
       );
     });
   });

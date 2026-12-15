@@ -377,6 +377,7 @@ void main() {
         speech: fakeSpeech,
         silenceTimeout: const Duration(milliseconds: 70),
         noSpeechTimeout: const Duration(milliseconds: 300),
+        autoStopOnSilence: true,
       );
       var doneCount = 0;
       final wordsLog = <String>[];
@@ -411,6 +412,7 @@ void main() {
         speech: fakeSpeech,
         silenceTimeout: const Duration(milliseconds: 60),
         noSpeechTimeout: const Duration(milliseconds: 90),
+        autoStopOnSilence: true,
       );
       var doneCount = 0;
 

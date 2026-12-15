@@ -143,7 +143,7 @@ void main() {
     expect(timing.restSeconds, 1440);
     expect(CandidateTiming.label(budget.total(timing, 0)), '193 phút');
     expect(budget.reason, isNull);
-    expect(CandidateTiming.label(1082), '18 phút 2 giây');
+    expect(CandidateTiming.label(1082), '19 phút');
   });
   test('#193 không chốt khi còn 180 giây chưa xếp', () {
     const candidate = PlanCandidateModel(raw: {

@@ -1,5 +1,5 @@
 import 'package:audioplayers/audioplayers.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 
 import 'voice_playback_service.dart';
 
@@ -72,16 +72,20 @@ class MelbelSoundService {
     try {
       final player = _player ??= AudioPlayer();
       if (!_audioContextSet) {
-        await player.setAudioContext(AudioContext(
-          android: const AudioContextAndroid(
-            contentType: AndroidContentType.sonification,
-            usageType: AndroidUsageType.assistanceSonification,
-            audioFocus: AndroidAudioFocus.none,
-          ),
-          // ambient đã trộn âm thanh. Đặt thêm mixWithOthers làm plugin
-          // từ chối khởi tạo AudioContext, kể cả trong bản debug Android.
-          iOS: AudioContextIOS(category: AVAudioSessionCategory.ambient),
-        ));
+        try {
+          await player.setAudioContext(AudioContext(
+            android: const AudioContextAndroid(
+              contentType: AndroidContentType.music,
+              usageType: AndroidUsageType.media,
+              audioFocus: AndroidAudioFocus.none,
+            ),
+            // ambient đã trộn âm thanh. Đặt thêm mixWithOthers làm plugin
+            // từ chối khởi tạo AudioContext, kể cả trong bản debug Android.
+            iOS: AudioContextIOS(category: AVAudioSessionCategory.ambient),
+          ));
+        } catch (error) {
+          debugPrint('MelbelSoundService.setAudioContext failed: $error');
+        }
         _audioContextSet = true;
       }
       if (interrupted()) return;
@@ -96,7 +100,8 @@ class MelbelSoundService {
           VoicePlaybackService.isAnySpeaking) {
         await player.stop();
       }
-    } catch (_) {
+    } catch (error) {
+      debugPrint('MelbelSoundService.playMeow failed: $error');
       // Ignore MissingPluginException in widget tests or browser autoplay blocks.
     } finally {
       if (_pendingPlay == turn) _pendingPlay = null;

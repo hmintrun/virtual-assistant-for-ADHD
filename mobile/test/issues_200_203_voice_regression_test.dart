@@ -160,6 +160,7 @@ void main() {
       final output = _Output();
       final gate = Completer<Map<String, dynamic>>();
       final service = VoicePlaybackService(
+          backendTimeout: const Duration(milliseconds: 700),
           audioSink: output,
           deviceSpeaker: output,
           cache: MemoryTtsAudioCache(),
@@ -211,7 +212,11 @@ void main() {
     final output = _Output();
     final source = _Stalled();
     final service = VoicePlaybackService(
-        streaming: StreamingTtsPlayer(source: source),
+        backendTimeout: const Duration(milliseconds: 700),
+        streaming: StreamingTtsPlayer(
+          source: source,
+          firstChunkTimeout: const Duration(milliseconds: 700),
+        ),
         audioSink: output,
         deviceSpeaker: output,
         cache: MemoryTtsAudioCache(),

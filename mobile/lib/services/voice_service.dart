@@ -54,6 +54,7 @@ class Uf1VoiceRecorderService {
     Duration silenceTimeout = defaultSilenceTimeout,
     Duration noSpeechTimeout = kVoiceNoSpeechTimeout,
     this.startTimeout = kVoiceStartTimeout,
+    this.autoStopOnSilence = false,
     Future<Directory> Function()? tempDirectoryProvider,
   })  : _recorder = recorder ?? AudioRecorder(),
         _silenceTracker = SilenceEndpointTracker(
@@ -69,6 +70,10 @@ class Uf1VoiceRecorderService {
 
   /// Bộ thu native không khởi động xong trong mức này thì coi là lỗi bật mic.
   final Duration startTimeout;
+
+  /// Bật tự dừng khi im lặng [silenceTimeout] sau khi nói. Mặc định tắt để người
+  /// dùng chủ động bấm nút dừng/lưu thay vì bị ngắt giữa chừng.
+  final bool autoStopOnSilence;
 
   AudioRecorder _recorder;
   int _captureTurn = 0;
@@ -242,8 +247,8 @@ class Uf1VoiceRecorderService {
         (amp) {
           if (!isRecording || _finalizing || turn != _captureTurn) return;
           final now = DateTime.now();
-          final shouldStopForSilence =
-              _silenceTracker.onSample(amp.current, now);
+          final silenceReached = _silenceTracker.onSample(amp.current, now);
+          final shouldStopForSilence = autoStopOnSilence && silenceReached;
           onAmplitudeLevel?.call(
               amp.current, _silenceTracker.hasDetectedSpeech);
           final elapsed =
@@ -394,7 +399,9 @@ class Uf1VoiceRecorderService {
 
   Future<void> _autoStop() async {
     if (!isRecording || _finalizing) return;
-    if (_silenceTracker.hasSamples && !_silenceTracker.hasDetectedSpeech) {
+    if (autoStopOnSilence &&
+        _silenceTracker.hasSamples &&
+        !_silenceTracker.hasDetectedSpeech) {
       // Bấm mic rồi không nói gì: bỏ bản thu, không gửi tệp im lặng đi nhận diện.
       // Máy không báo âm lượng (không có mẫu) thì vẫn gửi như cũ.
       final cancelling = cancel();
@@ -530,6 +537,7 @@ class OnDeviceSpeechService {
     this.startTimeout = kVoiceStartTimeout,
     this.permissionPromptTimeout = kVoicePermissionPromptTimeout,
     this.maxListen = const Duration(seconds: 45),
+    this.autoStopOnSilence = false,
   }) : _speech = speech ?? SpeechToText();
 
   final SpeechToText _speech;
@@ -538,6 +546,7 @@ class OnDeviceSpeechService {
   final Duration startTimeout;
   final Duration permissionPromptTimeout;
   final Duration maxListen;
+  final bool autoStopOnSilence;
 
   late final _channel = _channels[_speech] ??= _SpeechChannel();
   bool _awaitingSpeechFinal = false;
@@ -706,7 +715,10 @@ class OnDeviceSpeechService {
     if (generation != _generation) return;
     // Chỉ đếm lại khi chữ thật sự đổi: có máy gửi lặp cùng một kết quả tạm
     // liên tục, nếu đếm lại mỗi lần thì không bao giờ đủ 4 giây im.
-    if (text.isNotEmpty && text != _lastWords && _sessionActive) {
+    if (autoStopOnSilence &&
+        text.isNotEmpty &&
+        text != _lastWords &&
+        _sessionActive) {
       _lastWords = text;
       _silenceTimer?.cancel();
       _silenceTimer = Timer(silenceTimeout, () => unawaited(finishListening()));
@@ -850,10 +862,14 @@ class OnDeviceSpeechService {
     }
     if (_doneFired) return true;
     _sessionActive = true;
-    if (_hasRecognizedSpeech) {
-      _silenceTimer = Timer(silenceTimeout, () => unawaited(finishListening()));
-    } else {
-      _noSpeechTimer = Timer(noSpeechTimeout, () => unawaited(finishListening()));
+    if (autoStopOnSilence) {
+      if (_hasRecognizedSpeech) {
+        _silenceTimer =
+            Timer(silenceTimeout, () => unawaited(finishListening()));
+      } else {
+        _noSpeechTimer =
+            Timer(noSpeechTimeout, () => unawaited(finishListening()));
+      }
     }
     _maxListenTimer = Timer(maxListen, () => unawaited(finishListening()));
     return true;
