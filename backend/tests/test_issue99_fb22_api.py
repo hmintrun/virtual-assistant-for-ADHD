@@ -1,13 +1,12 @@
 
 """Kiểm chứng FB22 qua HTTP, lịch đã chốt và lịch sử trước migration."""
 
-import math
-
 import pytest
 from sqlalchemy import select, text
 
 from app.core.database import make_engine
 from app.models.step import Step
+from app.services.planning.durations import calculate_buffered_work
 from tests.test_local_planning_regressions import env as env
 from tests.test_local_planning_regressions import headers, ready
 from tests.test_local_planning_regressions import payload as payload
@@ -67,9 +66,10 @@ async def test_uf2_http_history_and_scheduled_work(env, payload, sample_count, p
     assert basis["user_override_respected"] is True
     assert "dự phòng" in basis["plain_language_summary"]
     assert analytical["estimated_base_seconds"] == 1200
-    planned = math.ceil(1200 * pace * 1.2)
+    planned = calculate_buffered_work(1200, 1.2, pace_multiplier=pace)
+    adjusted = calculate_buffered_work(1200, 1.0, pace_multiplier=pace)
     assert analytical["buffered_work_seconds"] == planned
-    assert analytical["buffer_extra_seconds"] == planned - math.ceil(1200 * pace)
+    assert analytical["buffer_extra_seconds"] == planned - adjusted
     assert result["feasibility"]["fully_scheduled"] is True
     assert sum(
         session["work_seconds"]
@@ -132,7 +132,7 @@ async def test_uf2_http_history_and_scheduled_work(env, payload, sample_count, p
             session["work_seconds"]
             for session in after["sessions"]
             if session["step_id"] == updated_step["step_id"] and session["status"] == "scheduled"
-        ) == 2268
+        ) == calculate_buffered_work(1200, 1.4, pace_multiplier=1.35)
 
 
 async def test_uf7_http_residual_snapshot_does_not_overwrite_manual_setting(env):

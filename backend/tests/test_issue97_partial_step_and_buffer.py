@@ -317,7 +317,8 @@ async def test_resolve_snapshot_context_partial_vs_full_and_mixed_statuses(
     [
         (3750, 2500, 1.2, 1500, 1.2, False),
         (3750, 2500, 1.2, 3000, 1.2, True),
-        (2250, 2250, 1.5, 1500, 1.2, True),
+        (2250, 2250, 1.5, 1500, 1.2, False),
+        (2250, 2250, 1.5, 1560, 1.2, True),
         (2250, 2250, 1.0, 900, 1.2, False),
     ],
 )

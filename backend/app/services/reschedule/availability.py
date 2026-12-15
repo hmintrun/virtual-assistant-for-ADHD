@@ -35,6 +35,7 @@ from app.schemas.reschedule import (
 )
 from app.services.planning.durations import (
     fit_session_to_slot,
+    round_up_to_minute_dt,
 )
 from app.services.planning.scheduling import (
     ExtraSchedulingConstraints,
@@ -941,7 +942,7 @@ def _find_free_slot(
     """Tìm khoảng trống đầu tiên >= earliest_start vừa duration_seconds và giữ gap 900s."""
     available_slots = _subtract_blocked_from_free(free_intervals, fixed_intervals)
     for slot_s, slot_e in available_slots:
-        cand_s = max(earliest_start, slot_s)
+        cand_s = round_up_to_minute_dt(max(earliest_start, slot_s))
         cand_e = cand_s + timedelta(seconds=duration_seconds)
         if cand_e <= slot_e:
             return cand_s, cand_e
@@ -1027,7 +1028,9 @@ def _find_free_slot_with_constraints(
                 and (slot_e - slot_s).total_seconds() < min_slot_secs
             ):
                 continue
-            cand_s = max(earliest_start, slot_s)
+            cand_s = round_up_to_minute_dt(max(earliest_start, slot_s))
+            if cand_s >= slot_e:
+                continue
             if (
                 min_slot_secs is not None
                 and (slot_e - cand_s).total_seconds() < min_slot_secs
@@ -1085,7 +1088,7 @@ def _plan_step_sessions_with_constraints(
                 and (slot_e - slot_s).total_seconds() < min_slot_secs
             ):
                 continue
-            left = max(slot_s, cur)
+            left = round_up_to_minute_dt(max(slot_s, cur))
             cap = int((slot_e - left).total_seconds())
             if cap <= 0:
                 continue

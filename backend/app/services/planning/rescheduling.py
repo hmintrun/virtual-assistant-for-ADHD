@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 
 from app.schemas.common import TimeInterval
 from app.schemas.task import Session
+from app.services.planning.durations import round_up_to_minute_dt
 
 
 def shift_elapsed_sessions(
@@ -92,11 +93,15 @@ def shift_elapsed_sessions(
 
         for slot_idx, slot in enumerate(future_free_slots):
             slot_start, slot_end = slot[0], slot[1]
-            earliest_start = max(slot_start, last_end + timedelta(seconds=min_gap_seconds))
+            earliest_start = round_up_to_minute_dt(
+                max(slot_start, last_end + timedelta(seconds=min_gap_seconds))
+            )
 
             for f_s, f_e in fixed_ranges:
                 if earliest_start < f_e and earliest_start + timedelta(seconds=duration_sec) > f_s:
-                    earliest_start = max(earliest_start, f_e + timedelta(seconds=min_gap_seconds))
+                    earliest_start = round_up_to_minute_dt(
+                        max(earliest_start, f_e + timedelta(seconds=min_gap_seconds))
+                    )
 
             cand_end = earliest_start + timedelta(seconds=duration_sec)
 

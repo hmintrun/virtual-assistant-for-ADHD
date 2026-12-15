@@ -39,13 +39,13 @@ from app.services.scheduler_engine import (
 
 
 def test_calculate_buffered_work_basic():
-    """Kiểm tra công thức W_buffered = int(ceil(base * k)) (A05)."""
+    """Kiểm tra công thức W_buffered làm tròn lên bội số 60 giây (A05)."""
     # 50 phút (3000s) nhân 1.2 -> 3600s
     assert calculate_buffered_work(3000, 1.2) == 3600
 
-    # Làm tròn lên số nguyên trần (ceiling)
-    assert calculate_buffered_work(333, 1.2) == 400
-    assert calculate_buffered_work(100, 1.05) == 105
+    # Làm tròn lên số nguyên trần rồi làm tròn lên phút chẵn (bội số 60s)
+    assert calculate_buffered_work(333, 1.2) == 420
+    assert calculate_buffered_work(100, 1.05) == 120
 
     # Lỗi khi base <= 0 hoặc k <= 0
     with pytest.raises(ValueError):

@@ -36,6 +36,7 @@ from app.services.planning.durations import (
     build_session_segments,
     calculate_buffered_work,
     fit_session_to_slot,
+    round_up_to_minute_dt,
 )
 
 _DEFAULT_TZ_NAME = "Asia/Ho_Chi_Minh"
@@ -645,7 +646,9 @@ def _run_schedule_pass(
                 < constraints.min_contiguous_slot_seconds
             ):
                 continue
-            left = max(slot_start, last_end + gap) if last_end is not None else slot_start
+            left = round_up_to_minute_dt(
+                max(slot_start, last_end + gap) if last_end is not None else slot_start
+            )
             capacity = int((slot_end - left).total_seconds())
             if capacity <= 0:
                 continue

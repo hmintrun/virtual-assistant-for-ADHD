@@ -30,6 +30,8 @@ from app.services.planning.durations import (
     build_session_segments,
     calculate_buffered_work,
     prepare_step_durations,
+    round_up_to_minute_dt,
+    round_up_to_minute_seconds,
 )
 from app.services.planning.rescheduling import shift_elapsed_sessions
 from app.services.planning.scheduling import (
@@ -75,6 +77,8 @@ __all__ = [
     "order_steps_by_priority",
     "parse_extra_requirements",
     "prepare_step_durations",
+    "round_up_to_minute_dt",
+    "round_up_to_minute_seconds",
     "schedule_candidate_sessions",
     "serialize_extra_constraints",
     "shift_elapsed_sessions",

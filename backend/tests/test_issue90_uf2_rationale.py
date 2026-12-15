@@ -1,6 +1,5 @@
 """Issue #90: giải thích ước lượng gốc và bảo toàn lý do khi review Candidate UF2."""
 
-import math
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -13,6 +12,7 @@ from app.models.settings import Availability
 from app.services import plan_service
 from app.services.ai.sanitization import sanitize_uf2_estimation_rationale
 from app.services.ai_service import AIService
+from app.services.planning.durations import calculate_buffered_work
 from tests.test_local_planning_regressions import (
     env as env,
 )
@@ -248,8 +248,8 @@ def assert_buffer_fields(candidate):
     for step in candidate["steps"]:
         base = step["estimated_base_seconds"]
         assert step["buffer_multiplier"] == 1.2
-        assert step["buffered_work_seconds"] == math.ceil(base * 1.2)
-        assert step["buffer_extra_seconds"] == math.ceil(base * 1.2) - base
+        assert step["buffered_work_seconds"] == calculate_buffered_work(base, 1.2)
+        assert step["buffer_extra_seconds"] == calculate_buffered_work(base, 1.2) - calculate_buffered_work(base, 1.0)
         assert step["estimation_rationale"]
 
 

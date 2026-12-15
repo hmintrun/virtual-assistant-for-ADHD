@@ -13,7 +13,7 @@ from app.models.execution import SessionRun
 from app.models.planning import ScheduleVersion
 from app.models.schedule_proposal import RescheduleProposal
 from app.models.session import Session as SessionRow
-from app.services.planning.durations import calculate_buffered_work
+from app.services.planning.durations import calculate_buffered_work, round_up_to_minute_seconds
 
 
 def latest_closed_run_id(owner: UUID):
@@ -102,4 +102,4 @@ def unscheduled_step_work(
     deducted_base = 0 if manual_budget_reset else max(estimated_base - remaining_base, 0)
     deducted_work = Decimal(deducted_base) * Decimal(str(pace_multiplier)) * Decimal(str(buffer))
     credited_work = max(Decimal(0), historical_work - deducted_work)
-    return max(0, ceil(target - scheduled_work - credited_work))
+    return round_up_to_minute_seconds(max(0, ceil(target - scheduled_work - credited_work)))
