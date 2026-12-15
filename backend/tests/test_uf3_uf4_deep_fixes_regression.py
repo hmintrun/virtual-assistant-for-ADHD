@@ -454,14 +454,9 @@ async def test_a_clock_skew_all_endpoints(regression_client, simulated_clock):
 # b) BUG-03: recent_runs 15-MINUTE GAP ENFORCEMENT WHEN other_sessions IS EMPTY
 # ==============================================================================
 @pytest.mark.asyncio
-async def test_b_bug03_recent_runs_15m_gap_when_other_sessions_empty(regression_client, simulated_clock):
-    """BUG-03: Session A scheduled > 24h ago (outside 24h other_sessions window),
-
-    nhưng SessionRun vừa kết thúc 5 phút trước (< 15 phút gap).
-    other_sessions query trả về rỗng, nhưng recent_runs BẮT BUỘC phải bắt được
-    và ném 409 START_REQUIRES_REPLAN khi Session B bấm Start.
-    Nếu Session A kết thúc 16 phút trước (>= 15 phút), Session B được Start (201 Created).
-    """
+@pytest.mark.parametrize("gap", [None, 0])
+async def test_actual_run_overlap_outside_schedule_window(regression_client, simulated_clock, gap):
+    """#199 Kiểm tra giờ chạy thật kể cả phiên lên lịch từ hôm trước."""
     client, factory, user_id = regression_client
     now = datetime(2026, 11, 20, 15, 0, 0, tzinfo=UTC)
     simulated_clock.set(now)
@@ -517,7 +512,7 @@ async def test_b_bug03_recent_runs_15m_gap_when_other_sessions_empty(regression_
             device_id="dev_old",
             run_state="completed",
             started_at=now - timedelta(minutes=30),
-            ended_at=now - timedelta(minutes=5),  # 5 phút trước
+            ended_at=now + timedelta(seconds=1),
             active_phase="ended",
             work_elapsed_seconds=1500,
             rest_elapsed_seconds=0,
@@ -569,8 +564,7 @@ async def test_b_bug03_recent_runs_15m_gap_when_other_sessions_empty(regression_
         sess_b_id = sess_b.id
         run_a_id = run_a.id
 
-    # 1. other_sessions hoàn toàn rỗng vì sess_a nằm ngoài 24h.
-    # Nhưng Session A mới kết thúc 5 phút trước -> vi phạm 15p gap -> 409 START_REQUIRES_REPLAN!
+    # Phiên A lên lịch từ hôm trước nhưng còn lấn B một giây.
     res_b_blocked = await client.post(
         f"/api/v1/sessions/{sess_b_id}/start",
         headers={"Idempotency-Key": str(uuid4())},
@@ -583,11 +577,11 @@ async def test_b_bug03_recent_runs_15m_gap_when_other_sessions_empty(regression_
     assert res_b_blocked.status_code == 409
     assert res_b_blocked.json()["error"]["code"] == "START_REQUIRES_REPLAN"
 
-    # 2. Cập nhật Session A đã kết thúc cách đây 16 phút (16m >= 15m gap)
+    # Thời gian kết thúc thực tế cách đây 5 phút, không cần đợi thêm.
     async with factory() as db:
         run_row = await db.get(SessionRun, run_a_id)
         assert run_row is not None
-        run_row.ended_at = now - timedelta(minutes=16)
+        run_row.ended_at = now - timedelta(minutes=5)
         await db.commit()
 
     # Bắt đầu Session B thành công 201 Created!
@@ -604,8 +598,7 @@ async def test_b_bug03_recent_runs_15m_gap_when_other_sessions_empty(regression_
     run_b_id = res_b_ok.json()["data"]["run_id"]
 
     # 3. Subcase C: Đóng Session B lúc now + 25m.
-    # Tạo Session C và RescheduleProposal có gap_exceptions với applied_gap_seconds=None (null).
-    # Kiểm chứng: không crash TypeError: int() argument must be a string... và fallback về 15p gap.
+    # Khoảng nghỉ đã lưu bằng 0 hoặc null đều không chặn thao tác chủ động.
     t_end_b = now + timedelta(minutes=25)
     simulated_clock.set(t_end_b)
     res_end_b = await client.post(
@@ -659,7 +652,7 @@ async def test_b_bug03_recent_runs_15m_gap_when_other_sessions_empty(regression_
                         {
                             "from_session_ref": str(sess_b_id),
                             "to_session_ref": str(sess_c.id),
-                            "applied_gap_seconds": None,  # null trong json
+                            "applied_gap_seconds": gap,
                         }
                     ],
                 }
@@ -668,40 +661,7 @@ async def test_b_bug03_recent_runs_15m_gap_when_other_sessions_empty(regression_
         db.add_all([sess_c, proposal_none_gap])
         await db.commit()
         sess_c_id = sess_c.id
-        prop_id = proposal_none_gap.id
-
-    # Session C bắt đầu sau 5 phút: null gap fallback thành 15p -> 409 START_REQUIRES_REPLAN
-    res_c_blocked = await client.post(
-        f"/api/v1/sessions/{sess_c_id}/start",
-        headers={"Idempotency-Key": str(uuid4())},
-        json={
-            "expected_schedule_revision": 1,
-            "device_id": "dev_new",
-            "requested_start_at": t_start_c.isoformat(),
-        },
-    )
-    assert res_c_blocked.status_code == 409
-    assert res_c_blocked.json()["error"]["code"] == "START_REQUIRES_REPLAN"
-
-    # 4. Subcase D: Cập nhật proposal có applied_gap_seconds=0 (ngoại lệ làm tiếp ngay)
-    async with factory() as db:
-        prop_row = await db.get(RescheduleProposal, prop_id)
-        assert prop_row is not None
-        prop_row.proposed_changes = {
-            "_meta": {
-                "continuation_request": True,
-                "gap_exceptions": [
-                    {
-                        "from_session_ref": str(sess_b_id),
-                        "to_session_ref": str(sess_c_id),
-                        "applied_gap_seconds": 0,
-                    }
-                ],
-            }
-        }
-        await db.commit()
-
-    # Bắt đầu Session C thành công 201 Created nhờ applied_gap_seconds=0!
+    # Phiên C bắt đầu sau 5 phút.
     res_c_ok = await client.post(
         f"/api/v1/sessions/{sess_c_id}/start",
         headers={"Idempotency-Key": str(uuid4())},

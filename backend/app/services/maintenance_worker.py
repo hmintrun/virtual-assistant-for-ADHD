@@ -21,6 +21,7 @@ from app.models.task import Task as TaskRow
 from app.models.user import User as UserRow
 from app.models.user import UserPreference as PreferenceRow
 from app.services import reschedule_service, settings_service
+from app.services.thought_audio_storage import get_thought_audio_storage
 
 logger = logging.getLogger(__name__)
 
@@ -32,9 +33,18 @@ _snapshot: dict[str, int] = {
     "stale_pending_proposals": 0,
     "a20_suggestions_created_total": 0,
     "stale_events_recorded_total": 0,
+    "thought_audio_blobs_expired_deleted_total": 0,
     "cycles_completed_total": 0,
     "cycles_skipped_lock_busy_total": 0,
 }
+
+
+@dataclass(frozen=True)
+class ThoughtAudioCleanupStats:
+    """Thống kê một lượt dọn dẹp audio blob của Thought quá hạn TTL 30 ngày."""
+
+    blobs_deleted: int
+    thoughts_cleared: int
 
 
 @dataclass(frozen=True)
@@ -63,6 +73,7 @@ class MaintenanceCycleResult:
     skipped_lock_busy: bool
     a20: A20SweepStats | None
     stale_proposals: StaleProposalSweepStats | None
+    thought_audio_cleanup: ThoughtAudioCleanupStats | None = None
 
 
 def get_maintenance_worker_snapshot() -> dict[str, int]:
@@ -411,6 +422,32 @@ async def run_stale_proposal_sweep(
     )
 
 
+async def run_thought_audio_ttl_cleanup_sweep(
+    db: AsyncSession,
+    *,
+    now: datetime | None = None,
+    limit: int = 200,
+) -> ThoughtAudioCleanupStats:
+    """Xóa các audio blob đã quá `retention_expires_at` (TTL 30 ngày) và xóa `audio_storage_ref`."""
+    calc_now = _ensure_utc_now(now)
+    deleted_blobs, cleared_thoughts = await get_thought_audio_storage().delete_expired_blobs(
+        db, now=calc_now, limit=limit
+    )
+    if deleted_blobs > 0 or cleared_thoughts > 0:
+        await db.commit()
+    elif db.in_transaction():
+        await db.rollback()
+
+    if deleted_blobs > 0:
+        with _state_lock:
+            _snapshot["thought_audio_blobs_expired_deleted_total"] += deleted_blobs
+
+    return ThoughtAudioCleanupStats(
+        blobs_deleted=deleted_blobs,
+        thoughts_cleared=cleared_thoughts,
+    )
+
+
 async def run_maintenance_cycle(
     session_maker: async_sessionmaker[AsyncSession],
     engine: AsyncEngine,
@@ -428,6 +465,7 @@ async def run_maintenance_cycle(
                 skipped_lock_busy=True,
                 a20=None,
                 stale_proposals=None,
+                thought_audio_cleanup=None,
             )
 
         a20_stats = await run_a20_buffer_adaptation_sweep(
@@ -441,6 +479,11 @@ async def run_maintenance_cycle(
                 now=now,
                 limit=stale_limit,
             )
+        async with session_maker() as cleanup_db:
+            audio_cleanup_stats = await run_thought_audio_ttl_cleanup_sweep(
+                cleanup_db,
+                now=now,
+            )
 
         with _state_lock:
             _snapshot["cycles_completed_total"] += 1
@@ -449,4 +492,5 @@ async def run_maintenance_cycle(
             skipped_lock_busy=False,
             a20=a20_stats,
             stale_proposals=stale_stats,
+            thought_audio_cleanup=audio_cleanup_stats,
         )

@@ -658,8 +658,9 @@ async def test_issue38_multi_session_same_step_order_and_no_gratuitous_shift(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("choose_next", [True, False])
 async def test_issue38_multi_step_order_preserved_no_start_deadlock(
-    sqlite_migration: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+    sqlite_migration: tuple[str, Any], monkeypatch: pytest.MonkeyPatch, choose_next: bool
 ) -> None:
     url, alembic = sqlite_migration
     alembic("upgrade", "head")
@@ -743,19 +744,20 @@ async def test_issue38_multi_step_order_preserved_no_start_deadlock(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
             headers = _auth_headers(ids["user_id"])
-            # Cố chạy Step 2 khi Step 1 chưa xong vẫn bị chặn STEP_ORDER (an toàn)
-            run_clock["now"] = datetime(2026, 11, 2, 15, 20, 0, tzinfo=TZ_VN)
-            r_s2 = await client.post(
-                f"/api/v1/sessions/{ids['sess_step2_id']}/start",
-                headers={**headers, "Idempotency-Key": "start-step2-blocked"},
-                json={
-                    "expected_schedule_revision": 2,
-                    "device_id": "android_test_device",
-                    "requested_start_at": datetime(2026, 11, 2, 15, 20, 0, tzinfo=TZ_VN).isoformat(),
-                },
-            )
-            assert r_s2.status_code == 409, r_s2.text
-            assert r_s2.json()["error"]["code"] == "START_REQUIRES_REPLAN"
+            # Vẫn xếp phiên theo thứ tự, người dùng có thể tự chọn bước chạy trước.
+            if choose_next:
+                run_clock["now"] = datetime(2026, 11, 2, 15, 20, 0, tzinfo=TZ_VN)
+                r_s2 = await client.post(
+                    f"/api/v1/sessions/{ids['sess_step2_id']}/start",
+                    headers={**headers, "Idempotency-Key": "start-step2-chosen"},
+                    json={
+                        "expected_schedule_revision": 2,
+                        "device_id": "android_test_device",
+                        "requested_start_at": datetime(2026, 11, 2, 15, 20, 0, tzinfo=TZ_VN).isoformat(),
+                    },
+                )
+                assert r_s2.status_code == 201, r_s2.text
+                return
 
             # Phiên bù Step 1 chạy được ngay, không deadlock
             run_clock["now"] = datetime(2026, 11, 2, 14, 40, 0, tzinfo=TZ_VN)

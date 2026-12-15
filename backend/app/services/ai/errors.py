@@ -42,7 +42,7 @@ class AudioNativeDisabledError(RuntimeError):
 
 
 CircuitState = Literal["closed", "open", "half_open"]
-ErrorCategory = Literal["auth", "rate_limit", "timeout", "transient"]
+ErrorCategory = Literal["auth", "rate_limit", "timeout", "transient", "client"]
 
 
 _RETRY_AFTER_SEC_RE = re.compile(r"try again in\s+(\d+(?:\.\d+)?)s", re.IGNORECASE)
@@ -72,6 +72,7 @@ def _classify_provider_error(exc: BaseException) -> tuple[ErrorCategory, bool, f
     - `auth`: Lỗi khóa/quyền (401/403/PermissionError) -> KHÔNG retry, mở cầu dao ngay.
     - `rate_limit`: 429 / hết TPM-OTPM -> KHÔNG retry cùng model, nhảy model/tầng khác.
     - `timeout`: Timeout / 504 -> KHÔNG retry khi quá hạn.
+    - `client`: Lỗi 4xx của request -> chỉ chuyển tầng cho request này.
     - `transient`: Lỗi mạng, 500/502/503, JSON/schema lỗi nhất thời -> CHO PHÉP retry nếu còn ngân sách.
     """
     status = _extract_error_http_status(exc)
@@ -110,6 +111,6 @@ def _classify_provider_error(exc: BaseException) -> tuple[ErrorCategory, bool, f
         return "timeout", False, None
 
     if status is not None and 400 <= status < 500:
-        return "transient", False, None
+        return "client", False, None
 
     return "transient", True, None

@@ -562,7 +562,7 @@ async def test_a20_boundary_below_7_dirty_filter_and_exact_delta_020(
             await _seed_step_history(
                 db,
                 owner=uid_eq,
-                ratios=[1.4] * 7,
+                ratios=[1.0] * 4 + [1.4] * 3,
                 anchor_now=fixed_now,
             )
 
@@ -572,7 +572,7 @@ async def test_a20_boundary_below_7_dirty_filter_and_exact_delta_020(
             await _seed_step_history(
                 db,
                 owner=uid_gt,
-                ratios=[1.45] * 7,
+                ratios=[1.0] * 4 + [1.45] * 3,
                 anchor_now=fixed_now,
             )
 
@@ -619,7 +619,7 @@ async def test_a20_boundary_sliding_window_10_and_clamp_bounds(
             await _seed_step_history(
                 db,
                 owner=uid_win,
-                ratios=[2.5, 2.5] + [1.55] * 10,
+                ratios=[2.5, 2.5] + [1.0] * 6 + [1.55] * 4,
                 anchor_now=fixed_now,
             )
 
@@ -644,7 +644,7 @@ async def test_a20_boundary_sliding_window_10_and_clamp_bounds(
             )
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            # 1) Cửa sổ trượt 10/12: loại 2 mẫu cũ (2.50), chỉ giữ 10 mẫu mới (1.55)
+            # 1) Cửa sổ 10/12: loại 2 mẫu cũ (2.50). Phần dư P75 của 10 mẫu mới là 1.55.
             r_win = await client.get("/api/v1/suggestions/current", headers=_bearer(uid_win))
             assert r_win.status_code == 200
             d_win = r_win.json()["data"]
@@ -657,12 +657,10 @@ async def test_a20_boundary_sliding_window_10_and_clamp_bounds(
             pref_win = await client.get("/api/v1/preferences", headers=_bearer(uid_win))
             assert pref_win.json()["data"]["buffer_multiplier"] == 1.2
 
-            # 2) Kẹp trần [1.0, 2.0] khi ratio=2.6 -> suggested_value=2.0, giữ nguyên buffer_multiplier
+            # 2) Timer vượt 2.50 lần bị loại trước khi tính phân vị dự phòng.
             r_hi = await client.get("/api/v1/suggestions/current", headers=_bearer(uid_hi))
             assert r_hi.status_code == 200
-            d_hi = r_hi.json()["data"]
-            assert d_hi is not None
-            assert d_hi["suggested_value"] == 2.0
+            assert r_hi.json()["data"] is None
             pref_hi = await client.get("/api/v1/preferences", headers=_bearer(uid_hi))
             assert pref_hi.json()["data"]["buffer_multiplier"] == 1.2
 
@@ -692,7 +690,7 @@ async def test_a20_response_409_conflicts_and_accept_edit_to_uf6(
             await _seed_step_history(
                 db,
                 owner=uid_accept,
-                ratios=[1.6] * 10,
+                ratios=[1.0] * 6 + [1.6] * 4,
                 anchor_now=fixed_now,
                 with_future_session=True,
             )
@@ -703,7 +701,7 @@ async def test_a20_response_409_conflicts_and_accept_edit_to_uf6(
             await _seed_step_history(
                 db,
                 owner=uid_edit,
-                ratios=[1.6] * 10,
+                ratios=[1.0] * 6 + [1.6] * 4,
                 anchor_now=fixed_now,
                 with_future_session=True,
             )
@@ -850,14 +848,14 @@ async def test_a20_cooldown_boundary_7d_normal_vs_14d_annoyance(
                 db, tracked, tag="cd7d", buffer_multiplier=1.2
             )
             await _seed_step_history(
-                db, owner=uid_7d, ratios=[1.6] * 7, anchor_now=t_fetch
+                db, owner=uid_7d, ratios=[1.0] * 4 + [1.6] * 3, anchor_now=t_fetch
             )
 
             uid_14d, _ = await _create_google_user(
                 db, tracked, tag="cd14d", buffer_multiplier=1.2
             )
             await _seed_step_history(
-                db, owner=uid_14d, ratios=[1.6] * 7, anchor_now=t_fetch
+                db, owner=uid_14d, ratios=[1.0] * 4 + [1.6] * 3, anchor_now=t_fetch
             )
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

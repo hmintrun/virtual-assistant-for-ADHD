@@ -36,6 +36,7 @@ from app.services.planning.durations import (
     build_session_segments,
     calculate_buffered_work,
     fit_session_to_slot,
+    round_up_to_minute_dt,
 )
 
 _DEFAULT_TZ_NAME = "Asia/Ho_Chi_Minh"
@@ -347,10 +348,20 @@ def order_steps_by_priority(
     return sorted(steps, key=sort_key)
 
 
-def _format_ceil_minutes_vi(seconds: int) -> str:
-    if seconds <= 0:
-        return "0 phút"
-    return f"{math.ceil(seconds / 60)} phút"
+def _candidate_duration_line(work: int, rest: int, base: int | None = None) -> str:
+    """Tổng của các phiên, không cộng khoảng trống giữa hai phiên."""
+    parts = [f"{_format_duration_vi(work)} làm việc"]
+    if rest:
+        parts.append(f"{_format_duration_vi(rest)} nghỉ trong phiên")
+    detail = ""
+    if base is not None and 0 < base < work:
+        detail = (
+            f" Phần làm việc gồm {_format_duration_vi(base)} dự kiến"
+            f" và {_format_duration_vi(work - base)} dự phòng."
+        )
+    if not rest:
+        return f"Tổng thời lượng các phiên là {parts[0]}.{detail}"
+    return f"Tổng thời lượng các phiên là {_format_duration_vi(work + rest)} ({' + '.join(parts)}).{detail}"
 
 
 def compute_time_budget_breakdown(
@@ -369,6 +380,8 @@ def compute_time_budget_breakdown(
     unscheduled_seconds: int = 0,
     status: str = "feasible",
     extra_summary_notes: Sequence[str] | None = None,
+    scheduled_rest_seconds: int | None = None,
+    blocking_message: str | None = None,
 ) -> TimeBudgetBreakdown:
     """Tính Bảng phân rã quỹ thời gian Waterfall 4 tầng (100% Python, không đếm đúp — RISK-01).
 
@@ -431,50 +444,59 @@ def compute_time_budget_breakdown(
     eff_buffered = max(0, buffered_work_seconds)
     eff_base = max(0, base_work_seconds)
     buffer_extra = max(0, eff_buffered - eff_base)
-    if eff_buffered > 0:
+    if scheduled_rest_seconds is not None:
+        if status == "feasible":
+            summary_lines.append(_candidate_duration_line(eff_buffered, scheduled_rest_seconds, eff_base))
+        else:
+            summary_lines.append(
+                f"Cần {_format_duration_vi(eff_buffered)} làm việc, chưa tính nghỉ trong phiên."
+            )
+    elif eff_buffered > 0:
         if buffer_extra > 0 and eff_base > 0:
             summary_lines.append(
-                f"Tổng khối lượng cần xếp là {_format_ceil_minutes_vi(eff_buffered)} "
-                f"(gốc {_format_ceil_minutes_vi(eff_base)} + đệm {_format_ceil_minutes_vi(buffer_extra)} "
+                f"Tổng khối lượng cần xếp là {_format_duration_vi(eff_buffered)} "
+                f"(ước tính {_format_duration_vi(eff_base)} + đệm {_format_duration_vi(buffer_extra)} "
                 f"theo hệ số {buffer_multiplier:g}x)."
             )
         else:
             summary_lines.append(
-                f"Tổng khối lượng cần xếp là {_format_ceil_minutes_vi(eff_buffered)}."
+                f"Tổng khối lượng cần xếp là {_format_duration_vi(eff_buffered)}."
             )
 
     deduction_parts: list[str] = []
     if cal_deducted_secs > 0:
-        deduction_parts.append(f"trừ {_format_ceil_minutes_vi(cal_deducted_secs)} lịch bận Google/nhập tay")
-    gap_label = _format_ceil_minutes_vi(min_gap_seconds) if min_gap_seconds > 0 else "0 phút"
+        deduction_parts.append(f"trừ {_format_duration_vi(cal_deducted_secs)} lịch bận Google/nhập tay")
+    gap_label = _format_duration_vi(min_gap_seconds) if min_gap_seconds > 0 else "0 phút"
     if fixed_deducted_secs > 0:
         deduction_parts.append(
-            f"trừ {_format_ceil_minutes_vi(fixed_deducted_secs)} việc đã chốt khác (gồm đệm {gap_label})"
+            f"trừ {_format_duration_vi(fixed_deducted_secs)} việc đã chốt khác (gồm đệm {gap_label})"
         )
     if deduction_parts:
         summary_lines.append(
-            f"Quỹ rảnh thô {_format_ceil_minutes_vi(raw_free_secs)} ({'; '.join(deduction_parts)}) "
-            f"→ còn {_format_ceil_minutes_vi(net_avail_secs)} rảnh thực tế."
+            f"Quỹ rảnh thô {_format_duration_vi(raw_free_secs)} ({'; '.join(deduction_parts)}) "
+            f"→ còn {_format_duration_vi(net_avail_secs)} rảnh thực tế."
         )
     else:
         summary_lines.append(
-            f"Quỹ giờ rảnh thực tế khả dụng là {_format_ceil_minutes_vi(net_avail_secs)}."
+            f"Quỹ giờ rảnh thực tế khả dụng là {_format_duration_vi(net_avail_secs)}."
         )
 
-    if deficit_seconds > 0:
+    if blocking_message:
+        summary_lines.append(blocking_message)
+    elif deficit_seconds > 0:
         summary_lines.append(
-            f"Còn thiếu ít nhất {_format_ceil_minutes_vi(deficit_seconds)} trước hạn chót; "
+            f"Còn thiếu ít nhất {_format_duration_vi(deficit_seconds)} trước hạn chót; "
             "bạn có thể nới hạn chót hoặc mở thêm khung giờ rảnh."
         )
     elif status == "search_inconclusive" or unscheduled_seconds > 0:
         if eff_buffered > net_avail_secs:
             summary_lines.append(
-                f"Khối lượng cần xếp ({_format_ceil_minutes_vi(eff_buffered)}) vượt quá quỹ giờ rảnh thực tế "
-                f"trong phạm vi này ({_format_ceil_minutes_vi(net_avail_secs)})."
+                f"Khối lượng cần xếp ({_format_duration_vi(eff_buffered)}) vượt quá quỹ giờ rảnh thực tế "
+                f"trong phạm vi này ({_format_duration_vi(net_avail_secs)})."
             )
         elif fragmented_unusable_secs > 0:
             summary_lines.append(
-                f"Tổng quỹ rảnh lý thuyết đủ, nhưng có {_format_ceil_minutes_vi(fragmented_unusable_secs)} "
+                f"Tổng quỹ rảnh lý thuyết đủ, nhưng có {_format_duration_vi(fragmented_unusable_secs)} "
                 "bị chia vụn hoặc vượt giới hạn làm việc mỗi ngày nên chưa xếp kín được."
             )
         else:
@@ -484,8 +506,8 @@ def compute_time_budget_breakdown(
     elif status == "infeasible":
         if eff_buffered > net_avail_secs:
             summary_lines.append(
-                f"Khối lượng cần xếp ({_format_ceil_minutes_vi(eff_buffered)}) vượt quá quỹ giờ rảnh thực tế "
-                f"trong phạm vi này ({_format_ceil_minutes_vi(net_avail_secs)})."
+                f"Khối lượng cần xếp ({_format_duration_vi(eff_buffered)}) vượt quá quỹ giờ rảnh thực tế "
+                f"trong phạm vi này ({_format_duration_vi(net_avail_secs)})."
             )
         else:
             summary_lines.append(
@@ -527,17 +549,17 @@ def _build_slot_rationale(
     capped_by_daily_limit: bool = False,
 ) -> str:
     """Sinh lý do cắt phiên và chọn ô giờ 100% bằng Python (<= 180 ký tự)."""
-    w_min = max(1, math.ceil(work_seconds / 60))
+    work_label = _format_duration_vi(work_seconds)
     focus_min = max(1, math.ceil(pref.work_interval_seconds / 60))
     gap_min = max(1, round(gap.total_seconds() / 60))
 
     if work_seconds == remaining_before and work_seconds <= pref.work_interval_seconds:
-        part1 = f"Gói gọn {w_min}p vừa đủ phần việc bước này"
+        part1 = f"Gói gọn {work_label} vừa đủ phần việc bước này"
     elif capped_by_daily_limit:
-        part1 = f"Chia phiên {w_min}p theo giới hạn làm việc mỗi ngày"
+        part1 = f"Chia phiên {work_label} theo giới hạn làm việc mỗi ngày"
     elif capacity_seconds < remaining_before and work_seconds < pref.work_interval_seconds:
         end_hm = slot_end.astimezone(local_tz).strftime("%H:%M")
-        part1 = f"Chia phiên {w_min}p cho vừa khe trống trước {end_hm}"
+        part1 = f"Chia phiên {work_label} cho vừa khe trống trước {end_hm}"
     else:
         part1 = f"Cắt theo nhịp {focus_min}p/phiên của bạn"
 
@@ -600,7 +622,9 @@ def _run_schedule_pass(
         else free_slots
     )
     remaining = {
-        s.client_step_key: calculate_buffered_work(s.remaining_base_seconds, s.buffer_multiplier)
+        s.client_step_key: calculate_buffered_work(
+            s.remaining_base_seconds, s.buffer_multiplier, pace_multiplier=s.pace_multiplier
+        )
         if s.remaining_base_seconds
         else 0
         for s in ordered
@@ -622,7 +646,9 @@ def _run_schedule_pass(
                 < constraints.min_contiguous_slot_seconds
             ):
                 continue
-            left = max(slot_start, last_end + gap) if last_end is not None else slot_start
+            left = round_up_to_minute_dt(
+                max(slot_start, last_end + gap) if last_end is not None else slot_start
+            )
             capacity = int((slot_end - left).total_seconds())
             if capacity <= 0:
                 continue
@@ -863,9 +889,15 @@ def schedule_candidate_sessions(
         task_priority_map=task_prio_map,
         step_to_task_map=s_to_t_map,
     )
-    total_base_work = sum(s.remaining_base_seconds for s in ordered)
+    total_base_work = sum(
+        calculate_buffered_work(s.remaining_base_seconds, 1.0, pace_multiplier=s.pace_multiplier)
+        for s in ordered
+        if s.remaining_base_seconds
+    )
     total_work = sum(
-        calculate_buffered_work(s.remaining_base_seconds, s.buffer_multiplier)
+        calculate_buffered_work(
+            s.remaining_base_seconds, s.buffer_multiplier, pace_multiplier=s.pace_multiplier
+        )
         if s.remaining_base_seconds
         else 0
         for s in ordered
@@ -899,18 +931,33 @@ def schedule_candidate_sessions(
     fully_scheduled = bool(steps) and unscheduled == 0
     deficit = max(0, total_work - available)
     status = "feasible" if fully_scheduled else "infeasible" if deficit else "search_inconclusive"
-    reasons = (
-        []
-        if fully_scheduled
-        else [
-            BlockingReason(
-                code="TOTAL_DEFICIT" if deficit else "FRAGMENTED_FREE_SLOTS",
-                message=f"Thiếu ít nhất {math.ceil(deficit / 60)} phút làm chính trong phạm vi lập lịch."
-                if deficit
-                else _diagnose_fragmented_reason(free, constraints, total_work, local_tz),
+    reasons: list[BlockingReason] = []
+    if not fully_scheduled:
+        if deficit:
+            message = (
+                f"Thiếu ít nhất {_format_duration_vi(deficit)} vì cần {_format_duration_vi(total_work)} "
+                f"làm việc nhưng chỉ còn {_format_duration_vi(available)} rảnh trước hạn."
             )
-        ]
-    )
+        else:
+            cause = _diagnose_fragmented_reason(free, constraints, total_work, local_tz)
+            if cause == _DEFAULT_FRAGMENTED_MSG:
+                # Chỉ quy nguyên nhân cho khoảng chuyển tiếp nếu có thể chứng minh
+                # ngay cả khi chưa tính nghỉ nội bộ và chưa tách thêm phiên.
+                sessions_needed = sum(s.remaining_base_seconds > 0 for s in ordered)
+                if len(free) == 1 and total_work + (sessions_needed - 1) * min_gap_seconds > available:
+                    cause = (
+                        f"Giữa các phiên cần {_format_duration_vi(min_gap_seconds)} chuyển tiếp "
+                        f"nên không xếp đủ trong {_format_duration_vi(available)} rảnh trước hạn."
+                    )
+                else:
+                    cause = (
+                        "Các khung rảnh chưa chứa được trọn các phiên theo thời lượng làm, "
+                        "nghỉ và khoảng chuyển tiếp. Hãy mở thêm một khung dài hơn."
+                    )
+            message = f"Còn {_format_duration_vi(unscheduled)} làm việc chưa xếp được. {cause}"
+        reasons.append(BlockingReason(
+            code="TOTAL_DEFICIT" if deficit else "FRAGMENTED_FREE_SLOTS", message=message,
+        ))
 
     raw_i0 = (
         compute_raw_free_intervals(availability, start, end, task_id=task_id or None)
@@ -931,6 +978,8 @@ def schedule_candidate_sessions(
         local_tz=local_tz,
         base_work_seconds=total_base_work,
         buffered_work_seconds=total_work,
+        scheduled_rest_seconds=sum(item.rest_seconds for item in scheduled),
+        blocking_message=reasons[0].message if reasons else None,
         buffer_multiplier=pref.buffer_multiplier,
         deficit_seconds=deficit,
         unscheduled_seconds=unscheduled,
@@ -974,6 +1023,7 @@ def find_earliest_feasible_end_at(
     proactive_event_ids: Collection[str] | None = None,
     first_horizon_days: int | None = None,
     require_all_within_first_horizon: bool = False,
+    earliest_across_preferences: bool = False,
 ) -> datetime | None:
     """Tìm mốc kết thúc khả thi sớm nhất bằng cách tìm kiếm mở rộng trong tối đa 365 ngày (U2-BE-05)."""
     if start_at.utcoffset() is None:
@@ -1028,13 +1078,23 @@ def find_earliest_feasible_end_at(
     if not (scheduled and sum(remaining.values()) == 0):
         return None
 
-    earliest_end = scheduled[-1].scheduled_end
-    if constraints.min_contiguous_slot_seconds is not None:
-        earliest_end = max(
-            earliest_end,
-            scheduled[-1].scheduled_start
-            + timedelta(seconds=constraints.min_contiguous_slot_seconds),
+    def required_end(last: CandidateSession) -> datetime:
+        minimum = constraints.min_contiguous_slot_seconds or 0
+        return max(last.scheduled_end, last.scheduled_start + timedelta(seconds=minimum))
+
+    # UF2 có thể dùng giờ ngoài khung ưu tiên nếu hạn ngắn hơn. So sánh cả
+    # hai cách xếp, rồi kiểm chứng lại đúng quy tắc hai lượt tại hạn đề xuất.
+    if earliest_across_preferences and constraints.preferred_time_windows:
+        unrestricted, pending = _run_schedule_pass(
+            ordered, free, pref, gap, constraints, local_tz
         )
+        if (
+            unrestricted
+            and not any(pending.values())
+            and required_end(unrestricted[-1]) < required_end(scheduled[-1])
+        ):
+            scheduled = unrestricted
+    earliest_end = required_end(scheduled[-1])
 
     # Làm tròn lên phút tròn gần nhất (tránh UI HH:MM cắt giây làm fail khi áp dụng lại)
     # mà vẫn giữ chặt Proof-of-Feasibility (rút 1 phút luôn < scheduled_end thực).
@@ -1180,5 +1240,6 @@ def compute_feasibility_recovery(
             proactive_event_ids=proactive_event_ids,
             first_horizon_days=first_horizon_days,
             require_all_within_first_horizon=require_all_within_first_horizon,
+            earliest_across_preferences=True,
         )
     return (earliest_end, extra_per_day)

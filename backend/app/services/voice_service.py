@@ -2349,6 +2349,16 @@ def get_voice_service() -> VoiceService:
     return build_voice_service()
 
 
+@lru_cache(maxsize=1)
+def get_thought_voice_service() -> VoiceService:
+    """Dùng ngân sách Deepgram của phiên âm Thought bên trong giới hạn toàn chuỗi."""
+    timeout = settings.VOICE_STT_THOUGHT_TIMEOUT_SECONDS
+    thought_settings = settings.model_copy(
+        update={"DEEPGRAM_STT_TIMEOUT_SECONDS": timeout, "VOICE_STT_TIMEOUT_SECONDS": timeout}
+    )
+    return build_voice_service(thought_settings)
+
+
 # ==============================================================================
 # TTS PIPELINE (W3-09): EDGE-TTS + CACHE + ON-DEVICE FALLBACK SIGNALS
 # ==============================================================================
@@ -2510,6 +2520,16 @@ class FakeTtsProvider:
         return self._audio_bytes, self._mime_type
 
 
+def normalize_tts_input(text: str, max_chars: int) -> str:
+    """Chuẩn hóa và kiểm tra đầu vào chung cho hai luồng TTS."""
+    normalized = " ".join((text or "").split())
+    if not normalized:
+        raise TtsError(TtsErrorCode.INVALID_INPUT, "empty_text")
+    if len(normalized) > max_chars:
+        raise TtsError(TtsErrorCode.TEXT_TOO_LONG, f"chars={len(normalized)}")
+    return normalized
+
+
 class TtsService:
     """Điều phối tổng hợp giọng nói: chuẩn hóa văn bản, cache LRU, áp timeout và giảm độ trễ đuôi.
 
@@ -2562,11 +2582,7 @@ class TtsService:
         *,
         voice: str | None = None,
     ) -> TtsResult:
-        normalized = " ".join((text or "").split())
-        if not normalized:
-            raise TtsError(TtsErrorCode.INVALID_INPUT, "empty_text")
-        if len(normalized) > self._max_chars:
-            raise TtsError(TtsErrorCode.TEXT_TOO_LONG, f"chars={len(normalized)}")
+        normalized = normalize_tts_input(text, self._max_chars)
 
         target_voice = (voice or self._default_voice).strip() or self._default_voice
         cache_key = self._cache_key(normalized, target_voice)
@@ -2757,12 +2773,7 @@ class GeminiTtsStreamer:
         return self._client
 
     def normalize(self, text: str) -> str:
-        normalized = " ".join((text or "").split())
-        if not normalized:
-            raise TtsError(TtsErrorCode.INVALID_INPUT, "empty_text")
-        if len(normalized) > self._max_chars:
-            raise TtsError(TtsErrorCode.TEXT_TOO_LONG, f"chars={len(normalized)}")
-        return normalized
+        return normalize_tts_input(text, self._max_chars)
 
     def _cache_key(self, normalized: str) -> str:
         return hashlib.sha256(

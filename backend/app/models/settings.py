@@ -54,6 +54,7 @@ class AdaptationSuggestion(OwnedMixin, RecordMixin, Base):
     reason: Mapped[str] = mapped_column(Text)
     policy_revision: Mapped[str] = mapped_column(String(128))
     sample_refs: Mapped[list[str]] = mapped_column(JSON)
+    estimation_basis: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     model_revision: Mapped[str | None] = mapped_column(String(128))
     status: Mapped[str] = mapped_column(String(32), default="pending")
     supersedes_suggestion_id: Mapped[UUID | None] = mapped_column(

@@ -519,7 +519,7 @@ async def test_uf6_empty_allowed_task_ids_with_none_target_and_task_cursor_isola
             assert t_id is None
             assert affected == []
             assert changes.sessions_to_move == []
-            assert feas.confirmable is True
+            assert feas.status == "feasible" and not feas.confirmable
 
             # 2. settings_change trên task1 (dời sang 16:15 do override_availability 16:00..18:00) trong khi allowed=[task1, task2]
             # -> task2 ở 12:00 hoàn toàn hợp lệ không bị task1 đẩy cursor hoặc bị +30p vô cớ

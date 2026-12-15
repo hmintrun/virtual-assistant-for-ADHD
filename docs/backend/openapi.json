@@ -848,6 +848,151 @@
         }
       }
     },
+    "/api/v1/calendar/connections/{connection_id}/free-slot-suggestions": {
+      "get": {
+        "tags": [
+          "calendar"
+        ],
+        "summary": "Gợi ý khung giờ rảnh (non-binding) từ Google Calendar và lịch ProPlan cho UF1",
+        "description": "Read-only endpoint thuần Python tính khung giờ rảnh gợi ý (binding=False), không ghi vào draft/lịch.",
+        "operationId": "get_free_slot_suggestions_api_v1_calendar_connections__connection_id__free_slot_suggestions_get",
+        "security": [
+          {
+            "AppBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Connection Id"
+            }
+          },
+          {
+            "name": "window_start",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "Thời điểm bắt đầu cửa sổ tìm kiếm (ISO-8601)",
+              "title": "Window Start"
+            },
+            "description": "Thời điểm bắt đầu cửa sổ tìm kiếm (ISO-8601)"
+          },
+          {
+            "name": "window_end",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "Thời điểm kết thúc cửa sổ tìm kiếm (ISO-8601)",
+              "title": "Window End"
+            },
+            "description": "Thời điểm kết thúc cửa sổ tìm kiếm (ISO-8601)"
+          },
+          {
+            "name": "min_slot_minutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 720,
+              "minimum": 5,
+              "description": "Thời lượng tối thiểu (phút) của mỗi khung giờ rảnh gợi ý",
+              "default": 30,
+              "title": "Min Slot Minutes"
+            },
+            "description": "Thời lượng tối thiểu (phút) của mỗi khung giờ rảnh gợi ý"
+          },
+          {
+            "name": "timezone",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Múi giờ IANA dùng để lọc khung giờ sinh hoạt và chuẩn hóa all-day",
+              "default": "Asia/Ho_Chi_Minh",
+              "title": "Timezone"
+            },
+            "description": "Múi giờ IANA dùng để lọc khung giờ sinh hoạt và chuẩn hóa all-day"
+          },
+          {
+            "name": "active_start_local",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Giờ bắt đầu khung sinh hoạt trong ngày (HH:MM, mặc định 07:00)",
+              "default": "07:00",
+              "title": "Active Start Local"
+            },
+            "description": "Giờ bắt đầu khung sinh hoạt trong ngày (HH:MM, mặc định 07:00)"
+          },
+          {
+            "name": "active_end_local",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Giờ kết thúc khung sinh hoạt trong ngày (HH:MM, mặc định 23:00)",
+              "default": "23:00",
+              "title": "Active End Local"
+            },
+            "description": "Giờ kết thúc khung sinh hoạt trong ngày (HH:MM, mặc định 23:00)"
+          },
+          {
+            "name": "google_calendar_ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Danh sách ID lịch Google cần trừ bận (mặc định dùng read_calendar_ids của connection)",
+              "title": "Google Calendar Ids"
+            },
+            "description": "Danh sách ID lịch Google cần trừ bận (mặc định dùng read_calendar_ids của connection)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope_FreeSlotSuggestionsResponse_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/calendar/connections/{connection_id}/events/{event_id}": {
       "get": {
         "tags": [
@@ -1059,7 +1204,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SuccessEnvelope_dict_str__str__"
+                  "$ref": "#/components/schemas/SuccessEnvelope_CalendarRefreshResponse_"
                 }
               }
             }
@@ -1116,7 +1261,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SuccessEnvelope_dict_str__str__"
+                  "$ref": "#/components/schemas/SuccessEnvelope_CalendarRefreshResponse_"
                 }
               }
             }
@@ -4577,6 +4722,219 @@
         }
       }
     },
+    "/api/v1/thoughts/{thought_id}/audio": {
+      "put": {
+        "tags": [
+          "Thoughts - UF4"
+        ],
+        "summary": "Upload Thought Audio",
+        "description": "Tải lên file ghi âm thô (.m4a/.aac/.wav) của Thought; cap RAM <= 10 MB trước khi lưu PostgreSQL.",
+        "operationId": "upload_thought_audio_api_v1_thoughts__thought_id__audio_put",
+        "security": [
+          {
+            "AppBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "thought_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Thought Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope_ThoughtAudioUploadResult_"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Không tìm thấy Thought",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "File âm thanh vượt quá 10 MB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "File rỗng hoặc sai định dạng âm thanh",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Thoughts - UF4"
+        ],
+        "summary": "Download Thought Audio",
+        "description": "Tải xuống nhị phân file ghi âm của Thought cho chủ sở hữu.",
+        "operationId": "download_thought_audio_api_v1_thoughts__thought_id__audio_get",
+        "security": [
+          {
+            "AppBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "thought_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Thought Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "audio/mp4": {},
+              "audio/aac": {},
+              "audio/wav": {}
+            }
+          },
+          "404": {
+            "description": "Không tìm thấy Thought hoặc audio đã hết hạn",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/thoughts/{thought_id}/transcribe": {
+      "post": {
+        "tags": [
+          "Thoughts - UF4"
+        ],
+        "summary": "Transcribe Thought Audio",
+        "description": "Phiên âm từ file audio đã lưu trên server (tuân thủ Zero-AI guard ngoài phiên).",
+        "operationId": "transcribe_thought_audio_api_v1_thoughts__thought_id__transcribe_post",
+        "security": [
+          {
+            "AppBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "thought_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Thought Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessEnvelope_ThoughtTranscribeResult_"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Không tìm thấy Thought hoặc file ghi âm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Đang có phiên tập trung chạy (Zero-AI guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/thoughts/{thought_id}/draft": {
       "post": {
         "tags": [
@@ -5822,6 +6180,16 @@
               }
             ],
             "title": "Supersedes Suggestion Id"
+          },
+          "estimation_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BufferEstimationBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -6263,6 +6631,56 @@
           "file"
         ],
         "title": "Body_create_transcription_api_v1_voice_transcriptions_post"
+      },
+      "BufferEstimationBasis": {
+        "properties": {
+          "pace_by_group": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "propertyNames": {
+              "enum": [
+                "analytical",
+                "writing_synthesis",
+                "creative_open",
+                "routine",
+                "general"
+              ]
+            },
+            "type": "object",
+            "title": "Pace By Group"
+          },
+          "residual_p75": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Residual P75"
+          },
+          "buffer_multiplier": {
+            "type": "number",
+            "minimum": 1.0,
+            "title": "Buffer Multiplier"
+          },
+          "user_override_respected": {
+            "type": "boolean",
+            "const": true,
+            "title": "User Override Respected"
+          },
+          "plain_language_summary": {
+            "type": "string",
+            "title": "Plain Language Summary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "pace_by_group",
+          "residual_p75",
+          "buffer_multiplier",
+          "user_override_respected",
+          "plain_language_summary"
+        ],
+        "title": "BufferEstimationBasis",
+        "description": "Các hệ số đã dùng để tính gợi ý dự phòng UF7."
       },
       "BusyInterval": {
         "properties": {
@@ -6951,6 +7369,119 @@
         "title": "CalendarRefreshRequest",
         "description": "Yêu cầu làm mới dữ liệu nguồn Calendar."
       },
+      "CalendarRefreshResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "links_enqueued": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Links Enqueued"
+          },
+          "jobs_processed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Jobs Processed"
+          },
+          "links_checked": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Links Checked"
+          },
+          "links_deleted_externally": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Links Deleted Externally"
+          },
+          "links_diverged": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Links Diverged"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "links_enqueued",
+          "jobs_processed",
+          "links_checked",
+          "links_deleted_externally",
+          "links_diverged"
+        ],
+        "title": "CalendarRefreshResponse",
+        "description": "Kết quả làm mới, backfill phiên thiếu và đối soát liên kết Google Calendar."
+      },
+      "CalendarSlotReview": {
+        "properties": {
+          "selection": {
+            "$ref": "#/components/schemas/CalendarSlotSelection"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "valid",
+              "conflict",
+              "unverified"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "AVAILABLE",
+              "CALENDAR_BUSY",
+              "CALENDAR_UNAVAILABLE",
+              "SOURCE_CHANGED"
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selection",
+          "status",
+          "reason"
+        ],
+        "title": "CalendarSlotReview"
+      },
+      "CalendarSlotSelection": {
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Connection Id"
+          },
+          "read_source_key": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Read Source Key"
+          },
+          "start_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start At"
+          },
+          "end_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "End At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "connection_id",
+          "read_source_key",
+          "start_at",
+          "end_at"
+        ],
+        "title": "CalendarSlotSelection",
+        "description": "Dấu nguồn đọc của một gợi ý cụ thể, chỉ dùng để cảnh báo."
+      },
       "CalendarSource": {
         "properties": {
           "connection_id": {
@@ -7596,6 +8127,16 @@
             "minimum": 1.0,
             "title": "Buffer Multiplier"
           },
+          "estimation_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EstimationBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "estimate_source": {
             "type": "string",
             "minLength": 1,
@@ -8117,6 +8658,41 @@
         ],
         "title": "CheckInData",
         "description": "Bản ghi câu hỏi check-in và phản hồi giữa phiên / cuối phiên (O13)."
+      },
+      "CheckInHint": {
+        "properties": {
+          "session_outcome": {
+            "type": "string",
+            "const": "partial",
+            "title": "Session Outcome"
+          },
+          "completed_percent": {
+            "type": "integer",
+            "maximum": 99.0,
+            "minimum": 1.0,
+            "title": "Completed Percent"
+          },
+          "remaining_percent": {
+            "type": "integer",
+            "maximum": 99.0,
+            "minimum": 1.0,
+            "title": "Remaining Percent"
+          },
+          "remaining_note": {
+            "type": "string",
+            "title": "Remaining Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_outcome",
+          "completed_percent",
+          "remaining_percent",
+          "remaining_note"
+        ],
+        "title": "CheckInHint",
+        "description": "Cách hiểu câu báo tiến độ, chỉ lưu khi người dùng xác nhận qua API check-in."
       },
       "CheckInListResult": {
         "properties": {
@@ -8659,6 +9235,14 @@
       },
       "CreateDraftRequest": {
         "properties": {
+          "calendar_selections": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarSlotSelection"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Calendar Selections"
+          },
           "client_draft_id": {
             "type": "string",
             "minLength": 1,
@@ -9372,6 +9956,14 @@
       },
       "DraftChanges": {
         "properties": {
+          "calendar_selections": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarSlotSelection"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Calendar Selections"
+          },
           "summary": {
             "anyOf": [
               {
@@ -9498,6 +10090,101 @@
           "meta"
         ],
         "title": "ErrorEnvelope"
+      },
+      "EstimationBasis": {
+        "properties": {
+          "cognitive_group": {
+            "type": "string",
+            "enum": [
+              "analytical",
+              "writing_synthesis",
+              "creative_open",
+              "routine",
+              "general"
+            ],
+            "title": "Cognitive Group"
+          },
+          "pace_multiplier": {
+            "type": "number",
+            "maximum": 1.5,
+            "minimum": 0.75,
+            "title": "Pace Multiplier"
+          },
+          "buffer_multiplier": {
+            "type": "number",
+            "minimum": 1.0,
+            "title": "Buffer Multiplier"
+          },
+          "combined_effective_multiplier": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Combined Effective Multiplier"
+          },
+          "sample_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Sample Count"
+          },
+          "global_sample_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Global Sample Count"
+          },
+          "shrinkage_weight": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Shrinkage Weight"
+          },
+          "prior_pace": {
+            "type": "number",
+            "maximum": 1.5,
+            "minimum": 0.75,
+            "title": "Prior Pace"
+          },
+          "winsorized_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Winsorized Count"
+          },
+          "outlier_excluded_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Outlier Excluded Count"
+          },
+          "formula": {
+            "type": "string",
+            "title": "Formula"
+          },
+          "user_override_respected": {
+            "type": "boolean",
+            "const": true,
+            "title": "User Override Respected"
+          },
+          "plain_language_summary": {
+            "type": "string",
+            "title": "Plain Language Summary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cognitive_group",
+          "pace_multiplier",
+          "buffer_multiplier",
+          "combined_effective_multiplier",
+          "sample_count",
+          "global_sample_count",
+          "shrinkage_weight",
+          "prior_pace",
+          "winsorized_count",
+          "outlier_excluded_count",
+          "formula",
+          "user_override_respected",
+          "plain_language_summary"
+        ],
+        "title": "EstimationBasis",
+        "description": "Nhật ký ước lượng thời lượng cho một bước."
       },
       "EventChangeConfirmRequest": {
         "properties": {
@@ -9911,6 +10598,136 @@
         ],
         "title": "FieldSource"
       },
+      "FreeSlotSuggestionItem": {
+        "properties": {
+          "start_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start At"
+          },
+          "end_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "End At"
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Duration Minutes"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalendarSlotSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "binding": {
+            "type": "boolean",
+            "const": false,
+            "title": "Binding",
+            "default": false
+          },
+          "source": {
+            "type": "string",
+            "const": "google_calendar_suggestion",
+            "title": "Source",
+            "default": "google_calendar_suggestion"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start_at",
+          "end_at",
+          "duration_minutes"
+        ],
+        "title": "FreeSlotSuggestionItem",
+        "description": "Một khung giờ rảnh gợi ý (non-binding) trích xuất bằng Python từ Google Calendar & lịch ProPlan (Issue #98)."
+      },
+      "FreeSlotSuggestionsResponse": {
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "title": "Connection Id"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "window_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Window Start"
+          },
+          "window_end": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Window End"
+          },
+          "effective_window_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Effective Window Start"
+          },
+          "min_slot_minutes": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Min Slot Minutes"
+          },
+          "active_start_local": {
+            "type": "string",
+            "title": "Active Start Local"
+          },
+          "active_end_local": {
+            "type": "string",
+            "title": "Active End Local"
+          },
+          "calendar_ids_checked": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Calendar Ids Checked"
+          },
+          "binding": {
+            "type": "boolean",
+            "const": false,
+            "title": "Binding",
+            "default": false
+          },
+          "source": {
+            "type": "string",
+            "const": "google_calendar_suggestion",
+            "title": "Source",
+            "default": "google_calendar_suggestion"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/FreeSlotSuggestionItem"
+            },
+            "type": "array",
+            "title": "Slots"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "connection_id",
+          "timezone",
+          "window_start",
+          "window_end",
+          "effective_window_start",
+          "min_slot_minutes",
+          "active_start_local",
+          "active_end_local"
+        ],
+        "title": "FreeSlotSuggestionsResponse",
+        "description": "Danh sách khung giờ rảnh gợi ý read-only cho UF1 (không tự ghi vào draft hay lịch chính thức)."
+      },
       "GapException": {
         "properties": {
           "from_session_ref": {
@@ -10050,6 +10867,11 @@
               }
             ],
             "title": "Reuse Candidate Id"
+          },
+          "force_redecompose": {
+            "type": "boolean",
+            "title": "Force Redecompose",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -10524,6 +11346,22 @@
               }
             ],
             "title": "Plan Reasoning"
+          },
+          "decomposition_reused": {
+            "type": "boolean",
+            "title": "Decomposition Reused",
+            "default": false
+          },
+          "reused_from_candidate_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reused From Candidate Id"
           }
         },
         "additionalProperties": false,
@@ -10623,6 +11461,20 @@
       },
       "PlanningDraft": {
         "properties": {
+          "calendar_selections": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarSlotSelection"
+            },
+            "type": "array",
+            "title": "Calendar Selections"
+          },
+          "availability_reviews": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarSlotReview"
+            },
+            "type": "array",
+            "title": "Availability Reviews"
+          },
           "draft_id": {
             "type": "string",
             "minLength": 1,
@@ -10812,6 +11664,90 @@
         "type": "object",
         "title": "PreferenceChanges",
         "description": "Các thay đổi cài đặt đang chờ duyệt (nếu ảnh hưởng lịch tương lai)."
+      },
+      "ProposalBlockingDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "step_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "earliest_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Earliest Start"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "required_slot_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Slot Seconds"
+          },
+          "longest_slot_seconds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Longest Slot Seconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code",
+          "earliest_start",
+          "longest_slot_seconds"
+        ],
+        "title": "ProposalBlockingDetail",
+        "description": "Ràng buộc tại thời điểm tìm khe, trước khi duyệt phương án."
       },
       "ProposalData": {
         "properties": {
@@ -11043,6 +11979,39 @@
               }
             ],
             "title": "Deficit Seconds"
+          },
+          "required_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Seconds",
+            "description": "Tổng giây làm việc đã gồm đệm, chưa cộng nghỉ và gap."
+          },
+          "suggestion_day_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion Day Count",
+            "description": "Số ngày địa phương có khung rảnh dùng để chia gợi ý."
+          },
+          "blocking_details": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalBlockingDetail"
+            },
+            "type": "array",
+            "title": "Blocking Details"
           },
           "blocking_reasons": {
             "items": {
@@ -11962,7 +12931,10 @@
           },
           "requested_state": {
             "type": "string",
-            "const": "unchanged",
+            "enum": [
+              "unchanged",
+              "preferences_applied"
+            ],
             "title": "Requested State",
             "default": "unchanged"
           }
@@ -11992,6 +12964,12 @@
               }
             ],
             "title": "Reason"
+          },
+          "save_preferences": {
+            "type": "boolean",
+            "title": "Save Preferences",
+            "description": "Giữ lịch đã chốt và lưu cài đặt UF7 đang chờ.",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -13334,6 +14312,19 @@
           },
           "session": {
             "$ref": "#/components/schemas/SessionSnapshot"
+          },
+          "suggested_rest_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Rest Seconds",
+            "description": "Khoảng nghỉ gợi ý theo cài đặt, không chặn bắt đầu phiên."
           }
         },
         "additionalProperties": false,
@@ -13508,6 +14499,16 @@
             "type": "number",
             "minimum": 1.0,
             "title": "Buffer Multiplier"
+          },
+          "estimation_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EstimationBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "estimate_source": {
             "type": "string",
@@ -13842,6 +14843,23 @@
         ],
         "title": "SuccessEnvelope[CalendarListResponse]"
       },
+      "SuccessEnvelope_CalendarRefreshResponse_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/CalendarRefreshResponse"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "SuccessEnvelope[CalendarRefreshResponse]"
+      },
       "SuccessEnvelope_CalendarSyncJobRead_": {
         "properties": {
           "data": {
@@ -14062,6 +15080,23 @@
           "meta"
         ],
         "title": "SuccessEnvelope[EventChangePreviewResponse]"
+      },
+      "SuccessEnvelope_FreeSlotSuggestionsResponse_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/FreeSlotSuggestionsResponse"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "SuccessEnvelope[FreeSlotSuggestionsResponse]"
       },
       "SuccessEnvelope_GoogleLoginData_": {
         "properties": {
@@ -14352,6 +15387,23 @@
         ],
         "title": "SuccessEnvelope[Task]"
       },
+      "SuccessEnvelope_ThoughtAudioUploadResult_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ThoughtAudioUploadResult"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "SuccessEnvelope[ThoughtAudioUploadResult]"
+      },
       "SuccessEnvelope_ThoughtData_": {
         "properties": {
           "data": {
@@ -14419,6 +15471,23 @@
           "meta"
         ],
         "title": "SuccessEnvelope[ThoughtToDraftResult]"
+      },
+      "SuccessEnvelope_ThoughtTranscribeResult_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ThoughtTranscribeResult"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "SuccessEnvelope[ThoughtTranscribeResult]"
       },
       "SuccessEnvelope_TokenBundle_": {
         "properties": {
@@ -14612,27 +15681,6 @@
           "meta"
         ],
         "title": "SuccessEnvelope[dict[str, Any]]"
-      },
-      "SuccessEnvelope_dict_str__str__": {
-        "properties": {
-          "data": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object",
-            "title": "Data"
-          },
-          "meta": {
-            "$ref": "#/components/schemas/ResponseMeta"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "SuccessEnvelope[dict[str, str]]"
       },
       "SuccessEnvelope_list_CalendarConnectionRead__": {
         "properties": {
@@ -15553,6 +16601,63 @@
         ],
         "title": "TaskSummary"
       },
+      "ThoughtAudioUploadResult": {
+        "properties": {
+          "thought_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Thought Id"
+          },
+          "thought_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Thought Revision"
+          },
+          "audio_storage_ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Audio Storage Ref"
+          },
+          "content_type": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Content Type"
+          },
+          "byte_size": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Byte Size"
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Sha256"
+          },
+          "retention_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Retention Expires At"
+          },
+          "idempotent_replay": {
+            "type": "boolean",
+            "title": "Idempotent Replay",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "thought_id",
+          "thought_revision",
+          "audio_storage_ref",
+          "content_type",
+          "byte_size",
+          "sha256",
+          "retention_expires_at"
+        ],
+        "title": "ThoughtAudioUploadResult"
+      },
       "ThoughtCreateRequest": {
         "properties": {
           "client_thought_id": {
@@ -15695,6 +16800,34 @@
               }
             ],
             "title": "Converted Task Id"
+          },
+          "has_audio": {
+            "type": "boolean",
+            "title": "Has Audio",
+            "default": false
+          },
+          "audio_byte_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Byte Size"
+          },
+          "audio_storage_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Storage Ref"
           },
           "retention_expires_at": {
             "anyOf": [
@@ -15857,6 +16990,38 @@
           "draft"
         ],
         "title": "ThoughtToDraftResult"
+      },
+      "ThoughtTranscribeResult": {
+        "properties": {
+          "thought_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Thought Id"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Text"
+          },
+          "input_source": {
+            "type": "string",
+            "const": "thought",
+            "title": "Input Source",
+            "default": "thought"
+          },
+          "low_confidence": {
+            "type": "boolean",
+            "title": "Low Confidence",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "thought_id",
+          "text"
+        ],
+        "title": "ThoughtTranscribeResult"
       },
       "TimeBudgetBreakdown": {
         "properties": {
@@ -16181,6 +17346,16 @@
             "type": "boolean",
             "title": "Low Confidence",
             "default": false
+          },
+          "checkin_hint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CheckInHint"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -16243,7 +17418,8 @@
             "type": "string",
             "maxLength": 2000,
             "minLength": 1,
-            "title": "Text"
+            "title": "Text",
+            "description": "Giới hạn tải lên là 2.000 ký tự. Cả hai endpoint TTS từ chối văn bản vượt VOICE_TTS_MAX_CHARS của máy chủ (mặc định 600), trả 422 TTS_TEXT_TOO_LONG."
           },
           "voice": {
             "anyOf": [

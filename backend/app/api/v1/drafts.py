@@ -15,6 +15,8 @@ from app.schemas.draft import (
     UpdateDraftRequest,
 )
 from app.services import draft_service
+from app.services.draft.calendar_review import review_sources
+from app.services.draft.persistence import resolve_draft_uuid, resolve_user_uuid
 
 router = APIRouter(prefix="/drafts", tags=["drafts"])
 
@@ -86,6 +88,10 @@ async def get_draft(
         draft_id=draft_id,
         db=db,
     )
+    if draft.calendar_selections:
+        draft.availability_reviews = await review_sources(
+            db, resolve_user_uuid(current_user.user_id), resolve_draft_uuid(draft_id), draft
+        )
     return SuccessEnvelope(
         data=draft,
         meta=build_response_meta(),

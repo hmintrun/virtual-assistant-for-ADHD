@@ -12,7 +12,7 @@ from app.schemas.availability import (
     TaskAvailabilityLimit,
     WeeklyRule,
 )
-from app.schemas.common import ApiModel
+from app.schemas.common import ApiModel, CognitiveGroup
 
 ReminderOffsets = Annotated[list[Annotated[int, Field(ge=0)]], Field(min_length=1, max_length=3)]
 CANONICAL_REMINDER_STYLES: tuple[str, ...] = ("gentle", "upbeat", "encouraging")
@@ -269,6 +269,16 @@ class CancelSettingsChangeResult(ApiModel):
     effective_revision: int = Field(ge=0)
 
 
+class BufferEstimationBasis(ApiModel):
+    """Các hệ số đã dùng để tính gợi ý dự phòng UF7."""
+
+    pace_by_group: dict[CognitiveGroup, float]
+    residual_p75: float = Field(gt=0)
+    buffer_multiplier: float = Field(ge=1)
+    user_override_respected: Literal[True]
+    plain_language_summary: str
+
+
 class AdaptationSuggestionData(ApiModel):
     """Dòng 43 trên API Sheet (O19 AdaptationSuggestion): GET /api/v1/suggestions/current."""
 
@@ -284,6 +294,7 @@ class AdaptationSuggestionData(ApiModel):
     model_revision: str | None = None
     status: SuggestionStatus
     supersedes_suggestion_id: str | None = None
+    estimation_basis: BufferEstimationBasis | None = None
 
 
 class SuggestionResponseRequest(ApiModel):

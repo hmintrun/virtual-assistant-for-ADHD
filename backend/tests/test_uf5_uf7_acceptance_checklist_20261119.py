@@ -2367,7 +2367,7 @@ async def test_uf7_t5_get_current_suggestion_http_e2e(monkeypatch: pytest.Monkey
         db.add_all([user, pref, task])
         await db.flush()
 
-        # Tạo 6 step hoàn thành sạch với actual_work_seconds=1400 (ratio 1.40, diff 0.20)
+        # Bốn mẫu gần ước lượng gốc và hai mẫu chậm hơn để kiểm tra phần dư P75.
         for i in range(6):
             step = StepRow(
                 user_id=user_id,
@@ -2407,8 +2407,8 @@ async def test_uf7_t5_get_current_suggestion_http_e2e(monkeypatch: pytest.Monkey
                 outcome="completed",
                 started_at=now - timedelta(hours=10 - i),
                 ended_at=now - timedelta(hours=10 - i) + timedelta(minutes=25),
-                actual_work_seconds=1400,
-                work_elapsed_seconds=1400,
+                actual_work_seconds=1000 if i < 4 else 1400,
+                work_elapsed_seconds=1000 if i < 4 else 1400,
                 rest_elapsed_seconds=0,
                 device_id="dev-test",
                 actual_source="timer_proxy",
@@ -2530,41 +2530,15 @@ async def test_uf7_t5_get_current_suggestion_http_e2e(monkeypatch: pytest.Monkey
         assert r_exact.status_code == 200
         assert r_exact.json()["data"] is None
 
-        # 4. Thêm mẫu thứ 8 với actual_work_seconds=1600 (ratio 1.60) -> median tăng, diff > 0.20
+        # 4. Cập nhật ba mẫu chậm để P75 phần dư tăng từ 1.40 lên 1.50.
         async with sf() as db:
-            step8 = StepRow(
-                user_id=user_id,
-                task_id=task.id,
-                order_index=7,
-                title="Step T5-7",
-                estimated_base_seconds=1000,
-                remaining_base_seconds=0,
-                status="completed",
-                buffer_multiplier=1.2,
-                estimate_source="user_confirmed",
-            )
-            db.add(step8)
-            await db.flush()
-
-            sess8 = SessionRow(
-                user_id=user_id,
-                step_id=step8.id,
-                scheduled_start=now - timedelta(hours=1),
-                scheduled_end=now - timedelta(hours=1) + timedelta(minutes=25),
-                work_seconds=1500,
-                rest_seconds=300,
-                segments=[],
-                duration_seconds=1800,
-                schedule_revision=1,
-                status="completed",
-            )
-            db.add(sess8)
-            await db.flush()
-
-            # Cập nhật các step để median ratio = 1.50 (diff = 0.30 > 0.20)
             await db.execute(
                 update(SessionRun)
-                .where(SessionRun.user_id == user_id, SessionRun.run_state == "closed")
+                .where(
+                    SessionRun.user_id == user_id,
+                    SessionRun.run_state == "closed",
+                    SessionRun.actual_work_seconds == 1400,
+                )
                 .values(actual_work_seconds=1500)
             )
             await db.commit()

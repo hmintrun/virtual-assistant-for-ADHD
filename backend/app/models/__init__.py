@@ -18,7 +18,7 @@ from app.models.settings import AdaptationSuggestion, Availability, SettingChang
 from app.models.step import Step
 from app.models.system import AuditEvent, CommandReceipt, Reminder
 from app.models.task import Task
-from app.models.thought import Thought
+from app.models.thought import Thought, ThoughtAudioBlob
 from app.models.user import RefreshToken, User, UserPreference
 
 __all__ = [
@@ -38,6 +38,7 @@ __all__ = [
     "RunEvent",
     "ActualCorrection",
     "Thought",
+    "ThoughtAudioBlob",
     "RescheduleProposal",
     "Availability",
     "SettingChangeRequest",

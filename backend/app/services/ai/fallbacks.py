@@ -43,6 +43,7 @@ from app.services.ai.sanitization import (
     _TIER3_WEEKDAYS_RE,
     _TIER3_WEEKEND_RE,
     _UF1_RELATIVE_DATE_RE,
+    _uf1_issue_point,
 )
 from app.services.ai.temporal_anchoring import _is_busy_or_excluded_anchor, _same_clause_prefix
 from app.services.ai.uf1_guardrails import normalize_dt_for_compare, resolve_current_dt
@@ -389,16 +390,23 @@ class AIFallbackBase(AIHedgingBase):
                     if req and req not in prev_extra:
                         prev_extra.append(req)
 
-        questions: list[str] = []
-        if not content_val:
-            questions.append(UF1_FALLBACK_QUESTIONS["description"])
-        if not prev_scope:
-            questions.append(UF1_FALLBACK_QUESTIONS["scope"])
-        if not prev_slots and not prev_windows:
-            questions.append(UF1_FALLBACK_QUESTIONS["availability"])
-        if prev_deadline is None:
-            questions.append(UF1_FALLBACK_QUESTIONS["time_constraint"])
-        if not questions:
+        required = {
+            "description": bool(content_val),
+            "scope": bool(prev_scope),
+            "availability": bool(prev_slots or prev_windows),
+            "deadline": bool(prev_deadline or (prev_tc and (prev_tc.deadline_at or prev_tc.finish_by_at))),
+        }
+        issues = [
+            issue for issue in (previous_draft.clarification_issues if previous_draft else [])
+            if not required.get(_uf1_issue_point(issue) or "")
+        ]
+        covered = {_uf1_issue_point(issue) for issue in issues if issue.blocking}
+        questions = [
+            UF1_FALLBACK_QUESTIONS["time_constraint" if field == "deadline" else field]
+            for field, present in required.items()
+            if not present and field not in covered
+        ]
+        if not questions and not covered:
             questions.append(UF1_FALLBACK_NOTICE)
 
         summary_text = (
@@ -415,7 +423,7 @@ class AIFallbackBase(AIHedgingBase):
             structured_free_windows=prev_windows,
             goal=previous_draft.goal if previous_draft else None,
             time_constraint=prev_tc,
-            clarification_issues=previous_draft.clarification_issues if previous_draft else [],
+            clarification_issues=issues,
             deadline=prev_deadline,
             extra_requirements=prev_extra,
             is_complete=False,
@@ -499,7 +507,7 @@ class AIFallbackBase(AIHedgingBase):
                 for part in line.split(";")
                 if part.strip(" \t\r\n.,")
             ]
-            parsed_items: list[tuple[str, int]] = []
+            parsed_items: list[tuple[str, int, str]] = []
             for idx, chunk in enumerate(raw_chunks):
                 cleaned_chunk = self._UF2_PROPOSAL_PREFIX_RE.sub("", chunk).strip()
                 if not cleaned_chunk:
@@ -510,7 +518,13 @@ class AIFallbackBase(AIHedgingBase):
                 est_min = max(5, min(480, durations[0])) if durations else safe_duration
                 stripped_title = self._UF2_TRAILING_DUR_RE.sub("", cleaned_chunk).strip(" -–:,.")
                 step_title = stripped_title if len(stripped_title) >= 3 else cleaned_chunk
-                parsed_items.append((step_title[:255], est_min))
+                if not durations:
+                    rationale = "Mốc gốc theo thời lượng tập trung mặc định để bắt đầu đầu ra bạn đề xuất."
+                elif durations[0] == est_min:
+                    rationale = "Thời lượng theo số phút bạn đề xuất cho đầu ra của bước."
+                else:
+                    rationale = "Mốc gốc theo thời lượng bạn đề xuất, đã giới hạn trong khoảng hỗ trợ."
+                parsed_items.append((step_title[:255], est_min, rationale))
 
             if len(parsed_items) >= 2:
                 proposal_steps = [
@@ -521,16 +535,14 @@ class AIFallbackBase(AIHedgingBase):
                         estimated_minutes=est_min,
                         micro_task_prompt=f"Mở tài liệu và bắt đầu 2 phút cho: {step_title[:180]}",
                         cognitive_load="light" if idx == 0 else "medium",
-                        estimation_rationale=(
-                            f"Ước lượng {est_min} phút gốc theo danh sách bước bạn đề xuất."
-                        ),
+                        estimation_rationale=rationale,
                         complexity_tier=classify_task_complexity(
                             task_title=cleaned_title,
                             scope=scope,
                             total_project_days=eff_days,
                         ).tier,
                     )
-                    for idx, (step_title, est_min) in enumerate(parsed_items[:20])
+                    for idx, (step_title, est_min, rationale) in enumerate(parsed_items[:20])
                 ]
                 return TaskDecompositionResult(
                     task_title=cleaned_title,
@@ -564,7 +576,7 @@ class AIFallbackBase(AIHedgingBase):
                     micro_task_prompt=f"Mở màn hình hoặc tài liệu cần dùng cho '{cleaned_title}'.",
                     cognitive_load="light",
                     estimation_rationale=(
-                        f"Ước lượng {d1} phút gốc để mở công cụ và chuẩn bị nhanh đầu vào cho việc gọn nhẹ."
+                        "Mốc gốc tính theo công gom thông tin và chọn đúng công cụ để bắt tay vào việc."
                     ),
                     complexity_tier="easy",
                 ),
@@ -576,7 +588,7 @@ class AIFallbackBase(AIHedgingBase):
                     micro_task_prompt=f"Gõ hoặc điền dòng đầu tiên cho '{cleaned_title}'.",
                     cognitive_load="medium",
                     estimation_rationale=(
-                        f"Ước lượng {d2} phút gốc cho thao tác xử lý chính và kiểm tra xong việc gọn nhẹ."
+                        "Mốc gốc tính theo công xử lý phần chính và kiểm tra kết quả đã lưu được."
                     ),
                     complexity_tier="easy",
                 ),
@@ -613,7 +625,7 @@ class AIFallbackBase(AIHedgingBase):
                 ),
                 cognitive_load="light",
                 estimation_rationale=(
-                    f"Dự phòng ngoại tuyến: phân bổ {safe_duration} phút gốc khớp 1 nhịp tập trung cho bước mở đầu."
+                    "Mốc gốc theo thời lượng tập trung mặc định để chọn tài liệu và chốt danh sách ý chính hoặc dụng cụ."
                 ),
                 complexity_tier=profile.tier,
             ),
@@ -625,7 +637,7 @@ class AIFallbackBase(AIHedgingBase):
                 micro_task_prompt=f"Mở tài liệu hoặc công cụ làm việc của '{cleaned_title}'.",
                 cognitive_load="medium",
                 estimation_rationale=(
-                    f"Dự phòng ngoại tuyến: phân bổ {safe_duration} phút gốc khớp 1 nhịp tập trung cho phần trọng tâm."
+                    "Mốc gốc theo thời lượng tập trung mặc định để dựng bản nháp hoặc xử lý phần việc trọng tâm."
                 ),
                 complexity_tier=profile.tier,
             ),
@@ -639,7 +651,7 @@ class AIFallbackBase(AIHedgingBase):
                 ),
                 cognitive_load="light",
                 estimation_rationale=(
-                    f"Dự phòng ngoại tuyến: phân bổ {safe_duration} phút gốc cho bước rà soát và chốt đầu ra."
+                    "Mốc gốc theo thời lượng tập trung mặc định để đối chiếu kết quả, sửa chỗ lệch và chuẩn bị bàn giao."
                 ),
                 complexity_tier=profile.tier,
             ),

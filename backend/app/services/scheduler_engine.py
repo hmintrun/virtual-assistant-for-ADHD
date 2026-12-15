@@ -8,7 +8,12 @@ Tuân thủ kiến trúc phân tách trách nhiệm (Hybrid Architecture):
 
 from __future__ import annotations
 
-from app.services.planning.adaptation import evaluate_buffer_adaptation
+from app.services.planning.adaptation import (
+    COGNITIVE_GROUPS,
+    classify_cognitive_group,
+    evaluate_buffer_adaptation,
+    evaluate_pace_and_buffer,
+)
 from app.services.planning.availability import (
     compute_effective_free_intervals,
     compute_raw_free_intervals,
@@ -25,6 +30,8 @@ from app.services.planning.durations import (
     build_session_segments,
     calculate_buffered_work,
     prepare_step_durations,
+    round_up_to_minute_dt,
+    round_up_to_minute_seconds,
 )
 from app.services.planning.rescheduling import shift_elapsed_sessions
 from app.services.planning.scheduling import (
@@ -62,11 +69,16 @@ __all__ = [
     "ExtraSchedulingConstraints",
     "compute_task_priority_key",
     "estimate_extra_free_seconds_per_day",
+    "COGNITIVE_GROUPS",
+    "classify_cognitive_group",
     "evaluate_buffer_adaptation",
+    "evaluate_pace_and_buffer",
     "find_earliest_feasible_end_at",
     "order_steps_by_priority",
     "parse_extra_requirements",
     "prepare_step_durations",
+    "round_up_to_minute_dt",
+    "round_up_to_minute_seconds",
     "schedule_candidate_sessions",
     "serialize_extra_constraints",
     "shift_elapsed_sessions",

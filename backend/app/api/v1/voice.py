@@ -27,6 +27,7 @@ from app.schemas.voice import (
 )
 from app.services import command_service
 from app.services.ai_service import ai_service
+from app.services.checkin_hint import checkin_hint
 from app.services.draft_service import resolve_user_uuid
 from app.services.thought_service import ensure_thought_eligible_for_draft_conversion
 from app.services.user_vocabulary_service import get_user_vocabulary_service
@@ -39,6 +40,7 @@ from app.services.voice_service import (
     get_gemini_tts_streamer,
     get_tts_service,
     get_voice_service,
+    normalize_tts_input,
 )
 
 router = APIRouter(prefix="/voice", tags=["voice"])
@@ -459,11 +461,16 @@ async def create_transcription(
 
             await command_service.lock_owner(db, current_user.user_id)
             await check_thought()
+            low_confidence = bool(getattr(stt_result, "low_confidence", False))
             data = TranscriptionData(
                 text=stt_result.text,
                 input_source="thought" if purpose == "thought_to_draft" else "voice",
                 thought_id=thought_id if purpose == "thought_to_draft" else None,
-                low_confidence=bool(getattr(stt_result, "low_confidence", False)),
+                low_confidence=low_confidence,
+                checkin_hint=(
+                    checkin_hint(stt_result.text)
+                    if purpose == "uf5_checkin" and not low_confidence else None
+                ),
             )
             saved = await command_service.replay(db, current_user.user_id, idempotency_key, digest)
             if saved is not None:
@@ -565,9 +572,10 @@ async def stream_speech(
     """Chờ mẩu âm thanh đầu tiên rồi mới trả 200 → lỗi luôn là JSON có mã rõ ràng."""
     _ = current_user
     streamer = get_gemini_tts_streamer()
-    if streamer is None:
-        raise _tts_error_to_app_error(TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, "disabled"))
     try:
+        if streamer is None:
+            normalize_tts_input(payload.text, settings.VOICE_TTS_MAX_CHARS)
+            raise TtsError(TtsErrorCode.PROVIDER_UNAVAILABLE, "disabled")
         chunks, cached = await streamer.open_stream(payload.text)
     except TtsError as exc:
         raise _tts_error_to_app_error(exc) from exc

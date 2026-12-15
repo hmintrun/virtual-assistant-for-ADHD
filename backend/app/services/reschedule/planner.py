@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -32,6 +33,7 @@ from app.schemas.planning import CandidateStep
 from app.schemas.reschedule import (
     CreateProposalRequest,
     ManualRescheduleEdits,
+    ProposalBlockingDetail,
     ProposalTimeRange,
     ProposedChanges,
     ProposedSessionAddAfter,
@@ -50,17 +52,27 @@ from app.services.planning.availability import (
 )
 from app.services.planning.calendar_ingestion import ingest_calendar_sources
 from app.services.planning.durations import (
+    build_session_segments,
     calculate_buffered_work,
+    round_up_to_minute_dt,
+    round_up_to_minute_seconds,
 )
 from app.services.planning.scheduling import (
     ExtraSchedulingConstraints,
+    _split_intervals_by_local_day,
     compute_time_budget_breakdown,
-    estimate_extra_free_seconds_per_day,
     find_earliest_feasible_end_at,
+)
+from app.services.planning.work_progress import (
+    buffered_historical_work,
+    latest_closed_run_id,
+    manual_budget_reset_times,
+    unscheduled_step_work,
 )
 from app.services.reschedule._facade import get_ai_service
 from app.services.reschedule.availability import (
     _ensure_aware,
+    _expired_for_settings,
     _extract_task_extra_constraints,
     _extract_task_time_bounds,
     _find_free_slot_with_constraints,
@@ -68,11 +80,19 @@ from app.services.reschedule.availability import (
     _is_scheduled_session_parent_active,
     _load_external_and_manual_busy_items,
     _load_google_busy_items,
+    _moved_segments,
+    _moved_work_seconds,
     _plan_step_sessions_with_constraints,
     _resolve_task_availability,
     _subtract_blocked_from_free,
     _uuid_or_404,
     _validation_error,
+)
+from app.services.reschedule.budget import (
+    BlockedWork,
+    available_seconds,
+    count_suggestion_days,
+    shortage_seconds,
 )
 from app.services.reschedule.constants import (
     _TERMINAL_OR_ARCHIVED_STATUSES,
@@ -81,8 +101,11 @@ from app.services.reschedule.constants import (
     SourceRevisions,
 )
 from app.services.reschedule.empathy import _has_schedule_diff
-from app.services.reschedule.staleness import _approved_postpone_source_run_ids
-from app.utils.temporal_parser import extract_temporal_anchors
+from app.services.reschedule.staleness import (
+    _approved_postpone_source_run_ids,
+    _interrupted_work_seconds,
+)
+from app.utils.temporal_parser import InvalidCalendarDate, extract_temporal_anchors
 
 logger = logging.getLogger(__name__)
 
@@ -111,19 +134,24 @@ def _extract_request_cursor_from_text(
     request_text: str | None,
     calc_now: datetime,
     local_tz: Any,
+    *,
+    strict_dates: bool = False,
 ) -> tuple[datetime | None, bool]:
     """Dùng temporal_parser (Mini-Duckling) trích mốc thời gian đích từ request_text UF6."""
     if not request_text or not request_text.strip():
         return None, False
     tz_name = getattr(local_tz, "key", None) or "Asia/Ho_Chi_Minh"
-    anchors = extract_temporal_anchors(
-        request_text,
-        reference_now=calc_now,
-        timezone=tz_name,
-    )
+    try:
+        anchors = extract_temporal_anchors(
+            request_text, reference_now=calc_now, timezone=tz_name, strict_dates=strict_dates
+        )
+    except InvalidCalendarDate as exc:
+        raise _validation_error(str(exc), "request_text") from exc
     today_local = calc_now.astimezone(local_tz).date()
     for anchor in anchors:
         if anchor.weekday_date_conflict:
+            if strict_dates:
+                raise _validation_error("Thứ và ngày không khớp. Bạn hãy chọn lại ngày.", "request_text")
             continue
         target_date: date | None = None
         if anchor.resolved_date:
@@ -137,6 +165,12 @@ def _extract_request_cursor_from_text(
             else:
                 continue
 
+        if strict_dates and target_date < today_local:
+            raise _validation_error("Ngày đã qua. Bạn hãy chọn lại ngày dời phiên.", "request_text")
+
+        if strict_dates and target_date == date.max:
+            raise _validation_error("Ngày vượt phạm vi lập lịch. Bạn hãy chọn lại ngày.", "request_text")
+
         hh, mm = 9, 0
         if anchor.has_explicit_clock_time and anchor.start_local:
             parts = anchor.start_local.split(":")
@@ -149,6 +183,9 @@ def _extract_request_cursor_from_text(
                 hh, mm = 9, 0
         elif anchor.period and anchor.period in _PERIOD_DEFAULT_HHMM:
             hh, mm = _PERIOD_DEFAULT_HHMM[anchor.period]
+        elif strict_dates and anchor.resolved_date:
+            # Không áp đặt 09:00 nếu người dùng chỉ chọn ngày.
+            hh, mm = 0, 0
         elif target_date > today_local:
             hh, mm = 9, 0
         else:
@@ -442,31 +479,47 @@ async def _get_unscheduled_pending_steps_with_work(
     )
     if not steps:
         return []
-    step_ids = [st.id for st in steps]
-    scheduled_rows = (
-        await db.execute(
-            select(SessionRow.step_id, func.coalesce(func.sum(SessionRow.work_seconds), 0))
-            .where(
-                SessionRow.user_id == owner,
-                SessionRow.step_id.in_(step_ids),
-                SessionRow.status.notin_(("cancelled", "skipped")),
-            )
-            .group_by(SessionRow.step_id)
-        )
-    ).all()
-    scheduled_by_step: dict[UUID, int] = {
-        sid: int(total or 0) for sid, total in scheduled_rows
-    }
     eff_default_buf = default_buffer if default_buffer > 0 else 1.2
+    buffers = {
+        st.id: float(st.buffer_multiplier) if st.buffer_multiplier > 0 else eff_default_buf
+        for st in steps
+    }
+    reset_times = await manual_budget_reset_times(
+        db, owner, {st.id for st in steps if st.remaining_base_seconds < st.estimated_base_seconds},
+    )
+    scheduled_rows = await db.execute(
+        select(
+            SessionRow.step_id,
+            SessionRow.status,
+            SessionRow.work_seconds,
+            SessionRun.settings_snapshot,
+            SessionRun.ended_at,
+            SessionRow.scheduled_end,
+        )
+        .outerjoin(SessionRun, SessionRun.id == latest_closed_run_id(owner))
+        .where(
+            SessionRow.user_id == owner,
+            SessionRow.step_id.in_(buffers),
+            SessionRow.status.notin_(("cancelled", "skipped")),
+        )
+    )
+    scheduled_by_step: dict[UUID, int] = {}
+    historical_by_step: dict[UUID, Decimal] = {}
+    for sid, status, work, snapshot, ended_at, scheduled_end in scheduled_rows:
+        if status in ("scheduled", "in_progress"):
+            scheduled_by_step[sid] = scheduled_by_step.get(sid, 0) + work
+        elif sid not in reset_times or (ended_at or scheduled_end) > reset_times[sid]:
+            historical_by_step[sid] = historical_by_step.get(sid, Decimal(0)) + buffered_historical_work(
+                work, snapshot, buffers[sid]
+            )
     result: list[tuple[StepRow, int]] = []
     for st in steps:
-        eff_buf = (
-            float(st.buffer_multiplier)
-            if st.buffer_multiplier and st.buffer_multiplier > 0
-            else eff_default_buf
+        unscheduled_work = unscheduled_step_work(
+            st.estimated_base_seconds, st.remaining_base_seconds, buffers[st.id],
+            scheduled_by_step.get(st.id, 0), historical_by_step.get(st.id, Decimal(0)),
+            manual_budget_reset=st.id in reset_times,
+            pace_multiplier=st.pace_multiplier,
         )
-        expected_buffered = calculate_buffered_work(st.remaining_base_seconds, eff_buf)
-        unscheduled_work = expected_buffered - scheduled_by_step.get(st.id, 0)
         if unscheduled_work > 0:
             result.append((st, unscheduled_work))
     return result
@@ -564,6 +617,33 @@ async def _build_normal_proposal_plan(
     if manual_edits is not None and manual_edits.availability_override is not None:
         effective_override_availability = manual_edits.availability_override.model_dump(mode="json")
 
+    pref_row = await db.scalar(
+        select(UserPreferenceRow).where(UserPreferenceRow.user_id == owner)
+    )
+    old_work_int = pref_row.work_interval_seconds if pref_row else 1500
+    old_rest_int = pref_row.rest_interval_seconds if pref_row else 300
+    old_micro_sec = (
+        pref_row.micro_task_seconds
+        if (pref_row is not None and pref_row.micro_task_seconds is not None)
+        else 120
+    )
+    old_buffer = float(pref_row.buffer_multiplier) if pref_row else 1.2
+
+    eff_override_prefs: dict[str, Any] = {}
+    if override_preferences:
+        eff_override_prefs = dict(override_preferences)
+    elif (
+        trigger_reason == "settings_change"
+        and pref_row is not None
+        and isinstance(pref_row.requested_changes, dict)
+    ):
+        eff_override_prefs = dict(pref_row.requested_changes)
+
+    new_work_int = int(eff_override_prefs.get("work_interval_seconds", old_work_int))
+    new_rest_int = int(eff_override_prefs.get("rest_interval_seconds", old_rest_int))
+    new_micro_sec = int(eff_override_prefs.get("micro_task_seconds", old_micro_sec))
+    new_buffer = float(eff_override_prefs.get("buffer_multiplier", old_buffer))
+
     pending_unscheduled_steps: list[tuple[StepRow, int]] = []
     if trigger_reason == "expand_next_horizon":
         if target_row is None:
@@ -581,7 +661,9 @@ async def _build_normal_proposal_plan(
                 if allowed_task_ids and str(cand_t.id) not in allowed_task_ids:
                     continue
                 cand_unexpanded = bool(cand_t.unexpanded_scope and cand_t.unexpanded_scope.strip())
-                cand_pending = await _get_unscheduled_pending_steps_with_work(db, owner, cand_t.id)
+                cand_pending = await _get_unscheduled_pending_steps_with_work(
+                    db, owner, cand_t.id, default_buffer=new_buffer
+                )
                 if cand_unexpanded or cand_pending:
                     target_row = cand_t
                     target_uuid = cand_t.id
@@ -589,7 +671,7 @@ async def _build_normal_proposal_plan(
                     break
         else:
             pending_unscheduled_steps = await _get_unscheduled_pending_steps_with_work(
-                db, owner, target_row.id
+                db, owner, target_row.id, default_buffer=new_buffer
             )
         has_unexpanded = bool(
             target_row is not None
@@ -665,7 +747,7 @@ async def _build_normal_proposal_plan(
     if trigger_reason == "expand_next_horizon" and target_row is not None:
         # C2: Sau _extend_planning_context_if_needed (có thể gọi db.rollback()), phải nạp lại pending_unscheduled_steps
         pending_unscheduled_steps = await _get_unscheduled_pending_steps_with_work(
-            db, owner, target_row.id
+            db, owner, target_row.id, default_buffer=new_buffer
         )
 
     avail_row = await db.scalar(
@@ -761,33 +843,6 @@ async def _build_normal_proposal_plan(
         in ("settings_change", "expand_next_horizon", "early_completion_pull_forward")
     )
 
-    pref_row = await db.scalar(
-        select(UserPreferenceRow).where(UserPreferenceRow.user_id == owner)
-    )
-    old_work_int = pref_row.work_interval_seconds if pref_row else 1500
-    old_rest_int = pref_row.rest_interval_seconds if pref_row else 300
-    old_micro_sec = (
-        pref_row.micro_task_seconds
-        if (pref_row is not None and pref_row.micro_task_seconds is not None)
-        else 120
-    )
-    old_buffer = float(pref_row.buffer_multiplier) if pref_row else 1.2
-
-    eff_override_prefs: dict[str, Any] = {}
-    if override_preferences:
-        eff_override_prefs = dict(override_preferences)
-    elif (
-        trigger_reason == "settings_change"
-        and pref_row is not None
-        and isinstance(pref_row.requested_changes, dict)
-    ):
-        eff_override_prefs = dict(pref_row.requested_changes)
-
-    new_work_int = int(eff_override_prefs.get("work_interval_seconds", old_work_int))
-    new_rest_int = int(eff_override_prefs.get("rest_interval_seconds", old_rest_int))
-    new_micro_sec = int(eff_override_prefs.get("micro_task_seconds", old_micro_sec))
-    new_buffer = float(eff_override_prefs.get("buffer_multiplier", old_buffer))
-
     seg_config_changed = trigger_reason == "settings_change" and (
         new_work_int != old_work_int
         or new_rest_int != old_rest_int
@@ -840,11 +895,22 @@ async def _build_normal_proposal_plan(
         )
     ]
 
+    if trigger_reason == "settings_change":
+        # #183: loại khỏi cả xếp lại và tổng khối lượng/deficit. Không hủy
+        # phiên cũ và không đổi deadline của việc đã quá hạn.
+        expired = {tid for tid, task in tasks_map.items() if _expired_for_settings(task, calc_now)}
+        all_scheduled = [s for s in all_scheduled if step_to_task[s.step_id] not in expired]
+        expired_ids = {str(tid) for tid in expired}
+        effective_allowed = [tid for tid in effective_allowed if tid not in expired_ids]
+
     # Issue #38: Khi CheckIn chọn `postpone_session` (SessionRow.status='skipped'),
     # nạp các phiên hoãn chưa có phiên bù đã duyệt để UF6 xếp lại khe trống giữ thứ tự Step.
     postponed_candidates: list[tuple[SessionRow, SessionRun, StepRow, TaskRow]] = []
     tasks_with_postponed_replacements: set[UUID] = set()
-    if trigger_reason == "checkin_skipped":
+    # #182: Khi phiên cuối bị ngắt, không còn hàng scheduled để vòng dời
+    # lịch xử lý. Dùng cùng cơ chế đối chiếu run và loại phiên đã bù như #38.
+    recover_interrupted = trigger_reason in ("checkin_busy", "checkin_incomplete")
+    if trigger_reason == "checkin_skipped" or (recover_interrupted and manual_edits is None):
         postpone_task_uuids: list[UUID] | None = None
         should_query_postponed = False
         if target_uuid is not None:
@@ -877,17 +943,19 @@ async def _build_normal_proposal_plan(
                     CheckIn.kind == "final",
                     SessionRun.user_id == owner,
                     SessionRow.user_id == owner,
-                    SessionRow.status == "skipped",
+                    SessionRow.status == ("incomplete" if recover_interrupted else "skipped"),
                     StepRow.user_id == owner,
                     StepRow.status.notin_(("completed", "skipped", "cancelled")),
                     TaskRow.user_id == owner,
-                    TaskRow.status.notin_(("completed", "skipped", "cancelled")),
+                    TaskRow.status.notin_(_TERMINAL_OR_ARCHIVED_STATUSES),
                 )
                 .order_by(CheckIn.updated_at.desc(), CheckIn.created_at.desc())
             )
             if postpone_task_uuids is not None:
                 postpone_stmt = postpone_stmt.where(TaskRow.id.in_(postpone_task_uuids))
 
+            # Chỉ khôi phục lượt gần nhất của bước không còn phiên chờ.
+            covered_steps = {s.step_id for s in all_scheduled}
             seen_postpone_sessions: set[UUID] = set()
             for orig_sess, run_row, ci_row, step_row, task_row in (
                 await db.execute(postpone_stmt)
@@ -895,12 +963,15 @@ async def _build_normal_proposal_plan(
                 if orig_sess.id in seen_postpone_sessions:
                     continue
                 seen_postpone_sessions.add(orig_sess.id)
-                if (
-                    ci_row.response_state != "answered"
-                    or ci_row.session_outcome != "skipped"
-                    or ci_row.skip_scope != "postpone_session"
-                    or str(run_row.id) in approved_postpone_runs
-                ):
+                if recover_interrupted:
+                    if step_row.id in covered_steps or step_row.remaining_base_seconds <= 0:
+                        continue
+                    covered_steps.add(step_row.id)
+                    if ci_row.session_outcome != trigger_reason.removeprefix("checkin_"):
+                        continue
+                elif ci_row.session_outcome != "skipped" or ci_row.skip_scope != "postpone_session":
+                    continue
+                if ci_row.response_state != "answered" or str(run_row.id) in approved_postpone_runs:
                     continue
                 postponed_candidates.append((orig_sess, run_row, step_row, task_row))
                 steps_map[step_row.id] = step_row
@@ -1054,6 +1125,19 @@ async def _build_normal_proposal_plan(
         task_constraints_cache[t_uuid] = res
         return res
 
+    def _fits_daily_cap(
+        start: datetime,
+        end: datetime,
+        work_seconds: int,
+        daily_cap: int | None,
+        daily_used: dict[date, int],
+    ) -> bool:
+        if daily_cap is None:
+            return True
+        day = start.astimezone(local_tz).date()
+        last_day = (end - timedelta(microseconds=1)).astimezone(local_tz).date()
+        return day == last_day and daily_used.get(day, 0) + work_seconds <= daily_cap
+
     def _record_daily_work(t_uuid: UUID | None, start_utc: datetime, work_secs_val: int) -> None:
         if t_uuid is None or work_secs_val <= 0:
             return
@@ -1061,12 +1145,33 @@ async def _build_normal_proposal_plan(
         t_used = daily_work_by_task.setdefault(t_uuid, {})
         t_used[d_local] = t_used.get(d_local, 0) + work_secs_val
 
-    initial_cursor = (calc_now + timedelta(minutes=15)).replace(second=0, microsecond=0)
+    # #181: phiên lỡ giờ cần khe gần nhất đủ thời gian để duyệt (1–2 phút).
+    # Gap với các phiên thực sự đã chạy vẫn do fixed_intervals bảo vệ.
+    lead_minutes = 15
+    if trigger_reason == "missed_start":
+        lead_minutes = 2 if calc_now.second or calc_now.microsecond else 1
+    initial_cursor = (calc_now + timedelta(minutes=lead_minutes)).replace(second=0, microsecond=0)
+    requested_day_end: datetime | None = None
     if manual_edits is None:
         parsed_req_cursor, parsed_req_explicit_clock = _extract_request_cursor_from_text(
-            request_text, calc_now, local_tz
+            request_text, calc_now, local_tz, strict_dates=trigger_reason == "user_reschedule"
         )
+        if (
+            trigger_reason == "user_reschedule"
+            and parsed_req_explicit_clock
+            and parsed_req_cursor is not None
+            and parsed_req_cursor < calc_now + timedelta(minutes=2)
+        ):
+            raise _validation_error(
+                "Giờ bắt đầu mới phải sau thời điểm hiện tại ít nhất 2 phút.",
+                "request_text",
+            )
         if parsed_req_cursor is not None:
+            if trigger_reason == "user_reschedule":
+                local_start = parsed_req_cursor.astimezone(local_tz)
+                requested_day_end = (
+                    local_start.replace(hour=0, minute=0) + timedelta(days=1)
+                ).astimezone(UTC)
             initial_cursor = max(initial_cursor, parsed_req_cursor)
     else:
         parsed_req_cursor, parsed_req_explicit_clock = None, False
@@ -1130,7 +1235,7 @@ async def _build_normal_proposal_plan(
     blocking_reasons: list[BlockingReason] = []
     seen_blocking_codes: set[str] = set()
     extra_summary_notes: list[str] = []
-    deficit_seconds = 0
+    blocked_work: list[BlockedWork] = []
     unplaced_work_items: list[tuple[UUID, UUID | None, int, int, str, str]] = []
     extra_horizon_busy_pairs: list[tuple[datetime, datetime]] = []
 
@@ -1144,25 +1249,86 @@ async def _build_normal_proposal_plan(
         earliest_req: datetime,
         needed_secs: int,
         task_free: list[tuple[datetime, datetime]],
+        *,
+        task_id: UUID | None,
+        session: SessionRow | None = None,
+        blocked_step: UUID | None = None,
     ) -> None:
-        nonlocal deficit_seconds
-        avail_slots = _subtract_blocked_from_free(task_free, fixed_intervals)
-        usable_avail = sum(
-            max(0, int((e - max(s, earliest_req)).total_seconds()))
-            for s, e in avail_slots
-            if e > max(s, earliest_req)
+        # Bước chưa lưu phần xếp thử được tính bằng target_work trên toàn bộ khe còn lại.
+        remaining_slots = _subtract_blocked_from_free(task_free, fixed_intervals)
+        windows = [
+            (max(start, earliest_req), end)
+            for start, end in remaining_slots
+            if end > earliest_req
+        ]
+        if session is not None:
+            needed_secs = round_up_to_minute_seconds(needed_secs)
+        work = _moved_work_seconds(session) if session is not None else needed_secs
+        limits = task_constraints_cache.get(task_id, ExtraSchedulingConstraints())
+        slots = (
+            _split_intervals_by_local_day(windows, local_tz)
+            if limits.max_daily_work_seconds is not None else windows
         )
-        shortfall = max(needed_secs - usable_avail, 1)
-        deficit_seconds += shortfall
-        if t_deadline is not None and (t_deadline <= earliest_req + timedelta(seconds=needed_secs)):
-            code = "DEADLINE_EXCEEDED"
-            msg = (
-                f"Không đủ khung giờ rảnh trước hạn chót "
-                f"({t_deadline.astimezone(local_tz).isoformat()})."
+        longest = max((int((end - start).total_seconds()) for start, end in slots), default=0)
+        required = max(needed_secs, limits.min_contiguous_slot_seconds or 0)
+        # Thử bỏ riêng khoảng nghỉ giữa phiên để xác định chính xác nguyên nhân.
+        without_gap_start = earliest_req
+        if task_cursors.get(task_id) == earliest_req:
+            without_gap_start = max(
+                initial_cursor, earliest_req - timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS)
             )
-        else:
+        gap_blocks = session is not None and longest < required and any(
+            (end - max(start, without_gap_start)).total_seconds() >= required
+            for start, end in _subtract_blocked_from_free(task_free, fixed_intervals, gap_seconds=0)
+        )
+        if gap_blocks:
+            code = "INTER_SESSION_GAP"
+            msg = (
+                f"Cần cách phiên khác ít nhất {STANDARD_INTER_SESSION_GAP_SECONDS // 60} phút. "
+                "Khe còn lại sau khoảng nghỉ chưa đủ dài."
+            )
+        elif t_deadline is not None and t_deadline < earliest_req + timedelta(seconds=needed_secs):
+            code = "DEADLINE_EXCEEDED"
+            msg = f"Không đủ thời gian trước hạn chót ({t_deadline.astimezone(local_tz).isoformat()})."
+        elif session is not None and earliest_req > initial_cursor and longest < required and any(
+            (end - max(start, initial_cursor)).total_seconds() >= required
+            for start, end in remaining_slots
+        ):
+            code = "EARLIEST_START"
+            msg = (
+                f"Chỉ tìm giờ mới từ {earliest_req.astimezone(local_tz):%H:%M ngày %d/%m}. "
+                "Các khung còn lại chưa đủ dài cho phiên này."
+            )
+        elif available_seconds(windows) < work:
             code = "INSUFFICIENT_AVAILABILITY"
-            msg = "Không còn khung giờ rảnh khả dụng phù hợp để xếp toàn bộ phiên tập trung."
+            msg = "Quỹ giờ rảnh còn lại trong khung yêu cầu chưa đủ để xếp công việc."
+        elif session is not None and work <= longest < needed_secs:
+            code = "SESSION_REST"
+            msg = "Khung trống chỉ đủ cho phần làm việc, còn thiếu chỗ cho thời gian nghỉ trong phiên."
+        elif session is not None and longest < required:
+            code = "FRAGMENTED_FREE_SLOTS"
+            msg = (
+                f"Phiên cần một khe liên tục {math.ceil(required / 60)} phút, "
+                f"khe dài nhất hiện có là {longest // 60} phút."
+            )
+        elif limits.max_daily_work_seconds is not None:
+            code = "MAX_DAILY_WORK_EXCEEDED"
+            msg = "Chưa xếp được phiên trong giới hạn thời gian làm việc mỗi ngày."
+        else:
+            code = "SCHEDULING_CONSTRAINT"
+            msg = "Chưa có khe phù hợp với thứ tự bước, thời gian nghỉ và độ dài phiên."
+        step = session.step_id if session is not None else blocked_step
+        detail = ProposalBlockingDetail(
+            code=code,
+            task_id=str(task_id) if task_id else None,
+            step_id=str(step) if step else None,
+            session_id=str(session.id) if session else None,
+            earliest_start=earliest_req,
+            deadline=t_deadline,
+            required_slot_seconds=required if session else None,
+            longest_slot_seconds=longest,
+        )
+        blocked_work.append(BlockedWork(detail, work, windows))
         _add_blocking_reason(code, msg)
 
     if manual_edits is not None and not seg_config_changed:
@@ -1386,6 +1552,7 @@ async def _build_normal_proposal_plan(
 
         # 3. Xử lý và kiểm tra 5 ràng buộc cứng + manual_busy_intervals cho session_moves
         explicit_moves: dict[UUID, tuple[SessionRow, datetime, datetime]] = {}
+        cascaded_same_task_session_ids: set[UUID] = set()
         if manual_edits.session_moves:
             move_uuids = [
                 _uuid_or_404(req.session_id, "Không tìm thấy phiên cần dời.")
@@ -1465,8 +1632,8 @@ async def _build_normal_proposal_plan(
                         "Công việc hoặc bước chứa phiên này đã hoàn thành hoặc đã đóng nên không thể dời phiên.",
                         "manual_edits.session_moves",
                     )
-                mv_start = _ensure_aware(mv_req.target_start).astimezone(UTC)
-                mv_end = mv_start + timedelta(seconds=s_obj.duration_seconds)
+                mv_start = round_up_to_minute_dt(_ensure_aware(mv_req.target_start).astimezone(UTC))
+                mv_end = mv_start + timedelta(seconds=round_up_to_minute_seconds(s_obj.duration_seconds))
                 if s_obj.status != "scheduled" or s_obj.id in active_run_session_ids:
                     _add_blocking_reason(
                         "SESSION_RUNNING_OR_PAUSED",
@@ -1483,8 +1650,10 @@ async def _build_normal_proposal_plan(
             outside_weekly_manual = False
             explicit_list = list(explicit_moves.items())
             unmoved_remaining_by_task: dict[UUID | None, list[SessionRow]] = {}
+            unmoved_movable_ids: set[UUID] = set()
             for s_rem in remaining_movable:
                 if s_rem.id not in explicit_moves:
+                    unmoved_movable_ids.add(s_rem.id)
                     unmoved_remaining_by_task.setdefault(
                         step_to_task.get(s_rem.step_id), []
                     ).append(s_rem)
@@ -1535,16 +1704,26 @@ async def _build_normal_proposal_plan(
                             "Các phiên được dời bị trùng giờ hoặc chưa cách nhau ít nhất 15 phút.",
                         )
                         break
-                # Ràng buộc cứng #4c: kiểm tra với các phiên chưa dời của CÙNG Task (gap >= 900s)
+                # Ràng buộc cứng #4c: chỉ chặn khi dời đè ngược lên phiên đứng TRƯỚC cùng Task;
+                # các phiên đứng SAU cùng Task sẽ tự động cascade (dời theo, giữ gap >= 900s).
+                mv_step_obj = steps_map.get(s_obj.step_id)
+                mv_step_ord = mv_step_obj.order_index if mv_step_obj is not None else 0
+                mv_order_key = (mv_step_ord, _ensure_aware(s_obj.scheduled_start), str(s_obj.id))
                 for unmoved_s in unmoved_remaining_by_task.get(t_uuid_s, []):
                     u_s = _ensure_aware(unmoved_s.scheduled_start)
                     u_e = _ensure_aware(unmoved_s.scheduled_end)
                     if not (mv_end + gap_td <= u_s or u_e + gap_td <= mv_start):
-                        _add_blocking_reason(
-                            "OVERLAPS_SAME_TASK",
-                            "Khung giờ mới trùng hoặc chưa cách phiên chưa dời khác của cùng công việc ít nhất 15 phút.",
-                        )
-                        break
+                        u_step_obj = steps_map.get(unmoved_s.step_id)
+                        u_step_ord = u_step_obj.order_index if u_step_obj is not None else 0
+                        u_order_key = (u_step_ord, u_s, str(unmoved_s.id))
+                        if u_order_key > mv_order_key:
+                            cascaded_same_task_session_ids.add(unmoved_s.id)
+                        else:
+                            _add_blocking_reason(
+                                "OVERLAPS_SAME_TASK",
+                                "Khung giờ mới trùng hoặc chưa cách phiên chưa dời đứng trước của cùng công việc ít nhất 15 phút.",
+                            )
+                            break
                 # Ràng buộc cứng #5a: không đè external_google_busy (0s gap, đã lọc ProPlan BUG-02)
                 for g_busy in ext_google_busy:
                     if not (mv_end <= g_busy.start or g_busy.end <= mv_start):
@@ -1671,21 +1850,50 @@ async def _build_normal_proposal_plan(
                     task_active_sess.append((st_ord_ip, orig_ip_s, s_ip.id, ip_s, ip_e))
                 # Sắp theo thứ tự tự nhiên: (step.order_index, original scheduled_start, session_id)
                 task_active_sess.sort(key=lambda item: (item[0], item[1], str(item[2])))
-                for idx_p in range(len(task_active_sess) - 1):
-                    ord_a, _, id_a, _, end_a = task_active_sess[idx_p]
-                    ord_b, _, id_b, start_b, _ = task_active_sess[idx_p + 1]
-                    if end_a + gap_td > start_b:
-                        if ord_a < ord_b:
-                            _add_blocking_reason(
-                                "STEP_ORDER_VIOLATION",
-                                "Phiên của bước sau không thể bắt đầu trước khi bước trước kết thúc và nghỉ đủ 15 phút.",
-                            )
-                        else:
-                            _add_blocking_reason(
-                                "STEP_ORDER_VIOLATION",
-                                "Các phiên trong cùng một bước phải giữ đúng thứ tự và cách nhau ít nhất 15 phút.",
-                            )
+                step_order_blocked = False
+                # Kiểm tra cặp cố định với nhau (explicit_moves / in_progress): không thể tự dời để gỡ xung đột
+                fixed_active_sess = [
+                    item for item in task_active_sess if item[2] not in unmoved_movable_ids
+                ]
+                for idx_fa in range(len(fixed_active_sess)):
+                    ord_a, _, _, _, end_a = fixed_active_sess[idx_fa]
+                    for idx_fb in range(idx_fa + 1, len(fixed_active_sess)):
+                        ord_b, _, _, start_b, _ = fixed_active_sess[idx_fb]
+                        if end_a + gap_td > start_b:
+                            if ord_a < ord_b:
+                                _add_blocking_reason(
+                                    "STEP_ORDER_VIOLATION",
+                                    "Phiên của bước sau không thể bắt đầu trước khi bước trước kết thúc và nghỉ đủ 15 phút.",
+                                )
+                            else:
+                                _add_blocking_reason(
+                                    "STEP_ORDER_VIOLATION",
+                                    "Các phiên trong cùng một bước phải giữ đúng thứ tự và cách nhau ít nhất 15 phút.",
+                                )
+                            step_order_blocked = True
+                            break
+                    if step_order_blocked:
                         break
+                if not step_order_blocked:
+                    for idx_p in range(len(task_active_sess) - 1):
+                        ord_a, _, id_a, _, end_a = task_active_sess[idx_p]
+                        ord_b, _, id_b, start_b, _ = task_active_sess[idx_p + 1]
+                        if end_a + gap_td > start_b:
+                            if id_b in unmoved_movable_ids:
+                                # Phiên chưa dời đứng sau sẽ được cascade ở bước 4 thay vì chặn cứng
+                                cascaded_same_task_session_ids.add(id_b)
+                            else:
+                                if ord_a < ord_b:
+                                    _add_blocking_reason(
+                                        "STEP_ORDER_VIOLATION",
+                                        "Phiên của bước sau không thể bắt đầu trước khi bước trước kết thúc và nghỉ đủ 15 phút.",
+                                    )
+                                else:
+                                    _add_blocking_reason(
+                                        "STEP_ORDER_VIOLATION",
+                                        "Các phiên trong cùng một bước phải giữ đúng thứ tự và cách nhau ít nhất 15 phút.",
+                                    )
+                                break
 
             if outside_weekly_manual:
                 extra_summary_notes.append(
@@ -1698,6 +1906,16 @@ async def _build_normal_proposal_plan(
                 orig_e = _ensure_aware(s_obj.scheduled_end)
                 s_tid_u = step_to_task.get(s_obj.step_id, target_uuid)
                 s_tid = str(s_tid_u) if s_tid_u else None
+                t_obj = tasks_map.get(s_tid_u) if s_tid_u is not None else target_row
+                constraints = _get_constraints(s_tid_u, t_obj)
+                daily_used = daily_work_by_task.setdefault(s_tid_u, {})
+                if not _fits_daily_cap(
+                    mv_start, mv_end, _moved_work_seconds(s_obj), constraints.max_daily_work_seconds, daily_used
+                ):
+                    _add_blocking_reason(
+                        "MAX_DAILY_WORK_EXCEEDED",
+                        "Các phiên đã chốt giờ vượt tổng thời gian làm việc tối đa trong ngày.",
+                    )
                 if mv_start != orig_s or mv_end != orig_e:
                     moves.append(
                         ProposedSessionMoveItem(
@@ -1715,7 +1933,7 @@ async def _build_normal_proposal_plan(
                         )
                     )
                 fixed_intervals.append((mv_start, mv_end, f"session:{s_obj.id}"))
-                _record_daily_work(s_tid_u, mv_start, s_obj.work_seconds)
+                _record_daily_work(s_tid_u, mv_start, _moved_work_seconds(s_obj))
 
         # 4. Với các phiên chưa dời của công việc mục tiêu: chỉ tự động dời nếu nay vi phạm deadline/availability mới hoặc đã trôi qua
         #    (TUYỆT ĐỐI không đẩy +30p vô cớ; mọi phiên auto-shift BẮT BUỘC nằm trong weekly_rules + date_overrides)
@@ -1796,9 +2014,14 @@ async def _build_normal_proposal_plan(
             violates_past = s_start < calc_now
             violates_prev_cursor = t_uuid in task_cursors and s_start < task_cursors[t_uuid]
             violates_next_locked = upper_bound is not None and s_end + gap_td > upper_bound
+            violates_daily_cap = not _fits_daily_cap(
+                s_start, s_end, sess.work_seconds, constraints.max_daily_work_seconds, t_daily_used
+            )
 
             needs_auto_shift = (
-                violates_past
+                sess.id in cascaded_same_task_session_ids
+                or violates_daily_cap
+                or violates_past
                 or violates_deadline
                 or violates_start_bound
                 or violates_avail_override
@@ -1834,7 +2057,7 @@ async def _build_normal_proposal_plan(
                 local_tz=local_tz,
             )
             if slot is None:
-                _record_blocking(t_deadline, candidate_earliest, dur, task_free)
+                _record_blocking(t_deadline, candidate_earliest, dur, task_free, task_id=t_uuid, session=sess)
                 if s_task_id and s_task_id not in affected_tasks:
                     affected_tasks.append(s_task_id)
                 continue
@@ -1858,7 +2081,7 @@ async def _build_normal_proposal_plan(
             if s_task_id and s_task_id not in affected_tasks:
                 affected_tasks.append(s_task_id)
             fixed_intervals.append((candidate_start, candidate_end, f"session:{sess.id}"))
-            _record_daily_work(t_uuid, candidate_start, sess.work_seconds)
+            _record_daily_work(t_uuid, candidate_start, _moved_work_seconds(sess))
             task_cursors[t_uuid] = max(
                 candidate_earliest,
                 candidate_end + gap_td,
@@ -1898,6 +2121,7 @@ async def _build_normal_proposal_plan(
 
             scheduled_work = sum(s.work_seconds for s in step_sessions)
             has_other_step_sessions = bool(other_sessions_by_step.get(step_id))
+            pace = step_row.pace_multiplier if step_row is not None else 1.0
             if abs(new_buffer - old_buffer) > 1e-9 and scheduled_work > 0:
                 eff_old_buffer = (
                     old_buffer
@@ -1915,8 +2139,8 @@ async def _build_normal_proposal_plan(
                 ):
                     rem_base = step_row.remaining_base_seconds
                 else:
-                    rem_base = max(1, round(scheduled_work / eff_old_buffer))
-                target_work = calculate_buffered_work(rem_base, new_buffer)
+                    rem_base = max(1, round(scheduled_work / (eff_old_buffer * pace)))
+                target_work = calculate_buffered_work(rem_base, new_buffer, pace_multiplier=pace)
             else:
                 target_work = scheduled_work
 
@@ -1953,7 +2177,7 @@ async def _build_normal_proposal_plan(
                             else "Hoàn thành bước",
                         )
                     )
-                _record_blocking(t_deadline, task_cursor, rem_work, task_free)
+                _record_blocking(t_deadline, task_cursor, target_work, task_free, task_id=t_uuid, blocked_step=step_id)
                 if s_task_id and s_task_id not in affected_tasks:
                     affected_tasks.append(s_task_id)
                 continue
@@ -1997,7 +2221,7 @@ async def _build_normal_proposal_plan(
                         local_tz=local_tz,
                     )
                     if slot is None:
-                        _record_blocking(t_deadline, cur_cursor, old_s.duration_seconds, task_free)
+                        _record_blocking(t_deadline, cur_cursor, old_s.duration_seconds, task_free, task_id=t_uuid, session=old_s)
                         if s_task_id and s_task_id not in affected_tasks:
                             affected_tasks.append(s_task_id)
                         continue
@@ -2018,7 +2242,7 @@ async def _build_normal_proposal_plan(
                         )
                     )
                     fixed_intervals.append((cand_s, cand_e, f"session:{old_s.id}"))
-                    _record_daily_work(t_uuid, cand_s, old_s.work_seconds)
+                    _record_daily_work(t_uuid, cand_s, _moved_work_seconds(old_s))
                     task_cursors[t_uuid] = max(
                         cur_cursor,
                         cand_e + timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS),
@@ -2145,6 +2369,44 @@ async def _build_normal_proposal_plan(
                 t_daily_used = daily_work_by_task.setdefault(t_uuid, {})
                 task_free, t_deadline = _task_free_windows(task_row)
 
+                if recover_interrupted:
+                    work = _interrupted_work_seconds(orig_sess, run_row, step_row)
+                    planned, left, next_cursor = _plan_step_sessions_with_constraints(
+                        target_work=work, task_free=task_free, fixed_intervals=fixed_intervals,
+                        start_cursor=task_cursor, work_interval=new_work_int, rest_interval=new_rest_int,
+                        constraints=constraints, daily_work_used=t_daily_used, local_tz=local_tz,
+                    )
+                    if s_task_id not in affected_tasks:
+                        affected_tasks.append(s_task_id)
+                    if left:
+                        unplaced_work_items.append((
+                            step_row.id, t_uuid, step_row.order_index, work, step_row.title,
+                            step_row.expected_output or step_row.title,
+                        ))
+                        _record_blocking(
+                            t_deadline, task_cursor, work, task_free, task_id=t_uuid, blocked_step=step_row.id
+                        )
+                        continue
+                    for start, end, work_secs, rest_secs, duration, segments in planned:
+                        adds.append(ProposedSessionAddItem(
+                            temp_session_id=f"temp_recovery_{len(adds)}",
+                            action="create_session", task_id=s_task_id, step_id=str(step_row.id),
+                            source_run_id=str(run_row.id), before=None,
+                            after=ProposedSessionAddAfter(
+                                step_id=str(step_row.id), start=start, end=end, title=orig_sess.title,
+                                session_goal=orig_sess.session_goal, expected_output=orig_sess.expected_output,
+                                work_seconds=work_secs, rest_seconds=rest_secs, duration_seconds=duration,
+                                micro_task_text=orig_sess.micro_task_text,
+                                micro_task_seconds=int(orig_sess.micro_task_seconds or 0),
+                                segments=segments,
+                            ),
+                            reason=f"{trigger_reason}_replacement",
+                        ))
+                        fixed_intervals.append((start, end, f"recovery:{orig_sess.id}"))
+                        _record_daily_work(t_uuid, start, work_secs)
+                    task_cursors[t_uuid] = next_cursor
+                    continue
+
                 candidate_earliest = task_cursor
                 slot = _find_free_slot_with_constraints(
                     task_free,
@@ -2178,7 +2440,7 @@ async def _build_normal_proposal_plan(
                             st_out_p,
                         )
                     )
-                    _record_blocking(t_deadline, candidate_earliest, dur, task_free)
+                    _record_blocking(t_deadline, candidate_earliest, dur, task_free, task_id=t_uuid, session=orig_sess)
                     if s_task_id and s_task_id not in affected_tasks:
                         affected_tasks.append(s_task_id)
                     continue
@@ -2200,15 +2462,12 @@ async def _build_normal_proposal_plan(
                             title=orig_sess.title,
                             session_goal=orig_sess.session_goal,
                             expected_output=orig_sess.expected_output,
-                            work_seconds=orig_sess.work_seconds,
+                            work_seconds=_moved_work_seconds(orig_sess),
                             rest_seconds=orig_sess.rest_seconds,
-                            duration_seconds=orig_sess.duration_seconds,
+                            duration_seconds=round_up_to_minute_seconds(orig_sess.duration_seconds),
                             micro_task_text=orig_sess.micro_task_text,
                             micro_task_seconds=int(orig_sess.micro_task_seconds or 0),
-                            segments=[
-                                SessionSegment.model_validate(seg)
-                                for seg in (orig_sess.segments or [])
-                            ],
+                            segments=_moved_segments(orig_sess),
                         ),
                         reason="postpone_session_replacement",
                     )
@@ -2218,7 +2477,7 @@ async def _build_normal_proposal_plan(
                 fixed_intervals.append(
                     (candidate_start, candidate_end, f"postpone:{orig_sess.id}")
                 )
-                _record_daily_work(t_uuid, candidate_start, orig_sess.work_seconds)
+                _record_daily_work(t_uuid, candidate_start, _moved_work_seconds(orig_sess))
                 task_cursors[t_uuid] = max(
                     task_cursor,
                     candidate_end + timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS),
@@ -2235,10 +2494,22 @@ async def _build_normal_proposal_plan(
             task_cursor = task_cursors.get(t_uuid, initial_cursor)
             constraints = _get_constraints(t_uuid, task_row)
             t_daily_used = daily_work_by_task.setdefault(t_uuid, {})
-
-            task_free, t_deadline = _task_free_windows(task_row)
+            # Chỉ phiên đích bị giới hạn trong ngày yêu cầu. Các phiên sau
+            # vẫn được dời dây chuyền sang ngày khác nếu cần (#74).
+            target_end = (
+                min(requested_day_end, horizon_end)
+                if requested_day_end is not None
+                and t_uuid not in task_cursors
+                and (target_uuid is None or t_uuid == target_uuid)
+                else None
+            )
+            task_free, t_deadline = _task_free_windows(task_row, window_end_override=target_end)
             avail_for_existing = _subtract_blocked_from_free(task_free, fixed_intervals)
             existing_valid = any(fs <= s_start and s_end <= fe for fs, fe in avail_for_existing)
+            if trigger_reason == "user_reschedule" and existing_valid:
+                existing_valid = _fits_daily_cap(
+                    s_start, s_end, sess.work_seconds, constraints.max_daily_work_seconds, t_daily_used
+                )
 
             is_targeted_reschedule = trigger_reason in (
                 "checkin_incomplete",
@@ -2248,9 +2519,13 @@ async def _build_normal_proposal_plan(
                 "user_reschedule",
             ) and (target_uuid is None or t_uuid == target_uuid)
             if (
-                trigger_reason == "checkin_skipped"
-                and t_uuid is not None
-                and t_uuid in tasks_with_postponed_replacements
+                t_uuid in tasks_with_postponed_replacements
+                or (trigger_reason == "missed_start" and t_uuid in task_cursors)
+                or (
+                    trigger_reason == "user_reschedule"
+                    and manual_edits is None
+                    and (not (request_text or "").strip() or t_uuid in task_cursors)
+                )
             ):
                 is_targeted_reschedule = False
             is_pull_forward = trigger_reason == "early_completion_pull_forward" and (
@@ -2299,7 +2574,7 @@ async def _build_normal_proposal_plan(
                         fixed_intervals.append(
                             (candidate_start, candidate_end, f"session:{sess.id}")
                         )
-                        _record_daily_work(t_uuid, candidate_start, sess.work_seconds)
+                        _record_daily_work(t_uuid, candidate_start, _moved_work_seconds(sess))
                         task_cursors[t_uuid] = max(
                             task_cursor,
                             candidate_end + timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS),
@@ -2325,8 +2600,8 @@ async def _build_normal_proposal_plan(
             slot: tuple[datetime, datetime] | None = None
             if use_explicit_req_clock and parsed_req_cursor is not None:
                 explicit_req_time_used.add(t_uuid)
-                req_start = parsed_req_cursor
-                req_end = req_start + timedelta(seconds=dur)
+                req_start = round_up_to_minute_dt(parsed_req_cursor)
+                req_end = req_start + timedelta(seconds=round_up_to_minute_seconds(dur))
                 t_start_lim, t_end_lim = _effective_task_bounds(task_row)
                 gap_req_td = timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS)
                 cur_step_ord = (
@@ -2350,6 +2625,10 @@ async def _build_normal_proposal_plan(
                     not prior_in_prog_conflict
                     and (t_start_lim is None or req_start >= t_start_lim)
                     and (t_end_lim is None or req_end <= t_end_lim)
+                    and (target_end is None or req_end <= target_end)
+                    and _fits_daily_cap(
+                        req_start, req_end, _moved_work_seconds(sess), constraints.max_daily_work_seconds, t_daily_used
+                    )
                     and not any(
                         not (req_end <= b.start or b.end <= req_start)
                         for b in (*ext_google_busy, *manual_busy_items)
@@ -2370,14 +2649,34 @@ async def _build_normal_proposal_plan(
                     candidate_earliest = max(task_cursor, req_start)
             else:
                 if (
-                    s_start <= calc_now
-                    or not existing_valid
-                    or s_start < task_cursor
-                    or not is_targeted_reschedule
+                    trigger_reason == "user_reschedule"
+                    and t_uuid in explicit_req_time_used
+                    and existing_valid
+                    and s_start >= task_cursor
+                    and s_start > calc_now
+                    and _fits_daily_cap(
+                        s_start, s_end, sess.work_seconds, constraints.max_daily_work_seconds, t_daily_used
+                    )
                 ):
-                    candidate_earliest = task_cursor
-                else:
-                    candidate_earliest = max(task_cursor, s_start + timedelta(minutes=30))
+                    fixed_intervals.append((s_start, s_end, f"session:{sess.id}"))
+                    _record_daily_work(t_uuid, s_start, sess.work_seconds)
+                    task_cursors[t_uuid] = max(
+                        task_cursor,
+                        s_end + timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS),
+                    )
+                    continue
+                candidate_earliest = task_cursor
+                # Khi yêu cầu dời không chỉ định giờ, tìm khe khác sau phiên đích.
+                # Các phiên tiếp theo chỉ cần dịch nếu không còn vừa lịch.
+                if (
+                    is_targeted_reschedule
+                    and trigger_reason in ("user_reschedule", "checkin_busy")
+                    and parsed_req_cursor is None
+                    and t_uuid not in task_cursors
+                    and existing_valid
+                    and s_start >= task_cursor
+                ):
+                    candidate_earliest = s_end
 
             if slot is None:
                 slot = _find_free_slot_with_constraints(
@@ -2391,32 +2690,33 @@ async def _build_normal_proposal_plan(
                     local_tz=local_tz,
                 )
             if slot is None:
-                _record_blocking(t_deadline, candidate_earliest, dur, task_free)
+                _record_blocking(t_deadline, candidate_earliest, dur, task_free, task_id=t_uuid, session=sess)
                 if s_task_id and s_task_id not in affected_tasks:
                     affected_tasks.append(s_task_id)
                 continue
 
             candidate_start, candidate_end = slot
-            shift_secs = int((candidate_start - s_start).total_seconds())
-            moves.append(
-                ProposedSessionMoveItem(
-                    session_id=str(sess.id),
-                    task_id=s_task_id or None,
-                    step_id=str(sess.step_id),
-                    from_start=s_start,
-                    from_end=s_end,
-                    to_start=candidate_start,
-                    to_end=candidate_end,
-                    before=ProposalTimeRange(start=s_start, end=s_end),
-                    after=ProposalTimeRange(start=candidate_start, end=candidate_end),
-                    shift_seconds=shift_secs,
-                    reason=trigger_reason,
+            if (candidate_start, candidate_end) != (s_start, s_end):
+                shift_secs = int((candidate_start - s_start).total_seconds())
+                moves.append(
+                    ProposedSessionMoveItem(
+                        session_id=str(sess.id),
+                        task_id=s_task_id or None,
+                        step_id=str(sess.step_id),
+                        from_start=s_start,
+                        from_end=s_end,
+                        to_start=candidate_start,
+                        to_end=candidate_end,
+                        before=ProposalTimeRange(start=s_start, end=s_end),
+                        after=ProposalTimeRange(start=candidate_start, end=candidate_end),
+                        shift_seconds=shift_secs,
+                        reason=trigger_reason,
+                    )
                 )
-            )
-            if s_task_id and s_task_id not in affected_tasks:
-                affected_tasks.append(s_task_id)
+                if s_task_id and s_task_id not in affected_tasks:
+                    affected_tasks.append(s_task_id)
             fixed_intervals.append((candidate_start, candidate_end, f"session:{sess.id}"))
-            _record_daily_work(t_uuid, candidate_start, sess.work_seconds)
+            _record_daily_work(t_uuid, candidate_start, _moved_work_seconds(sess))
             task_cursors[t_uuid] = max(
                 task_cursor,
                 candidate_end + timedelta(seconds=STANDARD_INTER_SESSION_GAP_SECONDS),
@@ -2618,7 +2918,7 @@ async def _build_normal_proposal_plan(
                                     st_rem.expected_output or st_rem.title,
                                 )
                             )
-                    _record_blocking(t_deadline, step_end_cursor, rem_work, task_free)
+                    _record_blocking(t_deadline, step_cursor, target_work, task_free, task_id=target_row_id, blocked_step=st_row.id)
                     break
                 expanded_steps_count += 1
                 step_cursor = step_end_cursor
@@ -2794,7 +3094,7 @@ async def _build_normal_proposal_plan(
                                     st_next.expected_output or st_next.title,
                                 )
                             )
-                    _record_blocking(t_deadline, step_end_cursor, rem_work, task_free)
+                    _record_blocking(t_deadline, step_cursor, target_work, task_free, task_id=target_row_id, blocked_step=UUID(st_item.step_id))
                     break
                 expanded_steps_count += 1
                 scheduled_horizon_steps.append(st_item)
@@ -2947,7 +3247,7 @@ async def _build_normal_proposal_plan(
         or steps_to_skip
         or proposed_time_constraint is not None
         or proposed_availability is not None
-        or trigger_reason == "settings_change"
+        or (trigger_reason == "settings_change" and str(target_uuid) in effective_allowed)
     ):
         affected_tasks.insert(0, str(target_uuid))
     if not affected_tasks and trigger_reason == "settings_change" and effective_allowed:
@@ -2964,6 +3264,20 @@ async def _build_normal_proposal_plan(
         next_horizon_from=horizon_from_dt,
         next_horizon_to=horizon_to_dt,
     )
+    if (
+        trigger_reason == "user_reschedule"
+        and (manual_edits is not None or parsed_req_cursor is not None)
+        and not blocking_reasons
+        and not _has_schedule_diff(changes)
+    ):
+        raise AppError(
+            status_code=409,
+            code="INVALID_STATE_TRANSITION",
+            message="Lịch đã ở đúng thời gian yêu cầu. Không có thay đổi cần áp dụng.",
+            next_action="rebuild_and_review",
+        )
+    if recover_interrupted and not blocking_reasons and not _has_schedule_diff(changes):
+        _add_blocking_reason("NO_REMAINING_WORK", "Không còn phiên cần xếp lại từ lần báo tiến độ này.")
     horizon_preview = (
         {
             "expanded_steps_count": expanded_steps_count,
@@ -2979,6 +3293,8 @@ async def _build_normal_proposal_plan(
         "expand_next_horizon",
         "resegmented_by_settings_change",
         "postpone_session_replacement",
+        "checkin_busy_replacement",
+        "checkin_incomplete_replacement",
     )
     is_horizon_window = (
         trigger_reason == "expand_next_horizon"
@@ -2997,10 +3313,21 @@ async def _build_normal_proposal_plan(
         )
         b_end = (
             min(horizon_end, rep_deadline_snap)
-            if (rep_deadline_snap is not None and rep_deadline_snap > b_start)
-            else max(horizon_end, b_start + timedelta(hours=1))
+            if rep_deadline_snap is not None else horizon_end
         )
-    if rep_avail_snap is not None:
+    # Dùng chung phạm vi cho tổng giờ, lý do thiếu và gợi ý. Với nhiều
+    # phiên, các phiên nối tiếp vẫn dùng quỹ đến hạn chót của công việc.
+    if requested_day_end is not None and parsed_req_cursor is not None:
+        b_start = max(b_start, parsed_req_cursor if parsed_req_explicit_clock else initial_cursor)
+        if len(movable_work_snap) == 1:
+            b_end = min(b_end, requested_day_end)
+        extra_summary_notes.append(
+            f"Quỹ giờ rảnh tính từ {b_start.astimezone(local_tz):%H:%M ngày %d/%m} "
+            f"đến {max(b_start, b_end).astimezone(local_tz):%H:%M ngày %d/%m}."
+        )
+    if b_end <= b_start:
+        raw_i0 = []
+    elif rep_avail_snap is not None:
         raw_i0 = compute_raw_free_intervals(
             rep_avail_snap,
             b_start,
@@ -3023,7 +3350,23 @@ async def _build_normal_proposal_plan(
     scope_base_secs = (
         math.floor(scope_buffered_secs / eff_buf_val) if scope_buffered_secs > 0 else 0
     )
-    is_infeasible = deficit_seconds > 0 or bool(blocking_reasons)
+    # Với cùng một task, dùng ngân sách trước khi xếp thử. Khoảng nghỉ giữa
+    # các phiên đang dời chỉ là ràng buộc, không phải công việc còn thiếu.
+    single_scope = (
+        all(item[1] == rep_task_uuid_snap for item in movable_work_snap + unplaced_work_items)
+        and all(str(a.task_id) == str(rep_task_uuid_snap) for a in adds)
+    )
+    budget_start = b_start if requested_day_end is not None else max(initial_cursor, b_start)
+    if blocked_work and single_scope and manual_edits is None:
+        budget_windows = _subtract_blocked_from_free(
+            [(max(start, budget_start), end) for start, end in raw_i0 if end > budget_start],
+            [(s, e, "busy:external") for s, e in ext_busy_pairs]
+            + [(s, e, "fixed") for s, e in base_other_fixed_intervals],
+        )
+        deficit_seconds = max(0, scope_buffered_secs - available_seconds(budget_windows))
+    else:
+        deficit_seconds = shortage_seconds(blocked_work)
+    is_infeasible = bool(blocking_reasons)
     breakdown = compute_time_budget_breakdown(
         raw_free_intervals=raw_i0,
         external_busy_intervals=ext_busy_pairs,
@@ -3036,13 +3379,14 @@ async def _build_normal_proposal_plan(
         buffered_work_seconds=scope_buffered_secs,
         buffer_multiplier=eff_buf_val,
         deficit_seconds=deficit_seconds,
-        unscheduled_seconds=deficit_seconds if is_infeasible else 0,
+        unscheduled_seconds=sum(item.work_seconds for item in blocked_work),
         status="infeasible" if is_infeasible else "feasible",
         extra_summary_notes=extra_summary_notes,
     )
 
     earliest_feasible_end_at: datetime | None = None
     suggested_extra_free_per_day: int | None = None
+    suggestion_day_count: int | None = None
     if deficit_seconds > 0 and rep_avail_snap is not None:
         pseudo_pref = UserPreference(
             revision=1,
@@ -3055,13 +3399,13 @@ async def _build_normal_proposal_plan(
             reminder_style="gentle",
         )
         tz_str = getattr(local_tz, "key", None) or "Asia/Ho_Chi_Minh"
-        suggested_extra_free_per_day = estimate_extra_free_seconds_per_day(
-            deficit_seconds,
-            b_start,
-            b_end,
-            pseudo_pref,
-            input_timezone=tz_str,
-        )
+        day_count = count_suggestion_days(raw_i0, budget_start, local_tz) if single_scope else 0
+        if day_count:
+            _, _, _, gross = build_session_segments(
+                deficit_seconds, pseudo_pref.work_interval_seconds, pseudo_pref.rest_interval_seconds
+            )
+            suggestion_day_count = day_count
+            suggested_extra_free_per_day = math.ceil(gross / day_count)
         try:
             # Ước lượng mốc hoàn thành khả thi sớm nhất dựa trên khối lượng cần xếp và quỹ giờ rảnh
             step_work_map: dict[UUID, tuple[int, int, str, str]] = {}
@@ -3187,7 +3531,7 @@ async def _build_normal_proposal_plan(
                     recovery_steps,
                     rep_avail_snap,
                     fixed_schemas,
-                    b_start,
+                    budget_start,
                     pseudo_pref,
                     calendar_context=None,
                     manual_busy=manual_busy_schemas,
@@ -3200,11 +3544,18 @@ async def _build_normal_proposal_plan(
         except Exception:  # noqa: BLE001
             earliest_feasible_end_at = None
 
+    if requested_day_end is not None and earliest_feasible_end_at is not None:
+        if earliest_feasible_end_at > requested_day_end and len(movable_work_snap) == 1:
+            earliest_feasible_end_at = None
+
     if is_infeasible:
         feasibility = FeasibilityData(
             status="infeasible",
             confirmable=False,
             deficit_seconds=deficit_seconds,
+            required_seconds=scope_buffered_secs,
+            suggestion_day_count=suggestion_day_count,
+            blocking_details=[item.detail for item in blocked_work],
             blocking_reasons=blocking_reasons,
             next_horizon_preview=horizon_preview,
             breakdown=breakdown,
@@ -3216,17 +3567,21 @@ async def _build_normal_proposal_plan(
             "Mình giữ nguyên lịch cũ để bạn điều chỉnh lại khung giờ hoặc hạn chót."
         )
     else:
+        unchanged = trigger_reason == "user_reschedule" and not _has_schedule_diff(changes)
         feasibility = FeasibilityData(
             status="feasible",
-            confirmable=True,
+            confirmable=not unchanged,
             deficit_seconds=0,
+            required_seconds=scope_buffered_secs,
             blocking_reasons=[],
             next_horizon_preview=horizon_preview,
             breakdown=breakdown,
             earliest_feasible_end_at=None,
             suggested_extra_free_seconds_per_day=None,
         )
-        if trigger_reason == "settings_change" and not _has_schedule_diff(changes):
+        if unchanged:
+            explanation = "Lịch hiện tại đã phù hợp. Hãy chọn giờ khác nếu bạn muốn dời phiên."
+        elif trigger_reason == "settings_change" and not _has_schedule_diff(changes):
             explanation = (
                 "Các phiên đã xếp hiện tại đều phù hợp với cài đặt mới nên không cần thay đổi giờ. "
                 "Bạn có thể áp dụng để lưu cấu hình mới cho các phiên tiếp theo."

@@ -52,15 +52,15 @@ class TestDurationsDeepScenarios:
     """Kiểm tra chuyên sâu các hàm tính toán thời lượng với dữ liệu lạ."""
 
     def test_calculate_buffered_work_edge_multipliers(self):
-        """Hệ số đệm cận biên: k=1.0, k rất nhỏ cận 1, k=1.99999, k cực lớn."""
-        # k = 1.0 (không đổi)
+        """Hệ số đệm cận biên: k=1.0, k rất nhỏ cận 1, k=1.99999, k cực lớn (làm tròn lên bội số 60s)."""
+        # k = 1.0 (chẵn phút giữ nguyên)
         assert calculate_buffered_work(3600, 1.0) == 3600
-        # Làm tròn lên trần (ceil): 100 * 1.0001 = 100.01 -> 101
-        assert calculate_buffered_work(100, 1.0001) == 101
-        # Số giây lẻ nguyên tố: 17 giây * 1.35 = 22.95 -> 23 giây
-        assert calculate_buffered_work(17, 1.35) == 23
-        # Số giây cực nhỏ: 1 giây * 1.05 = 1.05 -> 2 giây
-        assert calculate_buffered_work(1, 1.05) == 2
+        # 100 * 1.0001 = 100.01 -> ceil=101 -> làm tròn lên phút = 120 giây
+        assert calculate_buffered_work(100, 1.0001) == 120
+        # Số giây lẻ nguyên tố: 17 giây * 1.35 = 22.95 -> 23 -> làm tròn lên phút = 60 giây
+        assert calculate_buffered_work(17, 1.35) == 60
+        # Số giây cực nhỏ: 1 giây * 1.05 = 1.05 -> 2 -> làm tròn lên phút = 60 giây
+        assert calculate_buffered_work(1, 1.05) == 60
         # Số giây rất lớn: 86400 giây (1 ngày) * 2.0 = 172800 giây
         assert calculate_buffered_work(86400, 2.0) == 172800
 
@@ -121,16 +121,16 @@ class TestDurationsDeepScenarios:
 
     def test_fit_session_to_slot_boundary_scenarios(self):
         """Kiểm tra hàm fit_session_to_slot khi khe thời gian vừa khít hoặc quá nhỏ."""
-        # Khe rảnh nhỏ hơn 1 work segment: slot=1000s, work_interval=1500s -> nhận 1000s work, 0 rest
+        # Khe rảnh nhỏ hơn 1 work segment: slot=1000s (16p40s) -> làm tròn xuống bội số 60s = 960s (16p), 0 rest
         segs, w, r, dur = fit_session_to_slot(
             remaining_work_seconds=3000,
             slot_seconds=1000,
             work_interval_seconds=1500,
             rest_interval_seconds=300,
         )
-        assert w == 1000
+        assert w == 960
         assert r == 0
-        assert dur == 1000
+        assert dur == 960
         assert len(segs) == 1
 
         # Khe rảnh đúng 1800s: đủ cho 1500s work + 0 rest (nếu lấy 1501s thì cần 1501 + 300 = 1801s > 1800s)

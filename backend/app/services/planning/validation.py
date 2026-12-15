@@ -107,8 +107,8 @@ def validate_planning_prerequisites(
             ClarificationIssue(
                 code="MISSING_SCOPE",
                 field_path="scope",
-                message="Phạm vi và đầu ra mong muốn chưa được xác định.",
-                question="Kết quả hoặc sản phẩm hoàn thành cụ thể của việc này là gì?",
+                message="Chưa rõ kết quả cần đạt.",
+                question="Bạn muốn đạt kết quả gì?",
                 blocking=True,
             )
         )
@@ -132,8 +132,8 @@ def validate_planning_prerequisites(
             ClarificationIssue(
                 code="MISSING_TIME_CONSTRAINT",
                 field_path="time_constraint",
-                message="Chưa có khung thời gian hoặc hạn chót hoàn thành.",
-                question="Khi nào bạn muốn bắt đầu và hạn chót hoàn tất công việc là lúc nào?",
+                message="Chưa có hạn chót hoặc khung thực hiện.",
+                question="Hạn chót là ngày nào, lúc mấy giờ?",
                 blocking=True,
             )
         )
@@ -159,7 +159,7 @@ def validate_planning_prerequisites(
                     code="MISSING_START_TIME",
                     field_path="time_constraint.start_at",
                     message="Thời điểm bắt đầu sớm nhất chưa được xác định.",
-                    question="Bạn có thể bắt đầu làm việc này từ lúc nào?",
+                    question="Bạn bắt đầu được từ khi nào?",
                     blocking=True,
                 )
             )
@@ -170,7 +170,7 @@ def validate_planning_prerequisites(
                     code="MISSING_END_TIME",
                     field_path=f"time_constraint.{field_end_name}",
                     message="Thời hạn hoàn thành chưa được xác định.",
-                    question="Hạn chót bạn phải hoàn thành công việc này là khi nào?",
+                    question="Hạn chót là ngày nào, lúc mấy giờ?",
                     blocking=True,
                 )
             )
@@ -195,7 +195,7 @@ def validate_planning_prerequisites(
                             code="INVALID_TIME_ORDER",
                             field_path=f"time_constraint.{field_end_name}",
                             message="Thời điểm bắt đầu phải trước thời hạn hoàn thành.",
-                            question="Thời điểm bắt đầu đang muộn hơn hạn chót, bạn muốn điều chỉnh lại thế nào?",
+                            question="Bạn muốn đổi giờ bắt đầu hay hạn chót?",
                             blocking=True,
                         )
                     )
@@ -206,7 +206,7 @@ def validate_planning_prerequisites(
                 code="END_TIME_PASSED",
                 field_path="time_constraint",
                 message="Mốc hoàn tất đã qua; bản nháp vẫn được giữ.",
-                question="Bạn muốn đổi thời gian hoàn tất thành khi nào?",
+                question="Hạn chót đã qua. Bạn muốn đổi sang lúc nào?",
                 blocking=True,
             )
         )
@@ -218,8 +218,8 @@ def validate_planning_prerequisites(
             ClarificationIssue(
                 code="MISSING_AVAILABILITY",
                 field_path="availability",
-                message="Bạn chưa cung cấp giờ rảnh để thực hiện công việc này.",
-                question="Bạn có thể thực hiện công việc này vào những ngày và khung giờ nào?",
+                message="Chưa có khung giờ rảnh.",
+                question="Bạn rảnh ngày nào, từ mấy giờ đến mấy giờ?",
                 blocking=True,
             )
         )
@@ -301,12 +301,17 @@ def validate_planning_prerequisites(
                     code="EMPTY_AVAILABILITY",
                     field_path="availability",
                     message="Bạn chưa có khung giờ rảnh nào được cài đặt.",
-                    question="Vui lòng thiết lập ít nhất một khung giờ rảnh trong tuần để AI xếp lịch.",
+                    question="Bạn rảnh ngày nào, từ mấy giờ đến mấy giờ?",
                     blocking=True,
                 )
             )
 
-    if summary.availability is not None and start_utc is not None and end_utc is not None:
+    if (
+        summary.availability is not None
+        and start_utc is not None
+        and end_utc is not None
+        and not any(issue.code == "EMPTY_AVAILABILITY" for issue in issues)
+    ):
         effective_start = max(start_utc, reference_now) if reference_now is not None else start_utc
         if effective_start < end_utc and not _has_declared_time(
             summary.availability, effective_start, end_utc
@@ -315,8 +320,8 @@ def validate_planning_prerequisites(
                 ClarificationIssue(
                     code="AVAILABILITY_OUTSIDE_TIME_CONSTRAINT",
                     field_path="availability",
-                    message="Chưa có giờ rảnh nào nằm trong khoảng thời gian còn được phép thực hiện.",
-                    question="Bạn bổ sung giờ rảnh trong thời gian thực hiện hoặc điều chỉnh mốc thời gian nhé?",
+                    message="Giờ rảnh nằm ngoài khoảng thực hiện.",
+                    question="Bạn muốn đổi giờ rảnh hay điều chỉnh thời gian thực hiện?",
                     blocking=True,
                 )
             )

@@ -449,8 +449,8 @@ async def test_uf3_f02_d1a_no_respond_does_not_block_next_step(uf3_env, uf3_clie
 
 
 @pytest.mark.asyncio
-async def test_uf3_f02_negative_guards_still_block_next_step(uf3_env, uf3_client):
-    """UF3-F02 (Negative): Bước 1 còn phiên scheduled hoặc có CheckIn open chưa hết hạn -> vẫn chặn 409."""
+async def test_uf3_f02_pending_previous_step_is_advisory(uf3_env, uf3_client):
+    """#199 Phiên cũ chưa bắt đầu hoặc đã kết thúc không khóa bước tiếp theo."""
     user_id: UUID = uf3_env["user_id"]
     now = datetime.now(UTC).replace(microsecond=0)
     s1_start = now - timedelta(hours=2)
@@ -498,10 +498,14 @@ async def test_uf3_f02_negative_guards_still_block_next_step(uf3_env, uf3_client
             "requested_start_at": now.isoformat(),
         },
     )
-    assert resp_a.status_code == 409
-    assert resp_a.json()["error"]["code"] == "START_REQUIRES_REPLAN"
+    assert resp_a.status_code == 201, resp_a.text
 
-    # Case B: Bước 1 có run kết thúc nhưng CheckIn còn 'open' (chưa tới hạn 300s) -> vẫn chặn 409
+    # Kết thúc lượt chạy A trước khi thử B với check-in mở.
+    async with uf3_env["sessions"]() as db:
+        run = await db.get(SessionRun, UUID(resp_a.json()["data"]["run_id"]))
+        run.run_state = "completed"
+        run.ended_at = now + timedelta(minutes=30)
+        await db.commit()
     async with uf3_env["sessions"]() as db:
         task_b = Task(user_id=user_id, title="Task B", time_constraint={"kind": "window"})
         db.add(task_b)
@@ -578,21 +582,19 @@ async def test_uf3_f02_negative_guards_still_block_next_step(uf3_env, uf3_client
         b_s2_id, b_s2_start = b_s2.id, b_s2.scheduled_start
 
     async with uf3_env["sessions"]() as db:
-        with pytest.raises(Exception) as exc_info:
-            await run_service.start_session_run(
-                db,
-                user_id=str(user_id),
-                session_id=str(b_s2_id),
-                idempotency_key="idem-f02-block-open",
-                payload=SessionStartRequest(
-                    expected_schedule_revision=1,
-                    device_id="dev-1",
-                    requested_start_at=b_s2_start,
-                ),
-                now=b_s2_start,
-            )
-        assert getattr(exc_info.value, "status_code", None) == 409
-        assert getattr(exc_info.value, "code", None) == "START_REQUIRES_REPLAN"
+        result = await run_service.start_session_run(
+            db,
+            user_id=str(user_id),
+            session_id=str(b_s2_id),
+            idempotency_key="idem-f02-open",
+            payload=SessionStartRequest(
+                expected_schedule_revision=1,
+                device_id="dev-1",
+                requested_start_at=b_s2_start,
+            ),
+            now=b_s2_start,
+        )
+        assert result.session_id == str(b_s2_id)
 
 
 @pytest.mark.asyncio
@@ -716,10 +718,10 @@ async def test_uf3_f02_negative_guard_active_run_blocks_even_if_prior_no_respond
 
 
 @pytest.mark.asyncio
-async def test_uf3_f02_step1_mixed_no_respond_and_scheduled_still_blocks_step2(
+async def test_uf3_f02_step1_mixed_no_respond_and_scheduled_allows_step2(
     uf3_env, uf3_client
 ):
-    """UF3-F02 (Edge): Bước 1 có 2 phiên (s1a đã no_respond, s1b vẫn scheduled) -> Bước 2 vẫn bị chặn 409."""
+    """#199 Phiên cũ đã hết giờ và không trùng với bước 2."""
     user_id: UUID = uf3_env["user_id"]
     now = datetime.now(UTC).replace(microsecond=0)
     s1a_start = now - timedelta(hours=3)
@@ -820,8 +822,8 @@ async def test_uf3_f02_step1_mixed_no_respond_and_scheduled_still_blocks_step2(
             "requested_start_at": now.isoformat(),
         },
     )
-    assert resp.status_code == 409
-    assert resp.json()["error"]["code"] == "START_REQUIRES_REPLAN"
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["data"]["session_id"] == str(s2_id)
 
 
 # ==============================================================================

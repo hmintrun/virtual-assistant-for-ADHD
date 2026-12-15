@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Collection
@@ -9,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -41,6 +43,7 @@ from app.schemas.task import (
 )
 from app.services import draft_service
 from app.services.plan._facade import datetime_cls
+from app.services.planning.durations import round_up_to_minute_dt
 
 
 @dataclass(frozen=True)
@@ -132,6 +135,17 @@ def _record(
             result_reference={**refs, "_response": response.model_dump(mode="json")},
             applied_at=datetime_cls().now(UTC),
         )
+    )
+
+
+_candidate_locks: WeakValueDictionary[tuple[UUID, UUID], asyncio.Lock] = WeakValueDictionary()
+
+
+def _candidate_lock(user_id: str, resource_id: UUID) -> asyncio.Lock:
+    # Serialize duplicate requests in the API process without a DB transaction
+    # during the LLM call. Waiting callers keep the lock alive until they finish.
+    return _candidate_locks.setdefault(
+        (draft_service.resolve_user_uuid(user_id), resource_id), asyncio.Lock()
     )
 
 
@@ -337,12 +351,15 @@ def _horizon(draft: PlanningDraft, requested: TimeInterval | None) -> TimeInterv
     if terminal is None:
         raise _invalid("Thiếu mốc kết thúc.")
     # Giữ thời gian xem/duyệt và khởi động trước phiên đầu; không tự chốt lịch đã quá giờ.
-    start = max(
-        tc.start_at, datetime_cls().now(UTC) + timedelta(seconds=settings.PLANNING_REVIEW_LEAD_SECONDS)
+    start = round_up_to_minute_dt(
+        max(
+            tc.start_at,
+            datetime_cls().now(UTC) + timedelta(seconds=settings.PLANNING_REVIEW_LEAD_SECONDS),
+        )
     )
     end = min(terminal, start + timedelta(days=settings.DEFAULT_PLANNING_HORIZON_DAYS))
     if requested is not None:
-        start = max(start, requested.start_at)
+        start = round_up_to_minute_dt(max(start, requested.start_at))
         end = min(
             terminal,
             requested.end_at,

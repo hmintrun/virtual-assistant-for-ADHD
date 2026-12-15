@@ -676,10 +676,11 @@ async def _build_continuation_plan(
     cont_blocking_reasons: list[BlockingReason] = []
     cont_seen_codes: set[str] = set()
     cont_deficit_seconds = 0
+    required_seconds = work_secs
 
     def _add_cont_blocking(code: str, msg: str, shortfall: int) -> None:
         nonlocal cont_deficit_seconds
-        cont_deficit_seconds += max(1, shortfall)
+        cont_deficit_seconds += max(0, shortfall)
         if code not in cont_seen_codes:
             cont_seen_codes.add(code)
             cont_blocking_reasons.append(BlockingReason(code=code, message=msg))
@@ -726,6 +727,7 @@ async def _build_continuation_plan(
                         next_action="reduce_extension",
                     )
 
+            required_seconds += sess.work_seconds
             t_free, t_deadline, has_t_avail = _get_cont_task_windows(sess_task_uuid)
             if t_deadline is not None and new_end > t_deadline:
                 _add_cont_blocking(
@@ -755,8 +757,14 @@ async def _build_continuation_plan(
                         for fs, fe in avail_slots
                         if fe > max(fs, new_start)
                     )
-                    shortfall = max(1, sess.duration_seconds - usable)
-                    if t_deadline is not None and (
+                    shortfall = max(0, sess.work_seconds - usable)
+                    if shortfall == 0:
+                        _add_cont_blocking(
+                            "FRAGMENTED_FREE_SLOTS",
+                            "Các khe còn lại không đủ dài liên tục cho phiên kế tiếp và thời gian nghỉ.",
+                            0,
+                        )
+                    elif t_deadline is not None and (
                         t_deadline <= new_start + timedelta(seconds=sess.duration_seconds)
                     ):
                         _add_cont_blocking(
@@ -988,7 +996,8 @@ async def _build_continuation_plan(
         feasibility = FeasibilityData(
             status="infeasible",
             confirmable=False,
-            deficit_seconds=max(1, cont_deficit_seconds),
+            deficit_seconds=cont_deficit_seconds,
+            required_seconds=required_seconds,
             blocking_reasons=cont_blocking_reasons,
             next_horizon_preview=None,
         )
@@ -998,6 +1007,7 @@ async def _build_continuation_plan(
             status="feasible",
             confirmable=True,
             deficit_seconds=0,
+            required_seconds=required_seconds,
             blocking_reasons=[],
             next_horizon_preview=None,
         )

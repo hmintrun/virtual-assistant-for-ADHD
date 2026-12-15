@@ -1307,9 +1307,9 @@ async def test_qa_phase3_external_deletion_reconciliation_k19(api):
     assert resp.status_code == 200, resp.text
     data = resp.json()["data"]
     assert data["status"] == "refreshed"
-    assert data["links_checked"] == "2"
-    assert data["links_deleted_externally"] == "2"
-    assert data["links_diverged"] == "0"
+    assert data["links_checked"] == 2
+    assert data["links_deleted_externally"] == 2
+    assert data["links_diverged"] == 0
 
     async with factory() as db:
         db_link1 = await db.get(CalendarEventLink, link1_id)
@@ -1386,9 +1386,9 @@ async def test_qa_phase3_external_modification_reconciliation_k20(api):
     assert resp.status_code == 200, resp.text
     data = resp.json()["data"]
     assert data["status"] == "refreshed"
-    assert data["links_checked"] == "1"
-    assert data["links_deleted_externally"] == "0"
-    assert data["links_diverged"] == "1"
+    assert data["links_checked"] == 1
+    assert data["links_deleted_externally"] == 0
+    assert data["links_diverged"] == 1
 
     async with factory() as db:
         db_link = await db.get(CalendarEventLink, link_id)

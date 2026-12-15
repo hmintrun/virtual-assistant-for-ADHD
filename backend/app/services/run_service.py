@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from itertools import groupby
 from typing import Any, cast
 from uuid import UUID
@@ -15,7 +16,6 @@ from app.core.errors import AppError
 from app.models.calendar import CalendarConnection, CalendarEventLink, PlanningContext
 from app.models.execution import ActualCorrection, CheckIn, RunEvent, SessionRun
 from app.models.planning import ScheduleVersion as ScheduleVersionRow
-from app.models.schedule_proposal import RescheduleProposal
 from app.models.session import Session as SessionRow
 from app.models.settings import Availability as AvailabilityRow
 from app.models.step import Step as StepRow
@@ -46,8 +46,13 @@ from app.schemas.execution import (
 )
 from app.services import command_service
 from app.services.planning.availability import compute_effective_free_intervals
+from app.services.planning.work_progress import (
+    buffered_historical_work,
+    latest_closed_run_id,
+    manual_budget_reset_times,
+    unscheduled_step_work,
+)
 
-MIN_INTER_SESSION_GAP_SECONDS = 900
 START_GRACE_SECONDS = 900
 CHECKIN_TIMEOUT_SECONDS = 300
 MAX_CLOCK_SKEW_SECONDS = 300
@@ -141,6 +146,9 @@ async def resolve_session_snapshot_context(
     db: AsyncSession,
     owner_uuid: UUID,
     session: SessionRow,
+    *,
+    exclude_remaining_session_ids: tuple[UUID, ...] = (),
+    snapshot_metadata: dict[str, Any] | None = None,
 ) -> tuple[str | None, str | None, bool]:
     """Nạp task_id, task_title và cờ is_last_session_of_step cho SessionSnapshot."""
     step_row = await db.scalar(
@@ -156,17 +164,91 @@ async def resolve_session_snapshot_context(
             task_id_str = str(task_row.id)
             task_title_str = task_row.title
 
+    excluded_ids = (session.id, *exclude_remaining_session_ids)
     other_remaining_id = await db.scalar(
         select(SessionRow.id)
         .where(
             SessionRow.user_id == owner_uuid,
             SessionRow.step_id == session.step_id,
-            SessionRow.id != session.id,
+            SessionRow.id.notin_(excluded_ids),
             SessionRow.status.in_(("scheduled", "in_progress")),
         )
         .limit(1)
     )
-    return task_id_str, task_title_str, other_remaining_id is None
+    if other_remaining_id is not None and snapshot_metadata is None:
+        return task_id_str, task_title_str, False
+
+    has_work_left = (
+        step_row is not None
+        and step_row.status not in ("completed", "skipped")
+        and step_row.remaining_base_seconds > 0
+    )
+    eff_buf = None
+    if snapshot_metadata is not None or has_work_left:
+        eff_buf = await _step_buffer_multiplier(db, owner_uuid, step_row)
+        if snapshot_metadata is not None:
+            snapshot_metadata["_step_buffer_multiplier"] = eff_buf
+
+    if other_remaining_id is not None:
+        return task_id_str, task_title_str, False
+    if step_row is not None and has_work_left and await last_session_leaves_unscheduled_work(
+        db, owner_uuid, step_row, session, step_row.remaining_base_seconds, buffer=eff_buf
+    ):
+        return task_id_str, task_title_str, False
+
+    return task_id_str, task_title_str, True
+
+
+async def _step_buffer_multiplier(
+    db: AsyncSession, owner_uuid: UUID, step: StepRow | None,
+) -> float:
+    if step is not None and step.buffer_multiplier > 0:
+        return float(step.buffer_multiplier)
+    pref_buf = await db.scalar(
+        select(UserPreferenceRow.buffer_multiplier).where(UserPreferenceRow.user_id == owner_uuid)
+    )
+    return float(pref_buf) if pref_buf is not None and pref_buf > 0 else 1.2
+
+
+async def last_session_leaves_unscheduled_work(
+    db: AsyncSession,
+    owner_uuid: UUID,
+    step_row: StepRow,
+    session: SessionRow,
+    remaining_base: int,
+    *,
+    buffer: float | None = None,
+) -> bool:
+    """Kiểm tra phần việc chưa xếp khi không còn phiên dự kiến khác của Step."""
+    eff_buf = buffer if buffer is not None else await _step_buffer_multiplier(db, owner_uuid, step_row)
+    current_work = session.work_seconds if session.status not in ("cancelled", "skipped") else 0
+    resets = await manual_budget_reset_times(
+        db, owner_uuid, {step_row.id} if remaining_base < step_row.estimated_base_seconds else set(),
+    )
+    reset_at = resets.get(step_row.id)
+    history = await db.execute(
+        select(SessionRow.work_seconds, SessionRun.settings_snapshot, SessionRun.ended_at, SessionRow.scheduled_end)
+        .outerjoin(SessionRun, SessionRun.id == latest_closed_run_id(owner_uuid))
+        .where(
+            SessionRow.user_id == owner_uuid,
+            SessionRow.step_id == step_row.id,
+            SessionRow.id != session.id,
+            SessionRow.status.notin_(("scheduled", "in_progress", "cancelled", "skipped")),
+        )
+    )
+    historical_work = sum(
+        (
+            buffered_historical_work(work, snapshot, eff_buf)
+            for work, snapshot, ended_at, scheduled_end in history
+            if reset_at is None or (ended_at or scheduled_end) > reset_at
+        ),
+        start=Decimal(0),
+    )
+    return unscheduled_step_work(
+        step_row.estimated_base_seconds, remaining_base, eff_buf, current_work, historical_work,
+        manual_budget_reset=reset_at is not None,
+        pace_multiplier=step_row.pace_multiplier,
+    ) > 0
 
 
 async def _resolve_settings_snapshot(
@@ -543,6 +625,7 @@ async def _validate_start_feasibility(
     task: TaskRow,
     req_start: datetime,
 ) -> None:
+    """Kiểm tra thời điểm chạy thực tế. Khoảng nghỉ và thứ tự chỉ gợi ý khi start."""
     req_end = req_start + timedelta(seconds=session.duration_seconds)
     sched_start_utc = session.scheduled_start.astimezone(UTC)
     sched_end_utc = session.scheduled_end.astimezone(UTC)
@@ -565,102 +648,6 @@ async def _validate_start_feasibility(
     )
     if existing_run_id is not None:
         raise _require_replan("Phiên tập trung này đã có lượt thực hiện.")
-
-    # 2. Thứ tự phụ thuộc Step trong cùng Task & các Session đứng trước trong cùng Step
-    earlier_incomplete_steps = list(
-        await db.scalars(
-            select(StepRow).where(
-                StepRow.user_id == user_uuid,
-                StepRow.task_id == task.id,
-                StepRow.order_index < step.order_index,
-                StepRow.status.notin_(("completed", "skipped")),
-            )
-        )
-    )
-    if earlier_incomplete_steps:
-        earlier_step_ids = [s.id for s in earlier_incomplete_steps]
-        earlier_sessions = list(
-            await db.scalars(
-                select(SessionRow).where(
-                    SessionRow.user_id == user_uuid,
-                    SessionRow.step_id.in_(earlier_step_ids),
-                    SessionRow.status != "cancelled",
-                )
-            )
-        )
-        earlier_sess_ids = [s.id for s in earlier_sessions]
-        active_run_session_ids: set[UUID] = set()
-        ended_no_respond_session_ids: set[UUID] = set()
-        if earlier_sess_ids:
-            active_run_session_ids = set(
-                await db.scalars(
-                    select(SessionRun.session_id).where(
-                        SessionRun.user_id == user_uuid,
-                        SessionRun.session_id.in_(earlier_sess_ids),
-                        SessionRun.ended_at.is_(None),
-                    )
-                )
-            )
-            ended_no_respond_session_ids = set(
-                await db.scalars(
-                    select(SessionRun.session_id)
-                    .join(CheckIn, CheckIn.run_id == SessionRun.id)
-                    .where(
-                        SessionRun.user_id == user_uuid,
-                        SessionRun.session_id.in_(earlier_sess_ids),
-                        SessionRun.ended_at.is_not(None),
-                        CheckIn.user_id == user_uuid,
-                        CheckIn.kind == "final",
-                        CheckIn.response_state == "no_respond",
-                    )
-                )
-            )
-        sessions_by_step: dict[UUID, list[SessionRow]] = {sid: [] for sid in earlier_step_ids}
-        for s_row in earlier_sessions:
-            sessions_by_step.setdefault(s_row.step_id, []).append(s_row)
-
-        for prev_step in earlier_incomplete_steps:
-            st_sessions = sessions_by_step.get(prev_step.id, [])
-            if not st_sessions or any(
-                (
-                    s_row.status not in ("completed", "skipped")
-                    and s_row.id not in ended_no_respond_session_ids
-                )
-                or s_row.id in active_run_session_ids
-                for s_row in st_sessions
-            ):
-                raise _require_replan(
-                    "Bước trước đó của công việc chưa hoàn thành. Cần xếp lại lịch."
-                )
-
-    earlier_step_sessions = list(
-        await db.scalars(
-            select(SessionRow).where(
-                SessionRow.user_id == user_uuid,
-                SessionRow.step_id == step.id,
-                SessionRow.id != session.id,
-                SessionRow.scheduled_start < session.scheduled_start,
-                SessionRow.status.notin_(("cancelled", "skipped")),
-            )
-        )
-    )
-    if earlier_step_sessions:
-        ended_run_session_ids = set(
-            await db.scalars(
-                select(SessionRun.session_id).where(
-                    SessionRun.user_id == user_uuid,
-                    SessionRun.session_id.in_([s.id for s in earlier_step_sessions]),
-                    SessionRun.ended_at.is_not(None),
-                )
-            )
-        )
-        for earlier_sess in earlier_step_sessions:
-            if earlier_sess.status not in ("completed", "skipped") and (
-                earlier_sess.id not in ended_run_session_ids
-            ):
-                raise _require_replan(
-                    "Phiên trước đó của cùng bước chưa được thực hiện. Cần xếp lại lịch."
-                )
 
     # 3. Kiểm tra hạn chót (deadline / finish_by) và mốc bắt đầu của Task
     tc = task.time_constraint or {}
@@ -831,158 +818,34 @@ async def _validate_start_feasibility(
                             )
             break
 
-    # 5. Kiểm tra chồng lấn (Collision) & khoảng cách tối thiểu >= 900s trên TẤT CẢ các Task của user
-    other_sessions = list(
-        await db.scalars(
-            select(SessionRow).where(
-                SessionRow.user_id == user_uuid,
-                SessionRow.id != session.id,
-                SessionRow.status.notin_(("cancelled", "skipped")),
-                SessionRow.scheduled_end >= req_start - timedelta(hours=24),
-                SessionRow.scheduled_start <= req_end + timedelta(hours=24),
-            )
-            .order_by(SessionRow.scheduled_start.asc())
-        )
+    # Lượt đã kết thúc trả lại phần giờ chưa dùng, kể cả khi đang chờ check-in.
+    # So sánh nửa mở [start, end) để hai phiên có thể nối tiếp nhau.
+    ended = select(SessionRun.id).where(
+        SessionRun.session_id == SessionRow.id,
+        SessionRun.user_id == user_uuid,
+        SessionRun.ended_at.is_not(None),
+    ).exists()
+    overlapping_session = await db.scalar(
+        select(SessionRow.id).where(
+            SessionRow.user_id == user_uuid,
+            SessionRow.id != session.id,
+            SessionRow.status.notin_(("completed", "skipped", "cancelled")),
+            SessionRow.scheduled_start < req_end,
+            SessionRow.scheduled_end > req_start,
+            ~ended,
+        ).limit(1)
     )
-    gap_override_by_other_id: dict[UUID, int] = {}
-    approved_proposals = list(
-        await db.scalars(
-            select(RescheduleProposal)
-            .where(
-                RescheduleProposal.user_id == user_uuid,
-                RescheduleProposal.status == "approved",
-            )
-            .order_by(RescheduleProposal.updated_at.desc())
-        )
+    # Không chấp nhận timestamp hồi tố chồng lên một lượt chạy thật.
+    overlapping_run = await db.scalar(
+        select(SessionRun.id).where(
+            SessionRun.user_id == user_uuid,
+            SessionRun.session_id != session.id,
+            SessionRun.started_at < req_end,
+            (SessionRun.ended_at.is_(None) | (SessionRun.ended_at > req_start)),
+        ).limit(1)
     )
-    all_relevant_sessions = [session, *other_sessions]
-    for prop in approved_proposals:
-        meta = (prop.proposed_changes or {}).get("_meta") or {}
-        if meta.get("continuation_request") is None:
-            continue
-        gap_exceptions = meta.get("gap_exceptions") or []
-        if not gap_exceptions:
-            continue
-
-        session_uuid_by_ref: dict[str, UUID] = {
-            str(s.id): s.id for s in all_relevant_sessions
-        }
-        # 1. Ánh xạ trực tiếp từ applied_session_ids
-        applied_ids = (prop.proposed_changes or {}).get("applied_session_ids") or {}
-        for ref_k, real_id_str in applied_ids.items():
-            try:
-                session_uuid_by_ref[str(ref_k)] = UUID(str(real_id_str))
-            except (ValueError, TypeError):
-                pass
-
-        # 2. Ánh xạ các temp_session_id trong sessions_to_add với các SessionRow thật (fallback nới lỏng cửa sổ)
-        for add_item in (prop.proposed_changes or {}).get("sessions_to_add") or []:
-            after_obj = add_item.get("after") or {}
-            item_step_id = add_item.get("step_id") or after_obj.get("step_id")
-            raw_start = after_obj.get("start")
-            if not item_step_id or not raw_start:
-                continue
-            try:
-                item_start = datetime.fromisoformat(str(raw_start)).astimezone(UTC)
-            except (ValueError, TypeError):
-                continue
-            for s in all_relevant_sessions:
-                if str(s.step_id) == str(item_step_id) and abs((s.scheduled_start.astimezone(UTC) - item_start).total_seconds()) <= 3600.0:
-                    for rk in ("temp_session_id", "session_ref", "id"):
-                        ref_val = add_item.get(rk)
-                        if ref_val:
-                            session_uuid_by_ref.setdefault(str(ref_val), s.id)
-
-        for gx in gap_exceptions:
-            from_ref = str(gx.get("from_session_ref") or "")
-            to_ref = str(gx.get("to_session_ref") or "")
-            raw_gap = gx.get("applied_gap_seconds")
-            applied_gap = (
-                int(raw_gap)
-                if raw_gap is not None
-                else MIN_INTER_SESSION_GAP_SECONDS
-            )
-
-            from_uuid = session_uuid_by_ref.get(from_ref)
-            if from_uuid is None:
-                try:
-                    from_uuid = UUID(from_ref)
-                except (ValueError, TypeError):
-                    from_uuid = None
-
-            to_uuid = session_uuid_by_ref.get(to_ref)
-            if to_uuid is None:
-                try:
-                    to_uuid = UUID(to_ref)
-                except (ValueError, TypeError):
-                    to_uuid = None
-
-            other_target_id: UUID | None = None
-            if from_uuid == session.id and to_uuid is not None:
-                other_target_id = to_uuid
-            elif to_uuid == session.id and from_uuid is not None:
-                other_target_id = from_uuid
-
-            if other_target_id is not None:
-                prev_gap = gap_override_by_other_id.get(other_target_id)
-                if prev_gap is None or applied_gap < prev_gap:
-                    gap_override_by_other_id[other_target_id] = max(0, applied_gap)
-
-    if other_sessions:
-        other_ids = [s.id for s in other_sessions]
-        other_runs = list(
-            await db.scalars(
-                select(SessionRun)
-                .where(
-                    SessionRun.user_id == user_uuid,
-                    SessionRun.session_id.in_(other_ids),
-                    SessionRun.ended_at.is_not(None),
-                )
-                .order_by(SessionRun.started_at.asc())
-            )
-        )
-        ended_run_by_session: dict[UUID, SessionRun] = {}
-        for r in other_runs:
-            ended_run_by_session[r.session_id] = r
-
-        for other in other_sessions:
-            ended_run = ended_run_by_session.get(other.id)
-            if ended_run is not None and ended_run.ended_at is not None:
-                other_start = ended_run.started_at.astimezone(UTC)
-                other_end = ended_run.ended_at.astimezone(UTC)
-            else:
-                other_start = other.scheduled_start.astimezone(UTC)
-                other_end = other.scheduled_end.astimezone(UTC)
-
-            required_gap = timedelta(
-                seconds=gap_override_by_other_id.get(other.id, MIN_INTER_SESSION_GAP_SECONDS)
-            )
-            if not (req_end + required_gap <= other_start or other_end + required_gap <= req_start):
-                raise _require_replan(
-                    "Thời điểm bắt đầu mới vi phạm khoảng cách tối thiểu 15 phút hoặc chồng lấn với phiên khác. Cần xếp lại lịch."
-                )
-
-    recent_runs = list(
-        await db.scalars(
-            select(SessionRun).where(
-                SessionRun.user_id == user_uuid,
-                SessionRun.session_id != session.id,
-                SessionRun.ended_at.is_not(None),
-                SessionRun.ended_at >= req_start - timedelta(seconds=MIN_INTER_SESSION_GAP_SECONDS),
-            )
-        )
-    )
-    for r_run in recent_runs:
-        if r_run.ended_at is None:
-            continue
-        req_gap_sec = gap_override_by_other_id.get(
-            r_run.session_id, MIN_INTER_SESSION_GAP_SECONDS
-        )
-        r_ended = r_run.ended_at.astimezone(UTC)
-        if (req_start - r_ended).total_seconds() < req_gap_sec:
-            raise _require_replan(
-                "Thời điểm bắt đầu mới vi phạm khoảng cách tối thiểu 15 phút hoặc chồng lấn với phiên khác. Cần xếp lại lịch."
-            )
+    if overlapping_session or overlapping_run:
+        raise _require_replan("Thời gian bạn chọn trùng với một phiên khác. Hãy chọn giờ khác.")
 
 
 @command_service.durable_command(
@@ -1055,13 +918,6 @@ async def start_session_run(
             next_action="reload",
         )
 
-    # 1b. Kiểm tra cửa sổ bắt đầu: chặn bắt đầu quá sớm ngoài Grace Window (sớm hơn 15 phút)
-    early_bound = session.scheduled_start.astimezone(UTC) - timedelta(seconds=START_GRACE_SECONDS)
-    if req_start < early_bound:
-        raise _require_replan(
-            "Thời điểm bắt đầu quá sớm so với lịch hẹn (vượt quá 15 phút). Cần xếp lại lịch."
-        )
-
     # 2. Kiểm tra expected_schedule_revision khớp với ScheduleVersion hiện hành hoặc session.schedule_revision
     max_schedule_ver = await db.scalar(
         select(func.max(ScheduleVersionRow.version_number)).where(
@@ -1103,6 +959,8 @@ async def start_session_run(
         req_start=req_start,
     )
 
+    segments = [SessionSegment.model_validate(seg) for seg in session.segments]
+
     # 5. Đột biến trạng thái nguyên tử khi Start hợp lệ
     session.status = "in_progress"
     session.start_state = "started"
@@ -1122,9 +980,9 @@ async def start_session_run(
             CalendarEventLink.is_current.is_(True),
         )
     )
-    segments = [SessionSegment.model_validate(seg) for seg in session.segments]
+    snapshot_metadata: dict[str, Any] = {}
     task_id_str, task_title_str, is_last_of_step = await resolve_session_snapshot_context(
-        db, user_uuid, session
+        db, user_uuid, session, snapshot_metadata=snapshot_metadata
     )
 
     session_snapshot = SessionSnapshot(
@@ -1152,6 +1010,7 @@ async def start_session_run(
     )
     settings_snapshot = SettingsSnapshot(
         effective_revision=effective_revision,
+        suggested_rest_seconds=pref.rest_interval_seconds if pref else None,
         session=session_snapshot,
     )
 
@@ -1170,7 +1029,7 @@ async def start_session_run(
         actual_source=None,
         outcome="unknown",
         checkin_timeout_at=None,
-        settings_snapshot=settings_snapshot.model_dump(mode="json"),
+        settings_snapshot={**settings_snapshot.model_dump(mode="json"), **snapshot_metadata},
         dnd_release_at=None,
     )
     db.add(run)
@@ -1206,10 +1065,10 @@ async def get_active_run(
     """Dòng 17 trên API Sheet (GET /api/v1/runs/active - HTTP 200)."""
     await reconcile_expired_checkins(db, user_id, now=now, commit_if_read=True)
     user_uuid = command_service.owner_uuid(user_id)
-    run = await run_repository.get_live_run(db, user_uuid)
-    if run is None:
+    snapshot = await run_repository.get_run_with_final_checkin(db, user_uuid)
+    if snapshot is None:
         return None
-    final_checkin = await run_repository.get_final_checkin(db, user_uuid, run.id)
+    run, final_checkin = snapshot
     return await _run_to_schema(db, run, check_in=final_checkin, now=now)
 
 
@@ -1224,15 +1083,15 @@ async def get_run_detail(
     await reconcile_expired_checkins(db, user_id, now=now, commit_if_read=True)
     user_uuid = command_service.owner_uuid(user_id)
     run_uuid = _parse_uuid(run_id)
-    run = await run_repository.get_run(db, user_uuid, run_uuid)
-    if run is None:
+    snapshot = await run_repository.get_run_with_final_checkin(db, user_uuid, run_id=run_uuid)
+    if snapshot is None:
         raise AppError(
             status_code=404,
             code="RESOURCE_NOT_FOUND",
             message="Không tìm thấy tài nguyên trong phạm vi bạn được phép truy cập.",
             next_action="reload",
         )
-    final_checkin = await run_repository.get_final_checkin(db, user_uuid, run.id)
+    run, final_checkin = snapshot
     return await _run_to_schema(db, run, check_in=final_checkin, now=now)
 
 

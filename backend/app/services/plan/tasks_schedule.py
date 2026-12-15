@@ -272,6 +272,7 @@ async def get_task_by_id(*, user_id: str, task_id: str, db: AsyncSession) -> Tas
                 estimated_base_seconds=step.estimated_base_seconds,
                 remaining_base_seconds=step.remaining_base_seconds,
                 buffer_multiplier=step.buffer_multiplier,
+                estimation_basis=step.estimation_basis,
                 estimate_source=step.estimate_source,
                 status=step.status,
             )
@@ -507,6 +508,7 @@ async def list_tasks(
                     estimated_base_seconds=step.estimated_base_seconds,
                     remaining_base_seconds=step.remaining_base_seconds,
                     buffer_multiplier=step.buffer_multiplier,
+                    estimation_basis=step.estimation_basis,
                     estimate_source=step.estimate_source,
                     status=step.status,
                 )

@@ -10,33 +10,53 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime, timedelta
+from decimal import Decimal
 
 from app.schemas.common import SessionSegment
 from app.schemas.planning import CandidateStep
 from app.schemas.settings import UserPreference
 
 
-def calculate_buffered_work(
-    estimated_base_seconds: int,
-    buffer_multiplier: float,
-) -> int:
-    """Tính thời lượng làm việc chính sau khi nhân hệ số dự phòng (A05).
+def round_up_to_minute_seconds(seconds: int) -> int:
+    """Làm tròn lên theo bội số 60 giây (phút chẵn)."""
+    if seconds <= 0:
+        return 0
+    return ((seconds + 59) // 60) * 60
 
-    Công thức: W_buffered = int(ceil(estimated_base_seconds * k))
 
-    Args:
-        estimated_base_seconds: Ước lượng làm việc chính gốc (giây) > 0.
-        buffer_multiplier: Hệ số đệm k > 0 (lấy từ cấu hình effective).
+def round_up_to_minute_dt(dt: datetime) -> datetime:
+    """Làm tròn mốc thời gian lên phút tròn kế tiếp khi có giây hoặc microsecond > 0."""
+    if dt.second == 0 and dt.microsecond == 0:
+        return dt
+    return dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
 
-    Returns:
-        Thời lượng làm việc chính sau buffer (giây).
-    """
+
+def buffered_work_budget(
+    estimated_base_seconds: int, buffer_multiplier: float, *, pace_multiplier: float = 1.0
+) -> Decimal:
+    """Khối lượng FB22 trước khi làm tròn. Lịch sử phải được trừ trên cùng đơn vị này."""
     if estimated_base_seconds <= 0:
         raise ValueError("estimated_base_seconds phải là số nguyên dương (> 0).")
     if buffer_multiplier <= 0:
         raise ValueError("buffer_multiplier phải là số dương (> 0).")
+    if pace_multiplier <= 0:
+        raise ValueError("pace_multiplier phải là số dương (> 0).")
 
-    return int(math.ceil(estimated_base_seconds * buffer_multiplier))
+    return Decimal(estimated_base_seconds) * Decimal(str(pace_multiplier)) * Decimal(str(buffer_multiplier))
+
+
+def calculate_buffered_work(
+    estimated_base_seconds: int,
+    buffer_multiplier: float,
+    *,
+    pace_multiplier: float = 1.0,
+) -> int:
+    """Làm tròn lên một lần khi xếp việc mới, giữ nguyên ước lượng gốc."""
+    target = buffered_work_budget(
+        estimated_base_seconds, buffer_multiplier, pace_multiplier=pace_multiplier
+    )
+    return round_up_to_minute_seconds(math.ceil(target))
 
 
 def build_session_segments(
@@ -104,14 +124,17 @@ def build_session_segments(
 def prepare_step_durations(
     step: CandidateStep,
     pref: UserPreference,
+    *,
+    pace_multiplier: float | None = None,
 ) -> tuple[int, list[SessionSegment], int, int, int]:
-    """Tính toán toàn bộ thông số thời lượng cho một Step (A05 + A08).
+    """Tính toán toàn bộ thông số thời lượng cho một Step (A05 + A08 + FB22).
 
-    Bảo toàn Step.estimated_base_seconds gốc và nhân k_buffer đúng 1 lần.
+    Bảo toàn Step.estimated_base_seconds gốc và nhân c_pace(g) * k_buffer đúng 1 lần.
 
     Args:
         step: CandidateStep cần tính.
         pref: UserPreference chứa cấu hình effective.
+        pace_multiplier: Hệ số tốc độ cần dùng nếu muốn thay giá trị đã lưu của Step.
 
     Returns:
         tuple (buffered_work_seconds, segments, total_work, total_rest, duration_seconds)
@@ -121,6 +144,7 @@ def prepare_step_durations(
     buffered_work = calculate_buffered_work(
         step.remaining_base_seconds,
         step.buffer_multiplier if step.buffer_multiplier > 0 else pref.buffer_multiplier,
+        pace_multiplier=step.pace_multiplier if pace_multiplier is None else pace_multiplier,
     )
     segments, total_work, total_rest, duration = build_session_segments(
         buffered_work_seconds=buffered_work,
@@ -138,21 +162,25 @@ def fit_session_to_slot(
 ) -> tuple[list[SessionSegment], int, int, int]:
     """Tìm lượng work lớn nhất vừa khe; nghỉ chỉ chèn giữa hai quãng work.
 
-    Binary search trên số giây work, không nhân buffer lần nữa và không
-    cộng gap giữa Sessions vào duration của Session.
+    Với cấu hình theo phút, chỉ dùng số phút trọn vẹn trong cả khe rảnh
+    và hạn mức công việc của ngày. Cấu hình vi mô vẫn dùng độ chính xác giây.
     """
     if work_interval_seconds <= 0 or rest_interval_seconds < 0:
         raise ValueError("Cấu hình work/rest không hợp lệ.")
     if remaining_work_seconds < 0 or slot_seconds < 0:
         raise ValueError("Khối lượng và sức chứa không được âm.")
-    lower, upper = 0, min(remaining_work_seconds, slot_seconds)
+
+    unit = 60 if work_interval_seconds >= 60 and rest_interval_seconds % 60 == 0 else 1
+    lower, upper = 0, min(remaining_work_seconds, slot_seconds) // unit
     while lower < upper:
-        work = (lower + upper + 1) // 2
+        mid = (lower + upper + 1) // 2
+        work = mid * unit
         rest = ((work - 1) // work_interval_seconds) * rest_interval_seconds
         if work + rest <= slot_seconds:
-            lower = work
+            lower = mid
         else:
-            upper = work - 1
+            upper = mid - 1
+    lower *= unit
     if lower == 0:
         return [], 0, 0, 0
     segments, work, rest, duration = build_session_segments(
@@ -164,6 +192,7 @@ def fit_session_to_slot(
         and segments[-1].kind == "work"
         and segments[-1].duration_seconds < min(120, work_interval_seconds)
     ):
-        lower = (work // work_interval_seconds) * work_interval_seconds
-        return build_session_segments(lower, work_interval_seconds, rest_interval_seconds)
+        trimmed = (work // work_interval_seconds) * work_interval_seconds
+        trimmed = (trimmed // unit) * unit
+        return build_session_segments(trimmed, work_interval_seconds, rest_interval_seconds)
     return segments, work, rest, duration

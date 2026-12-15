@@ -651,10 +651,9 @@ def test_u2_be_06_fragmented_free_slots_diagnostics() -> None:
     assert rep_c.status == "search_inconclusive"
     assert rep_c.deficit_seconds == 0
     assert rep_c.blocking_reasons[0].code == "FRAGMENTED_FREE_SLOTS"
-    assert (
-        rep_c.blocking_reasons[0].message
-        == "Chưa xếp đủ Steps theo thứ tự, giờ rảnh, nghỉ nội bộ và gap; chưa chứng minh vô nghiệm."
-    )
+    assert "3 phút làm việc chưa xếp được" in rep_c.blocking_reasons[0].message
+    assert "khung rảnh" in rep_c.blocking_reasons[0].message
+
 
 
 async def test_u2_be_06_step1_horizon_slice_overflow_sets_recovery_fields(api, monkeypatch) -> None:

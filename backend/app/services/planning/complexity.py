@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.schemas.task import StepPromptItem, TaskDecompositionResult
+from app.services.ai.sanitization import sanitize_uf2_estimation_rationale
 
 TaskComplexity = Literal["easy", "medium", "hard"]
 
@@ -635,6 +636,7 @@ def calibrate_decomposition_for_complexity(
     profile: TaskComplexityProfile,
     goal: str | None = None,
     user_step_proposal: str | None = None,
+    rationale_grounding: tuple[str, ...] = (),
 ) -> TaskDecompositionResult:
     """
     Hiệu chỉnh sau LLM chỉ dành cho tác vụ `easy` bị thổi phồng thời lượng hoặc số bước.
@@ -683,8 +685,12 @@ def calibrate_decomposition_for_complexity(
                     max_len=300,
                 ),
                 cognitive_load="light",
-                estimation_rationale=(
-                    f"Việc gọn nhẹ có thể làm trọn trong khoảng {calibrated_min} phút gốc ở nhịp trung bình."
+                estimation_rationale=sanitize_uf2_estimation_rationale(
+                    None,
+                    title=sole.title,
+                    expected_output=sole_out,
+                    estimated_base_seconds=calibrated_min * 60,
+                    grounding=rationale_grounding,
                 ),
                 complexity_tier="easy",
             )
@@ -746,8 +752,12 @@ def calibrate_decomposition_for_complexity(
                     max_len=300,
                 ),
                 cognitive_load="light",
-                estimation_rationale=(
-                    f"Ước lượng {d1} phút gốc cho thao tác mở công cụ và chuẩn bị thông tin đầu vào."
+                estimation_rationale=sanitize_uf2_estimation_rationale(
+                    first.estimation_rationale if d1 == first.estimated_minutes else None,
+                    title=first.title,
+                    expected_output=step1_out,
+                    estimated_base_seconds=d1 * 60,
+                    grounding=rationale_grounding,
                 ),
                 complexity_tier="easy",
             ),
@@ -768,8 +778,12 @@ def calibrate_decomposition_for_complexity(
                     max_len=300,
                 ),
                 cognitive_load=step2_load,
-                estimation_rationale=(
-                    f"Ước lượng {d2} phút gốc để xử lý phần chính và kiểm tra hoàn tất cho việc gọn nhẹ."
+                estimation_rationale=sanitize_uf2_estimation_rationale(
+                    None,
+                    title=step2_title,
+                    expected_output=step2_out,
+                    estimated_base_seconds=d2 * 60,
+                    grounding=rationale_grounding,
                 ),
                 complexity_tier="easy",
             ),

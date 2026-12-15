@@ -726,21 +726,26 @@ async def test_tc_uf2_02_long_task_single_step_split_3_sessions_batched_enrichme
     assert cand_resp.status_code == 201, cand_resp.text
     cand = cand_resp.json()["data"]
 
-    assert llm_counts["UF2_Enrich"] == 1
-    assert len(batch_inputs) == 1 and len(batch_inputs[0]) == 3
+    assert llm_counts["UF2_Enrich"] == 0
+    assert not batch_inputs
 
     sessions = sorted(cand["sessions"], key=lambda x: x["scheduled_start"])
     assert len(sessions) == 3
     assert sessions[0]["micro_task_text"] == orig_micro
+    assert "phần 2/3" in sessions[1]["micro_task_text"]
+    assert "phần 3/3" in sessions[2]["micro_task_text"]
+
+    conf_resp = await _confirm_candidate(client, cand, "tc02-conf")
+    assert conf_resp.status_code == 201, conf_resp.text
+    task = conf_resp.json()["data"]["task"]
+    assert llm_counts["UF2_Enrich"] == 1
+    assert len(batch_inputs) == 1 and len(batch_inputs[0]) == 3
+    sessions = sorted(task["sessions"], key=lambda x: x["scheduled_start"])
     assert "viết tiếp" in sessions[1]["micro_task_text"]
     assert "viết tiếp" in sessions[2]["micro_task_text"]
     assert len({s["title"] for s in sessions}) == 3
     assert len({s["session_goal"] for s in sessions}) == 3
     assert len({s["expected_output"] for s in sessions}) == 3
-
-    conf_resp = await _confirm_candidate(client, cand, "tc02-conf")
-    assert conf_resp.status_code == 201, conf_resp.text
-    task = conf_resp.json()["data"]["task"]
 
     async with factory() as db:
         persisted = (
@@ -855,10 +860,8 @@ async def test_tc_uf2_03_mixed_task_only_split_sessions_sent_to_llm(api, monkeyp
     assert cand_resp.status_code == 201, cand_resp.text
     cand = cand_resp.json()["data"]
 
-    assert llm_counts["UF2_Enrich"] == 1
-    assert len(captured_batches) == 1
-    assert len(captured_batches[0]) == 2
-    assert {item["client_step_key"] for item in captured_batches[0]} == {"step-2"}
+    assert llm_counts["UF2_Enrich"] == 0
+    assert not captured_batches
 
     s_step1 = [s for s in cand["sessions"] if s["client_step_key"] == "step-1"]
     s_step2 = sorted(
@@ -871,11 +874,16 @@ async def test_tc_uf2_03_mixed_task_only_split_sessions_sent_to_llm(api, monkeyp
     assert len(s_step2) == 2
     assert s_step2[0]["title"] == "Thiết kế 8 slide nội dung (Phần 1/2)"
     assert s_step2[0]["micro_task_text"] == "Mở template slide bài giảng."
-    assert s_step2[1]["micro_task_text"] == "Mở PowerPoint làm tiếp phần 2."
+    assert "phần 2/2" in s_step2[1]["micro_task_text"]
 
     conf_resp = await _confirm_candidate(client, cand, "tc03-conf")
     assert conf_resp.status_code == 201, conf_resp.text
     task = conf_resp.json()["data"]["task"]
+    assert llm_counts["UF2_Enrich"] == 1
+    assert len(captured_batches) == 1
+    assert len(captured_batches[0]) == 2
+    assert {item["client_step_key"] for item in captured_batches[0]} == {"step-2"}
+    assert any(s["micro_task_text"] == "Mở PowerPoint làm tiếp phần 2." for s in task["sessions"])
 
     _record_case(
         case_id="TC-UF2-03",
@@ -990,8 +998,8 @@ async def test_tc_uf2_04_manual_steps_preserves_order_and_enriches_split_session
         "Thực hành Window Function",
     ]
     assert all(s["estimate_source"] == "user_confirmed" for s in cand["steps"])
-    assert llm_counts["UF2_Enrich"] == 1
-    assert len(captured_batches[0]) == 2
+    assert llm_counts["UF2_Enrich"] == 0
+    assert not captured_batches
 
     async with factory() as db:
         row = await db.get(CandidateRow, UUID(cand["candidate_id"]))
@@ -1000,6 +1008,8 @@ async def test_tc_uf2_04_manual_steps_preserves_order_and_enriches_split_session
     conf_resp = await _confirm_candidate(client, cand, "tc04-conf")
     assert conf_resp.status_code == 201, conf_resp.text
     task = conf_resp.json()["data"]["task"]
+    assert llm_counts["UF2_Enrich"] == 1
+    assert len(captured_batches) == 1 and len(captured_batches[0]) == 2
 
     _record_case(
         case_id="TC-UF2-04",
@@ -1779,7 +1789,7 @@ async def test_tc_uf2_11_structured_merge_steps_auto_sums_duration(api, monkeypa
         key=lambda x: x["scheduled_start"],
     )
     assert len(merged_sessions) >= 2
-    assert llm_counts["UF2_Enrich"] == 1
+    assert llm_counts["UF2_Enrich"] == 0
     assert merged_sessions[1]["title"].endswith("(Phần 2/3)") or "(Phần 2/" in merged_sessions[1]["title"]
     assert cand1["can_undo"] is True
 
@@ -3081,8 +3091,8 @@ async def test_tc_uf2_21_protects_fixed_sessions_and_enforces_900s_gap(api) -> N
     )
 
 
-async def test_tc_uf2_22_zero_free_seconds_bypasses_llm_immediately(api, monkeypatch) -> None:
-    """TC-UF2-22: total_free_seconds == 0 -> bỏ qua gọi LLM decompose ngay lập tức (0 quota lãng phí) và báo infeasible."""
+async def test_tc_uf2_22_zero_free_seconds_decomposes_once(api, monkeypatch) -> None:
+    """TC-UF2-22: Lần đầu phân rã đúng một lần và báo infeasible dù không có giờ rảnh."""
     client, factory = api
     base_day = _future_base_day(2)
     target_start = base_day.replace(hour=9, minute=0)
@@ -3117,14 +3127,14 @@ async def test_tc_uf2_22_zero_free_seconds_bypasses_llm_immediately(api, monkeyp
     )
     assert ctx_resp.status_code == 201, ctx_resp.text
 
-    ai_spy = AsyncMock(side_effect=AssertionError("AI must NOT be called when total_free_seconds == 0"))
+    ai_spy = AsyncMock(wraps=ai_service.decompose_task)
     monkeypatch.setattr(ai_service, "decompose_task", ai_spy)
 
     cand_resp = await _create_candidate(client, draft, "tc22-cand")
     assert cand_resp.status_code == 201, cand_resp.text
     cand = cand_resp.json()["data"]
 
-    assert ai_spy.call_count == 0
+    ai_spy.assert_awaited_once()
     assert cand["feasibility"]["status"] == "infeasible"
     assert cand["feasibility"]["available_seconds"] == 0
     assert cand["feasibility"]["deficit_seconds"] > 0
@@ -3137,7 +3147,7 @@ async def test_tc_uf2_22_zero_free_seconds_bypasses_llm_immediately(api, monkeyp
     _record_case(
         case_id="TC-UF2-22",
         group="Group 3 — Layer 2 Feasibility Advisor, Extra Constraints & Guardrails",
-        title="total_free_seconds == 0 bypasses LLM decomposition and reports infeasible",
+        title="Zero free time still creates Steps and reports infeasible",
         ui_scenario="infeasible_recovery",
         input_a={
             "task_title": summary["title"],
@@ -3148,7 +3158,7 @@ async def test_tc_uf2_22_zero_free_seconds_bypasses_llm_immediately(api, monkeyp
         layer1_b={
             "generation_tier": "tier_3_rule_based",
             "decompose_task_calls": ai_spy.call_count,
-            "summary": "Bỏ qua gọi LLM decompose (0 calls), dùng _fallback_decompose_task tức thì.",
+            "summary": "Gọi phân rã đúng một lần và dùng kết quả fallback khi provider vắng.",
         },
         layer2_c=_layer2_snapshot(
             cand,
@@ -3368,7 +3378,7 @@ async def test_tc_uf2_24_enrichment_batch_timeout_falls_back_deterministically(
     assert cand_resp.status_code == 201, cand_resp.text
     cand = cand_resp.json()["data"]
 
-    assert attempts["UF2_Enrich"] == 1
+    assert attempts["UF2_Enrich"] == 0
     sessions = sorted(cand["sessions"], key=lambda x: x["scheduled_start"])
     assert len(sessions) == 2
     assert sessions[0]["title"] == "Triển khai kiểm thử E2E (Phần 1/2)"
@@ -3381,6 +3391,8 @@ async def test_tc_uf2_24_enrichment_batch_timeout_falls_back_deterministically(
     conf_resp = await _confirm_candidate(client, cand, "tc24-conf")
     assert conf_resp.status_code == 201, conf_resp.text
     task = conf_resp.json()["data"]["task"]
+    assert attempts["UF2_Enrich"] == 1
+    assert any("làm tiếp phần 2/2" in s["micro_task_text"] for s in task["sessions"])
 
     _record_case(
         case_id="TC-UF2-24",

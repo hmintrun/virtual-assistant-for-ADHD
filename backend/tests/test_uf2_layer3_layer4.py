@@ -231,7 +231,7 @@ def test_alembic_uf2_upgrade_downgrade_roundtrip(sqlite_migration) -> None:
     finally:
         eng.dispose()
 
-    alembic("downgrade", "-1")
+    alembic("downgrade", "20261118_01")
     eng = create_engine(sync_url)
     try:
         insp = inspect(eng)
@@ -426,7 +426,7 @@ async def test_u2_se_01_04_lock_free_enrichment_single_vs_split_and_source_chang
         monkeypatch.setattr(ai_service, "decompose_task", _mock_decompose)
         monkeypatch.setattr(ai_service, "enrich_split_sessions", _mock_enrich)
 
-        from app.schemas.planning import GenerateCandidateRequest
+        from app.schemas.planning import ConfirmCandidateRequest, GenerateCandidateRequest
 
         cand = await plan_service.create_candidate(
             user_id="user_a",
@@ -439,7 +439,21 @@ async def test_u2_se_01_04_lock_free_enrichment_single_vs_split_and_source_chang
             db=db,
         )
 
-    # Zero transaction held during BOTH decompose_task and enrich_split_sessions
+        assert tx_states_during_ai == [("decompose", False)]
+        assert not batch_calls
+        confirmed = await plan_service.confirm_candidate(
+            user_id="user_a",
+            candidate_id=cand.candidate_id,
+            idempotency_key="enr-multi-confirm",
+            payload=ConfirmCandidateRequest(
+                expected_review_revision=cand.review_revision,
+                expected_summary_revision=cand.source_summary_revision,
+                expected_planning_input_revision=cand.source_planning_input_revision,
+                expected_source_revisions=cand.source_revisions,
+            ),
+            db=db,
+        )
+
     assert tx_states_during_ai == [("decompose", False), ("enrich", False)]
     # Single batch call across all split steps (Step 2 and Step 3 each have >= 2 sessions)
     assert len(batch_calls) == 1
@@ -456,17 +470,15 @@ async def test_u2_se_01_04_lock_free_enrichment_single_vs_split_and_source_chang
 
     assert len(step2_sess) >= 2
     assert step2_sess[0].title == "Phân tích dữ liệu (Phần 1/2)"
-    assert step2_sess[0].session_goal == "Mục tiêu phần 1 của Phân tích dữ liệu"
     assert step2_sess[0].micro_task_text == "Mở file Excel dữ liệu thô."  # Part 1 preserved!
     assert step2_sess[1].title == "Phân tích dữ liệu (Phần 2/2)"
-    assert step2_sess[1].micro_task_text == "Micro AI phần 2 (step-2)"  # Part 2+ enriched!
+    assert "phần 2/2" in step2_sess[1].micro_task_text
 
-    # Confirm and verify Session enrichment fields propagate to Task, Tasks list, and Schedule DTOs
-    conf_resp = await _confirm_candidate(
-        client, json.loads(cand.model_dump_json()), "enr-multi-confirm"
-    )
-    assert conf_resp.status_code == 201, conf_resp.text
-    conf_task = conf_resp.json()["data"]["task"]
+    # Chốt lại cùng khóa chỉ replay kết quả, không gọi enrich lần hai.
+    replay = await _confirm_candidate(client, cand.model_dump(mode="json"), "enr-multi-confirm")
+    assert replay.status_code == 201, replay.text
+    assert len(batch_calls) == 1
+    conf_task = confirmed.task.model_dump(mode="json")
     assert any(s["session_goal"] == "Mục tiêu phần 1 của Phân tích dữ liệu" for s in conf_task["sessions"])
 
     get_task = await client.get(f"/api/v1/tasks/{conf_task['task_id']}")
@@ -1353,6 +1365,10 @@ async def test_u2_be_18_se_04_05_expand_horizon_ai_decompose_enrich_and_calendar
         assert "Mục tiêu: Mục tiêu expand phần 1" in add_jobs[0].payload_snapshot["description"]
 
     # 4) user_reschedule (moved_sessions) -> CalendarSyncJob uses build_calendar_event_text too
+    # Khung 08:00–08:40 ngày mai có thể đã chứa phiên gốc. Chọn ngày
+    # kế tiếp phiên đó để thực sự kiểm tra dời lịch và tạo job đồng bộ.
+    original_start = datetime.fromisoformat(cand["sessions"][0]["scheduled_start"])
+    move_date = original_start.astimezone(UTC).date() + timedelta(days=1)
     async with factory() as db:
         owner = resolve_user_uuid("user_a")
         revs3, _ = await reschedule_service._compute_db_source_revisions(
@@ -1369,11 +1385,12 @@ async def test_u2_be_18_se_04_05_expand_horizon_ai_decompose_enrich_and_calendar
                 allowed_task_ids=[task_id],
                 expected_base_schedule_revision=sched_rev3,
                 expected_source_revisions=ProposalSourceRevisions.model_validate(revs3.model_dump()),
-                request_text="Dời sang mai",
+                request_text=f"Dời sang ngày {move_date:%d/%m/%Y}",
             ),
             now=now + timedelta(hours=1, minutes=2),
         )
         assert len(prop_move.proposed_changes.sessions_to_move) >= 1
+        assert prop_move.proposed_changes.sessions_to_move[0].to_start.astimezone(UTC).date() == move_date
 
     async with factory() as db:
         approved_move = await reschedule_service.approve_proposal(
@@ -1507,7 +1524,7 @@ async def test_alembic_uf2_populated_db_downgrade_roundtrip(sqlite_migration) ->
     finally:
         await eng.dispose()
 
-    alembic("downgrade", "-1")
+    alembic("downgrade", "20261118_01")
     sync_eng = create_engine(sync_url)
     try:
         insp = inspect(sync_eng)

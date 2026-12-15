@@ -20,9 +20,11 @@ from app.models.user import UserPreference as UserPreferenceRow
 from app.schemas.reschedule import (
     ProposalData,
 )
+from app.services.planning.adaptation import apply_estimation_buffer
 from app.services.reschedule._facade import current_utc_now, get_call_uf6_fn
 from app.services.reschedule.availability import (
     _compute_db_source_revisions,
+    _expired_for_settings,
     _get_current_schedule_revision,
 )
 from app.services.reschedule.constants import (
@@ -77,8 +79,8 @@ async def sync_active_steps_buffer_multiplier(
     active_step_ids.update(active_run_step_ids)
 
     eligible_steps = (
-        await db.scalars(
-            select(StepRow)
+        await db.execute(
+            select(StepRow, TaskRow)
             .join(TaskRow, TaskRow.id == StepRow.task_id)
             .where(
                 StepRow.user_id == owner,
@@ -90,11 +92,13 @@ async def sync_active_steps_buffer_multiplier(
     ).all()
 
     updated_count = 0
-    for st_row in eligible_steps:
-        if st_row.id in active_step_ids:
+    for st_row, task in eligible_steps:
+        if st_row.id in active_step_ids or _expired_for_settings(task, now):
             continue
         if abs(float(st_row.buffer_multiplier) - new_buffer) > 1e-9:
             st_row.buffer_multiplier = new_buffer
+            if st_row.estimation_basis is not None:
+                st_row.estimation_basis = apply_estimation_buffer(st_row.estimation_basis, new_buffer)
             st_row.revision += 1
             st_row.updated_at = now
             updated_count += 1

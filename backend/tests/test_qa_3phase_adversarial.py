@@ -272,9 +272,9 @@ async def test_adv_p1_uf7_resegment_step_with_completed_session_and_buffer_chang
             assert prop_resp.status_code == 200, prop_resp.text
             adds = prop_resp.json()["data"]["proposed_changes"]["sessions_to_add"]
             total_new_work = sum(item["after"]["work_seconds"] for item in adds)
-            # Chỉ phần scheduled 1500s (1250s base * 1.5 = 1875s) được lên lịch lại, KHÔNG phải 3750s!
-            assert total_new_work == 1875, (
-                f"Đã tính lại cả Session 1 completed! Expected 1875s, got {total_new_work}s"
+            # Chỉ phần scheduled 1500s (1250s base * 1.5 = 1875s -> làm tròn phút 1920s) được lên lịch lại, KHÔNG phải 3750s!
+            assert total_new_work == 1920, (
+                f"Đã tính lại cả Session 1 completed! Expected 1920s, got {total_new_work}s"
             )
     finally:
         app.dependency_overrides.clear()
@@ -847,10 +847,11 @@ async def test_adv_p1_uf7_rebuild_after_reopen_and_reject_preserves_old_schedule
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delay_seconds", [30, 120])
 async def test_adv_p1_uf6_continuation_waiting_start_boundaries(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, delay_seconds: int,
 ) -> None:
-    """Kiểm tra biên gap_exceptions (120s immediate, 780s borrowed_break) & start sớm >15p khi start_continuation=False."""
+    """#199 Cho bắt đầu sau khi kết thúc phiên trước, chỉ chặn trùng giờ thực tế."""
     engine, factory, override_get_db = await _make_mem_db()
     app.dependency_overrides[get_db] = override_get_db
     t_end_run1 = datetime(2026, 11, 2, 14, 25, 0, tzinfo=VN_TZ)
@@ -1010,19 +1011,21 @@ async def test_adv_p1_uf6_continuation_waiting_start_boundaries(
             )
             new_sched_rev = appr_data["updated_schedule_revision"]
 
-            # Subcase A: Start sớm trước immediate gap 120s (14:25 + 30s = 14:25:30) -> bị chặn 409
+            # Trùng giây cuối của lượt đã chạy (14:24:59) dù lịch cũ đã được giải phóng.
             r_too_early = await client.post(
                 f"/api/v1/sessions/{cont_id}/start",
                 headers={**headers, "Idempotency-Key": f"idem-{uuid4()}"},
                 json={
                     "expected_schedule_revision": new_sched_rev,
                     "device_id": "dev-1",
-                    "requested_start_at": (t_end_run1 + timedelta(seconds=30)).isoformat(),
+                    "requested_start_at": (t_end_run1 - timedelta(seconds=1)).isoformat(),
                 },
             )
             assert r_too_early.status_code == 409
 
-            # Subcase B: Start sớm >15p trước sess2 trên session thường (lệch >900s) -> bị chặn 409
+            assert r_too_early.json()["error"]["code"] == "START_REQUIRES_REPLAN"
+
+            # Chạy phiên 2 lúc 14:30 sẽ trùng với phiên nối tiếp đã chốt 14:27–14:42.
             r_sess2_early = await client.post(
                 f"/api/v1/sessions/{sess2_id}/start",
                 headers={**headers, "Idempotency-Key": f"idem-{uuid4()}"},
@@ -1034,14 +1037,16 @@ async def test_adv_p1_uf6_continuation_waiting_start_boundaries(
             )
             assert r_sess2_early.status_code == 409
 
-            # Subcase C: Start đúng giờ 14:27 (cách sess2 780s, thỏa gap_exceptions) -> 201 Created
+            assert r_sess2_early.json()["error"]["code"] == "START_REQUIRES_REPLAN"
+
+            # Cả 14:25:30 và 14:27 đều không trùng. Khoảng nghỉ chỉ là gợi ý.
             r_ok = await client.post(
                 f"/api/v1/sessions/{cont_id}/start",
                 headers={**headers, "Idempotency-Key": f"idem-{uuid4()}"},
                 json={
                     "expected_schedule_revision": new_sched_rev,
                     "device_id": "dev-1",
-                    "requested_start_at": (t_end_run1 + timedelta(seconds=120)).isoformat(),
+                    "requested_start_at": (t_end_run1 + timedelta(seconds=delay_seconds)).isoformat(),
                 },
             )
             assert r_ok.status_code == 201, r_ok.text
@@ -1513,7 +1518,7 @@ async def test_adv_p2_a20_boundary_6_vs_7_and_latest_10_sliding_window() -> None
                     task_id=task1,
                     order_idx=idx,
                     est_base=1000,
-                    actual_work=1800,
+                    actual_work=1000 if idx < 4 else 1800,
                     ended_at=base_t + timedelta(hours=idx),
                 )
             await db.commit()
@@ -1540,6 +1545,7 @@ async def test_adv_p2_a20_boundary_6_vs_7_and_latest_10_sliding_window() -> None
             assert s1.status_code == 200 and s2.status_code == 200
             d1, d2 = s1.json()["data"], s2.json()["data"]
             assert d1 is not None and d1["sample_count"] == 7
+            assert d1["suggested_value"] == 1.8
             assert d2 is not None and d2["suggestion_id"] == d1["suggestion_id"]
 
         async with factory() as db:
@@ -1552,7 +1558,8 @@ async def test_adv_p2_a20_boundary_6_vs_7_and_latest_10_sliding_window() -> None
             )
             assert cnt == 1
 
-        # Case 2: 2 mẫu CŨ có tỷ lệ cực đoan (2.5), 10 mẫu GẦN NHẤT có tỷ lệ 1.2 (khớp buffer hiện tại 1.2) -> null!
+        # Case 2: P75 làm tròn của 10 mẫu mới là 1.40, đúng biên 0.20.
+        # Hai mẫu cũ 2.50 sẽ đẩy phân vị lên nếu lọt vào cửa sổ.
         async with factory() as db:
             user2, _ = await _seed_user_pref_avail(db, buffer_mult=1.2)
             task2 = uuid4()
@@ -1581,7 +1588,7 @@ async def test_adv_p2_a20_boundary_6_vs_7_and_latest_10_sliding_window() -> None
                     actual_work=2500,
                     ended_at=base_t2 + timedelta(hours=idx),
                 )
-            # 10 mẫu gần nhất chuẩn 1.2
+            # 10 mẫu gần nhất gồm bảy mẫu 1.0 và ba mẫu 1.55.
             for idx in range(2, 12):
                 await _seed_completed_step(
                     db,
@@ -1589,7 +1596,7 @@ async def test_adv_p2_a20_boundary_6_vs_7_and_latest_10_sliding_window() -> None
                     task_id=task2,
                     order_idx=idx,
                     est_base=1000,
-                    actual_work=1200,
+                    actual_work=1000 if idx < 9 else 1550,
                     ended_at=base_t2 + timedelta(days=1, hours=idx),
                 )
             await db.commit()

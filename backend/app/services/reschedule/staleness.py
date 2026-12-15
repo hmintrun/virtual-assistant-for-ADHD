@@ -15,11 +15,13 @@ from app.models.schedule_proposal import RescheduleProposal
 from app.models.session import Session as SessionRow
 from app.models.step import Step as StepRow
 from app.models.task import Task as TaskRow
+from app.schemas.common import BlockingReason
 from app.schemas.reschedule import (
     ProposalData,
     ProposalStatus,
     ProposedChanges,
 )
+from app.services.planning.durations import calculate_buffered_work, round_up_to_minute_seconds
 from app.services.reschedule.availability import (
     _compute_db_source_revisions,
     _ensure_aware,
@@ -40,6 +42,30 @@ from app.services.reschedule.continuation import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+# Một run chỉ được bù một lần, kể cả khi người dùng gửi lại check-in.
+_REPLACEMENT_OUTCOMES = {
+    "postpone_session_replacement": "skipped",
+    "checkin_busy_replacement": "busy",
+    "checkin_incomplete_replacement": "incomplete",
+}
+
+
+def _interrupted_work_seconds(session: SessionRow, run: SessionRun, step: StepRow) -> int:
+    """Tính lại khi duyệt để phát hiện cập nhật thời gian thực làm sau preview."""
+    if step.remaining_base_seconds <= 0:
+        return 0
+    # Phiên đã gồm buffer. Nếu đã hết giờ mà vẫn chưa xong, chỉ đề xuất
+    # làm lại tối đa một phiên và chờ duyệt, không tự ghi lịch.
+    remaining = session.work_seconds - int(run.actual_work_seconds or 0)
+    raw_work = remaining if remaining > 0 else session.work_seconds
+    return min(
+        round_up_to_minute_seconds(raw_work),
+        calculate_buffered_work(
+            step.remaining_base_seconds, step.buffer_multiplier, pace_multiplier=step.pace_multiplier
+        ),
+    )
 
 
 async def _approved_postpone_source_run_ids(db: AsyncSession, owner: UUID) -> set[str]:
@@ -64,7 +90,7 @@ async def _approved_postpone_source_run_ids(db: AsyncSession, owner: UUID) -> se
         for item in adds:
             if not isinstance(item, dict):
                 continue
-            if item.get("reason") != "postpone_session_replacement":
+            if item.get("reason") not in _REPLACEMENT_OUTCOMES:
                 continue
             src_run_id = item.get("source_run_id")
             if src_run_id:
@@ -77,11 +103,11 @@ async def _validate_postpone_replacements_live(
     owner: UUID,
     changes: ProposedChanges,
 ) -> bool:
-    """Kiểm tra sống trạng thái CheckIn/Session/Step/Task cho mọi phiên bù `postpone_session_replacement`."""
+    """Kiểm tra sống trạng thái CheckIn/Session/Step/Task cho phiên bù sau hoãn hoặc gián đoạn."""
     postpone_items = [
         item
         for item in changes.sessions_to_add
-        if item.reason == "postpone_session_replacement"
+        if item.reason in _REPLACEMENT_OUTCOMES
     ]
     if not postpone_items:
         return True
@@ -112,7 +138,9 @@ async def _validate_postpone_replacements_live(
             .where(SessionRow.id == run_row.session_id, SessionRow.user_id == owner)
             .execution_options(populate_existing=True)
         )
-        if orig_sess is None or orig_sess.status != "skipped":
+        outcome = _REPLACEMENT_OUTCOMES[a_item.reason]
+        postponed = outcome == "skipped"
+        if orig_sess is None or orig_sess.status != ("skipped" if postponed else "incomplete"):
             return False
 
         step_row = await db.scalar(
@@ -122,6 +150,12 @@ async def _validate_postpone_replacements_live(
         )
         if step_row is None or str(step_row.id) != str(a_item.after.step_id):
             return False
+        if not postponed:
+            proposed_work = sum(
+                item.after.work_seconds for item in postpone_items if item.source_run_id == a_item.source_run_id
+            )
+            if proposed_work != _interrupted_work_seconds(orig_sess, run_row, step_row):
+                return False
         if step_row.status in terminal_statuses:
             return False
 
@@ -150,8 +184,8 @@ async def _validate_postpone_replacements_live(
             latest_ci is None
             or latest_ci.run_id != run_uuid
             or latest_ci.response_state != "answered"
-            or latest_ci.session_outcome != "skipped"
-            or latest_ci.skip_scope != "postpone_session"
+            or latest_ci.session_outcome != outcome
+            or (postponed and latest_ci.skip_scope != "postpone_session")
         ):
             return False
 
@@ -697,6 +731,16 @@ async def _proposal_row_to_schema(
         proposal.proposed_changes
     )
     stale, _, _ = await _evaluate_proposal_staleness(db, owner, proposal, now)
+    explanation = proposal.explanation
+    if stale:
+        explanation = "Phương án cần tính lại theo giờ rảnh và lịch hiện tại. Lịch cũ vẫn được giữ."
+        feasibility = FeasibilityData(
+            status="conflict",
+            confirmable=False,
+            blocking_reasons=[BlockingReason(code="SOURCE_CHANGED", message=explanation)],
+        )
+    else:
+        feasibility = FeasibilityData.model_validate(proposal.feasibility)
     notif_state = (
         proposal.pending_notification_state
         if proposal.pending_notification_state
@@ -727,8 +771,8 @@ async def _proposal_row_to_schema(
         gap_exceptions=gap_ex,
         start_window=start_win,
         approval_envelope=app_env,
-        feasibility=FeasibilityData.model_validate(proposal.feasibility),
-        explanation=proposal.explanation,
+        feasibility=feasibility,
+        explanation=explanation,
         generation_tier=cast(GenerationTier, proposal.generation_tier),
         stale=stale,
         pending_notification_state=notif_state,

@@ -124,7 +124,6 @@ async def test_deadline_suggestion_requires_calendar_coverage(monkeypatch, calen
         selected=keys,
         full_end=horizon.end_at,
         extra_requirements=None,
-        allow_horizon_slice=True,
     )
 
     db.rollback.assert_awaited_once()

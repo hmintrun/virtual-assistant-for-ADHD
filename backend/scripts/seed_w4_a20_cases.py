@@ -973,7 +973,7 @@ async def seed_a20_scenario(
                     scenario=scenario,
                     title=f"{A20_TITLE_PREFIX} Kịch bản exact_delta_020 (độ lệch đúng 0.20)",
                     description="Kiểm thử ranh giới |1.40 - 1.20| = 0.20 không vượt ngưỡng > 0.20.",
-                    scope="10 bước hoàn thành (ratio 1.40)",
+                    scope="10 bước hoàn thành (P75 phần dư 1.40)",
                     start_at=calc_now - timedelta(hours=12),
                     deadline_at=calc_now,
                     now=calc_now,
@@ -988,7 +988,7 @@ async def seed_a20_scenario(
                         title=f"Bước sạch delta 0.20 #{idx + 1}",
                         order_index=idx,
                         estimated_base_seconds=1000,
-                        actual_work_seconds=1400,
+                        actual_work_seconds=1000 if idx < 6 else 1400,
                         ended_at=ended,
                         task_completed=(idx == 9),
                     )
@@ -1000,7 +1000,7 @@ async def seed_a20_scenario(
                     owner=owner,
                     scenario=scenario,
                     title=f"{A20_TITLE_PREFIX} Kịch bản trigger_window_10 (cửa sổ trượt 10/12)",
-                    description="Kiểm thử loại 2 mẫu ngoại lệ cũ (ratio 2.50), chỉ giữ 10 mẫu mới (1.55).",
+                    description="Kiểm thử loại 2 mẫu ngoại lệ cũ (ratio 2.50), chỉ giữ 10 mẫu mới có P75 phần dư 1.55.",
                     scope="12 bước hoàn thành",
                     start_at=calc_now - timedelta(hours=16),
                     deadline_at=calc_now,
@@ -1009,7 +1009,7 @@ async def seed_a20_scenario(
                 specs = [
                     (14, 2500, "outlier-old-1"),
                     (13, 2500, "outlier-old-2"),
-                    *((10 - idx, 1550, f"window-{idx}") for idx in range(10)),
+                    *((10 - idx, 1000 if idx < 6 else 1550, f"window-{idx}") for idx in range(10)),
                 ]
                 for idx, (hours_ago, actual_sec, tag) in enumerate(specs):
                     ended = calc_now - timedelta(hours=hours_ago)
@@ -1033,8 +1033,8 @@ async def seed_a20_scenario(
                     owner=owner,
                     scenario=scenario,
                     title=f"{A20_TITLE_PREFIX} Kịch bản {scenario}",
-                    description=f"Dữ liệu lịch sử 10 bước sạch (ratio 1.60) cho kịch bản {scenario}.",
-                    scope="10 bước hoàn thành (ratio 1.60)",
+                    description=f"Dữ liệu lịch sử 10 bước sạch (P75 phần dư 1.60) cho kịch bản {scenario}.",
+                    scope="10 bước hoàn thành (P75 phần dư 1.60)",
                     start_at=calc_now - timedelta(hours=12),
                     deadline_at=calc_now,
                     now=calc_now,
@@ -1049,7 +1049,7 @@ async def seed_a20_scenario(
                         title=f"Bước sạch {idx + 1}",
                         order_index=idx,
                         estimated_base_seconds=1000,
-                        actual_work_seconds=1600,
+                        actual_work_seconds=1000 if idx < 6 else 1600,
                         ended_at=ended,
                         task_completed=(idx == 9),
                     )

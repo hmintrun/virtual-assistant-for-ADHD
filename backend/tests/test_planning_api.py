@@ -1152,7 +1152,7 @@ async def test_patch_draft_clears_generic_ai_clarification_after_manual_completi
                 is_complete=False,
                 summary="Chưa rõ khung giờ rảnh.",
                 clarification_questions=[
-                    "Bạn dự định dành khung giờ cụ thể nào để đọc sách vậy?"
+                    "Bạn có cần ghi chú tóm tắt từng chương bằng tiếng Việt hay tiếng Anh không?"
                 ],
                 clarification_issues=[
                     ClarificationIssue(

@@ -29,6 +29,30 @@ async def get_live_run(db: AsyncSession, user_id: UUID) -> SessionRun | None:
     return result.scalar_one_or_none()
 
 
+async def get_run_with_final_checkin(
+    db: AsyncSession, user_id: UUID, *, run_id: UUID | None = None
+) -> tuple[SessionRun, CheckIn | None] | None:
+    """Lấy Run và final CheckIn từ cùng một snapshot của DB."""
+    run_filter = (
+        SessionRun.run_state.in_(("running", "paused"))
+        if run_id is None
+        else SessionRun.id == run_id
+    )
+    result = await db.execute(
+        select(SessionRun, CheckIn)
+        .outerjoin(
+            CheckIn,
+            (CheckIn.run_id == SessionRun.id)
+            & (CheckIn.user_id == user_id)
+            & (CheckIn.kind == "final"),
+        )
+        .where(SessionRun.user_id == user_id, run_filter)
+        .execution_options(populate_existing=True)
+    )
+    row = result.one_or_none()
+    return (row[0], row[1]) if row is not None else None
+
+
 async def get_final_checkin(db: AsyncSession, user_id: UUID, run_id: UUID) -> CheckIn | None:
     result = await db.execute(
         select(CheckIn)

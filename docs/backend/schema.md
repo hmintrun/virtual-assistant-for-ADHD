@@ -186,6 +186,8 @@ API liên quan: [dòng 9](https://docs.google.com/spreadsheets/d/1RTI0Hv0DydDX5S
 | `feasibility` | O10 | Kết quả kiểm tra phương án có đáp ứng các ràng buộc. |
 | `min_inter_session_gap_seconds` | integer | Khoảng cách tối thiểu giữa phiên: 900 giây, kể cả khác Task. |
 | `review_revision` | integer | Phiên bản phương án người dùng xem; xác nhận phải đúng bản này. |
+| `decomposition_reused` | boolean | Phương án tái sử dụng Steps từ candidate nguồn. |
+| `reused_from_candidate_id` | string \| null | ID candidate chứa bản phân rã nguồn khi tái sử dụng. |
 | `decomposition_state` | partial \| complete | partial khi còn phạm vi chưa chia; không dùng kết quả giai đoạn đầu để tuyên bố toàn Task đã hoàn tất phân rã. |
 | `unexpanded_scope` | string \| null | Mô tả phạm vi còn tổng quan/chưa chia; bắt buộc có nội dung khi partial. Không phải một thực thể con. |
 | `planning_horizon` | TimeInterval | Khoảng bắt đầu–kết thúc của giai đoạn chi tiết, mặc định 14 ngày sắp tới và không vượt window được xác nhận. |
@@ -244,7 +246,8 @@ API liên quan: [dòng 9](https://docs.google.com/spreadsheets/d/1RTI0Hv0DydDX5S
 | `order_index` | integer | Thứ tự duy nhất của Step trong Task; giữ thứ tự khi chia tiếp, không cần cấp Part. |
 | `estimated_base_seconds` | integer | Ước lượng làm chính gốc, chưa buffer, micro-task hoặc nghỉ; không bị ghi đè bằng actual hay thời lượng đã nhân k. |
 | `remaining_base_seconds` | integer | Ước lượng phần còn lại để lập lịch tiếp; không tự lấy timer trừ estimate. |
-| `buffer_multiplier` | number | Hệ số dự phòng đã dùng; chỉ nhân một lần vào làm chính. |
+| `buffer_multiplier` | number | Hệ số dự phòng có hiệu lực của Step. |
+| `estimation_basis` | object hoặc null | Ảnh chụp FB22 gồm nhóm, nhịp đã dùng, mức dự phòng, trọng số shrinkage, số mẫu, công thức và câu giải thích. Giá trị null dùng hệ số tốc độ 1.0 trong lịch cũ. |
 | `status` | string enum | Bước đang chờ, đang làm, hoàn thành hay bị bỏ qua. |
 | `estimate_source` | string enum | Nguồn ước lượng gốc và revision liên quan; phân biệt AI đề xuất với người dùng đã chỉnh/xác nhận. |
 | `step_id` | string | Trường bổ sung từ response Sheet; mã tài nguyên hoặc liên kết server. |
@@ -386,7 +389,10 @@ API liên quan: [dòng 24](https://docs.google.com/spreadsheets/d/1RTI0Hv0DydDX5
 | `linked_draft_id` | string \| null | Nháp tạo việc từ suy nghĩ; chưa chứng minh đã tạo Task. |
 | `converted_task_id` | string \| null | Task thật sau UF2 xác nhận và lưu thành công. |
 | `capture_state` | string enum | Đang thu, đã lưu (`saved`), hoặc `failed`; `GET /api/v1/thoughts` tự động lọc bỏ `capture_state == "failed"` và chặn cursor `failed` (`422`). |
-| `retention_expires_at` | date-time \| null | Mốc giữ/xóa khi đã có chính sách; null khi chưa áp dụng. Không mặc định một số ngày khi nhóm chưa chốt. |
+| `retention_expires_at` | date-time \| null | Mốc hết hạn lưu trữ file âm thanh trên server (`created_at + 30 ngày` khi tải audio lên); `maintenance_worker` dọn blob quá hạn ở bảng `thought_audio_blobs` và đặt `audio_storage_ref = null` nhưng vẫn giữ nguyên bản ghi `Thought`. |
+| `has_audio` | boolean | Cờ báo Thought có file audio khả dụng trên server hay không (mặc định `false`; không select cột `BYTEA`). |
+| `audio_byte_size` | integer \| null | Kích thước (bytes, tối đa `10 MB`) của audio lưu trong `thought_audio_blobs`, tách riêng khỏi truy vấn cột nhị phân `data`. |
+| `audio_storage_ref` | string \| null | Tham chiếu lưu trữ server (`db://thought_audio_blobs/{thought_id}`); tự động về `null` khi hết hạn TTL 30 ngày hoặc khi xóa blob. |
 | `created_at` | date-time \| null | *(BE-UF4-02)* Thời điểm tạo Thought (UTC `AwareDatetime`) để hiển thị trong Inbox. |
 | `thought_id` | string | Trường bổ sung từ response Sheet; mã tài nguyên hoặc liên kết server. |
 | `thought_revision` | integer | Trường bổ sung từ response Sheet; xem điều kiện trả của endpoint tương ứng (kể cả `current_revisions.thought_revision` khi `DELETE` trả `409`). |
@@ -491,6 +497,7 @@ API liên quan: [dòng 43](https://docs.google.com/spreadsheets/d/1RTI0Hv0DydDX5
 | --- | --- | --- |
 | `kind` | string enum | Gợi ý đổi buffer hoặc giảm tần suất lời nhắc. |
 | `sample_count` | integer | Số mẫu hợp lệ đã dùng; một Step không thành nhiều mẫu theo số phiên. |
+| `estimation_basis` | object hoặc null | Gợi ý FB22 chứa `pace_by_group`, `residual_p75`, `buffer_multiplier`, `user_override_respected` và `plain_language_summary`. Gợi ý cũ hoặc loại nhắc lịch có thể trả null. |
 | `current_value` | number \| array<integer> | Theo kind: buffer_multiplier dùng number dương trong miền policy; reminder_offset đích đồng bộ theo cấu hình nhắc tuần 2: mảng 1–3 integer >=0, không trùng; code/contract gợi ý UF7 hiện chưa được xác nhận hỗ trợ nhiều mốc, phải review khi triển khai UF7. Không nhận object cấu hình tùy ý chưa có schema. |
 | `suggested_value` | number \| array<integer> | Giá trị gợi ý cùng biến thể với current_value; edited_value/accepted_value của API cũng theo kind này. |
 | `reason` | string | Giải thích vì sao có gợi ý; không suy diễn chẩn đoán. |
@@ -714,10 +721,13 @@ Các cấu trúc dưới đây phục vụ endpoint cụ thể, không tự đá
 
 ### Tạo và chỉnh Candidate UF2 — bổ sung 03/11/2026
 
-`POST /api/v1/drafts/{draft_id}/candidates` giữ source_summary_revision, source_planning_input_revision, planning_horizon và calendar_context_ref. Có ba cách lấy Steps: để AI chia (mặc định); chọn selected_step_keys của Candidate nguồn hợp lệ; hoặc gửi manual_steps. Không gửi đồng thời manual_steps và selected_step_keys.
+`POST /api/v1/drafts/{draft_id}/candidates` nhận revisions, horizon và CalendarContext. Khi chỉ đổi nguồn xếp lịch, server tìm candidate v2 mới nhất với cùng fingerprint ngữ nghĩa để giữ Steps, thời lượng gốc, micro-task và chỉnh sửa. Snapshot cũ chưa có fingerprint được đọc bình thường; client vẫn có thể chỉ định `reuse_candidate_id`. Bản fallback chưa chỉnh tay có thể thử lại LLM. Preview, đổi hạn và chỉnh lịch dùng Python để tạo hướng dẫn phiên. Tối đa một batch LLM làm giàu hướng dẫn lúc chốt.
 
 | Trường bổ sung | Kiểu | Ý nghĩa |
 |---|---|---|
+| force_redecompose | boolean, mặc định false | Yêu cầu sinh Steps mới; dùng riêng với các lựa chọn nguồn bên dưới |
+| reuse_candidate_id | string hoặc null | Chỉ định candidate v2 cùng Draft để lấy Steps |
+| selected_step_keys | array<string> hoặc null | Chọn dãy bước liên tiếp từ bước đầu của candidate nguồn |
 | manual_steps | array<ManualStepInput> hoặc null | User tự cung cấp Steps khi AI chưa sẵn sàng. Không gọi AI phân rã ở nhánh này |
 | manual_steps[].order_index | integer >= 0 | Dãy liên tục 0..N−1, không trùng |
 | manual_steps[].title | string 1–255 ký tự | Tên bước; theo giới hạn cột Step hiện có |
@@ -930,7 +940,7 @@ Server tạo client keys và ghi estimate_source=user_confirmed cho nguồn th�
 | Cấu trúc | Nhận diện và quan hệ |
 |---|---|
 
-| CandidateStep | client_step_key; title/expected_output/order_index/estimated_base_seconds/remaining_base_seconds/buffer_multiplier/estimate_source/status như O08; không có client_part_key. |
+| CandidateStep | client_step_key; title/expected_output/order_index/estimated_base_seconds/remaining_base_seconds/buffer_multiplier/estimate_source/status như O08; không có client_part_key. Có `estimation_basis` (nullable) và số giây làm chính/dự phòng FB22. |
 | CandidateSession | client_session_key + client_step_key; scheduled_start/end, micro-task, work/rest/segments/duration và start state như JSON dòng 9; không áp thêm mọi cột của Session đã lưu |
 | KeyMapping | steps/sessions là map client key → server ID; không có tầng Part. |
 | StepChange / SessionChange | Thiết kế UF6: add dùng client key và after; sửa/dời/hủy dùng ID và before/after. Không thay việc đã hoàn tất hoặc Run đang active. |
@@ -969,7 +979,10 @@ Bảng này là chỉ mục, không thay request validation. Các trường dư�
 | 25 | GET `/api/v1/thoughts` | query: limit; body: null |
 | 26 | GET `/api/v1/thoughts/{thought_id}` | path: thought_id; body: null |
 | 27 | POST `/api/v1/thoughts/{thought_id}/draft` | path: thought_id; body: expected_thought_revision, text_content |
-| 28 | DELETE `/api/v1/thoughts/{thought_id}` | path: thought_id; body: expected_thought_revision |
+| 28 | DELETE `/api/v1/thoughts/{thought_id}` | path: thought_id; body: expected_thought_revision (xóa đồng thời blob trong `thought_audio_blobs`) |
+| 28a | PUT `/api/v1/thoughts/{thought_id}/audio` | path: thought_id; header: `Idempotency-Key`; body: multipart `file` hoặc nhị phân thô `.m4a`/`.aac`/`.wav` ($\le 10\text{ MB}$) |
+| 28b | GET `/api/v1/thoughts/{thought_id}/audio` | path: thought_id; body: null (trả luồng nhị phân kèm `Content-Type` và `ETag`) |
+| 28c | POST `/api/v1/thoughts/{thought_id}/transcribe` | path: thought_id; header: `Idempotency-Key`; body: null (STT 3 tầng từ `audio_storage_ref`, giữ Zero-AI guard; Deepgram dùng phần thời gian còn lại trong ngân sách mặc định 20 giây cho cả chuỗi phiên âm Thought) |
 | 29 | GET `/api/v1/runs/{run_id}/check-ins` | path: run_id; query: kind; body: null |
 | 30 | POST `/api/v1/runs/{run_id}/check-ins` | path: run_id; body: kind, asked_at, expected_run_revision |
 | 31 | PUT `/api/v1/check-ins/{checkin_id}/response` | path: checkin_id; body: expected_response_revision, responded_at, session_outcome, step_completed, task_completed, skip_scope, remaining_note |
@@ -2395,7 +2408,8 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
                 "calendar_event_link_id": null,
                 "start_state": "started",
                 "start_decision_due_at": "2026-11-20T03:05:00Z"
-              }
+              },
+              "suggested_rest_seconds": null
             },
             "check_in": null,
             "dnd_release_at": null,
@@ -2478,7 +2492,8 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
                 "calendar_event_link_id": null,
                 "start_state": "started",
                 "start_decision_due_at": "2026-11-20T03:05:00Z"
-              }
+              },
+              "suggested_rest_seconds": null
             },
             "check_in": null,
             "dnd_release_at": null,
@@ -2585,6 +2600,9 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
             "thought_revision": 1,
             "linked_draft_id": null,
             "converted_task_id": null,
+            "has_audio": false,
+            "audio_byte_size": null,
+            "audio_storage_ref": null,
             "retention_expires_at": null,
             "created_at": "2026-11-20T03:00:00Z"
           },
@@ -2744,6 +2762,9 @@ Chưa có xác nhận các thành viên đã nhận fixture; người thực hi�
               "status": "deficit",
               "confirmable": false,
               "deficit_seconds": 3600,
+              "required_seconds": null,
+              "suggestion_day_count": null,
+              "blocking_details": [],
               "blocking_reasons": [
                 {
                   "code": "INSUFFICIENT_FREE_TIME",

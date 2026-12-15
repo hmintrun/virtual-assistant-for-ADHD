@@ -3,8 +3,18 @@ from typing import Literal
 
 from pydantic import Field
 
+from app.core.config import MAX_TTS_TEXT_CHARS
 from app.schemas.common import StrictSchema
 from app.schemas.schedule import UF5CheckInPromptData
+
+
+class CheckInHint(StrictSchema):
+    """Cách hiểu câu báo tiến độ, chỉ lưu khi người dùng xác nhận qua API check-in."""
+
+    session_outcome: Literal["partial"]
+    completed_percent: int = Field(ge=1, le=99)
+    remaining_percent: int = Field(ge=1, le=99)
+    remaining_note: str
 
 
 class TranscriptionData(StrictSchema):
@@ -14,12 +24,20 @@ class TranscriptionData(StrictSchema):
     input_source: Literal["voice", "thought"]
     thought_id: str | None = None
     low_confidence: bool = False
+    checkin_hint: CheckInHint | None = Field(default=None, exclude_if=lambda hint: hint is None)
 
 
 class TtsSynthesizeRequest(StrictSchema):
     """Yêu cầu tổng hợp giọng nói tiếng Việt qua Edge-TTS."""
 
-    text: str = Field(min_length=1, max_length=2000)
+    text: str = Field(
+        min_length=1,
+        max_length=MAX_TTS_TEXT_CHARS,
+        description=(
+            "Giới hạn tải lên là 2.000 ký tự. Cả hai endpoint TTS từ chối văn bản vượt "
+            "VOICE_TTS_MAX_CHARS của máy chủ (mặc định 600), trả 422 TTS_TEXT_TOO_LONG."
+        ),
+    )
     voice: str | None = Field(default=None, min_length=1, max_length=80)
 
 
