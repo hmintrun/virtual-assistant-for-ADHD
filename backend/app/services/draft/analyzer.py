@@ -40,6 +40,7 @@ from app.services.ai.sanitization import (
     _uf1_question_mentions_abandoned,
     _uf1_question_point,
 )
+from app.services.ai.uf1_guardrails import has_legacy_window_label
 from app.services.ai_service import (
     UF1_FALLBACK_NOTICE,
     UF1_FALLBACK_QUESTIONS,
@@ -102,6 +103,35 @@ from app.utils.temporal_parser import extract_temporal_anchors
 from app.utils.vietnamese_itn import normalize_vietnamese_transcript
 
 
+def _without_legacy_window_questions(draft: PlanningDraft) -> PlanningDraft:
+    """Dọn câu hỏi nhiễu ở lần phân tích tiếp theo, giữ lịch thật và các sửa đổi khác."""
+    issues = draft.summary.clarification_issues
+    kept = [
+        issue for issue in issues
+        if not (
+            issue.code in {"AI_AVAILABILITY_INCOMPLETE", "AI_CLARIFICATION"}
+            and has_legacy_window_label(issue.question)
+        )
+    ]
+    context = dict(draft.ai_context)
+    windows = context.get("availability_windows") or []
+    remaining = [
+        w for w in windows
+        if not (
+            w.get("is_ambiguous") and not w.get("start_local") and not w.get("end_local")
+            and has_legacy_window_label(w.get("raw_phrase") or "")
+        )
+    ]
+    if len(remaining) == len(windows) and len(kept) == len(issues):
+        return draft
+    if remaining:
+        context["availability_windows"] = remaining
+    else:
+        context.pop("availability_windows", None)
+    summary = draft.summary.model_copy(update={"clarification_issues": kept})
+    return draft.model_copy(update={"summary": summary, "ai_context": context})
+
+
 def _availability_clarification_questions(unresolved: list[dict]) -> list[str]:
     """Gộp các buổi cùng thiếu giờ nếu tên các buổi đều vừa trong một câu."""
     questions: list[str] = []
@@ -161,6 +191,7 @@ async def _analyze_draft_impl(
     # Pha 1: Đọc snapshot hiện tại và kiểm tra cả 2 revision trước khi gọi AI
     snapshot_draft = await get_draft_by_id(user_id=user_id, draft_id=draft_id, db=db)
     _assert_draft_not_confirmed(snapshot_draft)
+    snapshot_draft = _without_legacy_window_questions(snapshot_draft)
     if (
         payload.expected_summary_revision != snapshot_draft.summary_revision
         or payload.expected_planning_input_revision != snapshot_draft.planning_input_revision
@@ -202,14 +233,15 @@ async def _analyze_draft_impl(
     windows = snapshot_draft.ai_context.get(
         "availability_windows", _free_windows(base) if base else []
     )
-    user_default_avail = availability or (
-        await get_user_availability(user_id, db) if db is not None else None
-    )
-    default_free_windows = (
-        windows
-        if windows
-        else (_free_windows(user_default_avail) if user_default_avail is not None else [])
-    )
+    # Giờ của nháp đã có trong previous_draft. Chỉ đưa lịch chung vào ngữ cảnh
+    # khi người dùng chủ động yêu cầu, tránh AI coi đó là giờ vừa khai báo.
+    input_text = "\n".join(value for value in (payload.raw_input, payload.message) if value)
+    user_default_avail = None
+    if _user_requests_default_availability(input_text):
+        user_default_avail = availability
+        if user_default_avail is None and db is not None:
+            user_default_avail = await get_user_availability(user_id, db)
+    default_free_windows = _free_windows(user_default_avail) if user_default_avail else []
     # T4.4 (RISK-01): Cắt mềm tiêu đề > 100 ký tự khi tạo DTO cho AI thay vì ném 422 cứng.
     previous = LLMTaskExtractionPayload(
         title=(summary.title[:100].rstrip() if summary.title else None),
@@ -249,7 +281,6 @@ async def _analyze_draft_impl(
     ]
     if db is not None and db.in_transaction():
         await db.rollback()
-    input_text = "\n".join(value for value in (payload.raw_input, payload.message) if value)
     latest_message = (payload.message or "").strip()
     new_raw_text = (payload.raw_input or "").strip()
     raw_changed = new_raw_text != (snapshot_draft.raw_input or "").strip()
@@ -398,6 +429,7 @@ async def _analyze_draft_impl(
     # Pha 3: Kiểm tra lại revision hiện tại của Draft trước khi merge (T03: Chống kết quả AI cũ đè dữ liệu mới)
     current_draft = await get_draft_by_id(user_id=user_id, draft_id=draft_id, db=db)
     _assert_draft_not_confirmed(current_draft)
+    current_draft = _without_legacy_window_questions(current_draft)
     if (
         current_draft.summary_revision != snapshot_draft.summary_revision
         or current_draft.planning_input_revision != snapshot_draft.planning_input_revision
@@ -824,22 +856,16 @@ async def _analyze_draft_impl(
                     context.pop("time_constraint_proposal", None)
 
     effective_time = complete_time or current_draft.summary.time_constraint
-    if (
-        not extracted.structured_free_windows
-        and user_default_avail is not None
-        and _user_requests_default_availability(input_text)
-    ):
+    if not extracted.structured_free_windows and default_free_windows:
         default_windows_objs = [
-            ExtractedFreeWindowSchema.model_validate(item)
-            for item in _free_windows(user_default_avail)
+            ExtractedFreeWindowSchema.model_validate(item) for item in default_free_windows
         ]
-        if default_windows_objs:
-            extracted = extracted.model_copy(
-                update={
-                    "structured_free_windows": default_windows_objs,
-                    "free_time_slots": [w.raw_phrase for w in default_windows_objs],
-                }
-            )
+        extracted = extracted.model_copy(
+            update={
+                "structured_free_windows": default_windows_objs,
+                "free_time_slots": [w.raw_phrase for w in default_windows_objs],
+            }
+        )
     completed_fallback_slot = False
     relative_slot = None
     if "availability" not in frozen_fields:

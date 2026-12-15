@@ -80,6 +80,17 @@ _UF1_MISSING_QUESTIONS = {
 }
 
 
+_LEGACY_WINDOW_LABEL = re.compile(r"\bthứ\s+iso\s+[1-7]\s*:", re.IGNORECASE)
+_COMPACT_WEEKLY_LABEL = re.compile(
+    r"(?:T[2-7]|CN):\s*\d{2}:\d{2}\s*[–-]\s*\d{2}:\d{2}", re.IGNORECASE
+)
+
+
+def has_legacy_window_label(text: str) -> bool:
+    """Nhãn tuần kỹ thuật từng được gửi trong ngữ cảnh UF1."""
+    return bool(_LEGACY_WINDOW_LABEL.search(text))
+
+
 def _accent_missing_issue(issue: ClarificationIssue) -> ClarificationIssue:
     point = _uf1_issue_point(issue)
     code = issue.code.strip().upper().removeprefix("AI_")
@@ -201,6 +212,7 @@ def enforce_uf1_temporal_guardrails(
     issues = [
         issue for issue in result.clarification_issues
         if not _uf1_question_mentions_abandoned(issue.question, abandoned_terms)
+        and not has_legacy_window_label(issue.question)
     ]
     stale_conflict = any(
         _uf1_question_mentions_abandoned(issue.question, abandoned_terms)
@@ -222,6 +234,7 @@ def enforce_uf1_temporal_guardrails(
         point = _uf1_question_point(question)
         if (
             not key or key in seen_questions
+            or has_legacy_window_label(question)
             or _uf1_question_mentions_abandoned(question, abandoned_terms)
         ):
             continue
@@ -310,6 +323,40 @@ def enforce_uf1_temporal_guardrails(
     conflicting_anchors = [a for a in active_conflict_source if a.weekday_date_conflict]
 
     source_windows = list(result.structured_free_windows)
+    # Lọc trước I1/I2. Một khoảng "ngày mai 8–12 giờ" không thể xác nhận
+    # cả bảy quy tắc tuần có cùng hai mốc giờ trong lịch mặc định.
+    if source_windows and not default_avail_ok:
+        turn_text = (followup_message or "").strip() or user_input
+        spoken_slots = {
+            (a.iso_weekday, a.start_local, a.end_local)
+            for a in active_conflict_source
+            if a.iso_weekday and not _is_deadline_or_busy_only_anchor(a, turn_text)
+        }
+        copied_labels: set[str] = set()
+        kept_windows = []
+        for w in source_windows:
+            label = w.raw_phrase.strip()
+            if (
+                w.kind == "weekly_rule"
+                and not w.is_excluded
+                and w.op in ("add", "replace_day")
+                and (has_legacy_window_label(label) or _COMPACT_WEEKLY_LABEL.fullmatch(label))
+                and (w.weekday, w.start_local, w.end_local) not in spoken_slots
+                and label.casefold() not in turn_text.casefold()
+                and not _window_matches_previous_concrete(w.model_dump(), prev_concrete_windows)
+            ):
+                copied_labels.add(label.casefold())
+            else:
+                kept_windows.append(w)
+        if copied_labels:
+            source_windows = kept_windows
+            result_updates["structured_free_windows"] = source_windows
+            result_updates["free_time_slots"] = [
+                slot for slot in result.free_time_slots if slot.strip().casefold() not in copied_labels
+            ]
+            if not source_windows:
+                result_updates["availability_update_mode"] = "merge"
+                force_incomplete = not prev_concrete_windows
     h03_pruned_pre = False
     # UF1-H03 (pre-I1): loại sớm cửa sổ bị tự đính chính trước khi I1 đồng bộ ngày trên anchor gộp không dấu phẩy
     if len(source_windows) >= 2 and user_input and user_input.strip():
@@ -331,7 +378,7 @@ def enforce_uf1_temporal_guardrails(
             if pre_pruned_phrases and result.free_time_slots:
                 filtered_slots = [
                     s
-                    for s in result.free_time_slots
+                    for s in result_updates.get("free_time_slots", result.free_time_slots)
                     if s.strip().casefold() not in pre_pruned_phrases
                 ]
                 if len(filtered_slots) != len(result.free_time_slots):
@@ -666,8 +713,9 @@ def enforce_uf1_temporal_guardrails(
                     ):
                         questions.append(hint)
 
+            # Câu hỏi vừa tạo ở I2 đã qua kiểm tra trùng. Chỉ bổ sung gợi ý có sẵn.
             existing_hint = str(w_payload.get("clarification_hint") or "").strip()
-            if existing_hint:
+            if w.clarification_hint and existing_hint:
                 if not w_payload.get("is_ambiguous"):
                     w_payload["is_ambiguous"] = True
                     w_changed = True
@@ -717,7 +765,7 @@ def enforce_uf1_temporal_guardrails(
             if pruned_phrases and result.free_time_slots:
                 filtered_slots = [
                     s
-                    for s in result.free_time_slots
+                    for s in result_updates.get("free_time_slots", result.free_time_slots)
                     if s.strip().casefold() not in pruned_phrases
                 ]
                 if len(filtered_slots) != len(result.free_time_slots):
