@@ -322,9 +322,12 @@ class VoicePlaybackService {
     StreamingTtsPlayer? streaming,
     this.backendTimeout = ttsStartupBudget,
     this.geminiHedgeDelay = const Duration(milliseconds: 900),
-    Duration outageCooldown = const Duration(seconds: 30),
+    Duration outageCooldown = const Duration(seconds: 45),
     this.promptCacheTtl = const Duration(minutes: 30),
-  })  : _retry = TtsRetryWindow(outageCooldown),
+  })  : _retry = TtsRetryWindow(
+          outageCooldown,
+          maxDuration: outageCooldown * 4,
+        ),
         _streaming = streaming ?? MelbelVoice.sharedStreaming,
         _post = post ?? _buildDefaultPost(api),
         _ownsSink = audioSink == null,
@@ -907,7 +910,10 @@ class VoicePlaybackService {
               if (voice != null) 'voice': voice,
             }));
         final audio = _decode(data['audio_base64'], data['mime_type']);
-        if (audio != null) await _cache.put(key, audio);
+        if (audio != null) {
+          _retry.recordSuccess();
+          await _cache.put(key, audio);
+        }
         return audio;
       } finally {
         _ttsInFlight.remove(key);
@@ -1333,14 +1339,43 @@ class FlutterTtsSpeaker implements DeviceSpeaker {
     _completeTurn(active, false);
   }
 
+  static bool _isTruthy(Object? value) => value == true || value == 1;
+
+  Future<String?> _findVietnameseLocale(FlutterTts tts) async {
+    for (final candidate in const [language, 'vi_VN', 'vi']) {
+      if (_isTruthy(await tts.isLanguageAvailable(candidate))) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
   Future<bool> _ensureConfigured() async {
     if (_isConfigured) return true;
     final tts = _tts;
-    String? resolvedLanguage;
-    if (await tts.isLanguageAvailable(language) == true) {
-      resolvedLanguage = language;
-    } else if (await tts.isLanguageAvailable('vi') == true) {
-      resolvedLanguage = 'vi';
+    var resolvedLanguage = await _findVietnameseLocale(tts);
+    if (resolvedLanguage == null && !kIsWeb) {
+      // Trên nhiều máy Android (Samsung/OPPO/Xiaomi...), engine mặc định của hãng
+      // không có gói tiếng Việt dù máy đã cài sẵn Google Speech Services.
+      try {
+        final engines = await tts.getEngines;
+        if (engines is List) {
+          final names = engines.whereType<String>().toList(growable: false);
+          final preferred = <String>[
+            if (names.contains('com.google.android.tts'))
+              'com.google.android.tts',
+            for (final name in names)
+              if (name != 'com.google.android.tts' &&
+                  name.toLowerCase().contains('google'))
+                name,
+          ];
+          for (final engine in preferred) {
+            await tts.setEngine(engine);
+            resolvedLanguage = await _findVietnameseLocale(tts);
+            if (resolvedLanguage != null) break;
+          }
+        }
+      } catch (_) {}
     }
     if (resolvedLanguage == null) return false;
     await tts.setLanguage(resolvedLanguage);
@@ -1349,6 +1384,9 @@ class FlutterTtsSpeaker implements DeviceSpeaker {
     await tts.setSpeechRate(
       kIsWeb ? kMelbelSpeechSpeed : 0.5 * kMelbelSpeechSpeed,
     );
+    try {
+      await tts.setVolume(1.0);
+    } catch (_) {}
     void dispatchStart() {
       if (_customTts) {
         _onNativeStart();

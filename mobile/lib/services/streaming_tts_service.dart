@@ -20,16 +20,27 @@ class _LocalBudgetTimeoutException implements Exception {
   String toString() => message;
 }
 
-/// Chỉ tạm nghỉ nguồn đang lỗi. Dữ liệu đã tải vẫn được dùng bình thường.
+/// Chỉ tạm nghỉ nguồn đang lỗi với backoff theo số lần lỗi liên tiếp.
+/// Dữ liệu đã tải vẫn được dùng bình thường.
 class TtsRetryWindow {
-  TtsRetryWindow(this.duration);
+  TtsRetryWindow(this.duration, {this.maxDuration});
 
   final Duration duration;
+  final Duration? maxDuration;
   DateTime? _retryAt;
+  int _consecutiveFailures = 0;
 
   bool get paused => _retryAt?.isAfter(DateTime.now()) ?? false;
 
-  void clear() => _retryAt = null;
+  void clear() {
+    _retryAt = null;
+    _consecutiveFailures = 0;
+  }
+
+  void recordSuccess() {
+    _retryAt = null;
+    _consecutiveFailures = 0;
+  }
 
   void record(Object error) {
     if (error is _LocalBudgetTimeoutException) return;
@@ -44,7 +55,14 @@ class TtsRetryWindow {
       return;
     }
     if (error is Exception) {
-      _retryAt = DateTime.now().add(duration);
+      if (duration <= Duration.zero) return;
+      _consecutiveFailures++;
+      final multiplier = 1 << (_consecutiveFailures - 1).clamp(0, 2);
+      var wait = duration * multiplier;
+      if (maxDuration != null && wait > maxDuration!) {
+        wait = maxDuration!;
+      }
+      _retryAt = DateTime.now().add(wait);
     }
   }
 }
@@ -295,7 +313,10 @@ class _PcmBuffer {
     chunks.add(bytes);
     _received += bytes.length;
     if (ready) _startupTimer?.cancel();
-    if (!firstChunk.isCompleted) firstChunk.complete(sampleRate);
+    if (!firstChunk.isCompleted) {
+      retry.recordSuccess();
+      firstChunk.complete(sampleRate);
+    }
     _changes.add(null);
   }
 
@@ -322,12 +343,15 @@ class StreamingTtsPlayer {
     PcmStreamSource? source,
     PcmSink Function()? sinkFactory,
     this.firstChunkTimeout = ttsStartupBudget,
-    Duration outageCooldown = const Duration(seconds: 30),
+    Duration outageCooldown = const Duration(minutes: 5),
     this.chunkTimeout = const Duration(seconds: 12),
     this.maxCachedTexts = 8,
     this.prebuffer = const Duration(milliseconds: 400),
     this.minFeedBlock = const Duration(milliseconds: 200),
-  })  : _retry = TtsRetryWindow(outageCooldown),
+  })  : _retry = TtsRetryWindow(
+          outageCooldown,
+          maxDuration: outageCooldown * 3,
+        ),
         _source = source ?? BackendPcmStreamSource(),
         _sinkFactory = sinkFactory ?? NativePcmSink.new;
 
