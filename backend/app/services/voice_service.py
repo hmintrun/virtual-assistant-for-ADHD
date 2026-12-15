@@ -2569,7 +2569,7 @@ class _TtsCircuitBreaker:
         if cooldown_override is not None and cooldown_override > 0:
             cooldown = min(self._max_cooldown_seconds, max(self._cooldown_seconds, cooldown_override))
         else:
-            factor = 2 ** min(self._open_strikes - 1, 4)
+            factor = 2 ** min(self._open_strikes - 1, 5)
             cooldown = min(self._max_cooldown_seconds, self._cooldown_seconds * factor)
         self._state = "open"
         self._open_until = self._clock() + cooldown
@@ -3002,7 +3002,7 @@ class GeminiTtsStreamer:
         cache_size: int = 32,
         client: Any | None = None,
         rate_limit_cooldown_seconds: float = 60.0,
-        max_cooldown_seconds: float = 300.0,
+        max_cooldown_seconds: float = 1800.0,
         failure_threshold: int = 3,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:

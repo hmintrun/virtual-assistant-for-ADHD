@@ -190,7 +190,10 @@ def test_no_style_sends_only_the_text_so_nothing_extra_is_read_aloud() -> None:
 def test_default_settings_have_no_style_prefix() -> None:
     from app.core.config import Settings
 
-    assert Settings().GEMINI_TTS_STYLE == ""
+    cfg = Settings(_env_file=None)
+    assert cfg.GEMINI_TTS_STYLE == ""
+    assert cfg.GEMINI_TTS_COOLDOWN_SECONDS == 60.0
+    assert cfg.GEMINI_TTS_MAX_COOLDOWN_SECONDS == 1800.0
 
 
 def test_429_opens_cooldown_serves_cache_and_recovers_after_probe() -> None:

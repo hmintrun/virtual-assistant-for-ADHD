@@ -193,7 +193,7 @@ class Settings(BaseSettings):
     GEMINI_TTS_CACHE_SIZE: int = Field(default=32, ge=0, le=256)
     # Circuit breaker riêng cho Gemini TTS: gặp 429/401/403 tạm ngưng gọi mới ngay, ưu tiên cache và thử lại có kiểm soát.
     GEMINI_TTS_COOLDOWN_SECONDS: float = Field(default=60.0, ge=0.0, le=3600.0)
-    GEMINI_TTS_MAX_COOLDOWN_SECONDS: float = Field(default=300.0, ge=0.0, le=3600.0)
+    GEMINI_TTS_MAX_COOLDOWN_SECONDS: float = Field(default=1800.0, ge=0.0, le=3600.0)
     GEMINI_TTS_FAILURE_THRESHOLD: int = Field(default=3, ge=1, le=20)
 
     # UF1: trần cơ sở, ưu tiên Gemini và mốc hedge là ba giới hạn riêng.
