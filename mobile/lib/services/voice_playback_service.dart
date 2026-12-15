@@ -321,6 +321,7 @@ class VoicePlaybackService {
     TtsAudioCache? cache,
     StreamingTtsPlayer? streaming,
     this.backendTimeout = ttsStartupBudget,
+    this.geminiHedgeDelay = const Duration(milliseconds: 900),
     Duration outageCooldown = const Duration(seconds: 30),
     this.promptCacheTtl = const Duration(minutes: 30),
   })  : _retry = TtsRetryWindow(outageCooldown),
@@ -349,6 +350,9 @@ class VoicePlaybackService {
 
   /// Tổng thời gian chờ giọng mạng của một lượt, kể cả khi đổi nhà cung cấp.
   final Duration backendTimeout;
+
+  /// Độ trễ trước khi gọi song song Edge-TTS làm phương án dự phòng cho Gemini.
+  final Duration geminiHedgeDelay;
   final TtsRetryWindow _retry;
 
   // Đọc đĩa cũng tính vào thời gian chờ. Không báo sự cố mạng khi cache
@@ -445,8 +449,21 @@ class VoicePlaybackService {
     }
     final generation = await _beginTurn();
     try {
-      final gemini = await _speakGemini(generation, cleaned, backendTimeout);
-      if (gemini != null) return gemini;
+      final preCached = await _probePreCache(
+        generation,
+        cleaned,
+        voice: voice,
+        fromCache: true,
+      );
+      if (preCached != null) return preCached;
+      if (generation != _generation) return _cancelled(cleaned);
+      final streamed = await _speakGeminiOrHedgedEdge(
+        generation,
+        cleaned,
+        backendTimeout,
+        voice: voice,
+      );
+      if (streamed != null) return streamed;
       if (generation != _generation) return _cancelled(cleaned);
       final cached = await _readForPlayback(
         cacheKey(cleaned, voice: voice),
@@ -481,12 +498,14 @@ class VoicePlaybackService {
   Future<bool> prefetchText(String text, {String? voice}) async {
     final cleaned = normalizeText(text);
     if (_disposed || cleaned.isEmpty) return false;
+    final key = cacheKey(cleaned, voice: voice);
+    if (await _cache.get(key) != null) return true;
     final streaming = _streaming;
     if (streaming != null) {
-      // Gemini là giọng chính → chỉ tải sẵn Gemini, không đốt thêm lượt Edge.
-      return streaming.prefetch(cleaned);
+      if (streaming.hasReadyAudio(cleaned) || streaming.prefetch(cleaned)) {
+        return true;
+      }
     }
-    if (await _cache.get(cacheKey(cleaned, voice: voice)) != null) return true;
     try {
       if (_retry.paused) return false;
       return await _waitForBackend(
@@ -596,13 +615,29 @@ class VoicePlaybackService {
           ),
         );
       }
-      final gemini = await _speakGemini(
+      final preCached = await _probePreCache(
+        generation,
+        entry.text,
+        voice: voice,
+        fromCache: entry.wasPrefetched,
+      );
+      if (preCached != null) {
+        return CheckInPromptPlayback(prompt: entry.prompt, playback: preCached);
+      }
+      if (generation != _generation) {
+        return CheckInPromptPlayback(
+          prompt: entry.prompt,
+          playback: _cancelled(entry.text),
+        );
+      }
+      final streamed = await _speakGeminiOrHedgedEdge(
         generation,
         entry.text,
         backendTimeout,
+        voice: voice,
       );
-      if (gemini != null) {
-        return CheckInPromptPlayback(prompt: entry.prompt, playback: gemini);
+      if (streamed != null) {
+        return CheckInPromptPlayback(prompt: entry.prompt, playback: streamed);
       }
       if (generation != _generation) {
         return CheckInPromptPlayback(
@@ -740,6 +775,98 @@ class VoicePlaybackService {
       _device.stop().catchError((_) {}),
       if (_streaming != null) _streaming.stop().catchError((_) {}),
     ]).timeout(const Duration(seconds: 2), onTimeout: () => <void>[]);
+  }
+
+  Future<VoicePlaybackResult?> _probePreCache(
+    int generation,
+    String text, {
+    String? voice,
+    required bool fromCache,
+  }) async {
+    final streaming = _streaming;
+    if (streaming != null && streaming.hasReadyAudio(text)) {
+      return null;
+    }
+    final probeBudget = backendTimeout < const Duration(milliseconds: 250)
+        ? backendTimeout
+        : const Duration(milliseconds: 250);
+    final preCached = await _readForPlayback(
+      cacheKey(text, voice: voice),
+      probeBudget,
+    );
+    if (generation != _generation) return _cancelled(text);
+    if (preCached == null) return null;
+    return await _playAudio(generation, text, preCached, fromCache: fromCache);
+  }
+
+  /// Thử Gemini TTS; nếu quá [geminiHedgeDelay] chưa có mẩu đầu thì gọi song song
+  /// Edge-TTS để bên nào về trước phát bên đó, tránh im lặng kéo dài.
+  Future<VoicePlaybackResult?> _speakGeminiOrHedgedEdge(
+    int generation,
+    String text,
+    Duration timeout, {
+    String? voice,
+  }) async {
+    if (generation != _generation) return _cancelled(text);
+    final streaming = _streaming;
+    if (streaming == null || text.isEmpty || streaming.isPaused) return null;
+    if (streaming.hasReadyAudio(text)) {
+      return await _speakGemini(generation, text, timeout);
+    }
+    final geminiFuture = _speakGemini(generation, text, timeout);
+    if (_retry.paused || geminiHedgeDelay >= timeout) {
+      return await geminiFuture;
+    }
+    final race = Completer<Object?>();
+    var settled = false;
+    unawaited(geminiFuture.then((res) {
+      if (!settled) {
+        settled = true;
+        race.complete(_GeminiOutcome(res));
+      }
+    }, onError: (Object error, StackTrace stack) {
+      if (!settled) {
+        settled = true;
+        race.complete(const _GeminiOutcome(null));
+      }
+    }));
+    final hedgeTimer = Timer(geminiHedgeDelay, () {
+      if (settled ||
+          generation != _generation ||
+          _disposed ||
+          _retry.paused ||
+          streaming.hasStartedAudio(text)) {
+        return;
+      }
+      unawaited(() async {
+        try {
+          final audio = await _fetchTts(text, voice: voice);
+          if (!settled && audio != null) {
+            settled = true;
+            race.complete(_EdgeOutcome(audio));
+          }
+        } catch (error) {
+          _retry.record(error);
+        }
+      }());
+    });
+    try {
+      final winner = await race.future;
+      hedgeTimer.cancel();
+      if (winner is _EdgeOutcome) {
+        if (generation != _generation) return _cancelled(text);
+        if (!streaming.hasStartedAudio(text)) {
+          await streaming.stop().catchError((_) {});
+          unawaited(geminiFuture.catchError((_) => null));
+          if (generation != _generation) return _cancelled(text);
+          return await _playAudio(generation, text, winner.audio);
+        }
+        return await geminiFuture;
+      }
+      return (winner as _GeminiOutcome).result;
+    } finally {
+      hedgeTimer.cancel();
+    }
   }
 
   /// Đọc bằng Gemini (giọng chính). null → Gemini không kịp/không có, người gọi
@@ -949,6 +1076,16 @@ class VoicePlaybackService {
   }
 }
 
+class _GeminiOutcome {
+  const _GeminiOutcome(this.result);
+  final VoicePlaybackResult? result;
+}
+
+class _EdgeOutcome {
+  const _EdgeOutcome(this.audio);
+  final CachedTtsAudio audio;
+}
+
 class _PromptEntry {
   const _PromptEntry({
     required this.prompt,
@@ -1000,7 +1137,7 @@ class AudioPlayersSink implements VoiceAudioSink {
         android: const AudioContextAndroid(
           contentType: AndroidContentType.speech,
           usageType: AndroidUsageType.media,
-          audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+          audioFocus: AndroidAudioFocus.none,
         ),
         iOS: AudioContextIOS(
           category: AVAudioSessionCategory.playback,
@@ -1031,14 +1168,20 @@ class AudioPlayersSink implements VoiceAudioSink {
       if (!done.isCompleted) done.completeError(error, stack);
     }
 
+    var sawPlaying = false;
     // Listener riêng từng lượt: finally của lượt cũ không được hủy listener lượt mới.
     final subs = <StreamSubscription<Object?>>[
       player.onPlayerComplete.listen((_) => finish(), onError: finishError),
       player.onPlayerStateChanged.listen(
         (state) {
-          if (state == PlayerState.stopped ||
-              state == PlayerState.disposed ||
-              state == PlayerState.paused) {
+          if (state == PlayerState.playing) {
+            sawPlaying = true;
+            return;
+          }
+          if (state == PlayerState.disposed ||
+              (sawPlaying &&
+                  (state == PlayerState.stopped ||
+                      state == PlayerState.paused))) {
             finish();
           }
         },

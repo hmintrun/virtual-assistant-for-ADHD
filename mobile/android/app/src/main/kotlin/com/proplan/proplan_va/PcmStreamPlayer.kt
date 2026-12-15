@@ -231,21 +231,15 @@ class PcmStreamPlayer(
                 }
                 if (chunk === END) break
                 if (!started) {
-                    var denied = false
                     synchronized(s.stateLock) {
                         if (s.released || s.id != sessionSeq.get() || Thread.currentThread().isInterrupted) {
                             return
                         }
-                        if (!requestFocus(s)) {
-                            denied = true
-                        } else {
-                            audio.play()
-                            started = true
-                        }
-                    }
-                    if (denied) {
-                        writeFailed = true
-                        break
+                        // Xin AudioFocus best-effort: nếu Android từ chối thoáng qua ngay sau khi vừa đóng mic,
+                        // vẫn cho AudioTrack phát thay vì hủy cả câu trả lời.
+                        requestFocus(s)
+                        audio.play()
+                        started = true
                     }
                 }
                 var offset = 0

@@ -356,6 +356,23 @@ class StreamingTtsPlayer {
   /// `true` nếu lượt play gần nhất bị đứt/lỗi SAU khi đã nhận được mẩu đầu.
   bool get lastFailureWasAfterStart => _lastFailureWasAfterStart;
 
+  /// `true` nếu Gemini TTS đang tạm nghỉ do lỗi gần đây.
+  bool get isPaused => _retry.paused;
+
+  /// `true` nếu [text] đã có sẵn bộ đệm PCM đủ phát ngay trong RAM.
+  bool hasReadyAudio(String text) {
+    final buffer = _buffers[_key(text)];
+    return buffer != null && buffer.error == null && buffer.ready;
+  }
+
+  /// `true` nếu [text] đã nhận mẩu PCM đầu (hoặc đã đủ bộ đệm) trong lượt tải hiện tại.
+  bool hasStartedAudio(String text) {
+    final buffer = _buffers[_key(text)];
+    return buffer != null &&
+        buffer.error == null &&
+        (buffer.ready || buffer.firstChunk.isCompleted);
+  }
+
   /// Hoàn tất khi lượt phát hiện tại bị dừng → [play] thoát ngay, không treo.
   Completer<void> _cancelled = Completer<void>();
 

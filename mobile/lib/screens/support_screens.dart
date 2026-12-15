@@ -838,8 +838,12 @@ class _CalendarVoiceQuestionScreenState
   late final _stt = TwoTierSttService.fromVoiceService(
     VoiceTranscriptionService(api: widget.client),
   );
+  static const _playbackHint =
+      'Chưa phát được giọng đọc lúc này. Bạn thử bấm lại hoặc kiểm tra âm lượng nhé.';
+
   Uf1VoiceRecorderService? _recorder;
   VoicePlaybackService? _voice;
+  Future<void>? _pendingStop;
   Future<List<Map<String, dynamic>>>? _result;
   DateTime? _queriedDay;
   bool _listening = false;
@@ -923,7 +927,15 @@ class _CalendarVoiceQuestionScreenState
     if (mounted && _speaking) {
       setState(() => _speaking = false);
     }
-    await _voice?.stop();
+    final stopFuture = _voice?.stop();
+    _pendingStop = stopFuture;
+    if (stopFuture != null) {
+      try {
+        await stopFuture;
+      } finally {
+        if (identical(_pendingStop, stopFuture)) _pendingStop = null;
+      }
+    }
   }
 
   Future<void> _toggleMic() async {
@@ -1166,9 +1178,23 @@ class _CalendarVoiceQuestionScreenState
       return;
     }
     final speakTurn = ++_speakTurn;
-    setState(() => _speaking = true);
+    setState(() {
+      _speaking = true;
+      if (_hint == _playbackHint) _hint = null;
+    });
     try {
-      await _ensureVoice().speakText(answer);
+      final pendingStop = _pendingStop;
+      if (pendingStop != null) {
+        await pendingStop;
+        if (!mounted || speakTurn != _speakTurn || _listening) return;
+      }
+      final result = await _ensureVoice().speakText(answer);
+      if (mounted &&
+          speakTurn == _speakTurn &&
+          !result.spoke &&
+          result.source != VoicePlaybackSource.cancelled) {
+        setState(() => _hint = _playbackHint);
+      }
     } catch (_) {
       // The text and replay button remain available if playback fails.
     } finally {
@@ -1237,24 +1263,41 @@ class _CalendarVoiceQuestionScreenState
     }).toList()
       ..sort((a, b) => parse(a['scheduled_start'])!
           .compareTo(parse(b['scheduled_start'])!));
+    final answer = _answer(day, sessions);
     if (speechTurn == _speakTurn) {
-      unawaited(_speakAnswer(_answer(day, sessions)));
+      unawaited(_speakAnswer(answer));
+    } else {
+      try {
+        final pre = _ensureVoice().prefetchText(answer);
+        unawaited(pre.catchError((_) => false));
+      } catch (_) {
+        // Fake test doubles may omit prefetchText.
+      }
     }
     return sessions;
   }
+
+  static final RegExp _standaloneMaiRegex =
+      RegExp(r'(?:^|[\s,?.!])mai(?=$|[\s,?.!])');
+  static final RegExp _standaloneMotRegex =
+      RegExp(r'(?:^|[\s,?.!])mốt(?=$|[\s,?.!])');
 
   void _lookup({bool spoken = false}) {
     unawaited(_stopPlaybackIfAny());
     final query = _controller.text.toLowerCase();
     final now = _now;
     final readAnswer = spoken || query.contains('?') || query.contains('phiên');
-    final offset = query.contains('ngày kia')
+    final offset = query.contains('ngày kia') ||
+            query.contains('ngày mốt') ||
+            _standaloneMotRegex.hasMatch(query)
         ? 2
-        : query.contains('ngày mai')
+        : query.contains('ngày mai') || _standaloneMaiRegex.hasMatch(query)
             ? 1
             : query.contains('hôm nay')
                 ? 0
-                : null;
+                : query.contains('hôm qua')
+                    ? -1
+                    : null;
     final date =
         RegExp(r'\b(\d{1,2})/(\d{1,2})(?:/(\d{4}))?\b').firstMatch(query);
     final naturalDate = RegExp(
