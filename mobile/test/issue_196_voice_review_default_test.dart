@@ -590,4 +590,326 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+      'AI_TIME_REVIEW_REQUIRED with conciseDraftTitle-shortened title still auto-applies default proposed choice',
+      (tester) async {
+    tester.view.physicalSize = const Size(900, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final fx = createFixture();
+    addTearDown(fx.task.dispose);
+
+    const longRawTitle =
+        'Ôn bài và chuẩn bị 10 trang tài liệu thuyết trình dự án vào chiều thứ năm trước hạn chót ngày kia nhé';
+    final draftWithLongTitle = PlanningDraftModel(
+      draftId: 'draft-196-concise',
+      stage: 'collecting',
+      inputSource: 'voice',
+      rawInput: longRawTitle,
+      summaryRevision: 2,
+      planningInputRevision: 2,
+      summary: {
+        'title': longRawTitle,
+        'scope': '10 bài',
+        'time_constraint': {
+          'kind': 'deadline',
+          'deadline_at': fx.newEnd.toUtc().toIso8601String(),
+        },
+        'availability': fx.api._availMap(fx.oldStart, fx.oldEnd),
+        'can_plan': false,
+        'clarification_issues': const [
+          {
+            'code': 'AI_TIME_REVIEW_REQUIRED',
+            'field_path': 'time_constraint',
+            'blocking': true,
+            'question':
+                'Bạn muốn giữ hạn chót hiện tại hay sửa thành ngày kia, 18:00?',
+          },
+        ],
+      },
+    );
+
+    await fx.task.openServerDraft(draftWithLongTitle);
+    expect(fx.task.title.trim(), isNot(longRawTitle));
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<TaskProvider>.value(
+        value: fx.task,
+        child: MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: TaskSummaryScreen(
+            speaker: _SilentSpeaker(),
+            scheduledSessions: const [],
+            returnToReview: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final useProposedFinder =
+        find.byKey(const ValueKey('review-use-proposed-button'));
+    expect(
+      find.widgetWithText(FilledButton, 'Dùng đề xuất mới'),
+      findsOneWidget,
+    );
+    final useSemantics = tester.widget<Semantics>(
+      find.ancestor(
+        of: useProposedFinder,
+        matching: find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.selected != null,
+        ),
+      ).first,
+    );
+    expect(useSemantics.properties.selected, isTrue);
+
+    await tester.ensureVisible(find.widgetWithText(PrimaryCta, 'Gửi xác nhận'));
+    await tester.tap(find.widgetWithText(PrimaryCta, 'Gửi xác nhận'));
+    await tester.pumpAndSettle();
+
+    final postRequests =
+        fx.api.requests.where((r) => r.method == 'POST').toList();
+    expect(postRequests, hasLength(1));
+    expect(postRequests.single.body?['message'], 'đồng ý dùng đề xuất');
+    expect(fx.task.canPlan, isTrue);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Returning via pop to existing TaskSummaryScreen after deadline change keeps default proposed choice active',
+      (tester) async {
+    tester.view.physicalSize = const Size(900, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final fx = createFixture();
+    addTearDown(fx.task.dispose);
+
+    final initialDraft = fx.api.buildDraft(
+      start: fx.oldStart,
+      end: fx.oldEnd,
+      canPlan: true,
+      issues: const [],
+    );
+    await fx.task.openServerDraft(initialDraft);
+
+    final navKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      ChangeNotifierProvider<TaskProvider>.value(
+        value: fx.task,
+        child: MaterialApp(
+          navigatorKey: navKey,
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: TaskSummaryScreen(
+            speaker: _SilentSpeaker(),
+            scheduledSessions: const [],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    navKey.currentState!.push(MaterialPageRoute<void>(
+      builder: (_) => const Scaffold(body: Text('Review placeholder')),
+    ));
+    await tester.pumpAndSettle();
+
+    final updatedDeadline = fx.newEnd.add(const Duration(hours: 6));
+    await fx.task.openServerDraft(
+      PlanningDraftModel(
+        draftId: initialDraft.draftId,
+        stage: 'collecting',
+        inputSource: 'voice',
+        rawInput: 'Ôn bài',
+        summaryRevision: initialDraft.summaryRevision + 1,
+        planningInputRevision: initialDraft.planningInputRevision + 1,
+        summary: {
+          'title': 'Ôn bài',
+          'scope': '10 bài',
+          'time_constraint': {
+            'kind': 'deadline',
+            'deadline_at': updatedDeadline.toUtc().toIso8601String(),
+          },
+          'availability': fx.api._availMap(fx.oldStart, fx.oldEnd),
+          'can_plan': false,
+          'clarification_issues': const [
+            {
+              'code': 'AI_TIME_REVIEW_REQUIRED',
+              'field_path': 'time_constraint',
+              'blocking': true,
+              'question':
+                  'Bạn muốn giữ thời gian cũ hay sửa theo đề xuất mới?',
+            },
+          ],
+        },
+      ),
+    );
+    navKey.currentState!.pop();
+    await tester.pumpAndSettle();
+
+    expect(
+      find.widgetWithText(FilledButton, 'Dùng đề xuất mới'),
+      findsOneWidget,
+    );
+
+    await tester.ensureVisible(find.widgetWithText(PrimaryCta, 'Gửi xác nhận'));
+    await tester.tap(find.widgetWithText(PrimaryCta, 'Gửi xác nhận'));
+    await tester.pumpAndSettle();
+
+    final postRequests =
+        fx.api.requests.where((r) => r.method == 'POST').toList();
+    expect(postRequests, hasLength(1));
+    expect(postRequests.single.body?['message'], 'đồng ý dùng đề xuất');
+    expect(fx.task.canPlan, isTrue);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Does not render ticked FilledButton when form has changes, text is typed, or non-review blockers exist',
+      (tester) async {
+    tester.view.physicalSize = const Size(900, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    // 1. Typing text unticks "Dùng đề xuất mới"; clearing re-ticks it.
+    final fx = createFixture();
+    addTearDown(fx.task.dispose);
+    await fx.task.openServerDraft(fx.api.buildDraft(
+      start: fx.oldStart,
+      end: fx.oldEnd,
+      canPlan: false,
+      issues: const [
+        {
+          'code': 'AI_AVAILABILITY_REVIEW_REQUIRED',
+          'field_path': 'availability',
+          'blocking': true,
+          'question': _reviewQuestion,
+        },
+      ],
+    ));
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<TaskProvider>.value(
+        value: fx.task,
+        child: MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: TaskSummaryScreen(
+            speaker: _SilentSpeaker(),
+            scheduledSessions: const [],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.widgetWithText(FilledButton, 'Dùng đề xuất mới'),
+      findsOneWidget,
+    );
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Hoặc nhập giờ/giá trị mới'),
+      '18:00-20:00',
+    );
+    await tester.pump();
+    expect(
+      find.widgetWithText(OutlinedButton, 'Dùng đề xuất mới'),
+      findsOneWidget,
+    );
+    expect(
+      find.widgetWithText(FilledButton, 'Dùng đề xuất mới'),
+      findsNothing,
+    );
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Hoặc nhập giờ/giá trị mới'),
+      '',
+    );
+    await tester.pump();
+    expect(
+      find.widgetWithText(FilledButton, 'Dùng đề xuất mới'),
+      findsOneWidget,
+    );
+
+    // 2. Local deadline edit switches to unticked OutlinedButton.
+    fx.task.setDeadline(fx.newEnd.add(const Duration(hours: 2)));
+    await tester.pump();
+    expect(
+      find.widgetWithText(OutlinedButton, 'Dùng đề xuất mới'),
+      findsOneWidget,
+    );
+
+    // 3. Mixed blockers (MISSING_AVAILABILITY + AI_AVAILABILITY_REVIEW_REQUIRED)
+    // stays unticked OutlinedButton with Semantics(selected: false).
+    final fxMixed = createFixture();
+    addTearDown(fxMixed.task.dispose);
+    await fxMixed.task.openServerDraft(
+      PlanningDraftModel(
+        draftId: 'draft-196-mixed',
+        stage: 'collecting',
+        inputSource: 'text',
+        rawInput: 'Ôn bài',
+        summaryRevision: 1,
+        planningInputRevision: 1,
+        summary: {
+          'title': 'Ôn bài',
+          'scope': '10 bài',
+          'time_constraint': {
+            'kind': 'deadline',
+            'deadline_at': fxMixed.newEnd.toUtc().toIso8601String(),
+          },
+          'can_plan': false,
+          'clarification_issues': const [
+            {
+              'code': 'MISSING_AVAILABILITY',
+              'field_path': 'availability',
+              'blocking': true,
+              'question': 'Bạn rảnh vào khung giờ nào?',
+            },
+            {
+              'code': 'AI_AVAILABILITY_REVIEW_REQUIRED',
+              'field_path': 'availability_ref',
+              'blocking': true,
+              'question': _reviewQuestion,
+            },
+          ],
+        },
+      ),
+    );
+    await tester.pumpWidget(
+      ChangeNotifierProvider<TaskProvider>.value(
+        value: fxMixed.task,
+        child: MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: TaskSummaryScreen(
+            speaker: _SilentSpeaker(),
+            scheduledSessions: const [],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.widgetWithText(OutlinedButton, 'Dùng đề xuất mới'),
+      findsOneWidget,
+    );
+    final mixedSemantics = tester.widget<Semantics>(
+      find.ancestor(
+        of: find.byKey(const ValueKey('review-use-proposed-button')),
+        matching: find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.selected != null,
+        ),
+      ).first,
+    );
+    expect(mixedSemantics.properties.selected, isFalse);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

@@ -174,12 +174,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   String? _calendarSuggestionMessage;
   bool _isSubmitting = false;
   bool _editingTitle = false;
+  bool _hasTypedClarification = false;
   String? _clarificationError;
 
   DateTime? _initialDeadline;
   int? _initialSummaryRevision;
   String? _suppressedInitialRecapKey;
   String? _lastSyncedDraftId;
+  int? _lastSyncedSummaryRevision;
 
   // Giọng Melbel: đọc lại thông tin + nghe lệnh "Chỉnh sửa".
   PlanSpeaker? _speakerInstance;
@@ -525,6 +527,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
 
   void _clearClarificationState(TaskProvider task) {
     _clarificationController.clear();
+    _hasTypedClarification = false;
     TaskSummaryScreen._unsentClarifications
         .remove(_clarificationCacheKey(task));
   }
@@ -548,6 +551,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     _initialDeadline = task.deadline;
     _initialSummaryRevision = task.draft?.summaryRevision;
     _lastSyncedDraftId = task.draft?.draftId;
+    _lastSyncedSummaryRevision = task.draft?.summaryRevision;
     if (widget.returnToReview && task.draft != null &&
         !task.draft!.clarificationIssues.any(
             (issue) => issue['blocking'] == true && isReviewRequiredIssue(issue))) {
@@ -559,6 +563,7 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
               ._unsentClarifications[_clarificationCacheKey(task)] ??
           '',
     );
+    _hasTypedClarification = _clarificationController.text.trim().isNotEmpty;
     _scopeFocusNode = FocusNode();
     if (widget.scheduledSessions != null) {
       _scheduledSessions = widget.scheduledSessions!;
@@ -711,10 +716,18 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     super.dispose();
   }
 
-  void _syncScopeFromBackend(String scope, {String? draftId}) {
+  void _syncScopeFromBackend(
+    String scope, {
+    String? draftId,
+    int? summaryRevision,
+    DateTime? serverDeadline,
+  }) {
     final draftChanged = draftId != _lastSyncedDraftId;
-    if (draftChanged) {
+    final revisionChanged = summaryRevision != _lastSyncedSummaryRevision;
+    if (draftChanged || revisionChanged) {
       _lastSyncedDraftId = draftId;
+      _lastSyncedSummaryRevision = summaryRevision;
+      _initialDeadline = serverDeadline;
     } else if (_scopeController.text.trim().isNotEmpty && scope.trim().isEmpty) {
       // Giữ phần Phạm vi người dùng đã gõ khi backend refresh bản nháp cũ chưa có scope (#194).
       return;
@@ -981,19 +994,83 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     }
   }
 
+  DateTime? _draftDeadlineOf(PlanningDraftModel? draft) {
+    final tc = draft?.summary['time_constraint'];
+    if (tc is! Map) return null;
+    final raw = tc['deadline_at'] ?? tc['finish_by_at'] ?? tc['end_at'];
+    return raw is String ? DateTime.tryParse(raw)?.toLocal() : null;
+  }
+
+  bool _sameInstant(DateTime? a, DateTime? b) {
+    if (a == null || b == null) return a == b;
+    return a.isAtSameMomentAs(b);
+  }
+
+  bool _hasTitleEdited(TaskProvider task, PlanningDraftModel draft) {
+    final currentTitle = task.title.trim();
+    final rawTitle = draft.summary['title'] ??
+        draft.summary['goal'] ??
+        draft.summary['description'];
+    final normalizedServerTitle = TaskProvider.conciseDraftTitle(
+      rawTitle is String ? rawTitle : null,
+      draft.rawInput ?? task.inputText,
+    ).trim();
+    return currentTitle != draft.title.trim() &&
+        currentTitle != normalizedServerTitle;
+  }
+
+  bool _hasDeadlineEdited(TaskProvider task, PlanningDraftModel draft) {
+    final baseline = _draftDeadlineOf(draft) ?? _initialDeadline;
+    return !_sameInstant(task.deadline, baseline);
+  }
+
+  bool _hasLocalFormChanges(
+    TaskProvider task, {
+    required String scopeText,
+  }) {
+    final draft = task.draft;
+    if (draft == null) return false;
+    return _hasTitleEdited(task, draft) ||
+        scopeText.trim() != draft.scope.trim() ||
+        task.availability != null ||
+        task.availabilityCleared ||
+        _hasDeadlineEdited(task, draft);
+  }
+
+  bool _canDefaultSelectProposedReview({
+    required List<JsonMap> blockers,
+    required bool hasFormChanges,
+    required String answer,
+  }) {
+    if (answer.isNotEmpty || hasFormChanges || blockers.isEmpty) {
+      return false;
+    }
+    final hasNonFallbackReview = blockers.any((issue) {
+      final code = issue['code'] as String? ?? '';
+      return code == 'AI_AVAILABILITY_REVIEW_REQUIRED' ||
+          code == 'AI_TIME_REVIEW_REQUIRED' ||
+          code == 'AI_FIELD_REVIEW_REQUIRED';
+    });
+    final hasFallbackReview = blockers.any(
+      (issue) => issue['code'] == 'AI_FALLBACK_REVIEW_REQUIRED',
+    );
+    return blockers.every(isReviewRequiredIssue) &&
+        hasNonFallbackReview &&
+        !hasFallbackReview;
+  }
+
   SummaryClarificationPlan _clarificationPlanFor(
     TaskProvider task, {
     String? scopeOverride,
   }) {
     final draft = task.draft;
     final scopeText = (scopeOverride ?? _scopeController.text).trim();
-    final hasTitleEdited =
-        draft != null && task.title.trim() != draft.title.trim();
-    final hasScopeEdited = draft != null && scopeText != draft.scope;
+    final hasTitleEdited = draft != null && _hasTitleEdited(task, draft);
+    final hasScopeEdited = draft != null && scopeText != draft.scope.trim();
     final hasAvailEdited = draft != null &&
         (task.availability != null || task.availabilityCleared);
     final hasDeadlineEdited =
-        draft != null && task.deadline != _initialDeadline;
+        draft != null && _hasDeadlineEdited(task, draft);
     return buildSummaryClarificationPlan(
       draft?.clarificationIssues ?? const <JsonMap>[],
       hasTitle: task.title.trim().isNotEmpty,
@@ -1047,29 +1124,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
         blockers.any(isAvailabilityClarificationIssue) || !task.hasAvailability;
     final useAnswerAsScope = onlyScopeIsMissing && answer.isNotEmpty;
     final scope = useAnswerAsScope ? answer : _scopeController.text.trim();
-    final hasFormChanges = draft != null &&
-        (task.title.trim() != draft.title.trim() ||
-            scope.trim() != draft.scope.trim() ||
-            task.availability != null ||
-            task.availabilityCleared ||
-            task.deadline != _initialDeadline);
-    final hasNonFallbackReviewBlocker = blockers.any((issue) {
-      final code = issue['code'] as String? ?? '';
-      return code == 'AI_AVAILABILITY_REVIEW_REQUIRED' ||
-          code == 'AI_TIME_REVIEW_REQUIRED' ||
-          code == 'AI_FIELD_REVIEW_REQUIRED';
-    });
-    final hasFallbackReviewBlocker = blockers.any(
-      (issue) => issue['code'] == 'AI_FALLBACK_REVIEW_REQUIRED',
-    );
+    final hasFormChanges = _hasLocalFormChanges(task, scopeText: scope);
     // Mặc định chọn sẵn "Dùng đề xuất mới" khi đang so sánh đề xuất sửa từ voice/AI
     // và không có thay đổi form khác hoặc fallback/thiếu trường (#196).
-    final canApplyDefaultProposedReview = answer.isEmpty &&
-        !hasFormChanges &&
-        blockers.isNotEmpty &&
-        blockers.every(isReviewRequiredIssue) &&
-        hasNonFallbackReviewBlocker &&
-        !hasFallbackReviewBlocker;
+    final canApplyDefaultProposedReview = _canDefaultSelectProposedReview(
+      blockers: blockers,
+      hasFormChanges: hasFormChanges,
+      answer: answer,
+    );
     if (canApplyDefaultProposedReview && !voiceInterrupted()) {
       await _submitQuickClarification(task, 'đồng ý dùng đề xuất');
       return;
@@ -1298,7 +1360,13 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
   @override
   Widget build(BuildContext context) {
     final task = context.watch<TaskProvider>();
-    _syncScopeFromBackend(task.scope, draftId: task.draft?.draftId);
+    final draft = task.draft;
+    _syncScopeFromBackend(
+      task.scope,
+      draftId: draft?.draftId,
+      summaryRevision: draft?.summaryRevision,
+      serverDeadline: _draftDeadlineOf(draft) ?? task.deadline,
+    );
     final title = task.title.trim();
     final original = task.inputText.trim();
     final firstSentence = original.split(RegExp(r'[.!?](?:\s|$)')).first.trim();
@@ -1308,17 +1376,14 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
             firstSentence.length < title.length
         ? firstSentence
         : title;
-    final issues = task.draft?.clarificationIssues ?? const <JsonMap>[];
-    final draft = task.draft;
+    final issues = draft?.clarificationIssues ?? const <JsonMap>[];
     final scopeText = _scopeFocusNode.hasFocus
         ? _scopeController.text.trim()
         : task.scope.trim();
-    final hasLocalFormChanges = draft != null &&
-        (task.title.trim() != draft.title.trim() ||
-            scopeText != draft.scope ||
-            task.availability != null ||
-            task.availabilityCleared ||
-            task.deadline != _initialDeadline);
+    final hasLocalFormChanges = _hasLocalFormChanges(
+      task,
+      scopeText: scopeText,
+    );
     final clarificationPlan = _clarificationPlanFor(task);
     final hasBlockingConflict =
         task.hasConflict || clarificationPlan.conflictQuestions.isNotEmpty;
@@ -1358,6 +1423,11 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
     final hasNonFallbackReview =
         hasAvailReview || hasTimeReview || hasFieldReview;
     final hasAnyReview = hasNonFallbackReview || hasFallbackReview;
+    final isDefaultProposedSelected = _canDefaultSelectProposedReview(
+      blockers: blockers,
+      hasFormChanges: hasLocalFormChanges,
+      answer: _clarificationController.text.trim(),
+    );
     final reviewFieldRoots = blockers
         .where(isReviewRequiredIssue)
         .map((issue) {
@@ -2550,33 +2620,58 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                           children: [
                             if (hasNonFallbackReview)
                               Semantics(
-                                selected: true,
-                                child: FilledButton.tonalIcon(
-                                  key: const ValueKey(
-                                    'review-use-proposed-button',
-                                  ),
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: palette.sageSoft,
-                                    foregroundColor: palette.onSageSoft,
-                                    shape: const StadiumBorder(),
-                                    minimumSize: const Size(48, 44),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 10,
-                                    ),
-                                  ),
-                                  onPressed: _isSubmitting || task.isApiBusy
-                                      ? null
-                                      : () => _submitQuickClarification(
-                                            task,
-                                            'đồng ý dùng đề xuất',
+                                selected: isDefaultProposedSelected,
+                                child: isDefaultProposedSelected
+                                    ? FilledButton.tonalIcon(
+                                        key: const ValueKey(
+                                          'review-use-proposed-button',
+                                        ),
+                                        style: FilledButton.styleFrom(
+                                          backgroundColor: palette.sageSoft,
+                                          foregroundColor: palette.onSageSoft,
+                                          shape: const StadiumBorder(),
+                                          minimumSize: const Size(48, 44),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 14,
+                                            vertical: 10,
                                           ),
-                                  icon: const Icon(
-                                    Icons.check_rounded,
-                                    size: 18,
-                                  ),
-                                  label: const Text('Dùng đề xuất mới'),
-                                ),
+                                        ),
+                                        onPressed: _isSubmitting || task.isApiBusy
+                                            ? null
+                                            : () => _submitQuickClarification(
+                                                  task,
+                                                  'đồng ý dùng đề xuất',
+                                                ),
+                                        icon: const Icon(
+                                          Icons.check_rounded,
+                                          size: 18,
+                                        ),
+                                        label: const Text('Dùng đề xuất mới'),
+                                      )
+                                    : OutlinedButton.icon(
+                                        key: const ValueKey(
+                                          'review-use-proposed-button',
+                                        ),
+                                        style: OutlinedButton.styleFrom(
+                                          shape: const StadiumBorder(),
+                                          minimumSize: const Size(48, 44),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 14,
+                                            vertical: 10,
+                                          ),
+                                        ),
+                                        onPressed: _isSubmitting || task.isApiBusy
+                                            ? null
+                                            : () => _submitQuickClarification(
+                                                  task,
+                                                  'đồng ý dùng đề xuất',
+                                                ),
+                                        icon: const Icon(
+                                          Icons.auto_awesome_outlined,
+                                          size: 18,
+                                        ),
+                                        label: const Text('Dùng đề xuất mới'),
+                                      ),
                               ),
                             if (canKeepCurrentAvailability &&
                                 !hasTimeReview &&
@@ -2685,8 +2780,13 @@ class _TaskSummaryScreenState extends State<TaskSummaryScreen>
                         ),
                         onChanged: (value) {
                           _saveClarificationCache(task, value);
-                          if (_clarificationError != null) {
-                            setState(() => _clarificationError = null);
+                          final hasText = value.trim().isNotEmpty;
+                          if (_clarificationError != null ||
+                              _hasTypedClarification != hasText) {
+                            setState(() {
+                              _hasTypedClarification = hasText;
+                              _clarificationError = null;
+                            });
                           }
                         },
                       ),
