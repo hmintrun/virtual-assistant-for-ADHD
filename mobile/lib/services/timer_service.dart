@@ -50,7 +50,7 @@ class FocusTimerService extends ChangeNotifier {
   bool _isRunning = false;
   bool _isPaused = false;
   bool _isCompleted = false;
-  int _pausedRemainingSeconds = 0;
+  Duration _pausedRemaining = Duration.zero;
 
   DateTime? get endsAt => _endsAt;
   int get durationSeconds => _durationSeconds;
@@ -61,12 +61,13 @@ class FocusTimerService extends ChangeNotifier {
 
   int get remainingSeconds {
     if (_isCompleted) return 0;
-    if (_isPaused) return _pausedRemainingSeconds;
     final target = _endsAt;
     if (!_isRunning || target == null) return _durationSeconds;
-    final diffMs = target.difference(_clock.now()).inMilliseconds;
-    if (diffMs <= 0) return 0;
-    return ((diffMs / 1000).ceil()).clamp(0, _durationSeconds);
+    final left = _isPaused ? _pausedRemaining : target.difference(_clock.now());
+    if (left <= Duration.zero) return 0;
+    return (left.inMicroseconds / Duration.microsecondsPerSecond)
+        .ceil()
+        .clamp(0, _durationSeconds);
   }
 
   int get elapsedSeconds {
@@ -88,17 +89,24 @@ class FocusTimerService extends ChangeNotifier {
     _durationSeconds = seconds < 1 ? 1 : seconds;
     _isPaused = false;
     _isCompleted = false;
-    _pausedRemainingSeconds = 0;
+    _pausedRemaining = Duration.zero;
     _endsAt = deadline ?? _clock.now().add(Duration(seconds: _durationSeconds));
     _isRunning = true;
-    _ticker?.cancel();
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      tick();
-    });
+    _scheduleTick();
     notifyListeners();
   }
 
-  /// Kích hoạt cập nhật đồng hồ (dùng cho cả Timer định kỳ và FakeClock test).
+  // Đếm tới mốc tuyệt đối. Nếu chỉ kiểm tra mỗi giây kể từ lúc start(),
+  // hạn lẻ giây có thể đã qua gần một giây trước khi chuông được gọi.
+  void _scheduleTick() {
+    _ticker?.cancel();
+    final micros = _endsAt!.difference(_clock.now()).inMicroseconds;
+    final delay = micros.clamp(0, Duration.microsecondsPerSecond);
+    // Dart Timer dùng mili giây. Làm tròn lên để không kết thúc sớm.
+    _ticker = Timer(Duration(milliseconds: (delay + 999) ~/ 1000), tick);
+  }
+
+  /// Cập nhật đồng hồ tại lần hẹn hoặc khi gọi thủ công với FakeClock.
   void tick() {
     if (!_isRunning || _isPaused || _isCompleted) return;
     if (remainingSeconds == 0) {
@@ -110,13 +118,15 @@ class FocusTimerService extends ChangeNotifier {
       onElapsed?.call();
       return;
     }
+    _scheduleTick();
     notifyListeners();
     onTick?.call();
   }
 
   void pause() {
     if (!_isRunning || _isPaused || _isCompleted) return;
-    _pausedRemainingSeconds = remainingSeconds;
+    final left = _endsAt!.difference(_clock.now());
+    _pausedRemaining = left.isNegative ? Duration.zero : left;
     _isPaused = true;
     _ticker?.cancel();
     notifyListeners();
@@ -124,22 +134,19 @@ class FocusTimerService extends ChangeNotifier {
 
   void resume() {
     if (!_isRunning || !_isPaused || _isCompleted) return;
-    _endsAt = _clock.now().add(Duration(seconds: _pausedRemainingSeconds));
+    _endsAt = _clock.now().add(_pausedRemaining);
     _isPaused = false;
-    _pausedRemainingSeconds = 0;
-    _ticker?.cancel();
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      tick();
-    });
+    _pausedRemaining = Duration.zero;
+    _scheduleTick();
     notifyListeners();
   }
 
   void restore(DateTime deadline, int originalDurationSeconds) {
-    final diffMs = deadline.difference(_clock.now()).inMilliseconds;
-    _durationSeconds = originalDurationSeconds;
-    _isPaused = false;
-    _pausedRemainingSeconds = 0;
-    if (diffMs <= 0) {
+    if (!deadline.isAfter(_clock.now())) {
+      _ticker?.cancel();
+      _durationSeconds = originalDurationSeconds;
+      _isPaused = false;
+      _pausedRemaining = Duration.zero;
       _endsAt = deadline;
       _isRunning = false;
       _isCompleted = true;
@@ -147,21 +154,17 @@ class FocusTimerService extends ChangeNotifier {
       onElapsed?.call();
       return;
     }
-    _isCompleted = false;
-    final remaining = (diffMs / 1000).ceil();
-    start(remaining, deadline: deadline);
-    _durationSeconds = originalDurationSeconds;
+    start(originalDurationSeconds, deadline: deadline);
   }
 
   void restorePaused(DateTime deadline, int originalDurationSeconds) {
-    final diffMs = deadline.difference(_clock.now()).inMilliseconds;
+    final left = deadline.difference(_clock.now());
     _durationSeconds = originalDurationSeconds;
     _endsAt = deadline;
     _isPaused = true;
     _isRunning = true;
-    _isCompleted = diffMs <= 0;
-    _pausedRemainingSeconds =
-        diffMs <= 0 ? 0 : ((diffMs / 1000).ceil()).clamp(0, originalDurationSeconds);
+    _isCompleted = left <= Duration.zero;
+    _pausedRemaining = _isCompleted ? Duration.zero : left;
     _ticker?.cancel();
     notifyListeners();
   }
@@ -174,7 +177,7 @@ class FocusTimerService extends ChangeNotifier {
     _isCompleted = false;
     _endsAt = null;
     _durationSeconds = 0;
-    _pausedRemainingSeconds = 0;
+    _pausedRemaining = Duration.zero;
     notifyListeners();
   }
 

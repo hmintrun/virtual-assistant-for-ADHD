@@ -34,6 +34,30 @@ class _MelbelSplashScreenState extends State<MelbelSplashScreen>
     vsync: this,
     duration: widget.duration,
   );
+  late final CurvedAnimation _logoScale = CurvedAnimation(
+    parent: _controller,
+    curve: const Interval(0.0, 0.42, curve: Curves.easeOutBack),
+  );
+  late final CurvedAnimation _logoOpacity = CurvedAnimation(
+    parent: _controller,
+    curve: const Interval(0.0, 0.28, curve: Curves.easeOut),
+  );
+  late final CurvedAnimation _titleReveal = CurvedAnimation(
+    parent: _controller,
+    curve: const Interval(0.24, 0.60, curve: Curves.easeOutCubic),
+  );
+  late final CurvedAnimation _subtitleReveal = CurvedAnimation(
+    parent: _controller,
+    curve: const Interval(0.42, 0.74, curve: Curves.easeOutCubic),
+  );
+  late final CurvedAnimation _sparkleBurst = CurvedAnimation(
+    parent: _controller,
+    curve: const Interval(0.36, 0.84, curve: Curves.easeOutCubic),
+  );
+  late final CurvedAnimation _barProgress = CurvedAnimation(
+    parent: _controller,
+    curve: const Interval(0.18, 0.96, curve: Curves.easeInOutCubic),
+  );
   Timer? _reducedMotionTimer;
   bool _started = false;
   bool _completed = false;
@@ -50,6 +74,12 @@ class _MelbelSplashScreenState extends State<MelbelSplashScreen>
     unawaited(
       precacheImage(
         const AssetImage('assets/scenes/room_night_bg.jpg'),
+        context,
+      ).catchError((_) {}),
+    );
+    unawaited(
+      precacheImage(
+        const AssetImage('assets/melbel/shared/melbel_waving.png'),
         context,
       ).catchError((_) {}),
     );
@@ -80,6 +110,12 @@ class _MelbelSplashScreenState extends State<MelbelSplashScreen>
   @override
   void dispose() {
     _reducedMotionTimer?.cancel();
+    _logoScale.dispose();
+    _logoOpacity.dispose();
+    _titleReveal.dispose();
+    _subtitleReveal.dispose();
+    _sparkleBurst.dispose();
+    _barProgress.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -88,31 +124,6 @@ class _MelbelSplashScreenState extends State<MelbelSplashScreen>
   Widget build(BuildContext context) {
     final palette = context.melbel;
     final textTheme = Theme.of(context).textTheme;
-
-    final logoScale = CurvedAnimation(
-      parent: _controller,
-      curve: const Interval(0.0, 0.42, curve: Curves.easeOutBack),
-    );
-    final logoOpacity = CurvedAnimation(
-      parent: _controller,
-      curve: const Interval(0.0, 0.28, curve: Curves.easeOut),
-    );
-    final titleReveal = CurvedAnimation(
-      parent: _controller,
-      curve: const Interval(0.24, 0.60, curve: Curves.easeOutCubic),
-    );
-    final subtitleReveal = CurvedAnimation(
-      parent: _controller,
-      curve: const Interval(0.42, 0.74, curve: Curves.easeOutCubic),
-    );
-    final sparkleBurst = CurvedAnimation(
-      parent: _controller,
-      curve: const Interval(0.36, 0.84, curve: Curves.easeOutCubic),
-    );
-    final barProgress = CurvedAnimation(
-      parent: _controller,
-      curve: const Interval(0.18, 0.96, curve: Curves.easeInOutCubic),
-    );
 
     return MelbelPageBackdrop(
       showTopCloud: true,
@@ -157,22 +168,22 @@ class _MelbelSplashScreenState extends State<MelbelSplashScreen>
                                 children: [
                                   Transform.translate(
                                     offset:
-                                        Offset(0, 12 * (1 - logoOpacity.value)),
+                                        Offset(0, 12 * (1 - _logoOpacity.value)),
                                     child: Transform.scale(
-                                      scale: 0.86 + 0.14 * logoScale.value,
-                                      child: Opacity(
-                                        opacity: logoOpacity.value,
+                                      scale: 0.86 + 0.14 * _logoScale.value,
+                                      child: FadeTransition(
+                                        opacity: _logoOpacity,
                                         child: logoChild,
                                       ),
                                     ),
                                   ),
                                   // Calm pastel sparkles
-                                  if (sparkleBurst.value > 0 &&
-                                      sparkleBurst.value < 1)
+                                  if (_sparkleBurst.value > 0 &&
+                                      _sparkleBurst.value < 1)
                                     Positioned.fill(
                                       child: CustomPaint(
                                         painter: _SplashSparklePainter(
-                                          progress: sparkleBurst.value,
+                                          progress: _sparkleBurst.value,
                                           sage: palette.sage,
                                           amber: palette.amber,
                                         ),
@@ -186,49 +197,49 @@ class _MelbelSplashScreenState extends State<MelbelSplashScreen>
                       ),
                       const SizedBox(height: 18),
                       RepaintBoundary(
-                        child: AnimatedBuilder(
-                          animation: titleReveal,
-                          builder: (context, child) => Transform.translate(
-                            offset: Offset(0, 12 * (1 - titleReveal.value)),
-                            child: Opacity(
-                              opacity: titleReveal.value,
+                        child: FadeTransition(
+                          opacity: _titleReveal,
+                          child: AnimatedBuilder(
+                            animation: _titleReveal,
+                            builder: (context, child) => Transform.translate(
+                              offset: Offset(0, 12 * (1 - _titleReveal.value)),
                               child: child,
                             ),
-                          ),
-                          child: Text(
-                            'ProPlan VA',
-                            textAlign: TextAlign.center,
-                            style: textTheme.headlineMedium?.copyWith(
-                              fontSize: 28,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.5,
-                              color: palette.onSurface,
+                            child: Text(
+                              'ProPlan VA',
+                              textAlign: TextAlign.center,
+                              style: textTheme.headlineMedium?.copyWith(
+                                fontSize: 28,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.5,
+                                color: palette.onSurface,
+                              ),
                             ),
                           ),
                         ),
                       ),
                       const SizedBox(height: 8),
                       RepaintBoundary(
-                        child: AnimatedBuilder(
-                          animation: subtitleReveal,
-                          builder: (context, child) => Transform.translate(
-                            offset: Offset(0, 8 * (1 - subtitleReveal.value)),
-                            child: Opacity(
-                              opacity: subtitleReveal.value,
+                        child: FadeTransition(
+                          opacity: _subtitleReveal,
+                          child: AnimatedBuilder(
+                            animation: _subtitleReveal,
+                            builder: (context, child) => Transform.translate(
+                              offset: Offset(0, 8 * (1 - _subtitleReveal.value)),
                               child: child,
                             ),
-                          ),
-                          child: const MelbelStatusPill(
-                            label: 'Trợ lý Melbel · Đồng hành từng bước nhỏ',
-                            icon: Icons.spa_outlined,
-                            tone: MelbelCardTone.sage,
+                            child: const MelbelStatusPill(
+                              label: 'Trợ lý Melbel · Đồng hành từng bước nhỏ',
+                              icon: Icons.spa_outlined,
+                              tone: MelbelCardTone.sage,
+                            ),
                           ),
                         ),
                       ),
                       const SizedBox(height: 28),
                       RepaintBoundary(
                         child: AnimatedBuilder(
-                          animation: barProgress,
+                          animation: _barProgress,
                           builder: (context, _) => ClipRRect(
                             borderRadius: BorderRadius.circular(999),
                             child: SizedBox(
@@ -241,7 +252,7 @@ class _MelbelSplashScreenState extends State<MelbelSplashScreen>
                                   FractionallySizedBox(
                                     alignment: Alignment.centerLeft,
                                     widthFactor:
-                                        barProgress.value.clamp(0.05, 1.0),
+                                        _barProgress.value.clamp(0.05, 1.0),
                                     child: ColoredBox(color: palette.sage),
                                   ),
                                 ],

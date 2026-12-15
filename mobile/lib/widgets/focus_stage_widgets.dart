@@ -38,24 +38,14 @@ class FocusSessionSummaryCard extends StatelessWidget {
         normalizedGoal != 'hoàn thành trọn vẹn bước: $normalizedStep';
 
     return MelbelCard(
-      borderRadius: MelbelMetrics.cardRadius,
-      padding: EdgeInsets.zero,
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              width: 4.5,
-              color: palette.sage,
-            ),
-            Expanded(
-              child: Padding(
-                padding: EdgeInsets.all(
-                  compact
-                      ? MelbelMetrics.compactPadding
-                      : MelbelMetrics.cardPadding,
-                ),
-                child: Column(
+      color: MelbelCalmSurface.tintedPanel(isDark),
+      elevated: false,
+      flatSpecShadow: false,
+      borderRadius: 20,
+      padding: EdgeInsets.all(
+        compact ? MelbelMetrics.compactPadding : MelbelMetrics.cardPadding,
+      ),
+      child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
@@ -116,7 +106,7 @@ class FocusSessionSummaryCard extends StatelessWidget {
                         _CompactMetaChip(
                           icon: Icons.schedule_rounded,
                           label:
-                              '${formatFocusClock(session.scheduledStart)} · ${focusMinutes(session.workSeconds)}p',
+                              '${formatFocusClock(session.scheduledStart)} · ${focusMinutes(session.plannedDurationSeconds)}p',
                         ),
                         if (session.deadline case final deadline?)
                           _CompactMetaChip(
@@ -222,11 +212,6 @@ class FocusSessionSummaryCard extends StatelessWidget {
                       ),
                     ],
                   ],
-                ),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -315,8 +300,11 @@ class FocusTimerProgressCard extends StatelessWidget {
             Text(
               'Chặng ${index + 1}/$count',
               textAlign: TextAlign.center,
-              style: theme.textTheme.labelLarge
-                  ?.copyWith(color: palette.onSurfaceVariant),
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: palette.onSurfaceVariant,
+              ),
             ),
             const SizedBox(height: 6),
           ],
@@ -326,18 +314,32 @@ class FocusTimerProgressCard extends StatelessWidget {
             subtitle: subtitle,
             isBreak: isRest,
             isOffline: isOffline,
-            size: ringSize.clamp(180.0, MediaQuery.sizeOf(context).width - 64),
+            showWaveBackdrop: true,
+            size: ringSize.clamp(192.0, MediaQuery.sizeOf(context).width - 64),
           ),
           if (endAnchor != null) ...[
-            const SizedBox(height: 8),
-            Center(
-              child: MelbelStatusPill(
-                label: isRest
-                    ? 'Quay lại lúc $endAnchor'
-                    : 'Hết giờ lúc $endAnchor',
-                icon: Icons.schedule_rounded,
-                tone: MelbelCardTone.neutral,
-              ),
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.schedule_outlined,
+                  size: 18,
+                  color: palette.onSurface,
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    isRest ? 'Quay lại lúc $endAnchor' : 'Hết giờ lúc $endAnchor',
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: palette.onSurface,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ],
@@ -346,7 +348,9 @@ class FocusTimerProgressCard extends StatelessWidget {
   }
 }
 
-/// UF4 Push-to-Talk raw audio button with calm haptic & scale feedback.
+/// UF4 nút "Cất suy nghĩ": bấm 1 lần để thu, im [kVoiceSilenceTimeout] thì
+/// tự lưu (FocusProvider), bấm lần nữa để lưu sớm — cùng cách dùng với mọi
+/// nút mic khác trong app (#142).
 class FocusHoldToRecord extends StatefulWidget {
   const FocusHoldToRecord({
     required this.isRecording,
@@ -361,6 +365,8 @@ class FocusHoldToRecord extends StatefulWidget {
   final bool isRecording;
   final Future<void> Function() onStart;
   final Future<void> Function() onStop;
+
+  /// Hủy bản đang thu (rời màn). Nút không còn tự hủy khi nhấc tay.
   final Future<void> Function() onCancel;
   final String label;
   final bool minimal;
@@ -372,36 +378,24 @@ class FocusHoldToRecord extends StatefulWidget {
 class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
   bool _showFocus = false;
   bool _activating = false;
-  Future<void>? _holdStart;
 
-  void _startHold(LongPressStartDetails _) {
-    if (_holdStart != null || _activating) return;
-    unawaited(HapticFeedback.mediumImpact());
-    _holdStart = widget.onStart();
-  }
-
-  Future<void> _finishHold({bool cancel = false}) async {
-    final start = _holdStart;
-    if (start == null) return;
-    final finish = cancel ? widget.onCancel : widget.onStop;
-    try {
-      await start;
-      if (!cancel) unawaited(HapticFeedback.lightImpact());
-      await finish();
-    } finally {
-      _holdStart = null;
-    }
-  }
-
+  /// Bấm khi đang thu → lưu; bấm khi chưa thu → bắt đầu. Lần bấm thứ hai
+  /// trong lúc micro đang bật bị bỏ qua để không vừa bật vừa tắt.
   Future<void> _activate() async {
-    if (_activating || _holdStart != null) return;
+    if (_activating) return;
     _activating = true;
+    final recording = widget.isRecording;
+    unawaited(recording
+        ? HapticFeedback.lightImpact()
+        : HapticFeedback.mediumImpact());
     try {
-      if (widget.isRecording) {
+      if (recording) {
         await widget.onStop();
       } else {
         await widget.onStart();
       }
+    } catch (_) {
+      // Lỗi bật/lưu do FocusProvider báo; nút vẫn bấm lại được.
     } finally {
       _activating = false;
     }
@@ -431,62 +425,80 @@ class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
         child: Semantics(
           label: isRecording ? 'Lưu ghi âm' : label,
           hint: isRecording
-              ? 'Kết thúc ghi âm và lưu vào hộp nháp'
+              ? 'Kết thúc ghi âm và lưu vào Kho lưu trữ'
               : 'Kích hoạt để bắt đầu ghi âm',
           button: true,
           excludeSemantics: true,
           onTap: _activate,
           child: GestureDetector(
-            onLongPressStart: _startHold,
-            onLongPressEnd: (_) => _finishHold(),
-            onLongPressCancel: () => _finishHold(cancel: true),
+            behavior: HitTestBehavior.opaque,
+            onTap: _activate,
             child: widget.minimal
-                ? Tooltip(
-                    message:
-                        isRecording ? 'Thả tay để lưu' : 'Nhấn giữ để cất suy nghĩ',
-                    child: RepaintBoundary(
-                      child: AnimatedScale(
-                        scale: isRecording && !reducedMotion ? 1.06 : 1.0,
-                        duration: reducedMotion
-                            ? Duration.zero
-                            : const Duration(milliseconds: 140),
-                        curve: Curves.easeOutCubic,
-                        child: AnimatedContainer(
-                          duration: reducedMotion
-                              ? Duration.zero
-                              : const Duration(milliseconds: 160),
-                          width: 56,
-                          height: 56,
-                          decoration: BoxDecoration(
-                            color: isRecording
-                                ? palette.amber
-                                : palette.surface,
-                            shape: BoxShape.circle,
-                            border: (_showFocus ||
-                                    isRecording ||
-                                    MediaQuery.highContrastOf(context))
-                                ? Border.all(
-                                    color: _showFocus
-                                        ? palette.onSurface
-                                        : isRecording
-                                            ? palette.amber
-                                            : palette.controlOutline,
-                                    width: _showFocus ? 2.5 : 1.5,
-                                  )
-                                : null,
-                          ),
-                          child: Icon(
-                            isRecording
-                                ? Icons.graphic_eq_rounded
-                                : Icons.mic_none_rounded,
-                            size: 24,
-                            color: isRecording
-                                ? MelbelColors.kOnBrandHoney
-                                : palette.onSurfaceVariant,
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Tooltip(
+                        triggerMode: TooltipTriggerMode.manual,
+                        message: isRecording
+                            ? 'Bấm để lưu'
+                            : 'Bấm để cất suy nghĩ',
+                        child: RepaintBoundary(
+                          child: AnimatedScale(
+                            scale: isRecording && !reducedMotion ? 1.06 : 1.0,
+                            duration: reducedMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 140),
+                            curve: Curves.easeOutCubic,
+                            child: AnimatedContainer(
+                              duration: reducedMotion
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 160),
+                              width: 56,
+                              height: 56,
+                              decoration: BoxDecoration(
+                                color: isRecording
+                                    ? palette.amber
+                                    : palette.surface,
+                                shape: BoxShape.circle,
+                                border: (_showFocus ||
+                                        isRecording ||
+                                        MediaQuery.highContrastOf(context))
+                                    ? Border.all(
+                                        color: _showFocus
+                                            ? palette.onSurface
+                                            : isRecording
+                                                ? palette.amber
+                                                : palette.controlOutline,
+                                        width: _showFocus ? 2.5 : 1.5,
+                                      )
+                                    : null,
+                              ),
+                              child: Icon(
+                                isRecording
+                                    ? Icons.graphic_eq_rounded
+                                    : Icons.mic_none_rounded,
+                                size: 24,
+                                color: isRecording
+                                    ? MelbelColors.kOnBrandHoney
+                                    : palette.onSurfaceVariant,
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ),
+                      if (isRecording) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          'Đang thu · im 4 giây tự lưu',
+                          key: const ValueKey('focus-record-status'),
+                          textAlign: TextAlign.center,
+                          style: text.labelSmall?.copyWith(
+                            color: palette.amberInk,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ],
                   )
                 : Column(
                     mainAxisSize: MainAxisSize.min,
@@ -547,8 +559,8 @@ class _FocusHoldToRecordState extends State<FocusHoldToRecord> {
                                 ? 'Nhấn Enter để lưu'
                                 : 'Nhấn Enter để nói')
                             : (isRecording
-                                ? 'Thả tay để lưu'
-                                : 'Nhấn giữ để nói'),
+                                ? 'Im 4 giây tự lưu · bấm để lưu ngay'
+                                : 'Bấm để nói'),
                         style: text.bodySmall?.copyWith(
                           color: palette.onSurfaceVariant,
                         ),
@@ -569,6 +581,7 @@ class FocusThoughtTile extends StatelessWidget {
     required this.onPlay,
     required this.onDelete,
     this.onConvert,
+    this.onTranscribe,
     super.key,
   });
 
@@ -577,6 +590,7 @@ class FocusThoughtTile extends StatelessWidget {
   final VoidCallback? onPlay;
   final VoidCallback onDelete;
   final VoidCallback? onConvert;
+  final VoidCallback? onTranscribe;
 
   @override
   Widget build(BuildContext context) {
@@ -590,167 +604,187 @@ class FocusThoughtTile extends StatelessWidget {
         ? formatFocusClock(created)
         : formatFocusThoughtTime(created, now: now);
 
-    final (badgeBg, badgeFg, ribbonColor) =
-        switch (thought.id.hashCode.abs() % 4) {
-      0 => (
-          palette.sageSoft,
-          palette.accentInk,
-          palette.sage,
-        ),
-      1 => (
-          palette.amberSoft,
-          palette.amberInk,
-          palette.amber,
-        ),
-      2 => (
-          Color.lerp(palette.sageSoft, palette.amberSoft, 0.35)!,
-          palette.accentInk,
-          palette.sage.withValues(alpha: 0.85),
-        ),
-      _ => (
-          Color.lerp(palette.amberSoft, palette.sageSoft, 0.25)!,
-          palette.amberInk,
-          palette.amber.withValues(alpha: 0.9),
-        ),
-    };
-    const noteIcon = Icons.lightbulb_outline_rounded;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final goldTint =
+        isDark ? palette.amberSoft : const Color(0xFFFFF0C6);
+    final goldInk =
+        isDark ? palette.amberInk : const Color(0xFF8A650A);
+    final lilacTint =
+        isDark ? palette.sageSoft : const Color(0xFFF0DEFC);
+    final lilacInk =
+        isDark ? palette.accentInk : const Color(0xFF7040B5);
+    final (badgeBg, badgeFg) = thought.isAudio
+        ? (lilacTint, lilacInk)
+        : (goldTint, goldInk);
+    const noteIcon = Icons.inbox_outlined;
 
-    return MelbelCard(
-      flatSpecShadow: true,
-      color: palette.surface,
-      borderRadius: 18,
-      padding: EdgeInsets.zero,
-      child: IntrinsicHeight(
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: MelbelCalmSurface.hairline(isDark),
+            width: 1,
+          ),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(2, 13, 0, 13),
         child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 4.5,
-              color: hasAudio ? palette.sage : ribbonColor,
-            ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (hasAudio)
-                      IconButton(
-                        tooltip: isPlaying ? 'Dừng phát' : 'Phát ghi âm',
-                        constraints:
-                            const BoxConstraints(minWidth: 48, minHeight: 48),
-                        padding: EdgeInsets.zero,
-                        onPressed: onPlay,
-                        color: palette.sage,
-                        icon: Container(
-                          width: 42,
-                          height: 42,
-                          decoration: BoxDecoration(
-                            color: palette.sageSoft,
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Icon(
-                            isPlaying
-                                ? Icons.stop_rounded
-                                : Icons.play_arrow_rounded,
-                            size: 22,
-                            color: palette.accentInk,
-                          ),
-                        ),
-                      )
-                    else
-                      Container(
-                        width: 42,
-                        height: 42,
-                        decoration: BoxDecoration(
-                          color: badgeBg,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        alignment: Alignment.center,
-                        child: Icon(
-                          noteIcon,
-                          size: 21,
-                          color: badgeFg,
-                        ),
-                      ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            thought.text ?? 'Ghi âm suy nghĩ',
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                            style: text.titleSmall?.copyWith(
-                              fontSize: 16.5,
-                              height: 1.32,
-                              fontWeight: FontWeight.w700,
-                              color: palette.onSurface,
-                            ),
-                          ),
-                          const SizedBox(height: 5),
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.schedule_rounded,
-                                size: 15,
-                                color: palette.onSurfaceVariant,
-                              ),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: Text(
-                                  timeLabel,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: text.labelMedium?.copyWith(
-                                    fontSize: 15,
-                                    color: palette.onSurfaceVariant,
-                                    fontWeight: FontWeight.w600,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (onConvert != null) ...[
-                            const SizedBox(height: 8),
-                            Material(
-                              color: badgeBg,
-                              shape: StadiumBorder(
-                                side: MediaQuery.highContrastOf(context)
-                                    ? BorderSide(
-                                        color: context.melbel.controlOutline,
-                                        width: 1.5,
-                                      )
-                                    : BorderSide.none,
-                              ),
-                              clipBehavior: Clip.antiAlias,
-                              child: InkWell(
-                                onTap: onConvert,
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 6,
-                                  ),
-                                  child: Text(
-                                    'Tạo công việc →',
-                                    style: text.labelMedium?.copyWith(
-                                      fontSize: 15,
-                                      color: badgeFg,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
+            if (hasAudio)
+              Tooltip(
+                message: isPlaying ? 'Dừng phát' : 'Phát ghi âm',
+                child: Semantics(
+                  button: true,
+                  label: isPlaying ? 'Dừng phát' : 'Phát ghi âm',
+                  excludeSemantics: true,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onPlay,
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Center(
+                        child: Material(
+                          color: palette.sageSoft,
+                          shape: const CircleBorder(),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: onPlay,
+                            child: SizedBox(
+                              width: 38,
+                              height: 38,
+                              child: Center(
+                                child: Icon(
+                                  isPlaying
+                                      ? Icons.stop_rounded
+                                      : Icons.play_arrow_rounded,
+                                  size: 21,
+                                  color: palette.accentInk,
                                 ),
                               ),
                             ),
-                          ],
-                        ],
+                          ),
+                        ),
                       ),
                     ),
+                  ),
+                ),
+              )
+            else
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  noteIcon,
+                  size: 20,
+                  color: badgeFg,
+                ),
+              ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    thought.text ?? 'Ghi âm suy nghĩ',
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.titleSmall?.copyWith(
+                      fontSize: 16.5,
+                      height: 1.24,
+                      fontWeight: FontWeight.w700,
+                      color: palette.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.schedule_rounded,
+                        size: 14,
+                        color: palette.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          timeLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.labelMedium?.copyWith(
+                            fontSize: 14,
+                            color: palette.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [
+                              FontFeature.tabularFigures(),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  // #91: phạm vi lưu thực tế của mục này (chữ đồng bộ / ghi âm
+                  // chỉ trên máy), không kèm icon.
+                  Text(
+                    thought.storageLabel,
+                    key: ValueKey('thought-storage-${thought.id}'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.labelMedium?.copyWith(
+                      fontSize: 13,
+                      color: palette.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (onConvert != null) ...[
+                    const SizedBox(height: 6),
+                    Material(
+                      color: badgeBg,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                        side: MediaQuery.highContrastOf(context)
+                            ? BorderSide(
+                                color: context.melbel.controlOutline,
+                                width: 1.5,
+                              )
+                            : BorderSide.none,
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: onTranscribe ?? onConvert,
+                        child: Container(
+                          constraints: const BoxConstraints(minHeight: 48),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 13,
+                            vertical: 12,
+                          ),
+                          child: Text(
+                            onTranscribe == null
+                                ? 'Tạo công việc →'
+                                : 'Gửi ghi âm để chuyển thành chữ →',
+                            textAlign: TextAlign.center,
+                            style: text.labelMedium?.copyWith(
+                              fontSize: 14,
+                              color: badgeFg,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
                     PopupMenuButton<String>(
                       tooltip: 'Tùy chọn ghi chú',
                       padding: EdgeInsets.zero,
@@ -769,13 +803,17 @@ class FocusThoughtTile extends StatelessWidget {
                       },
                       itemBuilder: (_) => [
                         if (onConvert != null)
-                          const PopupMenuItem<String>(
+                          PopupMenuItem<String>(
                             value: 'convert',
                             child: Row(
                               children: [
-                                Icon(Icons.playlist_add_rounded, size: 18),
-                                SizedBox(width: 8),
-                                Text('Tạo việc từ suy nghĩ'),
+                                const Icon(Icons.playlist_add_rounded, size: 18),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: Text(onTranscribe == null
+                                      ? 'Tạo việc từ suy nghĩ'
+                                      : 'Tự nhập công việc'),
+                                ),
                               ],
                             ),
                           ),
@@ -792,10 +830,6 @@ class FocusThoughtTile extends StatelessWidget {
                       ],
                     ),
                   ],
-                ),
-              ),
-            ),
-          ],
         ),
       ),
     );
@@ -847,6 +881,8 @@ class FocusInfoCard extends StatelessWidget {
 
     return MelbelCard(
       tone: tone,
+      elevated: false,
+      flatSpecShadow: false,
       child: Row(
         crossAxisAlignment:
             hasSubtitle ? CrossAxisAlignment.start : CrossAxisAlignment.center,
@@ -976,15 +1012,12 @@ class FocusLaunchpadHero extends StatelessWidget {
         session.taskTitle != 'Phiên tập trung';
     final cushionColor =
         isDark ? const Color(0xFF47376B) : const Color(0xFFD0B8F5);
-    final cushionLip =
-        isDark ? const Color(0xFF33264F) : const Color(0xFFB597EA);
 
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       decoration: BoxDecoration(
-        color: MelbelFinchColors.surface(isDark),
+        color: MelbelCalmSurface.warmCard(isDark),
         borderRadius: BorderRadius.circular(20),
-        boxShadow: highContrast ? const [] : MelbelFinchColors.specShadow(),
         border: highContrast
             ? Border.all(color: palette.controlOutline, width: 1.5)
             : null,
@@ -1006,7 +1039,7 @@ class FocusLaunchpadHero extends StatelessWidget {
               else if (mode == FocusLaunchpadMode.ready)
                 const MelbelStatusPill(
                   label: 'Sẵn sàng',
-                  icon: Icons.bolt_rounded,
+                  icon: Icons.play_circle_outline_rounded,
                   tone: MelbelCardTone.sage,
                 )
               else
@@ -1016,16 +1049,10 @@ class FocusLaunchpadHero extends StatelessWidget {
                   tone: MelbelCardTone.amber,
                 ),
               MelbelStatusPill(
-                label: 'Tập trung ${focusMinutes(session.workSeconds)}p',
+                label: '${focusMinutes(session.plannedDurationSeconds)} phút',
                 icon: Icons.timer_outlined,
                 tone: MelbelCardTone.sage,
               ),
-              if (session.restSeconds > 0)
-                MelbelStatusPill(
-                  label: 'Nghỉ ${(session.restSeconds / 60).round()}p',
-                  icon: Icons.local_cafe_outlined,
-                  tone: MelbelCardTone.amber,
-                ),
               if (supportsDnd)
                 _DndTogglePill(
                   granted: dndPermission,
@@ -1043,7 +1070,7 @@ class FocusLaunchpadHero extends StatelessWidget {
                 alignment: Alignment.topCenter,
                 children: [
                   MelbelFocusTimerRing(
-                    timeText: formatFocusTimer(session.workSeconds),
+                    timeText: formatFocusTimer(session.plannedDurationSeconds),
                     progress: 1.0,
                     subtitle: 'Kết thúc ${formatFocusClock(projectedEnd)}',
                     isBreak: isLate,
@@ -1057,13 +1084,6 @@ class FocusLaunchpadHero extends StatelessWidget {
                       decoration: BoxDecoration(
                         color: cushionColor,
                         borderRadius: BorderRadius.circular(999),
-                        boxShadow: [
-                          BoxShadow(
-                            color: cushionLip,
-                            blurRadius: 0,
-                            offset: const Offset(0, 2.5),
-                          ),
-                        ],
                       ),
                     ),
                   ),
@@ -1088,6 +1108,7 @@ class FocusLaunchpadHero extends StatelessWidget {
                       pose: MelbelPose.perched,
                       width: 74,
                       height: 58,
+                      interactive: false,
                       showBackdrop: false,
                       expression: CatExpression.neutral,
                     ),
@@ -1254,7 +1275,7 @@ class FocusWarmupActionCard extends StatelessWidget {
             ),
             alignment: Alignment.center,
             child: const Icon(
-              Icons.bolt_rounded,
+              Icons.timer_outlined,
               color: MelbelColors.kOnBrandHoney,
               size: 18,
             ),
@@ -1336,6 +1357,7 @@ class FocusWarmupDeck extends StatelessWidget {
               const MelbelMascot(
                   width: 72,
                   height: 64,
+                  interactive: false,
                   expression: CatExpression.happy,
                   showBackdrop: false),
               const SizedBox(width: 12),
@@ -1381,35 +1403,15 @@ class FocusLockScreenPreviewCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
 
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(32),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF171226).withValues(alpha: 0.24),
-            blurRadius: 22,
-            offset: const Offset(0, 10),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(32),
-        child: Container(
-          width: double.infinity,
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                Color(0xFF171226),
-                Color(0xFF2B2049),
-                Color(0xFF3E2D66),
-              ],
-            ),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
-            borderRadius: BorderRadius.circular(32),
-          ),
-          child: Stack(
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(24),
+      child: Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: const Color(0xFF2B2139),
+          borderRadius: BorderRadius.circular(24),
+        ),
+        child: Stack(
             children: [
               const Positioned.fill(
                 child: RepaintBoundary(
@@ -1482,7 +1484,7 @@ class FocusLockScreenPreviewCard extends StatelessWidget {
                               const MelbelMascot(
                                 width: 28,
                                 height: 24,
-                                interactive: true,
+                                interactive: false,
                                 showBackdrop: false,
                               ),
                               const SizedBox(width: 8),
@@ -1560,7 +1562,7 @@ class FocusLockScreenPreviewCard extends StatelessWidget {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   const Icon(
-                                    Icons.bolt_rounded,
+                                    Icons.timer_outlined,
                                     size: 15,
                                     color: Color(0xFFFFD670),
                                   ),
@@ -1606,8 +1608,7 @@ class FocusLockScreenPreviewCard extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
+      );
   }
 
   static Widget _lockShortcutBadge(IconData icon) => Container(
@@ -1628,29 +1629,19 @@ class _LockScreenAuroraPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final topRightCenter = Offset(size.width * 0.85, size.height * 0.14);
-    final topRightRadius = size.width * 0.48;
+    final topRightRadius = size.width * 0.36;
     canvas.drawCircle(
       topRightCenter,
       topRightRadius,
-      Paint()
-        ..shader = const RadialGradient(
-          colors: [Color(0x38A78BFA), Colors.transparent],
-        ).createShader(
-          Rect.fromCircle(center: topRightCenter, radius: topRightRadius),
-        ),
+      Paint()..color = const Color(0x1AA78BFA),
     );
 
     final bottomLeftCenter = Offset(size.width * 0.14, size.height * 0.86);
-    final bottomLeftRadius = size.width * 0.44;
+    final bottomLeftRadius = size.width * 0.32;
     canvas.drawCircle(
       bottomLeftCenter,
       bottomLeftRadius,
-      Paint()
-        ..shader = const RadialGradient(
-          colors: [Color(0x2EF5B942), Colors.transparent],
-        ).createShader(
-          Rect.fromCircle(center: bottomLeftCenter, radius: bottomLeftRadius),
-        ),
+      Paint()..color = const Color(0x16F5B942),
     );
 
     const stars = [

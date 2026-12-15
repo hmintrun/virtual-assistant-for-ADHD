@@ -27,6 +27,22 @@ class _CalendarClient extends ApiClient {
 }
 
 void main() {
+  testWidgets('calendar selects a previous year and loads that month',
+      (tester) async {
+    final client = _CalendarClient(false);
+    final now = DateTime.now();
+    await tester.pumpWidget(MaterialApp(home: CalendarScreen(client: client)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tháng ${now.month}, ${now.year}'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chọn năm'), findsOneWidget);
+    await tester.tap(find.text('${now.year - 1}').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Tháng ${now.month}, ${now.year - 1}'), findsOneWidget);
+    expect(client.requestedMonths.last, DateTime(now.year - 1, now.month));
+    expect(tester.takeException(), isNull);
+  });
+
   for (final unavailable in [false, true]) {
     testWidgets('return to today opens its agenda (unavailable=$unavailable)',
         (tester) async {
@@ -73,7 +89,8 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('tapping a calendar day pets peeking Melbel with meo~ reaction',
+  testWidgets(
+      'tapping a calendar day opens day sheet while keeping Calendar Melbel static',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
       theme: MelbelTheme.themeFor(isDark: false),
@@ -81,17 +98,9 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    AnimatedOpacity reactionOpacity() => tester.widget<AnimatedOpacity>(
-          find.ancestor(
-            of: find.descendant(
-              of: find.byType(MelbelMascot),
-              matching: find.text('meo~'),
-            ),
-            matching: find.byType(AnimatedOpacity),
-          ),
-        );
-
-    expect(reactionOpacity().opacity, 0.0);
+    expect(tester.widget<MelbelMascot>(find.byType(MelbelMascot)).interactive,
+        isFalse);
+    expect(find.text('meo~'), findsNothing);
 
     await tester.tap(
       find.descendant(
@@ -102,10 +111,40 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 220));
 
-    expect(reactionOpacity().opacity, 1.0);
+    expect(find.text('meo~'), findsNothing);
     expect(find.text('Thêm việc ngày này'), findsOneWidget);
 
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  test('defaultDeadlineForDay handles before-18:00, late-evening, past, and future days', () {
+    final morningNow = DateTime(2026, 12, 11, 10, 0);
+    expect(
+      CalendarScreen.defaultDeadlineForDay(DateTime(2026, 12, 11), now: morningNow),
+      DateTime(2026, 12, 11, 18, 0),
+    );
+
+    final lateNow = DateTime(2026, 12, 11, 22, 15);
+    expect(
+      CalendarScreen.defaultDeadlineForDay(DateTime(2026, 12, 11), now: lateNow),
+      DateTime(2026, 12, 11, 23, 30),
+    );
+
+    final veryLateNow = DateTime(2026, 12, 11, 23, 40);
+    expect(
+      CalendarScreen.defaultDeadlineForDay(DateTime(2026, 12, 11), now: veryLateNow),
+      isNull,
+    );
+
+    expect(
+      CalendarScreen.defaultDeadlineForDay(DateTime(2026, 12, 12), now: lateNow),
+      DateTime(2026, 12, 12, 18, 0),
+    );
+
+    expect(
+      CalendarScreen.defaultDeadlineForDay(DateTime(2026, 12, 10), now: lateNow),
+      isNull,
+    );
   });
 }

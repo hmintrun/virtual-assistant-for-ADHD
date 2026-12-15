@@ -170,9 +170,7 @@ class _OwnerAppState extends State<_OwnerApp> {
   Future<FocusProvider> _createFocusProvider() async {
     void onFocusRecorded(int seconds) {
       unawaited(
-        _streakProvider
-            .recordFocusActivity(seconds: seconds)
-            .then((_) => _streakProvider.syncFromBackend()),
+        _streakProvider.recordFocusActivityFromSession(seconds: seconds),
       );
     }
 
@@ -248,7 +246,7 @@ class _OwnerAppState extends State<_OwnerApp> {
                         const MelbelMascot(
                           width: 72,
                           height: 60,
-                          interactive: true,
+                          interactive: false,
                         ),
                         const SizedBox(height: 14),
                         Text(
@@ -281,7 +279,7 @@ class _OwnerAppState extends State<_OwnerApp> {
           if (!_restoreStarted) {
             _restoreStarted = true;
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) unawaited(focus.restore());
+              if (mounted) unawaited(focus.restore(recoverRemoteActiveRun: true));
             });
           }
           return MultiProvider(
@@ -311,10 +309,22 @@ class ProPlanApp extends StatefulWidget {
     super.key,
     required this.signedIn,
     this.onboardingRequired = false,
+    this.scheduleService,
+    this.notificationTapStream,
+    this.launchPayloadLoader,
+    this.enableNotificationHandling,
+    this.homeBuilder,
+    this.focusScreenBuilder,
   });
 
   final bool signedIn;
   final bool onboardingRequired;
+  final ScheduleService? scheduleService;
+  final Stream<String>? notificationTapStream;
+  final Future<String?> Function()? launchPayloadLoader;
+  final bool? enableNotificationHandling;
+  final WidgetBuilder? homeBuilder;
+  final WidgetBuilder? focusScreenBuilder;
 
   @override
   State<ProPlanApp> createState() => _ProPlanAppState();
@@ -322,22 +332,38 @@ class ProPlanApp extends StatefulWidget {
 
 class _ProPlanAppState extends State<ProPlanApp> {
   final _navigatorKey = GlobalKey<NavigatorState>();
+  final _scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
   bool _reauthAccountOpen = false;
   StreamSubscription<String>? _notificationTapSub;
   bool _handlingNotificationNav = false;
+  String? _lastHandledLaunchPayload;
 
   @override
   void initState() {
     super.initState();
-    if (widget.signedIn &&
-        !kIsWeb &&
-        defaultTargetPlatform == TargetPlatform.android) {
-      _notificationTapSub = AlarmService.instance.notificationTaps.listen(
-        _handleNotificationPayload,
-      );
+    final enableNotifications = widget.enableNotificationHandling ??
+        (widget.signedIn &&
+            !kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.android);
+    if (enableNotifications) {
+      _notificationTapSub =
+          (widget.notificationTapStream ?? AlarmService.instance.notificationTaps)
+              .listen((payload) {
+        if (_lastHandledLaunchPayload == payload) {
+          _lastHandledLaunchPayload = null;
+          return;
+        }
+        unawaited(_handleNotificationPayload(payload));
+      });
       WidgetsBinding.instance.addPostFrameCallback((_) async {
-        final payload = await AlarmService.instance.launchPayload();
-        if (mounted) await _handleNotificationPayload(payload);
+        final loader =
+            widget.launchPayloadLoader ?? AlarmService.instance.launchPayload;
+        final payload = await loader();
+        if (!mounted || payload == null) {
+          return;
+        }
+        _lastHandledLaunchPayload = payload;
+        await _handleNotificationPayload(payload);
       });
     }
   }
@@ -349,24 +375,30 @@ class _ProPlanAppState extends State<ProPlanApp> {
   }
 
   Future<void> _handleNotificationPayload(String? payload) async {
-    if (!mounted || payload == null || _handlingNotificationNav) return;
+    if (!mounted || payload == null || _handlingNotificationNav) {
+      return;
+    }
     if (AlarmService.focusEndRunId(payload) != null) {
       _openFocusFromEndAlarm();
       return;
     }
-    if (!payload.startsWith(AlarmService.preSessionPayloadPrefix)) return;
-    final sessionId =
-        payload.substring(AlarmService.preSessionPayloadPrefix.length).trim();
-    if (sessionId.isEmpty) return;
+    final tap = AlarmService.parsePreSessionPayload(payload);
+    if (tap == null) {
+      return;
+    }
     final nav = _navigatorKey.currentState;
     final navContext = _navigatorKey.currentContext;
-    if (nav == null || navContext == null) return;
+    if (nav == null || navContext == null) {
+      return;
+    }
     _handlingNotificationNav = true;
     try {
       final focus = navContext.read<FocusProvider>();
+      unawaited(focus.acknowledgeReminderTap(tap));
       if (!focus.isActiveRun && !focus.hasUnfinishedServerRun) {
         final now = DateTime.now();
-        final rows = await ScheduleService(ApiClient()).loadSessions(
+        final schedule = widget.scheduleService ?? ScheduleService(ApiClient());
+        final rows = await schedule.loadSessions(
           DateTime(now.year, now.month, now.day)
               .subtract(const Duration(days: 1)),
           now.add(const Duration(days: 14)),
@@ -374,17 +406,23 @@ class _ProPlanAppState extends State<ProPlanApp> {
         );
         Map<String, dynamic>? matched;
         for (final row in rows) {
-          if (row['session_id'] == sessionId) {
+          if (row['session_id'] == tap.sessionId) {
             matched = row;
             break;
           }
         }
-        if (matched == null || !mounted) return;
-        await focus.startSession(FocusSessionInfo.fromJson(matched));
+        if (matched == null || !mounted) {
+          return;
+        }
+        await focus.previewSession(FocusSessionInfo.fromJson(matched));
       }
-      if (!mounted) return;
+      if (!mounted) {
+        return;
+      }
+      final builder =
+          widget.focusScreenBuilder ?? (_) => const FocusScreen();
       await nav.push(
-        MaterialPageRoute<void>(builder: (_) => const FocusScreen()),
+        MaterialPageRoute<void>(builder: builder),
       );
     } catch (_) {
       // Giữ nguyên màn hiện tại nếu mạng lỗi hoặc phiên không còn.
@@ -425,6 +463,12 @@ class _ProPlanAppState extends State<ProPlanApp> {
         signedIn && (context.watch<AuthService?>()?.needsSignIn ?? false);
     return MaterialApp(
       navigatorKey: _navigatorKey,
+      scaffoldMessengerKey: _scaffoldMessengerKey,
+      navigatorObservers: [
+        MelbelSnackBarDismissObserver(
+          scaffoldMessengerKey: _scaffoldMessengerKey,
+        ),
+      ],
       title: 'ProPlan VA',
       locale: const Locale('vi'),
       supportedLocales: const [Locale('vi')],
@@ -542,7 +586,9 @@ class _ProPlanAppState extends State<ProPlanApp> {
       home: signedIn
           ? widget.onboardingRequired
               ? const SetupFlowScreen()
-              : const MainShellScreen()
+              : (widget.homeBuilder != null
+                  ? Builder(builder: widget.homeBuilder!)
+                  : const MainShellScreen())
           : const LoginScreen(),
     );
   }

@@ -9,6 +9,7 @@ class OutboxEventType {
   static const String thoughtDelete = 'thought_delete';
   static const String runEventBatch = 'run_event_batch';
   static const String actualCorrection = 'actual_correction';
+  static const String reminderReceipt = 'reminder_receipt';
 }
 
 /// Trạng thái xử lý của một bản ghi outbox trong SQLite.

@@ -1,15 +1,24 @@
 // Service điều khiển Không làm phiền (flutter_dnd) và kiểm tra quyền DND.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_dnd/flutter_dnd.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'lock_screen_service.dart';
+
 /// Bật DND khi vào phiên Focus (UF3), trả lại ĐÚNG trạng thái cũ khi kết thúc.
 ///
 /// Chỉ khôi phục phần chính app đã bật (owner = `runId`), không đè lựa chọn
 /// của người dùng. Snapshot được lưu xuống máy để vẫn khôi phục được khi
 /// Android kill app giữa phiên.
+/// Loại âm thanh được đi qua DND của phiên (Android 15+).
+const int focusDndPriorityCategories = FlutterDnd.PRIORITY_CATEGORY_CALLS |
+    FlutterDnd.PRIORITY_CATEGORY_REPEAT_CALLERS |
+    FlutterDnd.PRIORITY_CATEGORY_ALARMS |
+    FlutterDnd.PRIORITY_CATEGORY_MEDIA;
+
 class DndService {
   DndService._();
   static final DndService instance = DndService._();
@@ -20,6 +29,14 @@ class DndService {
   /// lặp lại) đi qua → an toàn khi khẩn cấp. Chuông hết phiên phát theo
   /// USAGE_ALARM nên vẫn kêu.
   static const int _focusFilter = FlutterDnd.INTERRUPTION_FILTER_PRIORITY;
+
+  Future<SharedPreferences> _freshPrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    try {
+      await prefs.reload();
+    } catch (_) {}
+    return prefs;
+  }
 
   Future<bool> get hasPermission async {
     try {
@@ -38,7 +55,10 @@ class DndService {
     }
   }
 
-  void openPermissionSettings() => FlutterDnd.gotoPolicySettings();
+  void openPermissionSettings() {
+    unawaited(LockScreenService.instance.stopFocusPinning());
+    FlutterDnd.gotoPolicySettings();
+  }
 
   /// Bật DND cho phiên `runId`. Trả về true nếu CHÍNH APP vừa bật (app là owner).
   ///
@@ -55,10 +75,10 @@ class DndService {
       // cả cuộc gọi). Nhóm chốt: cho MỌI cuộc gọi + báo thức đi qua, chỉ chặn
       // thông báo/tin nhắn. Dưới Android 15 lệnh này không làm gì (giữ nguyên
       // chính sách DND của user).
+      // #200: cho cả kênh media đi qua, vì giọng Melbel phát trên kênh media.
+      // Nếu chặn, Melbel bị tắt tiếng ở màn check-in (DND vẫn giữ lúc hỏi).
       await FlutterDnd.setAppNotificationPolicy(
-        priorityCategories: FlutterDnd.PRIORITY_CATEGORY_CALLS |
-            FlutterDnd.PRIORITY_CATEGORY_REPEAT_CALLERS |
-            FlutterDnd.PRIORITY_CATEGORY_ALARMS,
+        priorityCategories: focusDndPriorityCategories,
         priorityCallSenders: FlutterDnd.PRIORITY_SENDERS_ANY,
       );
       final ok = await FlutterDnd.setInterruptionFilter(_focusFilter) ?? false;
@@ -78,7 +98,7 @@ class DndService {
   /// Trả lại DND khi phiên `runId` kết thúc. Gọi nhiều lần vẫn an toàn
   /// (idempotent): lần sau không còn snapshot nên thoát ngay.
   Future<String> restore({required String runId}) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _freshPrefs();
     final raw = prefs.getString(_snapshotKey);
     if (raw == null) return 'not_needed'; // app không bật gì → không đụng
     final snapshot = jsonDecode(raw) as Map<String, dynamic>;
@@ -115,7 +135,7 @@ class DndService {
     required String fromRunId,
     required String toRunId,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _freshPrefs();
     final raw = prefs.getString(_snapshotKey);
     if (raw == null) return false;
     final snapshot = jsonDecode(raw) as Map<String, dynamic>;
@@ -139,7 +159,7 @@ class DndService {
   /// `runId` của phiên đang giữ DND (nếu có). Dùng khi mở lại app sau khi bị
   /// kill để biết còn DND nào cần trả lại.
   Future<String?> pendingOwnerRunId() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _freshPrefs();
     final raw = prefs.getString(_snapshotKey);
     if (raw == null) return null;
     return (jsonDecode(raw) as Map<String, dynamic>)['run_id'] as String?;

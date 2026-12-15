@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -58,11 +60,21 @@ enum FocusStage {
   active,
   breakTime,
   recovery,
+
+  /// Giữ lại chỉ để đọc snapshot cũ đã lưu trên máy; không còn được đặt mới.
+  /// Cất suy nghĩ giờ giữ nguyên màn tập trung và báo bằng SnackBar (#87).
   thoughtSaved,
   saveFailed,
   textFallback,
   ended,
 }
+
+/// Trạng thái nút ghi âm trực tiếp trong Hộp suy nghĩ (#92, ngoài phiên).
+///
+/// `starting`: đang chờ micro khởi động (xin quyền, mở phần cứng) — chặn bấm
+/// đúp và cho phép hủy trước khi thu thật. `cancelling`: đang hủy — chặn Dừng
+/// hoặc hết giờ im lặng chạy chồng lên.
+enum InboxRecordingState { idle, starting, recording, saving, cancelling }
 
 class ThoughtRecord {
   const ThoughtRecord({
@@ -86,6 +98,17 @@ class ThoughtRecord {
   String get id => clientThoughtId;
   String? get text => textContent;
   String? get audioPath => localAudioPath;
+
+  bool get isAudio => inputType == 'audio';
+
+  /// Có bằng chứng server đã nhận bản ghi: hết cờ chờ và đã có ID server.
+  bool get isSyncedToAccount => !isPendingSync && serverThoughtId != null;
+
+  /// Đồng bộ ghi chú không gửi tệp ghi âm. Chỉ gửi khi người dùng chọn STT.
+  String get storageLabel {
+    if (isAudio) return 'Ghi âm đã được lưu vào máy';
+    return isSyncedToAccount ? 'Đã đồng bộ' : 'Đang chờ đồng bộ';
+  }
 
   final String clientThoughtId;
   final DateTime createdAt;
@@ -233,9 +256,15 @@ class FocusProvider extends ChangeNotifier {
     this.microTaskTimer.onElapsed = _onMicroTaskElapsed;
     this.microTaskTimer.addListener(_onTimerChanged);
     _recordingStopped = (recording) {
+      if (_inboxRecordingState != InboxRecordingState.idle) {
+        return;
+      }
       unawaited(_onAutoRecordingSaved(recording));
     };
     _recordingFailedCallback = (error) {
+      if (_inboxRecordingState != InboxRecordingState.idle) {
+        return;
+      }
       _isRecording = false;
       _lastError = error.message;
       _lastRecorderErrorCode = error.errorCode;
@@ -296,6 +325,7 @@ class FocusProvider extends ChangeNotifier {
         provider._onStreakInvalidated?.call();
       }
     };
+    worker.startListening();
     unawaited(() async {
       try {
         await outboxRepo.pruneSynced();
@@ -332,6 +362,11 @@ class FocusProvider extends ChangeNotifier {
   late final DeviceTelemetryService _telemetryService;
   final List<ThoughtRecord> _thoughts = [];
   List<Map<String, dynamic>> _upcomingReminders = const [];
+  final Set<String> _sentReminderReceiptKeys = <String>{};
+  final Set<String> _inFlightReminderReceiptKeys = <String>{};
+
+  String get _pendingReminderReceiptsKey =>
+      'proplan.uf3.pending_reminder_receipts.v1.$_ownerId';
 
   bool get hasVoicePlayback => _voicePlayback != null;
   VoicePlaybackService get voicePlayback => _voicePlayback ??= VoicePlaybackService(
@@ -409,6 +444,7 @@ class FocusProvider extends ChangeNotifier {
       _skipUndoUntil = null;
       _pendingResponse = null;
       _runError = 'Chưa lưu được lựa chọn. Hãy thử lại.';
+      _runErrorCode = 'CHECKIN_SAVE_FAILED';
     } finally {
       _runCommandBusy = false;
       _notify();
@@ -445,13 +481,322 @@ class FocusProvider extends ChangeNotifier {
   }
 
   Map<String, dynamic>? _startRequest;
+  Map<String, dynamic>? _blockingActiveRun;
   bool _runCommandBusy = false;
   String? _runError;
+  String? _runErrorCode;
 
   bool get runCommandBusy => _runCommandBusy;
   String? get runError => _runError;
+  String? get runErrorCode => _runErrorCode;
+  bool get hasBlockingActiveRun => _blockingActiveRun != null;
+  String? get blockingActiveRunTitle {
+    final snapshot = _blockingActiveRun?['settings_snapshot'];
+    final snapSession = snapshot is Map ? snapshot['session'] : null;
+    final title =
+        snapSession is Map ? (snapSession['title'] as String?)?.trim() : null;
+    return (title != null && title.isNotEmpty) ? title : null;
+  }
+
   bool get startRequiresReplan => _runError != null && _startRequiresReplan;
   bool _startRequiresReplan = false;
+
+  void clearRunError({bool notify = true}) {
+    if (_runError == null && _runErrorCode == null && !_startRequiresReplan) {
+      return;
+    }
+    _clearRunError();
+    if (notify) _notify();
+  }
+
+  void _clearRunError({bool clearBlockingRun = false}) {
+    _runError = null;
+    _runErrorCode = null;
+    _startRequiresReplan = false;
+    if (clearBlockingRun) {
+      _blockingActiveRun = null;
+    }
+  }
+
+  String _codeForApiError(ApiException error) =>
+      error.code ??
+      (error.statusCode == null ? 'OFFLINE_SYNC_PENDING' : 'API_ERROR');
+
+  Future<void> _adoptServerDeviceId(Map<String, dynamic> run) async {
+    final serverDeviceId = (run['device_id'] as String?)?.trim();
+    if (serverDeviceId == null || serverDeviceId.isEmpty) return;
+    _deviceId = Future.value(serverDeviceId);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('focus_device_id', serverDeviceId);
+    } catch (_) {}
+  }
+
+  FocusSessionInfo _sessionInfoFromActiveRun(Map<String, dynamic> run) {
+    final now = _clock.now();
+    final sessionId = (run['session_id'] as String?)?.trim() ?? '';
+    final settingsSnapshot = run['settings_snapshot'];
+    final snapSession =
+        settingsSnapshot is Map ? settingsSnapshot['session'] : null;
+    if (snapSession is Map) {
+      final snapMap = Map<String, dynamic>.from(snapSession);
+      if ((snapMap['session_id'] as String?)?.trim().isEmpty ?? true) {
+        snapMap['session_id'] = sessionId;
+      }
+      final startOk = DateTime.tryParse(
+            snapMap['scheduled_start'] as String? ?? '',
+          ) !=
+          null;
+      final endOk = DateTime.tryParse(
+            snapMap['scheduled_end'] as String? ?? '',
+          ) !=
+          null;
+      if (startOk && endOk) {
+        return FocusSessionInfo.fromSessionSnapshot(
+          snapMap,
+          taskId: snapMap['task_id'] as String?,
+          taskTitle: snapMap['task_title'] as String?,
+        );
+      }
+    }
+
+    final startedAt =
+        DateTime.tryParse(run['started_at'] as String? ?? '')?.toLocal() ?? now;
+    final plannedEndsAt =
+        DateTime.tryParse(run['planned_ends_at'] as String? ?? '')?.toLocal() ??
+            startedAt.add(const Duration(minutes: 25));
+    final segments = (run['segments'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((e) => SessionSegmentModel.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+    final workSeconds = segments.where((s) => s.kind == 'work').fold<int>(
+          0,
+          (sum, s) => sum + s.durationSeconds,
+        );
+    final restSeconds = segments.where((s) => s.kind == 'rest').fold<int>(
+          0,
+          (sum, s) => sum + s.durationSeconds,
+        );
+    final totalPlanned = (run['total_planned_seconds'] as num?)?.toInt();
+    return FocusSessionInfo(
+      sessionId: sessionId,
+      taskTitle: 'Phiên tập trung',
+      stepTitle: 'Phiên đang chạy',
+      scheduledStart: startedAt,
+      scheduledEnd: plannedEndsAt,
+      workSeconds: workSeconds > 0 ? workSeconds : (totalPlanned ?? 1500),
+      restSeconds: restSeconds,
+      microTaskText: 'Mở tài liệu cần làm',
+      segments: segments,
+    );
+  }
+
+  Future<bool> _adoptActiveRunData(
+    Map<String, dynamic> activeRunData, {
+    bool preserveCurrentSession = false,
+  }) async {
+    await _adoptServerDeviceId(activeRunData);
+    _serverRun = activeRunData;
+    _startRequest = null;
+    _clearRunError(clearBlockingRun: true);
+    final activeSessionId = activeRunData['session_id'] as String?;
+    if (!preserveCurrentSession ||
+        _session == null ||
+        (activeSessionId != null && _session!.sessionId != activeSessionId)) {
+      _session = _sessionInfoFromActiveRun(activeRunData);
+    }
+    _applyServerRunMetadata(activeRunData);
+    final effective = _session?.effectiveSegments ?? const <SessionSegmentModel>[];
+    if (effective.isNotEmpty) {
+      _segments = effective
+          .where((segment) => segment.durationSeconds > 0)
+          .toList(growable: false);
+    } else {
+      final rawSegments = (activeRunData['segments'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => SessionSegmentModel.fromJson(Map<String, dynamic>.from(e)))
+          .where((segment) => segment.durationSeconds > 0)
+          .toList(growable: false);
+      _segments = rawSegments.isNotEmpty
+          ? rawSegments
+          : [
+              SessionSegmentModel(
+                kind: 'work',
+                durationSeconds: math.max(60, _session?.workSeconds ?? 1500),
+                orderIndex: 0,
+              ),
+            ];
+    }
+    final rawIndex = (activeRunData['segment_index'] as num?)?.toInt() ?? 0;
+    _segmentIndex = _segments.isEmpty
+        ? 0
+        : rawIndex.clamp(0, _segments.length - 1);
+    _actualWorkSeconds =
+        (activeRunData['work_elapsed_seconds'] as num?)?.toInt() ?? 0;
+    final completedWorkBeforeCurrent = _segments
+        .take(_segmentIndex)
+        .where((segment) => segment.kind == 'work')
+        .fold<int>(0, (total, segment) => total + segment.durationSeconds);
+    final activeSegment = currentSegment;
+    final alreadyCounted =
+        (activeSegment != null && activeSegment.kind == 'work')
+            ? (_actualWorkSeconds - completedWorkBeforeCurrent)
+                .clamp(0, activeSegment.durationSeconds)
+            : 0;
+
+    final nowUtc = _clockSync?.nowAdjusted() ?? _clock.now().toUtc();
+    final runEndUtc = _runEndsAt?.toUtc();
+    if (runEndUtc != null && !nowUtc.isBefore(runEndUtc)) {
+      final totalWork = _segments
+          .where((segment) => segment.kind == 'work')
+          .fold<int>(0, (total, segment) => total + segment.durationSeconds);
+      _actualWorkSeconds = math.max(_actualWorkSeconds, totalWork);
+      _workSecondsCountedInCurrentSegment = 0;
+      _segmentIndex = _segments.length;
+      final secondsSinceEnd = nowUtc.difference(runEndUtc).inSeconds;
+      await _finishLocalRun(
+        awaitCheckIn: secondsSinceEnd < 300,
+        endedAtOverride: runEndUtc,
+        endReasonOverride: 'timer_elapsed',
+      );
+      return true;
+    }
+
+    await _beginLocalRun(
+      preserveSegmentIndex: true,
+      alreadyCountedWorkSeconds: alreadyCounted,
+    );
+    return true;
+  }
+
+  Future<void> _recoverActiveRunFromServerOnRestore(int generation) async {
+    try {
+      final activeRunData = await _api.getOptionalData('/runs/active');
+      if (_disposed ||
+          generation != _restoreGeneration ||
+          isActiveRun ||
+          _session != null) {
+        return;
+      }
+      if (activeRunData == null) return;
+      final runId = activeRunData['run_id'] as String?;
+      final sessionId = activeRunData['session_id'] as String?;
+      final runState = activeRunData['run_state'] as String?;
+      if (runId == null ||
+          runId.isEmpty ||
+          sessionId == null ||
+          sessionId.isEmpty) {
+        return;
+      }
+      if (runState != 'running' && runState != 'paused') {
+        return;
+      }
+      await _adoptActiveRunData(activeRunData);
+    } catch (_) {
+      // Không có phiên đang chạy hoặc offline: giữ trạng thái rảnh như bình thường.
+    }
+  }
+
+  Future<bool> adoptBlockingActiveRun() async {
+    final activeRunData = _blockingActiveRun;
+    if (activeRunData == null || _runCommandBusy) return false;
+    _restoreGeneration++;
+    _runCommandBusy = true;
+    _clearRunError();
+    _notify();
+    try {
+      return await _adoptActiveRunData(activeRunData);
+    } on ApiException catch (error) {
+      _runError = error.message;
+      _runErrorCode = _codeForApiError(error);
+      return false;
+    } finally {
+      _runCommandBusy = false;
+      _notify();
+    }
+  }
+
+  Future<bool> endBlockingActiveRun() async {
+    final activeRunData = _blockingActiveRun;
+    final runId = activeRunData?['run_id'] as String?;
+    if (activeRunData == null ||
+        runId == null ||
+        runId.isEmpty ||
+        _runCommandBusy) {
+      return false;
+    }
+    _restoreGeneration++;
+    _runCommandBusy = true;
+    _clearRunError();
+    _notify();
+    try {
+      Future<Map<String, dynamic>> buildEndPayload(
+        Map<String, dynamic> run,
+      ) async {
+        final device = (run['device_id'] as String?)?.trim();
+        final effectiveDevice = (device != null && device.isNotEmpty)
+            ? device
+            : await _getDeviceId();
+        final revision = (run['run_revision'] as num?)?.toInt() ?? 1;
+        final workElapsed =
+            (run['work_elapsed_seconds'] as num?)?.toInt() ?? 0;
+        final restElapsed =
+            (run['rest_elapsed_seconds'] as num?)?.toInt() ?? 0;
+        final nowUtc =
+            (_clockSync?.nowAdjusted() ?? _clock.now().toUtc()).toUtc();
+        final startedAt =
+            DateTime.tryParse(run['started_at'] as String? ?? '')?.toUtc();
+        final endedUtc = (startedAt != null && nowUtc.isBefore(startedAt))
+            ? startedAt
+            : nowUtc;
+        return {
+          'device_id': effectiveDevice,
+          'expected_run_revision': revision,
+          'event_id': ApiClient.newIdempotencyKey('end'),
+          'ended_at': endedUtc.toIso8601String(),
+          'end_reason': 'user_stopped',
+          'work_elapsed_seconds': workElapsed,
+          'rest_elapsed_seconds': restElapsed,
+        };
+      }
+
+      var payload = await buildEndPayload(activeRunData);
+      try {
+        await _api.postData(
+          '/runs/${Uri.encodeComponent(runId)}/end',
+          data: payload,
+          idempotencyKey: payload['event_id'] as String,
+        );
+      } on ApiException catch (error) {
+        if (error.code == 'REVISION_CONFLICT' ||
+            error.code == 'DEVICE_CONFLICT' ||
+            error.code == 'INVALID_RUN_STATE') {
+          final latest = await _api.getOptionalData('/runs/active');
+          if (latest != null && latest['run_id'] == runId) {
+            payload = await buildEndPayload(latest);
+            await _api.postData(
+              '/runs/${Uri.encodeComponent(runId)}/end',
+              data: payload,
+              idempotencyKey: payload['event_id'] as String,
+            );
+          }
+        } else {
+          rethrow;
+        }
+      }
+      _blockingActiveRun = null;
+      _clearRunError();
+      _scheduleSyncRevision++;
+      return true;
+    } on ApiException catch (error) {
+      _runError = error.message;
+      _runErrorCode = _codeForApiError(error);
+      return false;
+    } finally {
+      _runCommandBusy = false;
+      _notify();
+    }
+  }
   bool get supportsDnd => _usesNativeFocus;
   bool get needsEndSync => _pendingEnd != null;
   String? get serverRunId => _serverRun?['run_id'] as String?;
@@ -463,18 +808,27 @@ class FocusProvider extends ChangeNotifier {
   bool get hasOpenCheckIn => _checkIn?['response_state'] == 'open';
   bool get missedCheckIn => _checkIn?['response_state'] == 'no_respond';
   bool get canAnswerCheckIn => hasOpenCheckIn || missedCheckIn;
+  bool get skippedWholeStep =>
+      _pendingResponse?['skip_scope'] == 'skip_step' ||
+      (_checkIn?['response_state'] == 'answered' &&
+          _checkIn?['skip_scope'] == 'skip_step');
   bool get hasUnfinishedServerRun =>
       needsEndSync || hasOpenCheckIn || hasPendingCheckInResponse;
+  final Set<String> _answeredCheckInIds = <String>{};
   FocusStage _stage = FocusStage.ended;
+  DateTime? _naturalEndAt;
   FocusStage _resumeStage = FocusStage.active;
   List<SessionSegmentModel> _segments = const [];
   int _segmentIndex = 0;
   int _actualWorkSeconds = 0;
+  int _workSecondsCountedInCurrentSegment = 0;
   bool _dndPermission = false;
   bool _dndApplied = false;
   bool? _alarmScheduled;
   bool _isOffline = false;
   bool _isRecording = false;
+  bool _startingFocusRecording = false;
+  int _focusRecordingGeneration = 0;
   int _recordingAttempts = 0;
   String? _lastError;
   String _lastRecorderErrorCode = 'MIC_WRITE_FAILED';
@@ -482,9 +836,10 @@ class FocusProvider extends ChangeNotifier {
   Timer? _checkInDeadline;
   Timer? _checkInExpiryTicker;
   int _offlineProbeGeneration = 0;
+  int _restoreGeneration = 0;
   Timer? _undoExpiry;
   Timer? _deleteUndoExpiry;
-  Timer? _toastExpiry;
+  int _thoughtSavedSignal = 0;
   bool _isFlushingOutbox = false;
   bool _isLoadingThoughts = false;
   final Set<String> _undoneThoughtIds = {};
@@ -578,8 +933,18 @@ class FocusProvider extends ChangeNotifier {
 
   FocusSessionInfo? get session => _session;
   FocusStage get stage => _stage;
+
+  /// Mốc phiên gần nhất tự hết giờ (không phải người dùng giữ nút kết thúc).
+  /// Màn check-in dùng mốc này để rung chuông hết phiên (#203).
+  DateTime? get naturalEndAt => _naturalEndAt;
+  DateTime get runClockNow => _clockSync?.nowAdjusted() ?? _clock.now();
   FocusStage get resumeStage => _resumeStage;
   List<ThoughtRecord> get thoughts => List.unmodifiable(_thoughts);
+
+  /// Tăng 1 mỗi lần cất suy nghĩ trong phiên thành công (kể cả khi ghi âm tự
+  /// dừng vì hết thời lượng). Màn tập trung theo dõi giá trị này để hiện
+  /// SnackBar "Đã cất" kèm Hoàn tác 5 giây mà không đổi màn hình (#87).
+  int get thoughtSavedSignal => _thoughtSavedSignal;
   int get remainingSeconds => timer.remainingSeconds;
   int get microTaskRemainingSeconds => microTaskTimer.remainingSeconds;
   double get progress => timer.progress;
@@ -628,18 +993,44 @@ class FocusProvider extends ChangeNotifier {
           _stage == FocusStage.textFallback ||
           _stage == FocusStage.thoughtSaved);
 
-  Future<void> restore() async {
+  Future<void> restore({bool recoverRemoteActiveRun = false}) async {
+    final generation = ++_restoreGeneration;
     await _loadThoughts();
+    if (_disposed || generation != _restoreGeneration) return;
     if (_outboxWorker != null) {
       unawaited(_outboxWorker.triggerReplay());
     }
+    unawaited(_flushPendingReminderReceipts());
     final nativeRecovery = _nativeRecoveryChecker != null
         ? await _nativeRecoveryChecker.recoverOnAppStart()
         : (_usesNativeFocus
             ? await _safeNativeRecover()
             : null);
+    if (_disposed || generation != _restoreGeneration) return;
     final json = await _repository.loadActiveRun();
+    if (_disposed || generation != _restoreGeneration) return;
+    _naturalEndAt = null;
     if (json == null) {
+      final nativeRunId = nativeRecovery?.runId;
+      final nativeCheckInPending =
+          nativeRecovery?.state == FocusRecoveryState.awaitingCheckIn ||
+          nativeRecovery?.state == FocusRecoveryState.checkInExpired;
+      if (recoverRemoteActiveRun && nativeRunId != null && nativeCheckInPending) {
+        Map<String, dynamic>? checkIn;
+        try {
+          checkIn = await _fetchFinalCheckIn(nativeRunId);
+        } on ApiException {
+          // The native status still supports offline recovery.
+        }
+        if (_disposed || generation != _restoreGeneration) return;
+        if (checkIn?['response_state'] == 'answered') {
+          _awaitingCheckIn = false;
+          _checkInExpired = false;
+          _notify();
+          await _recoverActiveRunFromServerOnRestore(generation);
+          return;
+        }
+      }
       if (nativeRecovery?.state == FocusRecoveryState.checkInExpired) {
         _stage = FocusStage.ended;
         _checkInExpired = true;
@@ -647,14 +1038,19 @@ class FocusProvider extends ChangeNotifier {
         _notify();
         return;
       } else if (nativeRecovery?.state == FocusRecoveryState.awaitingCheckIn) {
+        final currentCheckInId = _checkIn?['checkin_id'] as String?;
         _stage = FocusStage.ended;
-        _awaitingCheckIn = true;
+        _awaitingCheckIn = currentCheckInId == null ||
+            !_answeredCheckInIds.contains(currentCheckInId);
         _checkInExpired = false;
         _notify();
         return;
       }
       if (_thoughts.any((thought) => thought.isPendingSync)) {
         _ensureOfflineProbe();
+      }
+      if (recoverRemoteActiveRun) {
+        await _recoverActiveRunFromServerOnRestore(generation);
       }
       return;
     }
@@ -677,19 +1073,39 @@ class FocusProvider extends ChangeNotifier {
       }
       _actualWorkSeconds = json['actual_work_seconds'] as int? ?? 0;
       final nowUtc = _clockSync?.nowAdjusted() ?? _clock.now().toUtc();
+      // Android và kho cục bộ có thể ghi xong ở hai thời điểm khác nhau.
+      // Mốc hết giờ và trạng thái check-in phải cùng thuộc lượt đang khôi phục.
+      final currentNative = nativeRecovery?.runId == null ||
+              nativeRecovery?.runId == _focusOwnerId
+          ? nativeRecovery
+          : null;
 
       if (json['stage'] == FocusStage.ended.name) {
         _stage = FocusStage.ended;
         final runEndsAt = DateTime.tryParse(json['run_ends_at'] as String? ?? '');
         _lastRunEndsAt = runEndsAt;
-        final isNativeExpired = nativeRecovery?.state == FocusRecoveryState.checkInExpired;
+        if (recoverRemoteActiveRun && (_checkIn == null || canAnswerCheckIn)) {
+          await refreshRunCheckIn();
+          if (_disposed || generation != _restoreGeneration) return;
+        }
+        if (_checkIn?['response_state'] == 'answered') {
+          await _restoreFocusMode();
+          await _repository.clearActiveRun();
+          _notify();
+          return;
+        }
+        final isNativeExpired =
+            currentNative?.state == FocusRecoveryState.checkInExpired;
         final secondsSinceEnd = runEndsAt != null
             ? nowUtc.difference(runEndsAt.toUtc()).inSeconds
             : null;
         if (isNativeExpired || (secondsSinceEnd != null && secondsSinceEnd >= 300)) {
           _checkInExpired = true;
           _awaitingCheckIn = false;
-          _enqueueExpiredNoResponseOutbox();
+          await _flushPendingCheckInToOutboxIfAny();
+          if (needsEndSync) {
+            _enqueueExpiredNoResponseOutbox();
+          }
           await _repository.clearActiveRun();
           await _restoreFocusMode();
         } else {
@@ -707,12 +1123,22 @@ class FocusProvider extends ChangeNotifier {
           .map(SessionSegmentModel.fromJson)
           .toList(growable: false);
       _segmentIndex = json['segment_index'] as int? ?? 0;
+      final completedBefore = _segments
+          .take(_segmentIndex)
+          .where((segment) => segment.kind == 'work')
+          .fold<int>(0, (total, segment) => total + segment.durationSeconds);
+      final restoredSegment = currentSegment;
+      _workSecondsCountedInCurrentSegment =
+          (restoredSegment != null && restoredSegment.kind == 'work')
+              ? (_actualWorkSeconds - completedBefore)
+                  .clamp(0, restoredSegment.durationSeconds)
+              : 0;
       final plannedEndsRaw = _serverRun?['planned_ends_at'] as String?;
       final serverPlannedEndsAt = plannedEndsRaw != null
           ? DateTime.tryParse(plannedEndsRaw)?.toUtc()
           : null;
       _runEndsAt = serverPlannedEndsAt ??
-          nativeRecovery?.endsAt ??
+          currentNative?.endsAt ??
           DateTime.tryParse(json['run_ends_at'] as String? ?? '');
       final deadline =
           DateTime.tryParse(json['timer_deadline'] as String? ?? '');
@@ -725,8 +1151,10 @@ class FocusProvider extends ChangeNotifier {
       }
 
       final runEndUtc = _runEndsAt?.toUtc();
-      final isNativeExpired = nativeRecovery?.state == FocusRecoveryState.checkInExpired;
-      final isNativeAwaiting = nativeRecovery?.state == FocusRecoveryState.awaitingCheckIn;
+      final isNativeExpired =
+          currentNative?.state == FocusRecoveryState.checkInExpired;
+      final isNativeAwaiting =
+          currentNative?.state == FocusRecoveryState.awaitingCheckIn;
 
       final bool hasRunEnded = (runEndUtc != null && !nowUtc.isBefore(runEndUtc)) ||
           isNativeExpired ||
@@ -745,7 +1173,13 @@ class FocusProvider extends ChangeNotifier {
           _checkInExpired = true;
           _awaitingCheckIn = false;
           _dndApplied = false;
-          _enqueueExpiredNoResponseOutbox();
+          await _flushPendingCheckInToOutboxIfAny();
+          final runState = _serverRun?['run_state'] as String?;
+          final serverStillRunning =
+              runState == null || runState == 'running' || runState == 'paused';
+          if (needsEndSync || serverStillRunning) {
+            _enqueueExpiredNoResponseOutbox();
+          }
           await _repository.clearActiveRun();
           await _restoreFocusMode();
           _notify();
@@ -769,6 +1203,9 @@ class FocusProvider extends ChangeNotifier {
         (stage) => stage.name == json['stage'],
         orElse: () => FocusStage.active,
       );
+      if (_resumeStage == FocusStage.thoughtSaved) {
+        _resumeStage = FocusStage.active;
+      }
       try {
         _dndApplied = supportsDnd && await dnd.isAppliedFor(_focusOwnerId);
       } catch (_) {
@@ -796,6 +1233,37 @@ class FocusProvider extends ChangeNotifier {
     } catch (_) {
       await _repository.clearActiveRun();
     }
+  }
+
+  Future<void> _flushPendingCheckInToOutboxIfAny() async {
+    final pending = _pendingResponse;
+    final checkIn = _checkIn;
+    final outbox = _outboxRepository;
+    if (pending == null || checkIn == null || outbox == null) return;
+    final checkInId = checkIn['checkin_id'] as String?;
+    if (checkInId == null || checkInId.isEmpty) return;
+    _skipSendTimer?.cancel();
+    _skipSendTimer = null;
+    _skipUndoUntil = null;
+    final clientEventId = ApiClient.stableIdempotencyKey(
+      'checkin_$checkInId',
+      pending.toString(),
+    );
+    final nowUtc = _clockSync?.nowAdjusted() ?? _clock.now().toUtc();
+    await outbox.enqueueOutboxRecord(
+      OutboxRecord(
+        clientEventId: clientEventId,
+        eventType: OutboxEventType.checkinResponse,
+        targetResourceId: checkInId,
+        endpoint: '/check-ins/$checkInId/response',
+        httpMethod: 'PUT',
+        payload: pending,
+        occurredAt: nowUtc,
+        holdUntil: nowUtc,
+      ),
+    );
+    _pendingResponse = null;
+    _outboxWorker?.triggerReplay();
   }
 
   void _enqueueExpiredNoResponseOutbox() {
@@ -838,6 +1306,26 @@ class FocusProvider extends ChangeNotifier {
       holdUntil: nowUtc,
     );
     unawaited(repo.enqueueOutboxRecord(record));
+    _outboxWorker?.triggerReplay();
+  }
+
+  /// Đi từ Trang chủ, Lịch và thông báo đều xem cùng một bước chuẩn bị.
+  /// Mở màn này chưa bắt đầu tính giờ hay gửi yêu cầu chạy phiên.
+  Future<void> previewSession(FocusSessionInfo session) async {
+    if (isActiveRun || hasUnfinishedServerRun || _runCommandBusy) return;
+    final now = _clock.now();
+    final inWindow = !now.isBefore(session.scheduledStart.subtract(warmupLeadTime));
+    await startSession(session, skipReminder: inWindow);
+    if (_disposed ||
+        _session?.sessionId != session.sessionId ||
+        _stage != FocusStage.ready ||
+        !inWindow) {
+      return;
+    }
+    if (session.microTaskText.trim().isNotEmpty &&
+        !now.isAfter(session.scheduledStart.add(warmupLeadTime))) {
+      showMicroTask();
+    }
   }
 
   Future<void> startSession(
@@ -846,7 +1334,9 @@ class FocusProvider extends ChangeNotifier {
     bool skipReminder = false,
   }) async {
     if (isActiveRun || hasUnfinishedServerRun || _runCommandBusy) return;
+    _restoreGeneration++;
     _handoffFromRunId = continueImmediately ? _focusOwnerId : null;
+    _naturalEndAt = null;
     _checkInExpiryTicker?.cancel();
     _checkInExpiryTicker = null;
     _lastRunEndsAt = null;
@@ -855,7 +1345,7 @@ class FocusProvider extends ChangeNotifier {
     _checkInDeadline?.cancel();
     _serverRun = null;
     _startRequest = null;
-    _runError = null;
+    _clearRunError(clearBlockingRun: true);
     _awaitingCheckIn = false;
     _checkInExpired = false;
     _session = session;
@@ -865,6 +1355,7 @@ class FocusProvider extends ChangeNotifier {
         .toList(growable: false);
     _segmentIndex = 0;
     _actualWorkSeconds = 0;
+    _workSecondsCountedInCurrentSegment = 0;
     final initialStage = skipReminder ? FocusStage.ready : FocusStage.reminder;
     _stage = initialStage;
     _resumeStage = initialStage;
@@ -881,8 +1372,34 @@ class FocusProvider extends ChangeNotifier {
   }
 
   void showLockPreview() => _setStage(FocusStage.lockPreview);
-  void showMicroTask() => _setStage(FocusStage.microTask);
+  static const warmupLeadTime = Duration(minutes: 15);
+
+  bool get canStartMicroTask {
+    final current = session;
+    return current != null &&
+        !runCommandBusy &&
+        (stage == FocusStage.ready ||
+            stage == FocusStage.reminder ||
+            stage == FocusStage.microTask) &&
+        runErrorCode != 'START_REQUIRES_REPLAN' &&
+        !_clock.now().isBefore(current.scheduledStart.subtract(warmupLeadTime));
+  }
+
+  void showMicroTask() {
+    if (!canStartMicroTask) return;
+    _setStage(FocusStage.microTask);
+  }
+
+  bool _microTaskElapsedReady = false;
+
+  bool consumeMicroTaskElapsedReady() {
+    if (!_microTaskElapsedReady) return false;
+    _microTaskElapsedReady = false;
+    return true;
+  }
+
   void skipMicroTask() {
+    _microTaskElapsedReady = false;
     microTaskTimer.stop();
     _setStage(FocusStage.ready);
   }
@@ -890,15 +1407,22 @@ class FocusProvider extends ChangeNotifier {
   void returnToActive() => _setStage(FocusStage.active);
 
   void continueFromMicroTask() {
-    if (isMicroTaskRunning) return;
+    if (stage != FocusStage.microTask ||
+        isMicroTaskRunning ||
+        !canStartMicroTask) {
+      return;
+    }
+    _microTaskElapsedReady = false;
     microTaskTimer.start(2 * 60);
     _notify();
   }
 
   void _onMicroTaskElapsed() {
-    if (_stage != FocusStage.microTask) return;
+    if (_stage != FocusStage.microTask) {
+      return;
+    }
     _stage = FocusStage.ready;
-    _onFocusRecorded?.call(120);
+    _microTaskElapsedReady = true;
     _notify();
   }
 
@@ -906,6 +1430,7 @@ class FocusProvider extends ChangeNotifier {
   /// Náº¿u Ä‘áº¿n trÆ°á»›c hoáº·c trá»… trong vÃ²ng 15 phÃºt (<= 15m), cho phÃ©p báº¯t Ä‘áº§u phiÃªn bÃ¬nh thÆ°á»ng.
   /// Náº¿u trá»… quÃ¡ 15 phÃºt (> 15m), chuyá»ƒn sang tráº¡ng thÃ¡i lateStart Ä‘á»ƒ ngÆ°á»i dÃ¹ng xÃ¡c nháº­n.
   Future<void> startRun() async {
+    _microTaskElapsedReady = false;
     final session = _session;
     if (session == null) return;
     final now = _clock.now();
@@ -915,24 +1440,25 @@ class FocusProvider extends ChangeNotifier {
       _setStage(FocusStage.lateStart);
       return;
     }
-    await _beginRun();
+    await _beginRun(now);
   }
 
-  Future<void> startLateRun() async => _beginRun();
+  Future<void> startLateRun() async => _beginRun(_clock.now());
 
-  Future<void> _beginRun() async {
+  Future<void> _beginRun(DateTime requestedAt) async {
     final session = _session;
     if (session == null || _runCommandBusy || isActiveRun) return;
+    _restoreGeneration++;
     _runCommandBusy = true;
-    _runError = null;
-    _startRequiresReplan = false;
+    _clearRunError(clearBlockingRun: true);
     _notify();
     try {
       final device = await _getDeviceId();
       final request = _startRequest ??= {
         'device_id': device,
         'expected_schedule_revision': session.scheduleRevision,
-        'requested_start_at': _clock.now().toUtc().toIso8601String(),
+        // TN-07: giữ đúng thời điểm chạm, kể cả khi đọc ID thiết bị chậm.
+        'requested_start_at': requestedAt.toUtc().toIso8601String(),
       };
       try {
         _serverRun = await _api.postData(
@@ -945,15 +1471,20 @@ class FocusProvider extends ChangeNotifier {
           _applyServerRunMetadata(_serverRun!);
         }
       } on ApiException catch (error) {
-        if (error.statusCode == 409 || error.code == 'ACTIVE_RUN_EXISTS') {
+        if (error.code == 'ACTIVE_RUN_EXISTS') {
           try {
-            final activeRunData = await _api.getData('/runs/active');
-            if (activeRunData['session_id'] == session.sessionId) {
-              _serverRun = activeRunData;
-              _applyServerRunMetadata(activeRunData);
-              _startRequest = null;
-              await _beginLocalRun();
-              return;
+            final activeRunData = await _api.getOptionalData('/runs/active');
+            if (activeRunData != null) {
+              if (activeRunData['session_id'] == session.sessionId) {
+                await _adoptActiveRunData(
+                  activeRunData,
+                  preserveCurrentSession: true,
+                );
+                return;
+              }
+              if (activeRunData['run_id'] is String) {
+                _blockingActiveRun = activeRunData;
+              }
             }
           } catch (_) {
             // Nếu gọi active run thất bại, giữ nguyên xử lý lỗi cũ
@@ -975,11 +1506,13 @@ class FocusProvider extends ChangeNotifier {
         _isOffline = true;
         _runError =
             'Phiên đang chạy trên thiết bị. Chưa xác nhận được với máy chủ.';
+        _runErrorCode = 'OFFLINE_SYNC_PENDING';
       }
       await _beginLocalRun();
     } on ApiException catch (error) {
       _startRequiresReplan = error.code == 'START_REQUIRES_REPLAN';
       _runError = error.message;
+      _runErrorCode = _codeForApiError(error);
     } finally {
       _runCommandBusy = false;
       _notify();
@@ -1028,25 +1561,32 @@ class FocusProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> _beginLocalRun() async {
+  Future<void> _beginLocalRun({
+    bool preserveSegmentIndex = false,
+    int alreadyCountedWorkSeconds = 0,
+  }) async {
     _lastError = null;
     await _refreshDndPermission();
+    final startIndex = preserveSegmentIndex ? _segmentIndex : _firstWorkIndex;
     final phases = [
-      for (final segment in _segments.skip(_firstWorkIndex))
+      for (final segment in _segments.skip(startIndex))
         FocusPhase(kind: segment.kind, durationSeconds: segment.durationSeconds),
     ];
     final previousRunId = _handoffFromRunId;
     _handoffFromRunId = null;
     final totalSeconds = _segments
-        .skip(_firstWorkIndex)
+        .skip(startIndex)
         .fold<int>(0, (total, segment) => total + segment.durationSeconds);
     final serverPlannedEndsAt = _runEndsAt;
-    final remainingFromServer = serverPlannedEndsAt != null
-        ? serverPlannedEndsAt.difference(_clock.now())
-        : Duration(seconds: totalSeconds);
-    final effectiveDuration = remainingFromServer > Duration.zero
-        ? remainingFromServer
-        : Duration(seconds: totalSeconds);
+    Duration computeEffectiveDuration() {
+      final remainingFromServer = serverPlannedEndsAt != null
+          ? serverPlannedEndsAt.difference(_clock.now())
+          : Duration(seconds: totalSeconds);
+      return remainingFromServer > Duration.zero
+          ? remainingFromServer
+          : Duration(seconds: totalSeconds);
+    }
+
     if (_usesNativeFocus && _session != null) {
       unawaited(
         AlarmService.instance
@@ -1060,12 +1600,14 @@ class FocusProvider extends ChangeNotifier {
         } catch (_) {
           // Timer vẫn chạy nếu alarm permission chưa được cấp.
         }
+        final effectiveDuration = computeEffectiveDuration();
         final FocusStartResult result;
         if (previousRunId != null && previousRunId != _focusOwnerId) {
           result = await FocusNativeController.instance.continueToNextRun(
             previousRunId: previousRunId,
             runId: _focusOwnerId!,
             duration: effectiveDuration,
+            deadline: serverPlannedEndsAt,
             stepTitle: _session!.stepTitle,
             phases: phases,
           );
@@ -1073,6 +1615,7 @@ class FocusProvider extends ChangeNotifier {
           result = await FocusNativeController.instance.start(
             runId: _focusOwnerId!,
             duration: effectiveDuration,
+            deadline: serverPlannedEndsAt,
             stepTitle: _session!.stepTitle,
             phases: phases,
           );
@@ -1097,8 +1640,12 @@ class FocusProvider extends ChangeNotifier {
         // The timer remains usable if a device does not support wakelock.
       }
     }
-    _segmentIndex = _firstWorkIndex;
-    await _startCurrentSegment();
+    _segmentIndex = preserveSegmentIndex && _segments.isNotEmpty
+        ? _segmentIndex.clamp(0, _segments.length - 1)
+        : _firstWorkIndex;
+    await _startCurrentSegment(
+      alreadyCountedWorkSeconds: alreadyCountedWorkSeconds,
+    );
     _startOfflineProbe();
     _reportDeviceState();
     await _persistRun();
@@ -1123,7 +1670,10 @@ class FocusProvider extends ChangeNotifier {
     return first < 0 ? 0 : first;
   }
 
-  Future<void> _startCurrentSegment() async {
+  Future<void> _startCurrentSegment({
+    int alreadyCountedWorkSeconds = 0,
+  }) async {
+    _workSecondsCountedInCurrentSegment = alreadyCountedWorkSeconds;
     final segment = currentSegment;
     if (segment == null) {
       await _finishLocalRun();
@@ -1151,17 +1701,39 @@ class FocusProvider extends ChangeNotifier {
     if (segment != null && segment.kind == 'work') {
       // Chá»‰ cá»™ng dá»“n thá»i gian cá»§a cÃ¡c segment loáº¡i work vÃ o actualWorkSeconds
       // Micro-task 2 phÃºt vÃ  thá»i gian nghá»‰ (rest) hoÃ n toÃ n khÃ´ng Ä‘Æ°á»£c tÃ­nh.
-      _actualWorkSeconds += segment.durationSeconds;
+      final remainingToAdd = math.max(
+        0,
+        segment.durationSeconds - _workSecondsCountedInCurrentSegment,
+      );
+      _actualWorkSeconds += remainingToAdd;
     }
+    _workSecondsCountedInCurrentSegment = 0;
     _segmentIndex++;
     if (_segmentIndex >= _segments.length) {
       await _finishLocalRun(awaitCheckIn: true);
       return;
     }
+    final nextSegment = currentSegment;
+    if (_isRecording && nextSegment?.kind == 'rest') {
+      if (_usesNativeFocus) {
+        await stopAndSaveThought();
+      } else {
+        _stopFocusSilenceWatch();
+        try {
+          await recorder.cancel();
+        } catch (_) {}
+        _isRecording = false;
+      }
+      if (!isActiveRun) return;
+    }
     await _startCurrentSegment();
   }
 
-  Future<void> _finishLocalRun({bool awaitCheckIn = false}) async {
+  Future<void> _finishLocalRun({
+    bool awaitCheckIn = false,
+    DateTime? endedAtOverride,
+    String? endReasonOverride,
+  }) async {
     final restElapsed = _segments
             .take(_segmentIndex)
             .where((segment) => segment.kind == 'rest')
@@ -1169,32 +1741,78 @@ class FocusProvider extends ChangeNotifier {
         (currentSegment?.kind == 'rest' ? timer.elapsedSeconds : 0);
     timer.stop();
     _stopOfflineProbe();
-    if (awaitCheckIn && _usesNativeFocus && _isRecording) {
-      try {
-        final saved = await recorder.stopAndFinalize();
-        _isRecording = false;
-        await _saveFinalizedRecording(saved);
-      } catch (error) {
-        _isRecording = false;
-        _lastError = error.toString();
+    _cancelPendingFocusStart();
+    if (_isRecording) {
+      _stopFocusSilenceWatch();
+      // Waiting for check-in keeps DND active, but only a timer expiry
+      // should finalize an unfinished thought automatically.
+      if (awaitCheckIn && endReasonOverride != 'user_stopped' && _usesNativeFocus) {
+        try {
+          final saved = await recorder.stopAndFinalize();
+          await _saveFinalizedRecording(saved);
+        } catch (error) {
+          _lastError = error.toString();
+        } finally {
+          _isRecording = false;
+        }
+      } else {
+        try {
+          await recorder.cancel();
+        } catch (_) {
+        } finally {
+          _isRecording = false;
+        }
       }
     }
     _stage = FocusStage.ended;
-    await _restoreFocusMode(preserveCheckIn: awaitCheckIn);
-    final endedAt = awaitCheckIn ? _runEndsAt ?? _clock.now() : _clock.now();
+    // Khôi phục phiên muộn không tạo ra một lần hết giờ mới. Báo cho
+    // màn đang mở ngay, không chờ đồng bộ /end và tải check-in.
+    _naturalEndAt = awaitCheckIn && endReasonOverride != 'user_stopped'
+        ? endedAtOverride ?? _runEndsAt ?? runClockNow
+        : null;
+    if (_naturalEndAt != null) _notify();
+    var preserveCheckIn = awaitCheckIn;
+    if (awaitCheckIn && endReasonOverride == 'user_stopped' && _usesNativeFocus) {
+      final owner = _focusOwnerId;
+      try {
+        preserveCheckIn = owner != null &&
+            await FocusNativeController.instance.beginEarlyCheckIn(
+              runId: owner,
+              endedAt: endedAtOverride ?? _clock.now(),
+            );
+      } catch (_) {
+        preserveCheckIn = false;
+      }
+    }
+    await _restoreFocusMode(preserveCheckIn: preserveCheckIn);
+    final nowUtc = (_clockSync?.nowAdjusted() ?? _clock.now().toUtc()).toUtc();
+    var endedAt = endedAtOverride ??
+        (awaitCheckIn ? _runEndsAt ?? _clock.now() : _clock.now());
+    if (endedAt.toUtc().isAfter(nowUtc)) {
+      endedAt = nowUtc;
+    }
+    final startedAt =
+        DateTime.tryParse(_serverRun?['started_at'] as String? ?? '')?.toUtc();
+    if (startedAt != null && endedAt.toUtc().isBefore(startedAt)) {
+      endedAt = startedAt;
+    }
     _lastRunEndsAt = awaitCheckIn ? endedAt : null;
     _runEndsAt = null;
     // Káº¿t thÃºc Ä‘áº¿m giá» cá»¥c bá»™ KHÃ”NG tá»± Ä‘á»™ng Ä‘Ã¡nh dáº¥u hoÃ n thÃ nh Session/Step/Task (UF5).
     final run = _serverRun;
     if (run != null) {
+      final serverWork = (run['work_elapsed_seconds'] as num?)?.toInt() ?? 0;
+      final serverRest = (run['rest_elapsed_seconds'] as num?)?.toInt() ?? 0;
+      final device = (run['device_id'] as String?) ?? await _getDeviceId();
       _pendingEnd = {
-        'device_id': run['device_id'],
-        'expected_run_revision': run['run_revision'],
+        'device_id': device,
+        'expected_run_revision': (run['run_revision'] as num?)?.toInt() ?? 1,
         'event_id': ApiClient.newIdempotencyKey('end'),
         'ended_at': endedAt.toUtc().toIso8601String(),
-        'end_reason': awaitCheckIn ? 'timer_elapsed' : 'user_stopped',
-        'work_elapsed_seconds': _actualWorkSeconds,
-        'rest_elapsed_seconds': restElapsed,
+        'end_reason':
+            endReasonOverride ?? (awaitCheckIn ? 'timer_elapsed' : 'user_stopped'),
+        'work_elapsed_seconds': math.max(_actualWorkSeconds, serverWork),
+        'rest_elapsed_seconds': math.max(restElapsed, serverRest),
       };
       await _persistRun();
       await syncRunEnd();
@@ -1215,20 +1833,61 @@ class FocusProvider extends ChangeNotifier {
     final pending = _pendingEnd;
     if (pending == null || _runCommandBusy) return;
     _runCommandBusy = true;
-    _runError = null;
+    _clearRunError();
     _notify();
     try {
-      _serverRun = await _api.postData(
-        '/runs/${_serverRun!['run_id']}/end',
-        data: pending,
-        idempotencyKey: pending['event_id'] as String,
-      );
+      final runId = _serverRun!['run_id'] as String;
+      try {
+        _serverRun = await _api.postData(
+          '/runs/$runId/end',
+          data: pending,
+          idempotencyKey: pending['event_id'] as String,
+        );
+      } on ApiException catch (error) {
+        if (error.code == 'DEVICE_CONFLICT' ||
+            error.code == 'REVISION_CONFLICT' ||
+            error.code == 'INVALID_RUN_STATE') {
+          final activeRunData = await _api.getOptionalData('/runs/active');
+          if (activeRunData != null && activeRunData['run_id'] == runId) {
+            await _adoptServerDeviceId(activeRunData);
+            _serverRun = activeRunData;
+            final updatedPending = <String, dynamic>{
+              ...pending,
+              if (activeRunData['device_id'] is String)
+                'device_id': activeRunData['device_id'],
+              if (activeRunData['run_revision'] is int)
+                'expected_run_revision': activeRunData['run_revision'],
+            };
+            _pendingEnd = updatedPending;
+            _serverRun = await _api.postData(
+              '/runs/$runId/end',
+              data: updatedPending,
+              idempotencyKey: updatedPending['event_id'] as String,
+            );
+          } else {
+            final latestRun = await _api.getOptionalData('/runs/$runId');
+            final latestState = latestRun?['run_state'] as String?;
+            if (latestRun != null &&
+                latestRun['run_id'] == runId &&
+                latestState != 'running' &&
+                latestState != 'paused') {
+              await _adoptServerDeviceId(latestRun);
+              _serverRun = latestRun;
+            } else {
+              rethrow;
+            }
+          }
+        } else {
+          rethrow;
+        }
+      }
       _pendingEnd = null;
       _scheduleSyncRevision++;
       await _persistRun();
       _watchCheckInDeadline();
     } on ApiException catch (error) {
       _runError = error.message;
+      _runErrorCode = _codeForApiError(error);
       if (error.statusCode == null) _ensureOfflineProbe();
     } finally {
       _runCommandBusy = false;
@@ -1238,10 +1897,21 @@ class FocusProvider extends ChangeNotifier {
   }
 
   Future<void> restAfterCheckIn() async {
-    if (_stage != FocusStage.ended || _runCommandBusy) return;
+    if ((_stage != FocusStage.ended && _handoffFromRunId == null) ||
+        _runCommandBusy) {
+      return;
+    }
+    _stage = FocusStage.ended;
     _checkInDeadline?.cancel();
     _checkInExpiryTicker?.cancel();
     _checkInExpiryTicker = null;
+    if (!hasOpenCheckIn &&
+        !missedCheckIn &&
+        !needsEndSync &&
+        !hasPendingCheckInResponse) {
+      _awaitingCheckIn = false;
+      _checkInExpired = false;
+    }
     await _restoreFocusMode();
     _notify();
   }
@@ -1257,7 +1927,8 @@ class FocusProvider extends ChangeNotifier {
     _checkInDeadline?.cancel();
     _checkInExpiryTicker?.cancel();
     _checkInExpiryTicker = null;
-    if (_disposed || _stage != FocusStage.ended || (!hasOpenCheckIn && !_awaitingCheckIn)) {
+    if (_disposed || _stage != FocusStage.ended ||
+        (!hasOpenCheckIn && !_awaitingCheckIn && !needsEndSync)) {
       return;
     }
     final deadline = _effectiveCheckInDeadline();
@@ -1325,6 +1996,16 @@ class FocusProvider extends ChangeNotifier {
     return true;
   }
 
+  Future<Map<String, dynamic>?> _fetchFinalCheckIn(String runId) async {
+    final result = await _api.getData(
+      '/runs/${Uri.encodeComponent(runId)}/check-ins',
+      queryParameters: const {'kind': 'final'},
+    );
+    return (result['items'] as List?)
+        ?.whereType<Map<String, dynamic>>()
+        .lastOrNull;
+  }
+
   Future<void> refreshRunCheckIn() async {
     final run = _serverRun;
     final id = run?['run_id'] as String?;
@@ -1333,20 +2014,23 @@ class FocusProvider extends ChangeNotifier {
         needsEndSync ||
         _runCommandBusy) return;
     try {
-      final result = await _api.getData(
-        '/runs/${Uri.encodeComponent(id)}/check-ins',
-        queryParameters: const {'kind': 'final'},
-      );
+      final checkIn = await _fetchFinalCheckIn(id);
       if (_disposed || !identical(_serverRun, run) || _runCommandBusy) return;
-      final checkIn = (result['items'] as List?)
-          ?.whereType<Map<String, dynamic>>()
-          .lastOrNull;
       if (checkIn == null) return;
+      final fetchedId = checkIn['checkin_id'] as String?;
+      final fetchedState = checkIn['response_state'] as String?;
+      if (fetchedId != null &&
+          _answeredCheckInIds.contains(fetchedId) &&
+          (fetchedState == 'open' || fetchedState == 'no_respond')) {
+        return;
+      }
       _serverRun = {...run!, 'check_in': checkIn};
       if (!hasOpenCheckIn) _checkInDeadline?.cancel();
       if (canAnswerCheckIn) {
         await _persistRun();
       } else {
+        _awaitingCheckIn = false;
+        _checkInExpired = false;
         _pendingResponse = null;
         await _restoreFocusMode();
         await _repository.clearActiveRun();
@@ -1373,13 +2057,13 @@ class FocusProvider extends ChangeNotifier {
     String? skipScope,
     String? remainingNote,
     bool? stepCompleted,
-    bool preserveFocusMode = false,
   }) async {
     final checkIn = _checkIn;
     if (checkIn == null || !canAnswerCheckIn || _runCommandBusy || canUndoSkip)
       return;
     if (outcome == 'skipped' && (skipScope == null || skipScope.isEmpty)) {
       _runError = 'Hãy chọn phạm vi bỏ qua cho phiên này.';
+      _runErrorCode = 'VALIDATION_ERROR';
       _notify();
       return;
     }
@@ -1387,26 +2071,56 @@ class FocusProvider extends ChangeNotifier {
     _checkInExpiryTicker?.cancel();
     _checkInExpiryTicker = null;
     _runCommandBusy = true;
-    _runError = null;
+    _clearRunError();
     _notify();
     final effectiveSkipScope = outcome == 'skipped' ? skipScope : null;
-    try {
-      final respondedAt = _clockSync?.nowAdjustedIso() ??
-          _clock.now().toUtc().toIso8601String();
-      final pending = _pendingResponse ??= {
-        'expected_response_revision': checkIn['response_revision'],
-        'responded_at': respondedAt,
-        'session_outcome': outcome,
-        if (effectiveSkipScope != null) 'skip_scope': effectiveSkipScope,
-        if (stepCompleted != null) 'step_completed': stepCompleted,
-        if (remainingNote?.trim().isNotEmpty == true)
-          'remaining_note': remainingNote!.trim(),
-      };
-      await _persistRun();
-      if (!preserveFocusMode) {
-        await _restoreFocusMode();
+    final respondedAt = _clockSync?.nowAdjustedIso() ??
+        _clock.now().toUtc().toIso8601String();
+    final pending = _pendingResponse ??= {
+      'expected_response_revision': checkIn['response_revision'],
+      'responded_at': respondedAt,
+      'session_outcome': outcome,
+      if (effectiveSkipScope != null) 'skip_scope': effectiveSkipScope,
+      if (stepCompleted != null) 'step_completed': stepCompleted,
+      if (remainingNote?.trim().isNotEmpty == true)
+        'remaining_note': remainingNote!.trim(),
+    };
+    Future<void> completeAnswered(Map<String, dynamic> checkInState) async {
+      if (effectiveSkipScope != null && checkInState['skip_scope'] == null) {
+        checkInState = {...checkInState, 'skip_scope': effectiveSkipScope};
       }
-      if (_outboxRepository != null) {
+      final answeredId = checkIn['checkin_id'] as String?;
+      if (answeredId != null && answeredId.isNotEmpty) {
+        _answeredCheckInIds.add(answeredId);
+      }
+      _serverRun = {..._serverRun!, 'check_in': checkInState};
+      _checkInDeadline?.cancel();
+      _pendingResponse = null;
+      _awaitingCheckIn = false;
+      _checkInExpired = false;
+      _scheduleSyncRevision++;
+      await _repository.clearActiveRun();
+      _onStreakInvalidated?.call();
+      if (effectiveSkipScope == 'skip_step' || stepCompleted == true) {
+        unawaited(PreSessionReminderSync.instance.sync(api: _api));
+      }
+    }
+
+    try {
+      // Kết quả cuối phiên đã được xác nhận, kể cả khi chưa chọn việc tiếp theo.
+      await Future.wait([_restoreFocusMode(), _persistRun()]);
+      final response = await _api.putData(
+        '/check-ins/${checkIn['checkin_id']}/response',
+        data: pending,
+        idempotencyKey: ApiClient.stableIdempotencyKey(
+            'checkin_${checkIn['checkin_id']}', pending.toString()),
+      );
+      final updatedCheckIn = Map<String, dynamic>.from(response);
+      updatedCheckIn['response_state'] ??= 'answered';
+      updatedCheckIn['session_outcome'] ??= outcome;
+      await completeAnswered(updatedCheckIn);
+    } on ApiException catch (error) {
+      if (error.statusCode == null && _outboxRepository != null) {
         final clientEventId = ApiClient.stableIdempotencyKey(
             'checkin_${checkIn['checkin_id']}', pending.toString());
         await _outboxRepository.enqueueOutboxRecord(
@@ -1418,48 +2132,31 @@ class FocusProvider extends ChangeNotifier {
             httpMethod: 'PUT',
             payload: pending,
             occurredAt: _clock.now(),
-            holdUntil: _clock.now().add(const Duration(seconds: 5)),
+            holdUntil: _clock.now(),
           ),
-          holdDuration: const Duration(seconds: 5),
+          holdDuration: Duration.zero,
         );
-        Timer(const Duration(milliseconds: 5200), () {
-          _outboxWorker?.triggerReplay();
+        await completeAnswered({
+          ...checkIn,
+          'response_state': 'answered',
+          'session_outcome': outcome,
         });
-        _checkInDeadline?.cancel();
-        _pendingResponse = null;
-        _awaitingCheckIn = false;
-        await _repository.clearActiveRun();
+        unawaited(_outboxWorker?.triggerReplay());
       } else {
-        final response = await _api.putData(
-          '/check-ins/${checkIn['checkin_id']}/response',
-          data: pending,
-          idempotencyKey: ApiClient.stableIdempotencyKey(
-              'checkin_${checkIn['checkin_id']}', pending.toString()),
-        );
-        _serverRun = {..._serverRun!, 'check_in': response};
-        _checkInDeadline?.cancel();
-        _pendingResponse = null;
-        _awaitingCheckIn = false;
-        _scheduleSyncRevision++;
-        await _repository.clearActiveRun();
-        _onStreakInvalidated?.call();
-        if (effectiveSkipScope == 'skip_step' || stepCompleted == true) {
-          unawaited(PreSessionReminderSync.instance.sync(api: _api));
+        final status = error.statusCode;
+        if (status != null &&
+            status >= 400 &&
+            status < 500 &&
+            status != 401 &&
+            status != 408 &&
+            status != 429) {
+          _pendingResponse = null;
+          await _persistRun();
         }
+        _runError = error.message;
+        _runErrorCode = _codeForApiError(error);
+        if (_pendingResponse != null) _ensureOfflineProbe();
       }
-    } on ApiException catch (error) {
-      final status = error.statusCode;
-      if (status != null &&
-          status >= 400 &&
-          status < 500 &&
-          status != 401 &&
-          status != 408 &&
-          status != 429) {
-        _pendingResponse = null;
-        await _persistRun();
-      }
-      _runError = error.message;
-      if (_pendingResponse != null) _ensureOfflineProbe();
     } finally {
       _runCommandBusy = false;
       _notify();
@@ -1486,7 +2183,7 @@ class FocusProvider extends ChangeNotifier {
       return false;
     }
     _runCommandBusy = true;
-    _runError = null;
+    _clearRunError();
     _notify();
     try {
       final initialRevision = (_serverRun?['run_revision'] as int?) ?? 1;
@@ -1539,6 +2236,7 @@ class FocusProvider extends ChangeNotifier {
       return true;
     } on ApiException catch (error) {
       _runError = error.message;
+      _runErrorCode = _codeForApiError(error);
       return false;
     } finally {
       _runCommandBusy = false;
@@ -1564,25 +2262,369 @@ class FocusProvider extends ChangeNotifier {
   }
 
   /// Ghi nhận trạng thái phát nhắc nhở (`POST /reminders/{id}/receipt`).
-  Future<void> reportReminderReceipt({
+  ///
+  /// Tự chống gửi trùng trong phiên bằng key idempotency ổn định và đẩy vào
+  /// hàng đợi bền vững (Outbox hoặc SharedPreferences fallback) khi ngoại tuyến
+  /// hoặc lỗi tạm thời để không chặn điều hướng.
+  Future<bool> reportReminderReceipt({
     required String reminderId,
     required int scheduleRevision,
     required String deliveryState,
+    DateTime? occurredAt,
     String? userAction,
   }) async {
-    if (_disposed) return;
+    final trimmedReminderId = reminderId.trim();
+    if (_disposed || trimmedReminderId.isEmpty || scheduleRevision < 1) {
+      return false;
+    }
+
+    final deviceId = await _getDeviceId();
+    if (_disposed) {
+      return false;
+    }
+
+    final occurred = (occurredAt ?? _clock.now()).toUtc();
+    final rawAction = userAction?.trim();
+    final normalizedAction =
+        (rawAction != null && rawAction.isNotEmpty) ? rawAction : null;
+    final idempotencyKey = ReminderApi.receiptIdempotencyKey(
+      reminderId: trimmedReminderId,
+      deviceId: deviceId,
+      scheduleRevision: scheduleRevision,
+      deliveryState: deliveryState,
+      userAction: normalizedAction,
+    );
+
+    if (_sentReminderReceiptKeys.contains(idempotencyKey)) {
+      return true;
+    }
+    if (_inFlightReminderReceiptKeys.contains(idempotencyKey)) {
+      return false;
+    }
+
+    _inFlightReminderReceiptKeys.add(idempotencyKey);
     try {
-      final deviceId = await _getDeviceId();
       await _reminderApi.reportReceipt(
-        reminderId: reminderId,
+        reminderId: trimmedReminderId,
         deviceId: deviceId,
         scheduleRevision: scheduleRevision,
         deliveryState: deliveryState,
-        occurredAt: _clock.now(),
-        userAction: userAction,
+        occurredAt: occurred,
+        userAction: normalizedAction,
       );
+      _sentReminderReceiptKeys.add(idempotencyKey);
+      await _removePendingReminderReceiptFallback(idempotencyKey);
+      return true;
+    } on ApiException catch (error) {
+      final status = error.statusCode;
+      final isTransient = status == null ||
+          status == 408 ||
+          status == 429 ||
+          status >= 500;
+      if (isTransient) {
+        await _enqueuePendingReminderReceipt(
+          idempotencyKey: idempotencyKey,
+          reminderId: trimmedReminderId,
+          deviceId: deviceId,
+          scheduleRevision: scheduleRevision,
+          deliveryState: deliveryState,
+          occurredAt: occurred,
+          userAction: normalizedAction,
+        );
+        return false;
+      }
+      if (status == 409 || status == 404) {
+        _sentReminderReceiptKeys.add(idempotencyKey);
+      }
+      return false;
     } catch (_) {
-      // Bỏ qua khi ngoại tuyến.
+      await _enqueuePendingReminderReceipt(
+        idempotencyKey: idempotencyKey,
+        reminderId: trimmedReminderId,
+        deviceId: deviceId,
+        scheduleRevision: scheduleRevision,
+        deliveryState: deliveryState,
+        occurredAt: occurred,
+        userAction: normalizedAction,
+      );
+      return false;
+    } finally {
+      _inFlightReminderReceiptKeys.remove(idempotencyKey);
+    }
+  }
+
+  /// Ghi nhận người dùng đã chạm thông báo nhắc trước phiên để mở phiên tập trung.
+  Future<bool> acknowledgeReminderTap(
+    PreSessionNotificationPayload tap, {
+    DateTime? occurredAt,
+  }) async {
+    if (_disposed || tap.sessionId.trim().isEmpty) {
+      return false;
+    }
+    var resolvedReminderId = tap.reminderId?.trim();
+    var resolvedRevision = tap.scheduleRevision;
+
+    if (resolvedReminderId == null ||
+        resolvedReminderId.isEmpty ||
+        resolvedRevision == null ||
+        resolvedRevision < 1) {
+      final resolved = await _resolveReminderMetadataForTap(tap);
+      if (resolved != null) {
+        resolvedReminderId = resolved.reminderId;
+        resolvedRevision = resolved.scheduleRevision;
+      }
+    }
+
+    if (resolvedReminderId == null ||
+        resolvedReminderId.isEmpty ||
+        resolvedRevision == null ||
+        resolvedRevision < 1) {
+      return false;
+    }
+
+    return reportReminderReceipt(
+      reminderId: resolvedReminderId,
+      scheduleRevision: resolvedRevision,
+      deliveryState: 'acknowledged',
+      occurredAt: occurredAt,
+      userAction: 'start_session',
+    );
+  }
+
+  Future<({String reminderId, int scheduleRevision})?>
+      _resolveReminderMetadataForTap(PreSessionNotificationPayload tap) async {
+    ({String reminderId, int scheduleRevision})? pickFrom(
+      List<Map<String, dynamic>> rows,
+    ) {
+      Map<String, dynamic>? bestMatch;
+      var bestRevision = -1;
+      for (final row in rows) {
+        if (row['session_id'] != tap.sessionId) {
+          continue;
+        }
+        final state = row['delivery_state'] as String? ?? 'scheduled';
+        if (state == 'cancelled' ||
+            state == 'acknowledged' ||
+            state == 'dismissed' ||
+            state == 'superseded') {
+          continue;
+        }
+        final rid = (row['reminder_id'] as String?)?.trim();
+        final rev = (row['schedule_revision'] as num?)?.toInt();
+        if (rid == null || rid.isEmpty || rev == null || rev < 1) {
+          continue;
+        }
+        final rowOffset = (row['offset_seconds'] as num?)?.toInt();
+        final offsetMatches = tap.offsetSeconds != null &&
+            rowOffset != null &&
+            rowOffset == tap.offsetSeconds;
+        if (bestMatch == null || offsetMatches || rev > bestRevision) {
+          bestMatch = row;
+          bestRevision = rev;
+          if (offsetMatches) {
+            break;
+          }
+        }
+      }
+      if (bestMatch == null) {
+        return null;
+      }
+      return (
+        reminderId: (bestMatch['reminder_id'] as String).trim(),
+        scheduleRevision: (bestMatch['schedule_revision'] as num).toInt(),
+      );
+    }
+
+    final local = pickFrom(_upcomingReminders);
+    if (local != null) {
+      return local;
+    }
+
+    try {
+      final deviceId = await _getDeviceId();
+      final fetched = await _reminderApi.fetchUpcoming(deviceId: deviceId);
+      if (!_disposed && fetched.isNotEmpty) {
+        _upcomingReminders = fetched;
+      }
+      return pickFrom(fetched);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _enqueuePendingReminderReceipt({
+    required String idempotencyKey,
+    required String reminderId,
+    required String deviceId,
+    required int scheduleRevision,
+    required String deliveryState,
+    required DateTime occurredAt,
+    required String? userAction,
+  }) async {
+    final payload = <String, dynamic>{
+      'device_id': deviceId,
+      'schedule_revision': scheduleRevision,
+      'delivery_state': deliveryState,
+      'occurred_at': occurredAt.toIso8601String(),
+      if (userAction != null) 'user_action': userAction,
+    };
+
+    if (_outboxRepository != null) {
+      await _outboxRepository.enqueueOutboxRecord(
+        OutboxRecord(
+          clientEventId: idempotencyKey,
+          eventType: OutboxEventType.reminderReceipt,
+          targetResourceId: reminderId,
+          endpoint: '/reminders/${Uri.encodeComponent(reminderId)}/receipt',
+          httpMethod: 'POST',
+          payload: payload,
+          occurredAt: occurredAt,
+          holdUntil: occurredAt,
+        ),
+        holdDuration: Duration.zero,
+      );
+      return;
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_pendingReminderReceiptsKey);
+      final items = <Map<String, dynamic>>[];
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final entry in decoded.whereType<Map>()) {
+            final map = Map<String, dynamic>.from(entry);
+            if (map['idempotency_key'] != idempotencyKey) {
+              items.add(map);
+            }
+          }
+        }
+      }
+      items.add({
+        'idempotency_key': idempotencyKey,
+        'reminder_id': reminderId,
+        'device_id': deviceId,
+        'schedule_revision': scheduleRevision,
+        'delivery_state': deliveryState,
+        'occurred_at': occurredAt.toIso8601String(),
+        if (userAction != null) 'user_action': userAction,
+      });
+      await prefs.setString(_pendingReminderReceiptsKey, jsonEncode(items));
+    } catch (_) {
+      // Ignore storage persistence errors on restricted environments.
+    }
+  }
+
+  Future<void> _removePendingReminderReceiptFallback(
+    String idempotencyKey,
+  ) async {
+    if (_outboxRepository != null) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_pendingReminderReceiptsKey);
+      if (raw == null || raw.isEmpty) {
+        return;
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        return;
+      }
+      final kept = decoded
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .where((m) => m['idempotency_key'] != idempotencyKey)
+          .toList(growable: false);
+      if (kept.length == decoded.length) {
+        return;
+      }
+      if (kept.isEmpty) {
+        await prefs.remove(_pendingReminderReceiptsKey);
+      } else {
+        await prefs.setString(_pendingReminderReceiptsKey, jsonEncode(kept));
+      }
+    } catch (_) {
+      // Ignore storage persistence errors on restricted environments.
+    }
+  }
+
+  Future<void> _flushPendingReminderReceipts() async {
+    if (_disposed || _outboxRepository != null) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_pendingReminderReceiptsKey);
+      if (raw == null || raw.isEmpty) {
+        return;
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        return;
+      }
+      final remaining = <Map<String, dynamic>>[];
+      for (final entry in decoded.whereType<Map>()) {
+        if (_disposed) {
+          remaining.add(Map<String, dynamic>.from(entry));
+          continue;
+        }
+        final item = Map<String, dynamic>.from(entry);
+        final reminderId = item['reminder_id'] as String?;
+        final deviceId = item['device_id'] as String?;
+        final rev = (item['schedule_revision'] as num?)?.toInt();
+        final state = item['delivery_state'] as String?;
+        final occurredRaw = item['occurred_at'] as String?;
+        final action = item['user_action'] as String?;
+        final key = item['idempotency_key'] as String?;
+        if (reminderId == null ||
+            deviceId == null ||
+            rev == null ||
+            rev < 1 ||
+            state == null) {
+          continue;
+        }
+        try {
+          await _reminderApi.reportReceipt(
+            reminderId: reminderId,
+            deviceId: deviceId,
+            scheduleRevision: rev,
+            deliveryState: state,
+            occurredAt:
+                occurredRaw == null ? null : DateTime.tryParse(occurredRaw),
+            userAction: action,
+          );
+          if (key != null && key.isNotEmpty) {
+            _sentReminderReceiptKeys.add(key);
+          }
+        } on ApiException catch (error) {
+          final status = error.statusCode;
+          final isTransient = status == null ||
+              status == 408 ||
+              status == 429 ||
+              status >= 500;
+          if (isTransient) {
+            remaining.add(item);
+          } else if ((status == 409 || status == 404) &&
+              key != null &&
+              key.isNotEmpty) {
+            _sentReminderReceiptKeys.add(key);
+          }
+        } catch (_) {
+          remaining.add(item);
+        }
+      }
+      if (remaining.isEmpty) {
+        await prefs.remove(_pendingReminderReceiptsKey);
+      } else {
+        await prefs.setString(
+          _pendingReminderReceiptsKey,
+          jsonEncode(remaining),
+        );
+      }
+    } catch (_) {
+      // Ignore storage persistence errors on restricted environments.
     }
   }
 
@@ -1590,9 +2632,18 @@ class FocusProvider extends ChangeNotifier {
     if (!isActiveRun || _runCommandBusy || !timer.isRunning) return;
     final segment = currentSegment;
     if (segment != null && segment.kind == 'work') {
-      _actualWorkSeconds += timer.elapsedSeconds;
+      final additionalWork = math.max(
+        0,
+        timer.elapsedSeconds - _workSecondsCountedInCurrentSegment,
+      );
+      _actualWorkSeconds += additionalWork;
     }
-    await _finishLocalRun();
+    _workSecondsCountedInCurrentSegment = 0;
+    await _finishLocalRun(
+      awaitCheckIn: true,
+      endedAtOverride: (_clockSync?.nowAdjusted() ?? _clock.now()).toUtc(),
+      endReasonOverride: 'user_stopped',
+    );
   }
 
   Future<void> resumeRecoveredRun() async {
@@ -1611,11 +2662,12 @@ class FocusProvider extends ChangeNotifier {
     _notify();
   }
 
+  /// Tắt màn hình / đổi app rồi mở lại khi phiên đang chạy → vào thẳng màn
+  /// tập trung, không chèn màn "Đã khôi phục phiên" (feedback Kai 10/12).
+  /// Đồng hồ chạy theo mốc kết thúc nên không cần khôi phục gì thêm; màn
+  /// khôi phục chỉ còn dùng khi app bị tắt hẳn rồi mở lại ([restore]).
   Future<void> handleAppResume() async {
     if (!isActiveRun || _stage == FocusStage.recovery) return;
-    _resumeStage = _stage;
-    _stage = FocusStage.recovery;
-    await _persistRun();
     _notify();
   }
 
@@ -1640,23 +2692,111 @@ class FocusProvider extends ChangeNotifier {
     }
   }
 
+  // Cất suy nghĩ trong phiên cũng tự dừng khi im (#142): đã nói rồi im
+  // [kVoiceSilenceTimeout] thì lưu; bấm mà chưa nói gì thì bỏ bản thu.
+  StreamSubscription<double>? _focusAmplitudeSub;
+  final SilenceEndpointTracker _focusSilence =
+      SilenceEndpointTracker(noSpeechTimeout: kVoiceNoSpeechTimeout);
+
+  void _stopFocusSilenceWatch() {
+    unawaited(_focusAmplitudeSub?.cancel());
+    _focusAmplitudeSub = null;
+  }
+
+  bool _savingFocusRecording = false;
+
+  bool get isStartingRecording => _startingFocusRecording;
+
+  void cancelPendingStartRecording() => _cancelPendingFocusStart();
+
+  void _startFocusSilenceWatch() {
+    _stopFocusSilenceWatch();
+    _focusSilence.reset();
+    try {
+      _focusAmplitudeSub = recorder.amplitudeDb().listen(
+        (db) {
+          if (!_isRecording || !_focusSilence.onSample(db, _clock.now())) {
+            return;
+          }
+          _stopFocusSilenceWatch();
+          if (_focusSilence.hasDetectedSpeech) {
+            unawaited(stopAndSaveThought());
+          } else {
+            unawaited(_discardSilentRecording());
+          }
+        },
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Không đọc được âm lượng: vẫn thu, người dùng tự dừng hoặc chạm giới hạn.
+    }
+  }
+
+  Future<void> _discardSilentRecording() async {
+    if (!_isRecording) return;
+    await cancelRecording();
+    _lastError = 'Chưa nghe thấy bạn nói. Bấm mic và nói lại nhé.';
+    _notify();
+  }
+
+  void _cancelPendingFocusStart() {
+    if (!_startingFocusRecording) return;
+    _focusRecordingGeneration++;
+    unawaited(recorder.cancel().catchError((_) {}));
+  }
+
   Future<void> beginRecording() async {
-    if (_isRecording || !isActiveRun || _stage == FocusStage.breakTime) return;
+    if (_disposed ||
+        _startingFocusRecording ||
+        _isRecording ||
+        _inboxRecordingState != InboxRecordingState.idle ||
+        !isActiveRun ||
+        _stage == FocusStage.breakTime) {
+      return;
+    }
+    // Giữ quyền dùng mic cho tới khi khởi động xong, kể cả lúc chờ cấp quyền.
+    _startingFocusRecording = true;
+    final generation = ++_focusRecordingGeneration;
+    final owner = _focusOwnerId;
+    final segment = _segmentIndex;
+    bool stale() =>
+        _disposed ||
+        generation != _focusRecordingGeneration ||
+        owner != _focusOwnerId ||
+        segment != _segmentIndex ||
+        !isActiveRun ||
+        _stage == FocusStage.breakTime;
     _lastError = null;
     try {
       await recorder.start();
+      if (stale()) {
+        // Máy có thể trả về thành công sau khi phiên đã chuyển sang Check-in.
+        await recorder.cancel();
+        return;
+      }
       _isRecording = true;
+      _startFocusSilenceWatch();
       _notify();
     } catch (error) {
+      if (stale()) return;
       _lastError = error.toString();
       _lastRecorderErrorCode =
           error is RecorderException ? error.errorCode : 'MIC_START_FAILED';
-      await _recordingFailed();
+      if (error is! RecorderException || error.countsAsFailure) {
+        await _recordingFailed();
+      } else {
+        _notify();
+      }
+    } finally {
+      _startingFocusRecording = false;
+      if (!isActiveRun) _notify();
     }
   }
 
   Future<void> stopAndSaveThought() async {
-    if (!_isRecording) return;
+    if (!_isRecording || _savingFocusRecording) return;
+    _savingFocusRecording = true;
+    _stopFocusSilenceWatch();
     try {
       final recording = await recorder.stopAndFinalize();
       _isRecording = false;
@@ -1665,6 +2805,10 @@ class FocusProvider extends ChangeNotifier {
       _notify();
     } catch (error) {
       _isRecording = false;
+      if (!isActiveRun) {
+        _notify();
+        return;
+      }
       _lastError = error.toString();
       if (error is RecorderException) {
         _lastRecorderErrorCode = error.errorCode;
@@ -1677,6 +2821,8 @@ class FocusProvider extends ChangeNotifier {
         _stage = FocusStage.active;
         _notify();
       }
+    } finally {
+      _savingFocusRecording = false;
     }
   }
 
@@ -1700,31 +2846,244 @@ class FocusProvider extends ChangeNotifier {
     unawaited(_confirmAudioSaved());
     _recordingAttempts = 0;
     recorder.resetFailures();
-    if (_stage != FocusStage.thoughtSaved) _resumeStage = _stage;
-    _stage = FocusStage.thoughtSaved;
-    _toastExpiry?.cancel();
-    _toastExpiry = Timer(const Duration(seconds: 5), () {
-      if (_stage == FocusStage.thoughtSaved) _stage = _resumeStage;
-      _notify();
-    });
+    _markThoughtSavedInSession();
     _scheduleOutboxFlush();
   }
 
+  /// Sau khi cất thành công: ở lại màn tập trung, chỉ phát tín hiệu cho UI hiện
+  /// SnackBar. Nếu đang ở màn lỗi thu/nhập chữ dự phòng thì quay lại phiên.
+  void _markThoughtSavedInSession() {
+    if (_stage == FocusStage.saveFailed ||
+        _stage == FocusStage.textFallback ||
+        _stage == FocusStage.thoughtSaved) {
+      _stage = FocusStage.active;
+    }
+    _thoughtSavedSignal++;
+  }
+
   Future<void> _onAutoRecordingSaved(ThoughtRecording recording) async {
+    if (_savingFocusRecording) return;
+    _savingFocusRecording = true;
+    _stopFocusSilenceWatch();
     _isRecording = false;
-    await _saveAudioThought(recording);
-    await _persistRun();
-    _notify();
+    try {
+      await _saveAudioThought(recording);
+      await _persistRun();
+      _notify();
+    } finally {
+      _savingFocusRecording = false;
+    }
   }
 
   Future<void> cancelRecording() async {
+    _focusRecordingGeneration++;
+    _savingFocusRecording = false;
+    _stopFocusSilenceWatch();
     await recorder.cancel();
     _isRecording = false;
     _notify();
   }
 
+  // ---------------------------------------------------------------------------
+  // #92: Ghi âm trực tiếp trong Hộp suy nghĩ (ngoài phiên tập trung).
+  // Bấm 1 lần để thu, tự lưu sau [kVoiceSilenceTimeout] im lặng (sau khi đã
+  // nói), bỏ bản thu nếu chưa nói gì sau [kVoiceNoSpeechTimeout], hoặc dừng ở
+  // [inboxMaxRecording]; bấm lại để dừng sớm. Chỉ lưu file thô trên máy +
+  // metadata qua outbox như UF4; KHÔNG gọi STT/LLM, KHÔNG tạo công việc.
+  // ---------------------------------------------------------------------------
+  static const Duration inboxMaxRecording = Duration(seconds: 45);
+  static const Duration inboxSilenceTimeout = kVoiceSilenceTimeout;
+
+  InboxRecordingState _inboxRecordingState = InboxRecordingState.idle;
+  DateTime? _inboxRecordingStartedAt;
+  Timer? _inboxMaxTimer;
+  Timer? _inboxTicker;
+  StreamSubscription<double>? _inboxAmplitudeSub;
+  final SilenceEndpointTracker _inboxSilence =
+      SilenceEndpointTracker(noSpeechTimeout: kVoiceNoSpeechTimeout);
+  bool _inboxCancelRequested = false;
+
+  /// Màn Hộp suy nghĩ đăng ký để hiện SnackBar thành công / thất bại cho cả
+  /// trường hợp tự dừng (im lặng, hết thời lượng).
+  void Function(ThoughtRecord thought)? onInboxRecordingSaved;
+  void Function(String message)? onInboxRecordingFailed;
+
+  InboxRecordingState get inboxRecordingState => _inboxRecordingState;
+  bool get isInboxRecording =>
+      _inboxRecordingState == InboxRecordingState.recording;
+  Duration get inboxRecordingElapsed {
+    final started = _inboxRecordingStartedAt;
+    if (started == null) return Duration.zero;
+    return _clock.now().difference(started);
+  }
+
+  /// Chỉ cho thu khi không có phiên đang chạy, để không tranh micro với UF4.
+  bool get canRecordInInbox =>
+      !kIsWeb &&
+      !isActiveRun &&
+      !_startingFocusRecording &&
+      !_isRecording &&
+      _inboxRecordingState == InboxRecordingState.idle;
+
+  Future<void> beginInboxRecording() async {
+    if (_inboxRecordingState != InboxRecordingState.idle) return;
+    if (!canRecordInInbox) {
+      onInboxRecordingFailed?.call(
+          'Đang có phiên tập trung. Hãy dùng nút Cất suy nghĩ trong phiên.');
+      return;
+    }
+    // Khóa ngay trước khi await để lần bấm thứ hai bị chặn ở guard phía trên.
+    _inboxRecordingState = InboxRecordingState.starting;
+    _inboxCancelRequested = false;
+    _notify();
+    try {
+      // Giới hạn của service để dư ra; giới hạn thật do [_inboxMaxTimer] giữ,
+      // tránh callback onAutoStopped của UF4 lưu nhầm thành suy nghĩ trong phiên.
+      recorder.voiceEnhancement = true;
+      try {
+        await recorder.start(
+          maxDuration: inboxMaxRecording + const Duration(seconds: 15),
+        );
+      } finally {
+        recorder.voiceEnhancement = false;
+      }
+    } catch (error) {
+      recorder.resetFailures();
+      _inboxRecordingState = InboxRecordingState.idle;
+      _inboxCancelRequested = false;
+      if (!_disposed) {
+        onInboxRecordingFailed?.call(_inboxErrorMessage(error));
+        _notify();
+      }
+      return;
+    }
+    if (_inboxCancelRequested || _disposed) {
+      // Rời màn / Hủy / provider bị hủy trong lúc micro khởi động: dừng ngay,
+      // không để thu ngầm.
+      try {
+        await recorder.cancel();
+      } catch (_) {}
+      recorder.resetFailures();
+      _inboxRecordingState = InboxRecordingState.idle;
+      _inboxCancelRequested = false;
+      if (!_disposed) _notify();
+      return;
+    }
+    _inboxRecordingState = InboxRecordingState.recording;
+    _inboxRecordingStartedAt = _clock.now();
+    _inboxSilence.reset();
+    _inboxMaxTimer = Timer(inboxMaxRecording, () {
+      unawaited(stopAndSaveInboxRecording());
+    });
+    _inboxTicker = Timer.periodic(const Duration(seconds: 1), (_) => _notify());
+    try {
+      _inboxAmplitudeSub = recorder.amplitudeDb().listen(
+        (db) {
+          if (!_inboxSilence.onSample(db, _clock.now())) return;
+          if (_inboxSilence.hasDetectedSpeech) {
+            unawaited(stopAndSaveInboxRecording());
+          } else {
+            unawaited(_discardSilentInboxRecording());
+          }
+        },
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Không đọc được âm lượng: vẫn thu, người dùng bấm dừng hoặc chạm giới hạn.
+    }
+    _notify();
+  }
+
+  Future<void> stopAndSaveInboxRecording() async {
+    if (_inboxRecordingState != InboxRecordingState.recording) return;
+    _inboxRecordingState = InboxRecordingState.saving;
+    _stopInboxTimers();
+    _notify();
+    try {
+      final recording = await recorder.stopAndFinalize();
+      final now = _clock.now();
+      final thought = ThoughtRecord(
+        clientThoughtId: now.microsecondsSinceEpoch.toString(),
+        createdAt: now,
+        undoDeadlineAt: now.add(const Duration(seconds: 5)),
+        inputType: 'audio',
+        localAudioPath: recording.path,
+        attemptCount: 1,
+        captureState: 'saved',
+        isPendingSync: true,
+      );
+      await _saveThought(thought);
+      _scheduleOutboxFlush();
+      onInboxRecordingSaved?.call(thought);
+    } catch (error) {
+      onInboxRecordingFailed?.call(_inboxErrorMessage(error));
+    } finally {
+      recorder.resetFailures();
+      _inboxRecordingState = InboxRecordingState.idle;
+      _inboxRecordingStartedAt = null;
+      _notify();
+    }
+  }
+
+  Future<void> _discardSilentInboxRecording() async {
+    if (_inboxRecordingState != InboxRecordingState.recording) return;
+    await cancelInboxRecording();
+    if (!_disposed) {
+      onInboxRecordingFailed
+          ?.call('Chưa nghe thấy bạn nói, chưa lưu. Bấm mic để thử lại.');
+    }
+  }
+
+  Future<void> cancelInboxRecording() async {
+    if (_inboxRecordingState == InboxRecordingState.starting) {
+      // beginInboxRecording sẽ hủy ngay khi micro khởi động xong.
+      _inboxCancelRequested = true;
+      return;
+    }
+    if (_inboxRecordingState != InboxRecordingState.recording) return;
+    // Đổi trạng thái TRƯỚC khi await để Dừng / hết giờ im lặng không lọt vào.
+    _inboxRecordingState = InboxRecordingState.cancelling;
+    _stopInboxTimers();
+    _notify();
+    try {
+      await recorder.cancel();
+    } catch (_) {}
+    recorder.resetFailures();
+    _inboxRecordingState = InboxRecordingState.idle;
+    _inboxRecordingStartedAt = null;
+    if (!_disposed) _notify();
+  }
+
+  void _stopInboxTimers() {
+    _inboxMaxTimer?.cancel();
+    _inboxMaxTimer = null;
+    _inboxTicker?.cancel();
+    _inboxTicker = null;
+    unawaited(_inboxAmplitudeSub?.cancel());
+    _inboxAmplitudeSub = null;
+  }
+
+  String _inboxErrorMessage(Object error) {
+    if (error is RecorderException) {
+      if (error.errorCode == 'MIC_PERMISSION_DENIED') {
+        return 'Chưa có quyền dùng micro. Hãy cấp quyền micro cho app trong Cài đặt.';
+      }
+      if (error.errorCode == 'MIC_BUSY') {
+        return 'Micro đang bận ở thao tác khác. Bạn thử lại sau vài giây nhé.';
+      }
+      if (!error.countsAsFailure) return 'Bản ghi quá ngắn, chưa lưu.';
+      return 'Chưa lưu được ghi âm: ${error.message}';
+    }
+    return 'Chưa lưu được ghi âm. Bạn thử lại nhé.';
+  }
+
   Future<void> _recordingFailed() async {
+    _stopFocusSilenceWatch();
     _isRecording = false;
+    if (!isActiveRun) {
+      _notify();
+      return;
+    }
     _recordingAttempts++;
     final fallbackNow = recorder.shouldFallbackToText || _recordingAttempts >= 3;
     if (fallbackNow) {
@@ -1816,15 +3175,7 @@ class FocusProvider extends ChangeNotifier {
     await _saveThought(thought);
     _recordingAttempts = 0;
     recorder.resetFailures();
-    if (_stage != FocusStage.thoughtSaved) {
-      _resumeStage = _stage;
-    }
-    _stage = FocusStage.thoughtSaved;
-    _toastExpiry?.cancel();
-    _toastExpiry = Timer(const Duration(seconds: 5), () {
-      if (_stage == FocusStage.thoughtSaved) _stage = _resumeStage;
-      _notify();
-    });
+    _markThoughtSavedInSession();
     _scheduleOutboxFlush();
     await _persistRun();
     _notify();
@@ -1849,7 +3200,6 @@ class FocusProvider extends ChangeNotifier {
   Future<void> undoLastThought() async {
     if (!canUndoThought || _thoughts.isEmpty) return;
     _undoExpiry?.cancel();
-    _toastExpiry?.cancel();
     final thought = _thoughts.removeAt(0);
     _undoneThoughtIds.add(thought.clientThoughtId);
     if (thought.localAudioPath != null) {
@@ -1864,7 +3214,6 @@ class FocusProvider extends ChangeNotifier {
     if (_outboxRepository != null) {
       await _outboxRepository.cancelOutboxRecord(thought.clientThoughtId);
     }
-    if (_stage == FocusStage.thoughtSaved) _stage = _resumeStage;
     _scheduleOutboxFlush();
     await _persistRun();
     _notify();
@@ -1968,7 +3317,6 @@ class FocusProvider extends ChangeNotifier {
     _deleteUndoExpiry?.cancel();
     _deleteUndoExpiry = null;
     _pendingDeletedThought = null;
-    _undoneThoughtIds.remove(thought.clientThoughtId);
 
     // Khôi phục trạng thái cũ trong SQLite nếu người dùng bấm Undo trong 5s
     String? restoredServerId = thought.serverThoughtId;
@@ -2006,6 +3354,7 @@ class FocusProvider extends ChangeNotifier {
     final restoredThought = restoredServerId != null && thought.serverThoughtId == null
         ? thought.copyWith(serverThoughtId: restoredServerId)
         : thought;
+    _undoneThoughtIds.remove(thought.clientThoughtId);
     _thoughts.insert(0, restoredThought);
     await _repository.queueThought(restoredThought);
 
@@ -2053,6 +3402,18 @@ class FocusProvider extends ChangeNotifier {
           ),
         );
         _outboxWorker?.triggerReplay();
+      } else if (thought.serverThoughtId != null &&
+          thought.serverThoughtId!.isNotEmpty) {
+        final delEventId = ApiClient.stableIdempotencyKey(
+          'del_thought',
+          thought.clientThoughtId,
+        );
+        await _api.deleteData(
+          '/thoughts/${Uri.encodeComponent(thought.serverThoughtId!)}',
+          data: {'expected_thought_revision': thought.thoughtRevision},
+          idempotencyKey: delEventId,
+          idempotent: true,
+        );
       }
       if (thought.localAudioPath != null) {
         try {
@@ -2139,6 +3500,19 @@ class FocusProvider extends ChangeNotifier {
         final allThoughts = await _thoughtRepository.getAllThoughts(_ownerId);
         final tombstones = allThoughts.where((t) => t.state == LocalThoughtState.tombstone);
         for (final tb in tombstones) {
+          // D11: tải lại kho trong 5 giây cũng thấy tombstone tạm. Chỉ
+          // phục hồi lệnh xóa bị bỏ dở, không hủy POST / tạo DELETE khi
+          // ghi chú còn được hoàn tác hoặc đang được khôi phục trong SQLite.
+          if (tb.id == pendingDeleteId ||
+              tb.id == _pendingDeletedThought?.clientThoughtId ||
+              _undoneThoughtIds.contains(tb.id)) {
+            continue;
+          }
+          final latest = await _thoughtRepository.getThought(tb.id);
+          if (latest?.state != LocalThoughtState.tombstone ||
+              _undoneThoughtIds.contains(tb.id)) {
+            continue;
+          }
           await _outboxRepository.cancelOutboxRecord(tb.id, force: true);
           final delEventId = ApiClient.stableIdempotencyKey('del_thought', tb.id);
           final existing = await _outboxRepository.getRecord(delEventId);
@@ -2191,9 +3565,8 @@ class FocusProvider extends ChangeNotifier {
           rethrow;
         }
         final items = data['items'];
-        if (items is List) {
-          serverItems.addAll(items.whereType<Map<String, dynamic>>());
-        }
+        if (items is! List) return;
+        serverItems.addAll(items.whereType<Map<String, dynamic>>());
         final nextCursor = data['next_cursor'] as String?;
         if (nextCursor == null || nextCursor.isEmpty) {
           reachedEnd = true;
@@ -2398,6 +3771,9 @@ class FocusProvider extends ChangeNotifier {
             await _thoughtRepository.markSynced(thought.clientThoughtId,
                 serverThoughtId: serverId);
           }
+          if (_outboxRepository != null) {
+            await _outboxRepository.markSynced(thought.clientThoughtId);
+          }
           final index = _thoughts
               .indexWhere((t) => t.clientThoughtId == thought.clientThoughtId);
           if (index >= 0) {
@@ -2417,11 +3793,95 @@ class FocusProvider extends ChangeNotifier {
     }
   }
 
+  /// Đẩy ngay các suy nghĩ text mới ghi trước khi Đăng xuất (không quá [timeout]),
+  /// không chạm vào các thao tác Check-in khác. Trả về số ghi chú vẫn chưa sync.
+  Future<int> flushThoughtsBeforeSignOut({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    if (_outboxWorker != null) {
+      return _outboxWorker.flushThoughtsBeforeSignOut(timeout: timeout);
+    }
+    if (_isOffline) {
+      return _thoughts
+          .where((t) =>
+              t.isPendingSync &&
+              t.inputType == 'text' &&
+              !_undoneThoughtIds.contains(t.clientThoughtId))
+          .length;
+    }
+    final deadline = DateTime.now().add(timeout);
+    final candidates = _thoughts
+        .where((t) =>
+            t.isPendingSync &&
+            t.inputType == 'text' &&
+            !_undoneThoughtIds.contains(t.clientThoughtId))
+        .toList();
+    for (final thought in candidates) {
+      if (DateTime.now().isAfter(deadline)) break;
+      try {
+        final payload = {
+          'client_thought_id': thought.clientThoughtId,
+          if (thought.serverRunId != null)
+            'source_run_id': thought.serverRunId,
+          'input_type': thought.inputType,
+          if (thought.textContent != null) 'text_content': thought.textContent,
+          'attempt_count': thought.attemptCount.clamp(1, 5),
+          'capture_state': thought.captureState,
+        };
+        final remainingBudget = deadline.difference(DateTime.now());
+        if (remainingBudget.isNegative) break;
+        final response = await _api
+            .postData(
+              '/thoughts',
+              data: payload,
+              idempotencyKey: thought.clientThoughtId,
+            )
+            .timeout(remainingBudget);
+        final serverId = response['thought_id'];
+        if (serverId is! String || serverId.isEmpty) continue;
+        final serverRev = (response['thought_revision'] as num?)?.toInt() ?? 1;
+        await _repository.markThoughtSynced(thought.clientThoughtId, serverId);
+        if (_thoughtRepository != null) {
+          await _thoughtRepository.markSynced(thought.clientThoughtId,
+              serverThoughtId: serverId);
+        }
+        if (_outboxRepository != null) {
+          await _outboxRepository.markSynced(thought.clientThoughtId);
+        }
+        final index = _thoughts
+            .indexWhere((t) => t.clientThoughtId == thought.clientThoughtId);
+        if (index >= 0) {
+          _thoughts[index] = _thoughts[index].copyWith(
+            isPendingSync: false,
+            serverThoughtId: serverId,
+            thoughtRevision: serverRev,
+          );
+        }
+      } catch (_) {
+        break;
+      }
+    }
+    _notify();
+    return _thoughts
+        .where((t) =>
+            t.isPendingSync &&
+            t.inputType == 'text' &&
+            !_undoneThoughtIds.contains(t.clientThoughtId))
+        .length;
+  }
+
   Future<String> transcribeThought(
     ThoughtRecord thought, {
     TwoTierSttService? stt,
   }) async {
-    if (isActiveRun || isRecording || runCommandBusy || needsEndSync) {
+    if (isActiveRun ||
+        hasUnfinishedServerRun ||
+        awaitingCheckIn ||
+        isRecording ||
+        isStartingRecording ||
+        inboxRecordingState != InboxRecordingState.idle ||
+        runCommandBusy ||
+        needsEndSync) {
       throw const ApiException('Hãy kết thúc phiên trước khi chuyển ghi âm.');
     }
     final path = thought.localAudioPath;
@@ -2612,7 +4072,8 @@ class FocusProvider extends ChangeNotifier {
       if (_pendingResponse != null) 'pending_response': _pendingResponse,
       if (_skipUndoUntil != null)
         'skip_undo_until': _skipUndoUntil!.toUtc().toIso8601String(),
-      if (_runEndsAt != null) 'run_ends_at': _runEndsAt!.toIso8601String(),
+      if (_runEndsAt ?? _lastRunEndsAt case final persistedRunEnd?)
+        'run_ends_at': persistedRunEnd.toIso8601String(),
       'segments': _segments.map((segment) => segment.toJson()).toList(),
       'segment_index': _segmentIndex,
       'actual_work_seconds': _actualWorkSeconds,
@@ -2649,6 +4110,10 @@ class FocusProvider extends ChangeNotifier {
       _notify();
     }
     if (!offline) {
+      if (_outboxWorker != null) {
+        unawaited(_outboxWorker.triggerReplay());
+      }
+      unawaited(_flushPendingReminderReceipts());
       if (_thoughts.any((thought) => thought.isPendingSync)) {
         unawaited(flushOutbox());
       }
@@ -2681,17 +4146,21 @@ class FocusProvider extends ChangeNotifier {
     final session = _session;
     if (_usesNativeFocus && session != null) {
       if (preserveCheckIn) return;
+      final ownerRunId = _handoffFromRunId ?? _focusOwnerId;
+      if (ownerRunId == null) return;
       try {
         final result = await FocusNativeController.instance.stop(
-          runId: _focusOwnerId!,
+          runId: ownerRunId,
         );
+        _handoffFromRunId = null;
         if (result.dndRestoreState != 'not_needed' ||
             _dndRestoreState == 'pending') {
           _dndRestoreState = result.dndRestoreState;
         }
         final saved = result.savedRecording;
+        _stopFocusSilenceWatch();
+        _isRecording = false;
         if (saved != null) {
-          _isRecording = false;
           await _saveFinalizedRecording(saved);
         }
       } catch (_) {
@@ -2765,12 +4234,32 @@ class FocusProvider extends ChangeNotifier {
       } catch (_) {}
     }
     _skipSendTimer?.cancel();
+    _outboxWorker?.stopListening();
     _checkInDeadline?.cancel();
     _checkInExpiryTicker?.cancel();
     _stopOfflineProbe();
+    _stopInboxTimers();
+    _stopFocusSilenceWatch();
+    _cancelPendingFocusStart();
+    if (_isRecording) {
+      _isRecording = false;
+      _savingFocusRecording = false;
+      try {
+        unawaited(recorder.cancel().catchError((_) {}));
+      } catch (_) {}
+    }
+    if (_inboxRecordingState == InboxRecordingState.starting) {
+      _inboxCancelRequested = true;
+    } else if (_inboxRecordingState == InboxRecordingState.recording) {
+      _inboxRecordingState = InboxRecordingState.cancelling;
+      try {
+        unawaited(recorder.cancel().catchError((_) {}));
+      } catch (_) {}
+    }
+    onInboxRecordingSaved = null;
+    onInboxRecordingFailed = null;
     _undoExpiry?.cancel();
     _deleteUndoExpiry?.cancel();
-    _toastExpiry?.cancel();
     final voice = _voicePlayback;
     if (voice != null) {
       unawaited(voice.dispose().catchError((_) {}));

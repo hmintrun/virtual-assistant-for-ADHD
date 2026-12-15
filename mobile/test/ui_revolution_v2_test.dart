@@ -17,6 +17,8 @@ import 'package:proplan_va/screens/focus_review_screens.dart';
 import 'package:proplan_va/screens/focus_screen.dart';
 import 'package:proplan_va/screens/task_entry_screen.dart';
 import 'package:proplan_va/screens/task_summary_screen.dart';
+import 'package:proplan_va/services/voice_playback_service.dart';
+import 'package:proplan_va/widgets/countdown_timer_widget.dart';
 import 'package:proplan_va/widgets/focus_stage_widgets.dart';
 import 'package:proplan_va/widgets/melbel_ui.dart';
 
@@ -66,6 +68,35 @@ class _TestCandidateTask extends TaskProvider {
   bool get isApiBusy => false;
 }
 
+// Không khởi tạo loa hay gọi HTTP thật khi kiểm tra bố cục Check-in.
+class _LayoutVoice extends Fake implements VoicePlaybackService {
+  @override
+  bool get isSpeaking => false;
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> dispose() async {}
+
+  @override
+  Future<CheckInPromptPlayback> speakCheckInPrompt({
+    required String fallbackText,
+    String kind = 'final',
+    bool isFinalSessionOfStep = false,
+    String? expectedOutput,
+    String? sessionOutcome,
+    String? voice,
+  }) async =>
+      CheckInPromptPlayback(
+        prompt: const {},
+        playback: VoicePlaybackResult(
+          VoicePlaybackSource.textOnly,
+          text: fallbackText,
+        ),
+      );
+}
+
 class _TestFocusProvider extends FocusProvider {
   _TestFocusProvider({
     required FocusStage testStage,
@@ -77,7 +108,8 @@ class _TestFocusProvider extends FocusProvider {
     this.testMicroTaskRemaining = 120,
     this.testMicroTaskProgress = 0.0,
   })  : _testStage = testStage,
-        _testSession = testSession;
+        _testSession = testSession,
+        super(voicePlayback: _LayoutVoice());
 
   final FocusStage _testStage;
   final FocusSessionInfo _testSession;
@@ -190,11 +222,13 @@ void main() {
     }
 
     expect(find.text('Lịch'), findsNothing);
+    expect(find.bySemanticsLabel('Lịch'), findsOneWidget);
     await tester.tap(find.byTooltip('Lịch'));
     await tester.pumpAndSettle();
 
     expect(find.byIcon(Icons.home_outlined), findsOneWidget);
     expect(find.byIcon(Icons.calendar_month_rounded), findsOneWidget);
+    expect(find.text('Lịch'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -423,7 +457,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('15:00'), findsOneWidget);
-    expect(find.byType(MelbelAnimatedProgressBar), findsOneWidget);
+    expect(find.byType(MelbelFocusTimerRing), findsOneWidget);
     expect(find.text('Tập trung chuyên sâu'), findsNothing);
     expect(find.text('Cất suy nghĩ'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -447,7 +481,7 @@ void main() {
     ));
     await tester.pump();
 
-    expect(find.byType(MelbelAnimatedProgressBar), findsOneWidget);
+    expect(find.byType(MelbelFocusTimerRing), findsOneWidget);
     expect(find.text('Nghỉ giữa phiên'), findsNothing);
     expect(find.text('Nghỉ một chút nhé'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -474,6 +508,8 @@ void main() {
     await tester.pump();
 
     expect(find.text('Chọn kết quả phiên vừa rồi nhé.'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('checkin-more-menu')));
+    await tester.pumpAndSettle();
     expect(
       find.byWidgetPredicate(
         (w) => w is Text && (w.data == 'Nghe lại' || w.data == 'Dừng đọc'),
@@ -482,6 +518,8 @@ void main() {
     );
     expect(find.text('Sửa giờ'), findsOneWidget);
     expect(find.byTooltip('Sửa thời gian thực tế'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 
@@ -510,7 +548,7 @@ void main() {
       ),
     ));
 
-    expect(find.byIcon(Icons.lightbulb_outline_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.inbox_outlined), findsOneWidget);
     expect(find.byIcon(Icons.play_arrow_rounded), findsNothing);
     final convertBtn = find.text('Tạo công việc →');
     expect(convertBtn, findsOneWidget);
@@ -520,7 +558,7 @@ void main() {
   });
 
   testWidgets(
-      'FocusRestScreen runs live 5-minute countdown & extends by 1 minute',
+      'FocusRestScreen runs live 5-minute countdown without +1 minute extension (#86)',
       (tester) async {
     _setPhoneViewport(tester);
 
@@ -536,9 +574,8 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     expect(find.text('04:57'), findsOneWidget);
 
-    await tester.tap(find.text('+1 phút nghỉ'));
-    await tester.pump();
-    expect(find.text('05:57'), findsOneWidget);
+    expect(find.text('+1 phút nghỉ'), findsNothing);
+    expect(find.text('Về trang chủ'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -575,10 +612,10 @@ void main() {
     expect(find.byType(FocusSessionSummaryCard), findsOneWidget);
     expect(find.byType(FocusInfoCard), findsOneWidget);
     expect(find.text('Nhắc chuẩn bị lúc 08:45'), findsOneWidget);
-    expect(find.text('Bắt đầu · 25p'), findsOneWidget);
-    expect(find.text('Khởi động'), findsOneWidget);
-    expect(find.text('Màn khóa'), findsOneWidget);
-    expect(find.text('Vào ngay'), findsOneWidget);
+    expect(find.text('Khởi động 2 phút'), findsOneWidget);
+    expect(find.text('Bắt đầu phiên chính'), findsOneWidget);
+    expect(find.text('Xem màn khóa'), findsNothing);
+    expect(find.text('Xem phiên'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -626,7 +663,7 @@ void main() {
     expect(find.text('Mở Figma và xem lại flow chính'), findsOneWidget);
     expect(find.byType(FocusSessionSummaryCard), findsOneWidget);
     expect(find.text('Bắt đầu 2 phút'), findsOneWidget);
-    expect(find.text('Để sau · đến phiên chính'), findsOneWidget);
+    expect(find.text('Bắt đầu phiên chính'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(MultiProvider(

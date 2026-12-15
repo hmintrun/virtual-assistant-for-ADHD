@@ -20,6 +20,11 @@ abstract class LocalOutboxRepository {
     DateTime? asOf,
   });
 
+  /// Tải riêng các ghi chú Hộp suy nghĩ (`thoughtCapture`) chưa gửi mà KHÔNG
+  /// lọc theo `hold_until` — chỉ dùng khi người dùng chủ động Đăng xuất để
+  /// tránh đẩy nhầm Check-in đang giữ Hoàn tác 5 giây.
+  Future<List<OutboxRecord>> fetchPendingThoughtCaptures({int limit = 20});
+
   Future<void> markSynced(String clientEventId);
 
   Future<void> markConflict(String clientEventId, {String? reason});
@@ -36,6 +41,8 @@ abstract class LocalOutboxRepository {
   Future<OutboxRecord?> getRecord(String clientEventId);
 
   Future<int> getPendingCount({DateTime? asOf});
+
+  Future<int> getPendingThoughtCaptureCount();
 
   Future<int> pruneSynced({
     Duration olderThan = const Duration(days: 7),
@@ -121,6 +128,25 @@ class SqliteOutboxRepository extends LocalOutboxRepository {
       limit: limit,
     );
 
+    return rows.map(OutboxRecord.fromMap).toList();
+  }
+
+  @override
+  Future<List<OutboxRecord>> fetchPendingThoughtCaptures({
+    int limit = 20,
+  }) async {
+    final db = await _getDb();
+    final rows = await db.query(
+      'local_outbox',
+      where: 'event_type = ? AND (status = ? OR status = ?)',
+      whereArgs: [
+        OutboxEventType.thoughtCapture,
+        OutboxStatus.pending,
+        OutboxStatus.failed,
+      ],
+      orderBy: 'occurred_at ASC',
+      limit: limit,
+    );
     return rows.map(OutboxRecord.fromMap).toList();
   }
 
@@ -224,6 +250,27 @@ class SqliteOutboxRepository extends LocalOutboxRepository {
   }
 
   @override
+  Future<int> getPendingThoughtCaptureCount() async {
+    final db = await _getDb();
+    final result = await db.rawQuery(
+      '''
+      SELECT COUNT(*) as count FROM local_outbox
+      WHERE event_type = ? AND (status = ? OR status = ?)
+      ''',
+      [
+        OutboxEventType.thoughtCapture,
+        OutboxStatus.pending,
+        OutboxStatus.failed,
+      ],
+    );
+    if (result.isNotEmpty && result.first.values.isNotEmpty) {
+      final val = result.first.values.first;
+      if (val is int) return val;
+    }
+    return 0;
+  }
+
+  @override
   Future<void> deleteRecord(String clientEventId) async {
     final db = await _getDb();
     await db.delete(
@@ -298,6 +345,19 @@ class InMemoryOutboxRepository extends LocalOutboxRepository {
   }
 
   @override
+  Future<List<OutboxRecord>> fetchPendingThoughtCaptures({
+    int limit = 20,
+  }) async {
+    final pending = _storage.values
+        .where((r) =>
+            r.eventType == OutboxEventType.thoughtCapture &&
+            (r.status == OutboxStatus.pending || r.status == OutboxStatus.failed))
+        .toList()
+      ..sort((a, b) => a.occurredAt.compareTo(b.occurredAt));
+    return pending.take(limit).toList();
+  }
+
+  @override
   Future<void> markSynced(String clientEventId) async {
     final existing = _storage[clientEventId];
     if (existing != null) {
@@ -359,6 +419,16 @@ class InMemoryOutboxRepository extends LocalOutboxRepository {
   Future<int> getPendingCount({DateTime? asOf}) async {
     final checkTime = (asOf ?? DateTime.now()).toUtc();
     return _storage.values.where((r) => r.isReadyForReplay(asOf: checkTime)).length;
+  }
+
+  @override
+  Future<int> getPendingThoughtCaptureCount() async {
+    return _storage.values
+        .where((r) =>
+            r.eventType == OutboxEventType.thoughtCapture &&
+            (r.status == OutboxStatus.pending ||
+                r.status == OutboxStatus.failed))
+        .length;
   }
 
   @override

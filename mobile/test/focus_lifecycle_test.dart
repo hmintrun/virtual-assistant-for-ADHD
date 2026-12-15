@@ -101,6 +101,9 @@ void main() {
     await focus.endEarly();
     expect(focus.needsEndSync, isTrue);
     expect((await repository.loadActiveRun())?['pending_end'], isNotNull);
+    expect(commands[1].data['end_reason'], 'user_stopped');
+    expect((await repository.loadActiveRun())?['run_ends_at'],
+        commands[1].data['ended_at']);
     await focus.syncRunEnd();
     expect(focus.hasOpenCheckIn, isTrue);
     expect(checkInRead?.queryParameters['kind'], 'final');
@@ -109,7 +112,12 @@ void main() {
     expect(commands[2].headers['Idempotency-Key'],
         commands[1].headers['Idempotency-Key']);
 
+    await focus.queueSkippedCheckIn('skip_step');
+    expect(focus.skippedWholeStep, isTrue);
+    await focus.undoSkippedCheckIn();
+    expect(focus.skippedWholeStep, isFalse);
     await focus.queueSkippedCheckIn('skip_session');
+    expect(focus.skippedWholeStep, isFalse);
     expect(focus.canUndoSkip, isTrue);
     expect((await repository.loadActiveRun())?['skip_undo_until'], isNotNull);
     await focus.retryCheckInResponse();

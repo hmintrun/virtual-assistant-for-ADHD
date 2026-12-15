@@ -116,12 +116,14 @@ class PlanningApi {
     required String scope,
     required DateTime? deadline,
     JsonMap? availability,
+    List<JsonMap>? calendarSelections,
     String inputSource = 'text',
   }) async {
     final intent = <String, dynamic>{
       'client_draft_id': clientDraftId,
       'input_source': inputSource,
       'raw_input': rawInput,
+      if (calendarSelections != null) 'calendar_selections': calendarSelections,
       'title': title,
       'scope': scope,
       'deadline': deadline?.toUtc().toIso8601String(),
@@ -136,6 +138,8 @@ class PlanningApi {
         'client_draft_id': clientDraftId,
         'input_source': inputSource,
         'raw_input': rawInput,
+        if (calendarSelections != null)
+          'calendar_selections': calendarSelections,
         'summary': {
           if (title.trim().isNotEmpty && title != rawInput) 'title': title,
           if (availability != null) 'availability': availability,
@@ -182,6 +186,10 @@ class PlanningApi {
       'raw_input': json['raw_input'] ?? draft.rawInput,
       'input_source': json['input_source'] ?? draft.inputSource,
       'client_draft_id': json['client_draft_id'] ?? draft.clientDraftId,
+      if (!json.containsKey('calendar_selections'))
+        'calendar_selections': [
+          for (final item in draft.calendarSelections) item.toJson()
+        ],
       'summary': {
         ...draft.summary,
         // Validation is always owned by the latest analysis response.
@@ -198,6 +206,7 @@ class PlanningApi {
     required String scope,
     required DateTime? deadline,
     JsonMap? availability,
+    List<JsonMap>? calendarSelections,
     bool clearAvailability = false,
     List<String>? extraRequirements,
   }) async {
@@ -225,6 +234,11 @@ class PlanningApi {
         },
     };
     if (changes.isEmpty) return draft;
+    final patch = {
+      'summary': changes,
+      if (changes.containsKey('availability') && calendarSelections != null)
+        'calendar_selections': calendarSelections,
+    };
     final intent = <String, dynamic>{
       'summary_revision': draft.summaryRevision,
       'input_revision': draft.planningInputRevision,
@@ -232,6 +246,8 @@ class PlanningApi {
       'scope': scope,
       'deadline': deadline?.toUtc().toIso8601String(),
       'clear_availability': clearAvailability,
+      if (patch.containsKey('calendar_selections'))
+        'calendar_selections': calendarSelections,
       if (availability != null) 'availability': availability,
       'previous_time_constraint': oldTime,
       if (extraRequirements != null) 'extra_requirements': extraRequirements,
@@ -242,7 +258,7 @@ class PlanningApi {
       buildBody: () => {
         'expected_summary_revision': draft.summaryRevision,
         'expected_planning_input_revision': draft.planningInputRevision,
-        'changes': {'summary': changes},
+        'changes': patch,
       },
       send: (body, key) => _client.patchData(
           '/drafts/${Uri.encodeComponent(draft.draftId)}',
@@ -358,6 +374,49 @@ class PlanningApi {
             }
           ],
         },
+      },
+    );
+    return PlanCandidateModel.fromJson(json);
+  }
+
+  /// UF2-Adjust: sửa phương án bằng câu tự nhiên (gõ hoặc nói). AI hiểu ý,
+  /// Python xếp lại lịch; không đụng Task khác đã chốt.
+  Future<PlanCandidateModel> updateCandidateByInstruction({
+    required PlanCandidateModel candidate,
+    required String instruction,
+  }) async {
+    final json = await _client.patchData(
+      '/candidates/${Uri.encodeComponent(candidate.candidateId)}',
+      idempotencyKey: ApiClient.stableIdempotencyKey(
+        'patch_candidate_${candidate.candidateId}',
+        '${candidate.reviewRevision}_instruction_$instruction',
+      ),
+      receiveTimeout: const Duration(seconds: 30),
+      data: {
+        'expected_review_revision': candidate.reviewRevision,
+        'user_instruction': instruction,
+      },
+    );
+    return PlanCandidateModel.fromJson(json);
+  }
+
+  /// Nới hạn ngay trên phương án đang duyệt. Bỏ deadline_at để máy chủ
+  /// dùng đúng mốc đã tính trên phiên bản này, kể cả khi UI làm tròn phút.
+  Future<PlanCandidateModel> applyCandidateDeadline({
+    required PlanCandidateModel candidate,
+    DateTime? deadline,
+  }) async {
+    final value = deadline == null ? null : _vnIso(deadline);
+    final json = await _client.postData(
+      '/candidates/${Uri.encodeComponent(candidate.candidateId)}/apply-deadline',
+      idempotencyKey: ApiClient.stableIdempotencyKey(
+        'apply_deadline_${candidate.candidateId}',
+        '${candidate.reviewRevision}_${value ?? "suggested"}',
+      ),
+      receiveTimeout: const Duration(seconds: 30),
+      data: {
+        'expected_review_revision': candidate.reviewRevision,
+        if (value != null) 'deadline_at': value,
       },
     );
     return PlanCandidateModel.fromJson(json);

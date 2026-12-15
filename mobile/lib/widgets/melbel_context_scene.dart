@@ -82,7 +82,7 @@ class MelbelContextScene extends StatelessWidget {
                 pose: _resolvedPose,
                 expression: expression,
                 showBackdrop: false,
-                interactive: true,
+                interactive: false,
                 onPetted: onPetted,
               ),
             ),

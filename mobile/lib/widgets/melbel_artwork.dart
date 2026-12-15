@@ -48,6 +48,11 @@ abstract final class MelbelAssets {
     Size(1536, 1024),
     Rect.fromLTRB(281, 141, 1255, 913),
   );
+  static const String wavingMascot = 'assets/melbel/shared/melbel_waving.png';
+  static const String avatarFrame = 'assets/melbel/shared/avatar_frame.png';
+  static const String catInBox = 'assets/melbel/shared/cat_in_box.png';
+  static const String calendarCat = 'assets/melbel/shared/calendar_cat.png';
+  static const String clockAndCat = 'assets/melbel/shared/clock_and_cat.png';
 }
 
 /// Displays a transparent PNG illustration cropped tightly to its visible [asset.content]

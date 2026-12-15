@@ -62,7 +62,7 @@ class PreSessionReminderSync {
             sessionId: info.sessionId,
             scheduledStart: info.scheduledStart,
             stepTitle: info.stepTitle,
-            plannedMinutes: (info.workSeconds / 60).ceil(),
+            plannedMinutes: (info.plannedDurationSeconds / 60).ceil(),
             microTaskText: info.microTaskText,
           ),
         );
@@ -93,10 +93,6 @@ class PreSessionReminderSync {
     };
     final deduped = <String, Map<String, dynamic>>{};
     for (final row in serverReminders) {
-      final state = row['delivery_state'] as String? ?? 'scheduled';
-      if (state == 'cancelled' || state == 'delivered' || state == 'superseded') {
-        continue;
-      }
       final key = (row['dedupe_key'] as String?) ??
           (row['reminder_id'] as String? ?? '');
       if (key.isEmpty) continue;
@@ -109,9 +105,22 @@ class PreSessionReminderSync {
       }
     }
 
-    final pending =
-        <({ReminderSession session, int offset, DateTime fireAt})>[];
+    final pending = <({
+      ReminderSession session,
+      int offset,
+      DateTime fireAt,
+      String? reminderId,
+      int? scheduleRevision,
+    })>[];
     for (final row in deduped.values) {
+      final state = row['delivery_state'] as String? ?? 'scheduled';
+      if (state == 'cancelled' ||
+          state == 'delivered' ||
+          state == 'acknowledged' ||
+          state == 'dismissed' ||
+          state == 'superseded') {
+        continue;
+      }
       final sessionId = row['session_id'] as String?;
       if (sessionId == null) continue;
       final session = bySessionId[sessionId];
@@ -126,7 +135,17 @@ class PreSessionReminderSync {
           .difference(fireAt)
           .inSeconds
           .clamp(0, 24 * 3600);
-      pending.add((session: session, offset: offset, fireAt: fireAt));
+      final rawReminderId = (row['reminder_id'] as String?)?.trim();
+      final scheduleRevision = (row['schedule_revision'] as num?)?.toInt();
+      pending.add((
+        session: session,
+        offset: offset,
+        fireAt: fireAt,
+        reminderId: (rawReminderId != null && rawReminderId.isNotEmpty)
+            ? rawReminderId
+            : null,
+        scheduleRevision: scheduleRevision,
+      ));
     }
 
     pending.sort((a, b) => a.fireAt.compareTo(b.fireAt));
@@ -139,6 +158,8 @@ class PreSessionReminderSync {
           session: kept[i].session,
           offsetSeconds: kept[i].offset,
           fireAt: kept[i].fireAt,
+          reminderId: kept[i].reminderId,
+          scheduleRevision: kept[i].scheduleRevision,
         ),
     ];
   }
@@ -176,32 +197,37 @@ class PreSessionReminderSync {
 
       try {
         final prefs = await SharedPreferences.getInstance();
-        final deviceId = prefs.getString('focus_device_id');
-        if (deviceId != null && deviceId.isNotEmpty) {
-          final serverReminders =
-              await _reminderApiFactory(client).fetchUpcoming(
-            deviceId: deviceId,
-            from: now,
-            to: now.add(const Duration(days: 14)),
-            scheduleRevision: scheduleRevision,
-          );
-          final dedupeKeys = serverReminders
-              .map((r) => r['dedupe_key'])
-              .whereType<String>()
-              .where((k) => k.isNotEmpty)
-              .toSet()
-              .toList(growable: false);
-          if (dedupeKeys.isNotEmpty) {
-            await prefs.setStringList(dedupeKeysStorageKey, dedupeKeys);
-          }
-          final reconciled = reconcileServerReminders(
-            serverReminders: serverReminders,
-            sessions: reminderSessions,
-            now: now,
-          );
-          if (reconciled.isNotEmpty) {
-            return await _scheduleExplicit(reconciled);
-          }
+        var deviceId = prefs.getString('focus_device_id')?.trim();
+        if (deviceId == null || deviceId.isEmpty) {
+          deviceId = ApiClient.newIdempotencyKey('device');
+          await prefs.setString('focus_device_id', deviceId);
+        }
+        final serverReminders =
+            await _reminderApiFactory(client).fetchUpcoming(
+          deviceId: deviceId,
+          from: now,
+          to: now.add(const Duration(days: 14)),
+          scheduleRevision: scheduleRevision,
+        );
+        final dedupeKeys = serverReminders
+            .map((r) => r['dedupe_key'])
+            .whereType<String>()
+            .where((k) => k.isNotEmpty)
+            .toSet()
+            .toList(growable: false);
+        if (dedupeKeys.isNotEmpty) {
+          await prefs.setStringList(dedupeKeysStorageKey, dedupeKeys);
+        }
+        final reconciled = reconcileServerReminders(
+          serverReminders: serverReminders,
+          sessions: reminderSessions,
+          now: now,
+        );
+        if (reconciled.isNotEmpty) {
+          return await _scheduleExplicit(reconciled);
+        }
+        if (serverReminders.isNotEmpty) {
+          return await _scheduleExplicit(const []);
         }
       } catch (_) {
         // Fallback smoothly to local schedule computation when /reminders is unavailable.

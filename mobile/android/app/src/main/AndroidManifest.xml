@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -62,6 +64,15 @@
             android:value="2" />
         <receiver android:exported="false"
             android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
+        <service android:name=".SessionEndAlarm"
+            android:foregroundServiceType="mediaPlayback" android:exported="false" />
+        <receiver android:name=".SessionEndBootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
+            </intent-filter>
+        </receiver>
         <receiver android:exported="false"
             android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
             <intent-filter>
@@ -81,7 +92,7 @@
             android:exported="false"/>
         <!-- Khôi phục báo thức trả DND (+300s) sau khi khởi động lại máy. Plugin tự bật/tắt receiver
              này lúc chạy khi có báo thức rescheduleOnReboot; để sẵn "true" cho chắc trên ROM chặn
-             setComponentEnabledSetting. Chuông hết phiên / chuyển pha / nhắc trước phiên do
+             setComponentEnabledSetting. Chuông hết phiên do SessionEndAlarm, chuyển pha và nhắc trước phiên do
              ScheduledNotificationBootReceiver (flutter_local_notifications) khôi phục. -->
         <receiver
             android:name="dev.fluttercommunity.plus.androidalarmmanager.RebootBroadcastReceiver"
@@ -100,6 +111,9 @@
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>

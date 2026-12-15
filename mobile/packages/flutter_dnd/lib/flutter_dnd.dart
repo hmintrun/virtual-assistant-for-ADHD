@@ -40,6 +40,7 @@ class FlutterDnd {
   static const int PRIORITY_CATEGORY_CALLS = 8;
   static const int PRIORITY_CATEGORY_REPEAT_CALLERS = 16;
   static const int PRIORITY_CATEGORY_ALARMS = 32;
+  static const int PRIORITY_CATEGORY_MEDIA = 64;
   static const int PRIORITY_SENDERS_ANY = 0;
 
   /// ProPlan VA patch. Android 15+ only: sets the policy of the DND rule this

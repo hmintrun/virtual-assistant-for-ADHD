@@ -13,12 +13,19 @@
 // `transcribeM4aWithMetadata` của nhánh đó.
 import 'dart:async';
 
+import 'package:dio/dio.dart';
+
 import '../core/api_client.dart';
 import 'voice_service.dart';
 
 /// Kết quả chép lời từ Backend.
 class TwoTierTranscript {
-  const TwoTierTranscript({required this.text, this.lowConfidence = false});
+  const TwoTierTranscript(
+      {required this.text,
+      this.lowConfidence = false,
+      this.halfComplete = false});
+
+  final bool halfComplete;
 
   final String text;
 
@@ -53,38 +60,62 @@ typedef BackendTranscribe = Future<TwoTierTranscript> Function(
   String? thoughtId,
 });
 
+/// Hàm gọi Backend chép 1 file ghi âm có hỗ trợ [CancelToken].
+typedef CancelableBackendTranscribe = Future<TwoTierTranscript> Function(
+  String path, {
+  required String recordingId,
+  String? thoughtId,
+  CancelToken? cancelToken,
+});
+
 class TwoTierSttService {
   TwoTierSttService({
     required BackendTranscribe backend,
+    CancelableBackendTranscribe? cancelableBackend,
     this.timeout = const Duration(seconds: 45),
-  }) : _backend = backend;
+  })  : _backend = backend,
+        _cancelableBackend = cancelableBackend;
 
   /// Dùng [VoiceTranscriptionService] hiện có làm tầng 1.
   factory TwoTierSttService.fromVoiceService(
     VoiceTranscriptionService voice, {
     Duration timeout = const Duration(seconds: 45),
   }) {
+    Future<TwoTierTranscript> run(
+      String path, {
+      required String recordingId,
+      String? thoughtId,
+      CancelToken? cancelToken,
+    }) async {
+      try {
+        final result = await voice.transcribeM4aWithMetadata(
+          path,
+          recordingId: recordingId,
+          thoughtId: thoughtId,
+          cancelToken: cancelToken,
+        );
+        return TwoTierTranscript(
+          text: result.text,
+          lowConfidence: result.lowConfidence,
+          halfComplete: result.halfComplete,
+        );
+      } on ApiException catch (error) {
+        // transcribeM4a báo chữ rỗng bằng ApiException không mã → gắn mã
+        // NO_SPEECH_DETECTED để không bị hiểu nhầm là mất mạng.
+        if (error.code == null &&
+            error.statusCode == null &&
+            error.message == 'Chưa nhận được giọng nói.') {
+          throw ApiException(error.message, code: 'NO_SPEECH_DETECTED');
+        }
+        rethrow;
+      }
+    }
+
     return TwoTierSttService(
       timeout: timeout,
-      backend: (path, {required recordingId, thoughtId}) async {
-        try {
-          final text = await voice.transcribeM4a(
-            path,
-            recordingId: recordingId,
-            thoughtId: thoughtId,
-          );
-          return TwoTierTranscript(text: text);
-        } on ApiException catch (error) {
-          // transcribeM4a báo chữ rỗng bằng ApiException không mã → gắn mã
-          // NO_SPEECH_DETECTED để không bị hiểu nhầm là mất mạng.
-          if (error.code == null &&
-              error.statusCode == null &&
-              error.message == 'Chưa nhận được giọng nói.') {
-            throw ApiException(error.message, code: 'NO_SPEECH_DETECTED');
-          }
-          rethrow;
-        }
-      },
+      backend: (path, {required recordingId, thoughtId}) =>
+          run(path, recordingId: recordingId, thoughtId: thoughtId),
+      cancelableBackend: run,
     );
   }
 
@@ -93,8 +124,10 @@ class TwoTierSttService {
   final Duration timeout;
 
   final BackendTranscribe _backend;
+  final CancelableBackendTranscribe? _cancelableBackend;
   int _generation = 0;
   Completer<void>? _cancelSignal;
+  CancelToken? _activeCancelToken;
 
   /// Mã lỗi Backend nên chuyển sang nghe trên máy (lỗi hạ tầng, không phải
   /// lỗi của audio). Lỗi audio như `NO_SPEECH_DETECTED`, `AUDIO_TOO_LARGE`,
@@ -104,6 +137,11 @@ class TwoTierSttService {
     'STT_RATE_LIMITED',
     'STT_TIMEOUT',
     'STT_PROVIDER_ERROR',
+    'RATE_LIMITED',
+    'INTERNAL_ERROR',
+    'SERVICE_UNAVAILABLE',
+    'BAD_GATEWAY',
+    'GATEWAY_TIMEOUT',
   };
 
   /// Chép file [path].
@@ -117,15 +155,34 @@ class TwoTierSttService {
     required String recordingId,
     String? thoughtId,
   }) async {
+    final prevSignal = _cancelSignal;
+    if (prevSignal != null && !prevSignal.isCompleted) prevSignal.complete();
+    final prevToken = _activeCancelToken;
+    if (prevToken != null && !prevToken.isCancelled) {
+      prevToken.cancel('stt_superseded');
+    }
+
     final generation = ++_generation;
     final cancelSignal = Completer<void>();
     _cancelSignal = cancelSignal;
+    final cancelToken = CancelToken();
+    _activeCancelToken = cancelToken;
 
-    final request = Future<TwoTierTranscript>.sync(
-      () => _backend(path, recordingId: recordingId, thoughtId: thoughtId),
-    );
+    final request = Future<TwoTierTranscript>.sync(() {
+      final cancelable = _cancelableBackend;
+      if (cancelable != null) {
+        return cancelable(
+          path,
+          recordingId: recordingId,
+          thoughtId: thoughtId,
+          cancelToken: cancelToken,
+        );
+      }
+      return _backend(path, recordingId: recordingId, thoughtId: thoughtId);
+    });
     final timeoutSignal = Completer<TwoTierTranscript?>();
     final timeoutTimer = Timer(timeout, () {
+      if (!cancelToken.isCancelled) cancelToken.cancel('stt_timeout');
       if (!timeoutSignal.isCompleted) {
         timeoutSignal.completeError(
           TimeoutException('STT quá thời gian chờ.', timeout),
@@ -156,18 +213,26 @@ class TwoTierSttService {
       rethrow;
     } catch (error) {
       if (generation != _generation) throw const SttCancelled();
+      if ((error is ApiException && error.code == 'REQUEST_CANCELLED') ||
+          (error is DioException && error.type == DioExceptionType.cancel)) {
+        throw const SttCancelled();
+      }
       final reason = fallbackReason(error);
       if (reason != null) throw SttNeedsOnDeviceFallback(reason);
       rethrow;
     } finally {
       timeoutTimer.cancel();
       if (identical(_cancelSignal, cancelSignal)) _cancelSignal = null;
+      if (identical(_activeCancelToken, cancelToken)) _activeCancelToken = null;
     }
   }
 
   /// Hủy lượt đang chờ: trả quyền điều khiển cho UI ngay (mic không bị treo).
   void cancel() {
     _generation++;
+    final token = _activeCancelToken;
+    if (token != null && !token.isCancelled) token.cancel('stt_cancelled');
+    _activeCancelToken = null;
     final signal = _cancelSignal;
     if (signal != null && !signal.isCompleted) signal.complete();
     _cancelSignal = null;
@@ -176,13 +241,16 @@ class TwoTierSttService {
   /// null → không fallback (ném nguyên lỗi). Ngược lại là lý do fallback.
   static String? fallbackReason(Object error) {
     if (error is TimeoutException) return 'timeout';
+    if (error is DioException && error.type == DioExceptionType.cancel) {
+      return null;
+    }
     if (error is! ApiException) return 'network';
     final code = error.code;
-    // Có mã lỗi nghiệp vụ → chỉ fallback với lỗi hạ tầng STT_*.
-    if (code != null) return fallbackCodes.contains(code) ? code : null;
+    if (code == 'REQUEST_CANCELLED') return null;
+    if (code != null && fallbackCodes.contains(code)) return code;
     final status = error.statusCode;
-    if (status == null) return 'network'; // Dio không có phản hồi
-    if (status == 429 || status >= 500) return 'http_$status';
+    if (status == null) return code == null ? 'network' : null;
+    if (status == 429 || status >= 500) return code ?? 'http_$status';
     return null;
   }
 }

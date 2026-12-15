@@ -477,10 +477,16 @@ void main() {
         await tester.tap(find.text('Open'));
         await tester.pumpAndSettle();
 
-        expect(find.text('Nới hạn chót'), findsNothing);
+        expect(find.text('Nới hạn chót'), findsOneWidget);
         expect(find.text('Chọn hạn chót mới'), findsNothing);
         expect(
           find.widgetWithText(PrimaryCta, 'Thêm giờ rảnh trước hạn'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Nới hạn chót'));
+        await tester.pumpAndSettle();
+        expect(
+          find.widgetWithText(PrimaryCta, 'Chọn hạn chót mới'),
           findsOneWidget,
         );
         await tester.tap(find.text('Giảm phạm vi'));
@@ -490,15 +496,15 @@ void main() {
           findsOneWidget,
         );
         await tester.dragUntilVisible(
-          find.text('Giữ giờ rảnh hiện tại'),
+          find.text('Lưu phương án chưa chốt'),
           find.byType(ListView),
           const Offset(0, -150),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Giữ giờ rảnh hiện tại'));
+        await tester.tap(find.text('Lưu phương án chưa chốt'));
         await tester.pumpAndSettle();
 
-        await tester.tap(find.widgetWithText(PrimaryCta, 'Giữ giờ rảnh hiện tại'));
+        await tester.tap(find.widgetWithText(PrimaryCta, 'Lưu phương án chưa chốt'));
         await tester.pumpAndSettle();
         expect(popped, FeasibilityAdjustment.keepCurrent);
       },
@@ -562,7 +568,7 @@ void main() {
     testWidgets(
       'FocusScreen renders Khởi động 2 phút on ready and Về trang chủ on post-skip ended',
       (tester) async {
-        final start = DateTime(2027, 4, 1, 9, 0);
+        final start = DateTime.now().add(const Duration(minutes: 5));
         final session = FocusSessionInfo(
           sessionId: 'sess-ux',
           taskTitle: 'Viết báo cáo',
@@ -785,14 +791,9 @@ void main() {
           find.text('Đã tính lại theo thay đổi mới nhất'),
           findsOneWidget,
         );
-        expect(find.text('Sửa một chút'), findsOneWidget);
-        expect(find.text('Tùy chỉnh bằng giọng nói'), findsNothing);
-
-        await tester.tap(find.byKey(const ValueKey('plan-customize')));
-        await tester.pumpAndSettle();
-
-        expect(find.text('Tùy chỉnh theo ý tôi'), findsOneWidget);
-        expect(find.text('Tùy chỉnh bằng giọng nói'), findsOneWidget);
+        // Sửa/chốt bằng giọng ngay trên thanh đáy (đã bỏ nút sửa tay).
+        expect(find.text('Chỉnh sửa'), findsOneWidget);
+        expect(find.byKey(const ValueKey('plan-customize')), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );
@@ -968,7 +969,7 @@ void main() {
     );
 
     testWidgets(
-      'MelbelAppBar renders deep brand purple background with crisp light title in Light mode',
+      'MelbelAppBar renders warm calm background with crisp ink title in Light mode',
       (tester) async {
         await tester.pumpWidget(
           MaterialApp(
@@ -992,7 +993,7 @@ void main() {
               )
               .first,
         );
-        expect(box.color, MelbelColors.kBrandLavender);
+        expect(box.color, MelbelCalmSurface.canvas(false));
 
         final titleWidget = tester.widget<Text>(
           find.descendant(
@@ -1000,7 +1001,7 @@ void main() {
             matching: find.text('Việc mới'),
           ),
         );
-        expect(titleWidget.style?.color, MelbelColors.kOnBrandLavender);
+        expect(titleWidget.style?.color, MelbelCalmSurface.ink(false));
 
         bool circlePredicate(Widget w) =>
             w is Container &&
@@ -1024,7 +1025,7 @@ void main() {
     );
 
     testWidgets(
-      'MelbelFloatingNavBar renders icon-only tabs with tooltips and no visible text labels',
+      'MelbelFloatingNavBar keeps accessible names and tooltips without captions',
       (tester) async {
         var selected = 0;
         await tester.pumpWidget(
@@ -1043,6 +1044,7 @@ void main() {
         for (final label
             in const ['Hôm nay', 'Lịch', 'Thêm việc', 'Nhật ký', 'Tài khoản']) {
           expect(find.text(label), findsNothing);
+          expect(find.bySemanticsLabel(label), findsOneWidget);
           expect(find.byTooltip(label), findsOneWidget);
         }
         await tester.tap(find.byTooltip('Thêm việc'));

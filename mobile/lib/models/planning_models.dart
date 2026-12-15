@@ -1,5 +1,43 @@
 typedef JsonMap = Map<String, dynamic>;
 
+/// Identity of one explicitly adopted Calendar suggestion. Dates are UTC so
+/// that a +07:00 suggestion matches the same interval read back with Z.
+typedef CalendarSelection = ({
+  String connectionId,
+  String sourceKey,
+  DateTime start,
+  DateTime end,
+});
+
+CalendarSelection? parseCalendarSelection(Object? raw) {
+  if (raw is! JsonMap) return null;
+  final id = raw['connection_id'];
+  final key = raw['read_source_key'];
+  final start = DateTime.tryParse(raw['start_at'].toString());
+  final end = DateTime.tryParse(raw['end_at'].toString());
+  if (id is! String ||
+      id.isEmpty ||
+      key is! String ||
+      !RegExp(r'^[0-9a-f]{64}$').hasMatch(key) ||
+      start == null ||
+      !start.isUtc ||
+      end == null ||
+      !end.isUtc ||
+      !end.isAfter(start)) {
+    return null;
+  }
+  return (connectionId: id, sourceKey: key, start: start, end: end);
+}
+
+extension CalendarSelectionJson on CalendarSelection {
+  JsonMap toJson() => {
+        'connection_id': connectionId,
+        'read_source_key': sourceKey,
+        'start_at': start.toUtc().toIso8601String(),
+        'end_at': end.toUtc().toIso8601String(),
+      };
+}
+
 class PlanningDraftModel {
   const PlanningDraftModel({
     required this.draftId,
@@ -15,10 +53,14 @@ class PlanningDraftModel {
     this.sourceThoughtId,
     this.confirmedTaskId,
     this.clientDraftId = '',
+    this.calendarSelections = const [],
+    this.availabilityReviews = const {},
   });
 
   final String draftId;
   final String clientDraftId;
+  final List<CalendarSelection> calendarSelections;
+  final Map<CalendarSelection, String> availabilityReviews;
   final String stage;
   final JsonMap summary;
   final int summaryRevision;
@@ -42,6 +84,18 @@ class PlanningDraftModel {
   factory PlanningDraftModel.fromJson(JsonMap json) => PlanningDraftModel(
         draftId: json['draft_id'] as String,
         clientDraftId: json['client_draft_id'] as String? ?? '',
+        calendarSelections: [
+          for (final entry in json['calendar_selections'] as List? ?? const [])
+            if (parseCalendarSelection(entry) case final selection?) selection,
+        ],
+        availabilityReviews: {
+          for (final review
+              in (json['availability_reviews'] as List? ?? const [])
+                  .whereType<JsonMap>())
+            if (parseCalendarSelection(review['selection'])
+                case final selection?)
+              selection: review['status'].toString(),
+        },
         stage: json['stage'] as String,
         summary: Map<String, dynamic>.from(
           json['summary'] as Map<String, dynamic>? ?? const {},
@@ -72,7 +126,32 @@ class PlanCandidateModel {
   JsonMap get feasibility =>
       Map<String, dynamic>.from(raw['feasibility'] as Map<String, dynamic>);
   String get feasibilityStatus => feasibility['status'] as String? ?? 'unknown';
-  bool get isFeasible => feasibilityStatus == 'feasible' && !stale;
+  bool get isFeasible {
+    final result = feasibility;
+    if (stale ||
+        result['status'] != 'feasible' ||
+        result['fully_scheduled'] == false ||
+        (result['deficit_seconds'] as num? ?? 0) > 0 ||
+        (result['unscheduled_seconds'] as num? ?? 0) > 0 ||
+        (result['unscheduled_step_keys'] as List? ?? const []).isNotEmpty) {
+      return false;
+    }
+    // Phương án cũ có thể chỉ duyệt phần đã xếp. Với hợp đồng mới,
+    // mọi bước phải có phiên trước khi thông báo đã đủ giờ.
+    final keys = sessions.map((s) => s['client_step_key']).toSet();
+    return keys.isNotEmpty &&
+        (isPartiallyDecomposed ||
+            result['fully_scheduled'] == null ||
+            steps.every((s) => keys.contains(s['client_step_key'])));
+  }
+
+  bool get canConfirmFullPlan {
+    if (!isFeasible || isPartiallyDecomposed) return false;
+    final keys = sessions.map((s) => s['client_step_key']).toSet();
+    return steps.isNotEmpty &&
+        steps.every((step) => keys.contains(step['client_step_key']));
+  }
+
   String? get unexpandedScope => raw['unexpanded_scope'] as String?;
   bool get isPartiallyDecomposed =>
       raw['decomposition_state'] == 'partial' ||

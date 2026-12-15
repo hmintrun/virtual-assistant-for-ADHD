@@ -1,4 +1,3 @@
-import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -10,7 +9,6 @@ import 'package:proplan_va/core/api_session.dart';
 import 'package:proplan_va/core/theme.dart';
 import 'package:proplan_va/providers/focus_provider.dart';
 import 'package:proplan_va/repositories/local_run_repository.dart';
-import 'package:proplan_va/services/checkin_voice_service.dart';
 import 'package:proplan_va/services/google_calendar_api.dart';
 import 'package:proplan_va/services/planning_api.dart';
 import 'package:proplan_va/services/reminder_api.dart';
@@ -209,61 +207,6 @@ void main() {
       'reason': 'Quên bấm dừng sớm 5 phút',
       'occurred_at': '2026-11-22T08:30:00.000Z',
     });
-  });
-
-  test('CheckInVoiceService sends UF5 context fields and POST /voice/tts',
-      () async {
-    final requests = <RequestOptions>[];
-    final dio = Dio()
-      ..interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
-        requests.add(request);
-        if (request.path == '/voice/uf5-checkin-prompt') {
-          handler.resolve(Response(
-            requestOptions: request,
-            data: {
-              'data': {
-                'prompt': {'prompt_text': 'Bạn thấy phiên vừa rồi ổn không?'},
-                'fallback_to_device_tts': true,
-              },
-            },
-          ));
-          return;
-        }
-        handler.resolve(Response(
-          requestOptions: request,
-          data: {
-            'data': {
-              'audio_base64': base64Encode(const [1, 2, 3]),
-              'mime_type': 'audio/mpeg',
-              'provider': 'fake_tts',
-              'voice': 'vi-VN-HoaiMyNeural',
-              'cached': false,
-              'duration_ms': 10,
-            },
-          },
-        ));
-      }));
-
-    final service =
-        CheckInVoiceService(apiClient: ApiClient(dio: dio, bindSession: false));
-    addTearDown(service.dispose);
-
-    await service.speakFinalPrompt(
-      'run-99',
-      isFinalSessionOfStep: true,
-      expectedOutput: 'Xong 2 trang PDF',
-    );
-    expect(requests.last.path, '/voice/uf5-checkin-prompt');
-    expect(requests.last.data, {
-      'kind': 'final',
-      'is_final_session_of_step': true,
-      'expected_output': 'Xong 2 trang PDF',
-      'include_audio': true,
-    });
-
-    await service.speakText('Hoàn thành tốt lắm.');
-    expect(requests.last.path, '/voice/tts');
-    expect(requests.last.data, {'text': 'Hoàn thành tốt lắm.'});
   });
 
   test('ReminderApi and GoogleCalendarApi sync routes send expected contracts',

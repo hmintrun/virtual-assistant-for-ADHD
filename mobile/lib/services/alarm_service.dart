@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/timezone.dart' as tz;
@@ -68,6 +70,8 @@ class PreSessionReminder {
     required this.session,
     required this.offsetSeconds,
     required this.fireAt,
+    this.reminderId,
+    this.scheduleRevision,
   });
 
   final int notificationId;
@@ -76,6 +80,37 @@ class PreSessionReminder {
   /// Số GIÂY trước giờ bắt đầu (cùng đơn vị với `reminder_offsets` của Backend).
   final int offsetSeconds;
   final DateTime fireAt;
+  final String? reminderId;
+  final int? scheduleRevision;
+}
+
+/// Dữ liệu giải mã khi người dùng chạm vào thông báo nhắc trước phiên.
+@immutable
+class PreSessionNotificationPayload {
+  const PreSessionNotificationPayload({
+    required this.sessionId,
+    this.reminderId,
+    this.scheduleRevision,
+    this.offsetSeconds,
+  });
+
+  final String sessionId;
+  final String? reminderId;
+  final int? scheduleRevision;
+  final int? offsetSeconds;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PreSessionNotificationPayload &&
+          other.sessionId == sessionId &&
+          other.reminderId == reminderId &&
+          other.scheduleRevision == scheduleRevision &&
+          other.offsetSeconds == offsetSeconds;
+
+  @override
+  int get hashCode =>
+      Object.hash(sessionId, reminderId, scheduleRevision, offsetSeconds);
 }
 
 /// Chuông kết thúc phiên Focus (UF3), kêu đúng giờ kể cả khi máy ở Doze Mode.
@@ -222,48 +257,91 @@ class AlarmService {
     return time.add(Duration(microseconds: 1000000 - extraMicros));
   }
 
-  /// Đặt chuông kết thúc phiên. Trả về mốc thực sự đã đặt (đã làm tròn giây).
-  ///
-  /// [runId] có giá trị → gắn payload [focusEndPayload] để chuông mở thẳng màn
-  /// Check-in. Chuông KHÔNG tự đánh dấu hoàn thành gì cả (AGENTS.md §2.1).
+  static const _endChannel = MethodChannel('proplan/session_chime');
+  bool get _nativeEnd =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  // Do not put the session deadline behind a batch of calendar reminders.
+  Future<void> _endQueue = Future<void>.value();
+  Future<T> _endOperation<T>(Future<T> Function() task) {
+    final result = _endQueue.then((_) => task());
+    _endQueue = result.then<void>((_) {}, onError: (_) {});
+    return result;
+  }
+
+  /// Android uses the absolute deadline in milliseconds. The notification
+  /// plugin remains the fallback for platforms without the native receiver.
   Future<DateTime> scheduleEnd(
     DateTime endsAt, {
     required String stepTitle,
     String? runId,
-  }) async {
-    final aligned = alignToSecond(endsAt);
-    final when = tz.TZDateTime.from(aligned.toUtc(), tz.UTC);
+  }) =>
+      _endOperation(() async {
+        if (_nativeEnd && runId != null && runId.trim().isNotEmpty) {
+          try {
+            final ok = await _endChannel.invokeMethod<bool>('scheduleEnd', {
+              'endsAtMs': endsAt.millisecondsSinceEpoch +
+                  (endsAt.microsecond > 0 ? 1 : 0),
+              'stepTitle': stepTitle,
+              'runId': runId,
+            });
+            if (ok == true) {
+              // Cancel any legacy flutter_local_notifications alarm on upgrade.
+              try {
+                await _plugin.cancel(_endAlarmId);
+              } catch (_) {}
+              return endsAt;
+            }
+          } on MissingPluginException {
+            // Background Flutter engines may not have an Activity.
+          } on PlatformException {
+            // Use the existing notification scheduling path below.
+          }
+        }
+        final aligned = alignToSecond(endsAt);
+        final when = tz.TZDateTime.from(aligned.toUtc(), tz.UTC);
 
-    await _plugin.zonedSchedule(
-      _endAlarmId,
-      'Hết phiên tập trung',
-      'Bạn làm "$stepTitle" tới đâu rồi?',
-      when,
-      const NotificationDetails(
-        android: AndroidNotificationDetails(
-          _channelId,
-          _channelName,
-          importance: Importance.max,
-          priority: Priority.high,
-          category: AndroidNotificationCategory.alarm,
-          audioAttributesUsage: AudioAttributesUsage.alarm,
-          playSound: true,
-          // Máy đang khóa/tắt màn hình → phủ toàn màn hình như đồng hồ báo thức.
-          // Chỉ chuông hết phiên được bật; nhắc trước phiên 15/10/5p thì không
-          // (AGENTS.md cấm pop-up bất ngờ).
-          fullScreenIntent: true,
-          visibility: NotificationVisibility.public,
-        ),
-      ),
-      androidScheduleMode: AndroidScheduleMode.alarmClock,
-      uiLocalNotificationDateInterpretation:
-          UILocalNotificationDateInterpretation.absoluteTime,
-      payload: runId == null ? null : focusEndPayload(runId),
-    );
-    return aligned;
-  }
+        await _plugin.zonedSchedule(
+          _endAlarmId,
+          'Hết phiên tập trung',
+          'Bạn làm "$stepTitle" tới đâu rồi?',
+          when,
+          const NotificationDetails(
+            android: AndroidNotificationDetails(
+              _channelId,
+              _channelName,
+              importance: Importance.max,
+              priority: Priority.high,
+              category: AndroidNotificationCategory.alarm,
+              audioAttributesUsage: AudioAttributesUsage.alarm,
+              playSound: true,
+              // Máy đang khóa/tắt màn hình → phủ toàn màn hình như đồng hồ báo thức.
+              // Chỉ chuông hết phiên được bật; nhắc trước phiên 15/10/5p thì không
+              // (AGENTS.md cấm pop-up bất ngờ).
+              fullScreenIntent: true,
+              visibility: NotificationVisibility.public,
+            ),
+          ),
+          androidScheduleMode: AndroidScheduleMode.alarmClock,
+          uiLocalNotificationDateInterpretation:
+              UILocalNotificationDateInterpretation.absoluteTime,
+          payload: runId == null ? null : focusEndPayload(runId),
+        );
+        return aligned;
+      });
 
-  Future<void> cancelEnd() => _plugin.cancel(_endAlarmId);
+  Future<void> cancelEnd() => _endOperation(() async {
+        if (_nativeEnd) {
+          try {
+            await _endChannel.invokeMethod<bool>('cancelEnd');
+          } on MissingPluginException {
+            // Legacy engine.
+          } on PlatformException {
+            // Still cancel any legacy notification.
+          }
+        }
+        await _plugin.cancel(_endAlarmId);
+      });
 
   // ---------------------------------------------------------------------------
   // Chuông chuyển pha Work ↔ Rest (UF3, MOB-06)
@@ -426,8 +504,84 @@ class AlarmService {
   static const String _preSessionChannelId = 'focus_pre_session';
   static const String _preSessionChannelName = 'Nhắc trước phiên tập trung';
 
-  /// Payload khi người dùng chạm thông báo nhắc: `pre_session:<sessionId>`.
+  /// Payload khi người dùng chạm thông báo nhắc:
+  /// `pre_session:<sessionId>?rid=...&rev=...&off=...` (vẫn hỗ trợ định dạng cũ
+  /// `pre_session:<sessionId>`).
   static const String preSessionPayloadPrefix = 'pre_session:';
+
+  static String preSessionPayload(PreSessionReminder reminder) {
+    final params = <String, String>{
+      'off': '${reminder.offsetSeconds}',
+    };
+    final rid = reminder.reminderId?.trim();
+    if (rid != null && rid.isNotEmpty) {
+      params['rid'] = rid;
+    }
+    final rev = reminder.scheduleRevision;
+    if (rev != null && rev >= 1) {
+      params['rev'] = '$rev';
+    }
+    final query = Uri(queryParameters: params).query;
+    final encodedSession = Uri.encodeComponent(reminder.session.sessionId);
+    return '$preSessionPayloadPrefix$encodedSession?$query';
+  }
+
+  static PreSessionNotificationPayload? parsePreSessionPayload(
+    String? payload,
+  ) {
+    if (payload == null || !payload.startsWith(preSessionPayloadPrefix)) {
+      return null;
+    }
+    final raw = payload.substring(preSessionPayloadPrefix.length).trim();
+    if (raw.isEmpty) {
+      return null;
+    }
+    final qIndex = raw.indexOf('?');
+    if (qIndex < 0) {
+      var sessionId = raw;
+      try {
+        sessionId = Uri.decodeComponent(raw).trim();
+      } catch (_) {
+        sessionId = raw.trim();
+      }
+      if (sessionId.isEmpty) {
+        return null;
+      }
+      return PreSessionNotificationPayload(sessionId: sessionId);
+    }
+
+    final rawSession = raw.substring(0, qIndex).trim();
+    var sessionId = rawSession;
+    try {
+      sessionId = Uri.decodeComponent(rawSession).trim();
+    } catch (_) {
+      sessionId = rawSession;
+    }
+    if (sessionId.isEmpty) {
+      return null;
+    }
+
+    final queryPart = raw.substring(qIndex + 1);
+    Map<String, String> params;
+    try {
+      params = Uri.splitQueryString(queryPart);
+    } catch (_) {
+      params = const <String, String>{};
+    }
+    final rawRid = params['rid']?.trim();
+    final reminderId = (rawRid != null && rawRid.isNotEmpty) ? rawRid : null;
+    final parsedRev = int.tryParse(params['rev'] ?? '');
+    final scheduleRevision =
+        (parsedRev != null && parsedRev >= 1) ? parsedRev : null;
+    final offsetSeconds = int.tryParse(params['off'] ?? '');
+
+    return PreSessionNotificationPayload(
+      sessionId: sessionId,
+      reminderId: reminderId,
+      scheduleRevision: scheduleRevision,
+      offsetSeconds: offsetSeconds,
+    );
+  }
 
   /// Chuẩn hóa `reminder_offsets` (giây) theo đúng luật Backend: số nguyên
   /// không âm, không trùng, giảm dần, tối đa 3 mốc. Rỗng/null → mặc định.
@@ -535,7 +689,8 @@ class AlarmService {
     return _applyPreSessionReminderPlan(plan);
   }
 
-  Future<int> _applyPreSessionReminderPlan(List<PreSessionReminder> plan) async {
+  Future<int> _applyPreSessionReminderPlan(
+      List<PreSessionReminder> plan) async {
     await _cancelPreSessionReminders();
     final entries = <String>[];
     for (final reminder in plan) {
@@ -561,7 +716,7 @@ class AlarmService {
           androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
           uiLocalNotificationDateInterpretation:
               UILocalNotificationDateInterpretation.absoluteTime,
-          payload: '$preSessionPayloadPrefix${reminder.session.sessionId}',
+          payload: preSessionPayload(reminder),
         );
         entries.add('${reminder.notificationId}|${reminder.session.sessionId}');
       } catch (_) {

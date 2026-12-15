@@ -82,7 +82,7 @@ class _LocalValidationSummaryTask extends TaskProvider {
 
 void main() {
   testWidgets(
-      'navigation supports large text at 320dp without shrinking labels',
+      'icon-only navigation keeps 48dp targets at 320dp and double text size',
       (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;
@@ -103,6 +103,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byTooltip('Tài khoản'), findsOneWidget);
     expect(find.text('Tài khoản'), findsNothing);
+    expect(tester.getSize(find.byTooltip('Tài khoản')).height, 48);
     await tester.tap(find.byTooltip('Lịch'));
     expect(selected, 1);
   });
@@ -115,6 +116,7 @@ void main() {
       home: Scaffold(
         body: Center(
           child: MelbelMascot(
+            interactive: true,
             onPetted: whispers.add,
           ),
         ),
@@ -164,6 +166,7 @@ void main() {
         appBar: MelbelAppBar(
           title: 'Kiểm tra chạm',
           showBack: true,
+          showAccountAction: true,
         ),
       ),
     ));
@@ -228,6 +231,7 @@ void main() {
       home: Scaffold(
         body: Center(
           child: MelbelMascot(
+            interactive: true,
             onPetted: whispers.add,
           ),
         ),
@@ -469,7 +473,7 @@ void main() {
       expect(find.text('Google Calendar'), findsOneWidget);
       expect(find.text('Thêm việc'), findsOneWidget);
       expect(find.byTooltip('Xem hôm nay'), findsOneWidget);
-      expect(find.byTooltip('Hỏi lịch'), findsOneWidget);
+      expect(find.byTooltip('Hỏi lịch'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
@@ -497,7 +501,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.text('Lưu ý tưởng'), findsOneWidget);
+      expect(find.text('Kho lưu trữ'), findsOneWidget);
       expect(find.text('Chuỗi ngày'), findsOneWidget);
       expect(find.text('Câu hỏi thường gặp'), findsOneWidget);
       expect(find.byTooltip('Quay lại'), findsOneWidget);
@@ -639,7 +643,7 @@ void main() {
       home: const Scaffold(
         body: Column(
           children: [
-            ReviewHeader('Hộp suy nghĩ', null),
+            ReviewHeader('Kho lưu trữ', null),
             SizedBox(height: 12),
             FocusInfoCard(
               icon: Icons.schedule_outlined,
@@ -651,7 +655,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+    expect(find.text('Kho lưu trữ'), findsOneWidget);
     expect(find.text('Nhắc chuẩn bị lúc 20:45'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -678,7 +682,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+      expect(find.text('Kho lưu trữ'), findsOneWidget);
       await tester.enterText(
         find.byWidgetPredicate(
           (w) =>
@@ -958,7 +962,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('HomeScreen removes Sổ nhịp quick tile while keeping Lịch tuần and Suy nghĩ',
+  testWidgets('HomeScreen shows Hỏi lịch and Kho lưu trữ quick links and removes redundant Lịch tuần and Sổ nhịp',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -993,8 +997,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byTooltip('Lịch tuần'), findsOneWidget);
-      expect(find.byTooltip('Suy nghĩ'), findsOneWidget);
+      expect(find.byTooltip('Hỏi lịch'), findsOneWidget);
+      expect(find.text('Hỏi lịch'), findsOneWidget);
+      expect(find.byTooltip('Kho lưu trữ'), findsOneWidget);
+      expect(find.byTooltip('Lịch tuần'), findsNothing);
+      expect(find.text('Lịch tuần'), findsNothing);
       expect(find.byTooltip('Sổ nhịp'), findsNothing);
       expect(find.text('Sổ nhịp'), findsNothing);
       expect(tester.takeException(), isNull);
@@ -1093,7 +1100,7 @@ void main() {
   });
 
   testWidgets(
-      'CalendarScreen aligns Xem hôm nay, Hỏi lịch, streak, and session pills on one 32dp row at 320px',
+      'CalendarScreen aligns Xem hôm nay, streak, and session pills on one 32dp row at 320px',
       (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;
@@ -1117,17 +1124,14 @@ void main() {
     await tester.pumpAndSettle();
 
     final todayFinder = find.byTooltip('Xem hôm nay');
-    final voiceFinder = find.byTooltip('Hỏi lịch');
+    expect(find.byTooltip('Hỏi lịch'), findsNothing);
     final streakFinder = find.byType(MelbelStatusPill).first;
 
     final todayRect = tester.getRect(todayFinder);
-    final voiceRect = tester.getRect(voiceFinder);
     final streakRect = tester.getRect(streakFinder);
 
-    expect((todayRect.center.dy - voiceRect.center.dy).abs(), lessThan(2.0));
     expect((todayRect.center.dy - streakRect.center.dy).abs(), lessThan(2.0));
     expect(todayRect.height, 32.0);
-    expect(voiceRect.height, 32.0);
     expect(streakRect.height, 32.0);
     expect(find.byTooltip('Tài khoản'), findsNothing);
     expect(tester.takeException(), isNull);

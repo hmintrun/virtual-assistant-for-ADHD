@@ -77,6 +77,18 @@ class SessionModel {
   final int scheduleRevision;
   final List<SessionSegmentModel> segments;
 
+  /// Tổng thời lượng khung giờ phiên trên lịch (ví dụ 20:00–20:45 → 2700s = 45 phút).
+  /// Chỉ dùng hiển thị; giữ nguyên [workSeconds] cho bộ đếm giờ và UF5/UF7.
+  int get plannedDurationSeconds {
+    final span = scheduledEnd.difference(scheduledStart).inSeconds;
+    if (span > 0) return span;
+    if (durationSeconds > 0) return durationSeconds;
+    if (workSeconds > 0) {
+      return workSeconds + (restSeconds > 0 ? restSeconds : 0);
+    }
+    return 0;
+  }
+
   factory SessionModel.fromJson(Map<String, dynamic> json) {
     return SessionModel(
       sessionId: json['session_id'] as String? ?? '',

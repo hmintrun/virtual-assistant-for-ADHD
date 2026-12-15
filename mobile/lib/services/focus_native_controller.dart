@@ -23,7 +23,7 @@ class FocusStartResult {
     required this.wakelockOn,
   });
 
-  /// Mốc kết thúc đã làm tròn lên giây chẵn — dùng chung cho timer và chuông.
+  /// Mốc tuyệt đối dùng chung cho bộ đếm và chuông.
   final DateTime endsAt;
 
   /// false → thiếu quyền báo thức chính xác: UI nên nhắc nhẹ, phiên vẫn chạy.
@@ -117,6 +117,9 @@ class FocusNativeController {
 
   /// Gọi khi user bấm "Bắt đầu đếm giờ [X]p".
   ///
+  /// [deadline] là giờ hết phiên do máy chủ ấn định. Nếu thiếu, tính từ
+  /// [duration] như các phiên cục bộ trước đây.
+  ///
   /// [phases]: các đoạn Work/Rest của lượt (cùng thứ tự, cùng thời lượng với
   /// `FocusSegment` trong FocusProvider, tính từ đoạn work đầu tiên). Khi truyền,
   /// mỗi ranh giới Work ↔ Rest có 1 chuông riêng. Tổng thời lượng phải bằng
@@ -124,12 +127,14 @@ class FocusNativeController {
   Future<FocusStartResult> start({
     required String runId,
     required Duration duration,
+    DateTime? deadline,
     required String stepTitle,
     List<FocusPhase> phases = const [],
   }) {
     return _beginRun(
       runId: runId,
       duration: duration,
+      deadline: deadline,
       stepTitle: stepTitle,
       phases: phases,
     );
@@ -141,6 +146,7 @@ class FocusNativeController {
     required String previousRunId,
     required String runId,
     required Duration duration,
+    DateTime? deadline,
     required String stepTitle,
     List<FocusPhase> phases = const [],
   }) async {
@@ -154,10 +160,38 @@ class FocusNativeController {
     return _beginRun(
       runId: runId,
       duration: duration,
+      deadline: deadline,
       stepTitle: stepTitle,
       phases: phases,
       dndAlreadyHeld: handedOver,
     );
+  }
+
+  /// Dừng sớm chỉ kết thúc bộ đếm. Hạn trả DND phải tính lại theo lúc
+  /// người dùng dừng, kể cả khi Android đóng tiến trình ở màn check-in.
+  Future<bool> beginEarlyCheckIn({
+    required String runId,
+    required DateTime endedAt,
+  }) async {
+    final active = await _loadActiveRun();
+    if (active == null || active.runId != runId) return false;
+    final end = endedAt.isBefore(active.endsAt) ? endedAt : active.endsAt;
+    await _saveActiveRun(runId, end, active.stepTitle, const []);
+    try {
+      await _alarm.cancelEnd();
+    } catch (_) {}
+    try {
+      await _alarm.cancelPhaseAlarms();
+    } catch (_) {}
+    try {
+      await _lockScreen.stopFocusPinning();
+    } catch (_) {}
+    try {
+      await _lockScreen.setVisible(true, expiresAt: end.add(checkInDndTimeout));
+    } catch (_) {}
+    // Cùng ID báo thức để thay mốc cũ. Nếu Android không thể đặt lại,
+    // bên gọi sẽ trả DND ngay thay vì để thiết bị im lặng ngoài ý muốn.
+    return _scheduleCheckInRelease(runId, end);
   }
 
   /// Kết thúc phiên `runId`: hủy chuông + báo thức ngầm, trả lại DND, tắt
@@ -177,15 +211,22 @@ class FocusNativeController {
 
     // Chỉ hủy chuông nếu đúng phiên đang chạy, tránh hủy nhầm chuông phiên mới.
     if (isActiveRun) {
-      await _alarm.cancelEnd();
-      await _alarm.cancelPhaseAlarms();
-      await AndroidAlarmManager.cancel(_checkInTimeoutAlarmId);
+      try {
+        await _alarm.cancelEnd();
+      } catch (_) {}
+      try {
+        await _alarm.cancelPhaseAlarms();
+      } catch (_) {}
+      try {
+        await AndroidAlarmManager.cancel(_checkInTimeoutAlarmId);
+      } catch (_) {}
     }
     final dndRestoreState = await _dnd.restore(runId: runId);
     if (isActiveRun) {
       await _setWakelock(false);
       // Hết phiên → app không được dính màn khóa nữa.
       await _lockScreen.setVisible(false);
+      await _lockScreen.stopFocusPinning();
       await _clearActiveRun();
     }
     return FocusStopResult(
@@ -226,6 +267,7 @@ class FocusNativeController {
       final staleOwner = await _dnd.pendingOwnerRunId();
       if (staleOwner != null) await _dnd.restore(runId: staleOwner);
       await _lockScreen.setVisible(false);
+      await _lockScreen.stopFocusPinning();
       return const FocusRecovery(FocusRecoveryState.none);
     }
 
@@ -249,8 +291,9 @@ class FocusNativeController {
     }
 
     if (now.isBefore(active.endsAt.add(checkInDndTimeout))) {
-      // Đang trong 5 phút hỏi Check-in: giữ nguyên DND. Cờ màn khóa do FocusScreen
-      // (hoặc native khi chuông mở app) quản lý.
+      // Đang trong 5 phút hỏi Check-in: giữ nguyên DND, nhả Screen Pinning để
+      // user không bị kẹt khóa app ngoài phiên đếm giờ.
+      await _lockScreen.stopFocusPinning();
       return FocusRecovery(
         FocusRecoveryState.awaitingCheckIn,
         runId: active.runId,
@@ -270,11 +313,15 @@ class FocusNativeController {
   Future<FocusStartResult> _beginRun({
     required String runId,
     required Duration duration,
+    DateTime? deadline,
     required String stepTitle,
     List<FocusPhase> phases = const [],
     bool dndAlreadyHeld = false,
   }) async {
-    final endsAt = AlarmService.alignToSecond(DateTime.now().add(duration));
+    // Khi chuyển phiên, hủy báo thức cũ và bàn giao DND có thể mất thời gian.
+    // Giữ nguyên mốc của máy chủ, kể cả phần mili giây (#203).
+    final endsAt =
+        deadline ?? AlarmService.alignToSecond(DateTime.now().add(duration));
     final validPhases =
         phasesMatchDuration(phases, duration) ? phases : const <FocusPhase>[];
 
@@ -322,21 +369,26 @@ class FocusNativeController {
     } catch (_) {
       // Chuông pha là phụ: đồng hồ trên màn hình vẫn chuyển pha.
     }
+    await _scheduleCheckInRelease(runId, endsAt);
+    return endAlarmOk;
+  }
+
+  Future<bool> _scheduleCheckInRelease(String runId, DateTime endsAt) async {
     try {
-      await AndroidAlarmManager.oneShotAt(
+      final exact = await _alarm.canScheduleExactAlarms();
+      return await AndroidAlarmManager.oneShotAt(
         endsAt.add(checkInDndTimeout),
         _checkInTimeoutAlarmId,
         releaseDndAfterCheckInTimeout,
-        exact: true,
+        exact: exact,
         wakeup: true,
         allowWhileIdle: true,
         rescheduleOnReboot: true,
         params: {'run_id': runId},
       );
     } catch (_) {
-      // Không đặt được: recoverOnAppStart() vẫn dọn DND khi mở app.
+      return false;
     }
-    return endAlarmOk;
   }
 
   Future<bool> _setWakelock(bool on) async {
@@ -348,11 +400,11 @@ class FocusNativeController {
     }
   }
 
-  /// Chuông pha chỉ hợp lệ khi tổng các đoạn đúng bằng thời lượng lượt.
+  /// Chuông pha chỉ hợp lệ khi tổng các đoạn khớp thời lượng lượt (cho phép sai số nhỏ do độ trễ mạng).
   static bool phasesMatchDuration(List<FocusPhase> phases, Duration duration) {
     if (phases.isEmpty) return false;
     final total = phases.fold<int>(0, (sum, p) => sum + p.durationSeconds);
-    return total == duration.inSeconds;
+    return (total - duration.inSeconds).abs() <= 10;
   }
 
   Future<void> _saveActiveRun(
@@ -381,6 +433,9 @@ class FocusNativeController {
         List<FocusPhase> phases,
       })?> _loadActiveRun() async {
     final prefs = await SharedPreferences.getInstance();
+    try {
+      await prefs.reload();
+    } catch (_) {}
     final raw = prefs.getString(_activeRunKey);
     if (raw == null) return null;
     final data = jsonDecode(raw) as Map<String, dynamic>;

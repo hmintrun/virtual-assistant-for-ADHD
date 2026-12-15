@@ -355,6 +355,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Nhịp cùng Melbel (Streak)'), findsOneWidget);
+    expect(find.textContaining('rồi chọn “Hoàn thành” khi báo cáo'), findsOneWidget);
     expect(find.text('3 ngày liên tiếp mở chuỗi (≥ 2 phút/ngày)'),
         findsOneWidget);
 
@@ -370,6 +371,52 @@ void main() {
     final reloaded = StreakProvider(ownerId: 'intro_card');
     await reloaded.restore();
     expect(reloaded.introDismissed, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('HelpScreen opens the focus guide without leaving Help',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: MelbelTheme.themeFor(isDark: false),
+      home: const HelpScreen(),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tập trung'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cách bắt đầu tập trung'), findsOneWidget);
+    expect(find.byType(HelpScreen), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('focus guide remains readable at 320dp and 2x text',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MaterialApp(
+      theme: MelbelTheme.themeFor(isDark: false),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          textScaler: const TextScaler.linear(2),
+        ),
+        child: child!,
+      ),
+      home: const HelpScreen(),
+    ));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Tập trung'));
+    await tester.tap(find.text('Tập trung'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cách bắt đầu tập trung'), findsOneWidget);
+    final guide = find.textContaining('Mở phiên đã lên lịch');
+    expect(guide, findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(BottomSheet), matching: find.byType(SingleChildScrollView)),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(guide);
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 
@@ -486,7 +533,7 @@ void main() {
 
       expect(find.text('Chuỗi tập trung'), findsOneWidget);
       expect(find.byKey(const ValueKey('black_neutral')), findsWidgets);
-      expect(find.byType(MelbelCard), findsNWidgets(2));
+      expect(find.byType(MelbelCard), findsOneWidget);
 
       await tester.scrollUntilVisible(
         find.text('Khiên'),

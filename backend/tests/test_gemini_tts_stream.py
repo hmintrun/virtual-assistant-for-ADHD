@@ -190,3 +190,35 @@ def test_default_settings_have_no_style_prefix() -> None:
     from app.core.config import Settings
 
     assert Settings().GEMINI_TTS_STYLE == ""
+
+
+def test_edge_tts_reads_at_configured_rate_to_match_gemini_pace() -> None:
+    """Edge-TTS (giọng dự phòng) đọc chậm ~10% cho khớp nhịp Gemini trên app."""
+    from app.core.config import Settings
+    from app.services.voice_service import build_tts_service
+
+    seen: dict[str, str] = {}
+
+    class _FakeCommunicate:
+        def __init__(self, text: str, voice: str, rate: str = "+0%", receive_timeout: int = 15) -> None:
+            seen["rate"] = rate
+
+        async def stream(self):  # type: ignore[no-untyped-def]
+            yield {"type": "audio", "data": b"ID3-mp3"}
+
+    assert Settings(_env_file=None).VOICE_TTS_RATE == "-10%"
+    with patch("app.services.voice_service.edge_tts.Communicate", _FakeCommunicate):
+        service = build_tts_service(
+            Settings(_env_file=None, VOICE_TTS_PROVIDER="edge_tts", VOICE_TTS_RATE="-15%")
+        )
+        asyncio.run(service.synthesize("Xin chào bạn"))
+    assert seen["rate"] == "-15%"
+
+
+def test_edge_tts_rate_rejects_malformed_value() -> None:
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, VOICE_TTS_RATE="slow")

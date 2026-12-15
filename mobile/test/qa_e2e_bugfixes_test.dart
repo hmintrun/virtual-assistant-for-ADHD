@@ -89,7 +89,9 @@ class _RecordingApiClient extends ApiClient {
     Object? data,
     String? idempotencyKey,
     bool idempotent = true,
+    Duration? sendTimeout,
     Duration? receiveTimeout,
+    CancelToken? cancelToken,
   }) async {
     calls.add({
       'method': 'POST',
@@ -197,7 +199,9 @@ class _FailingAnalyzeApiClient extends _RecordingApiClient {
     Object? data,
     String? idempotencyKey,
     bool idempotent = true,
+    Duration? sendTimeout,
     Duration? receiveTimeout,
+    CancelToken? cancelToken,
   }) async {
     if (path == '/drafts') {
       return {
@@ -386,10 +390,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Lùi hạn chót'));
-    await tester.pump();
-    final snack = tester.widget<SnackBar>(find.byType(SnackBar));
-    final text = (snack.content as Text).data ?? '';
+    expect(find.text('Lùi hạn chót'), findsNothing);
+    final hintFinder = find.textContaining('đổi hạn chót');
+    expect(hintFinder, findsOneWidget);
+    final text = tester.widget<Text>(hintFinder).data ?? '';
     expect(text, isNotEmpty);
     expect(text, isNot(contains('Contract')));
     expect(text, isNot(contains('API')));

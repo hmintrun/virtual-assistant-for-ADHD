@@ -73,10 +73,14 @@ class FocusSessionInfo {
     String? taskTitle,
   }) {
     final title = (snapshot['title'] as String?)?.trim();
+    final resolvedTaskTitle =
+        (taskTitle ?? (snapshot['task_title'] as String?))?.trim();
     return FocusSessionInfo(
       sessionId: snapshot['session_id'] as String? ?? '',
-      taskId: taskId,
-      taskTitle: taskTitle ?? 'Phiên tập trung',
+      taskId: taskId ?? snapshot['task_id'] as String?,
+      taskTitle: (resolvedTaskTitle != null && resolvedTaskTitle.isNotEmpty)
+          ? resolvedTaskTitle
+          : 'Phiên tập trung',
       stepTitle: (title != null && title.isNotEmpty) ? title : 'Bước hiện tại',
       scheduledStart: DateTime.parse(snapshot['scheduled_start'] as String),
       scheduledEnd: DateTime.parse(snapshot['scheduled_end'] as String),
@@ -90,6 +94,7 @@ class FocusSessionInfo {
           .map(SessionSegmentModel.fromJson)
           .toList(growable: false),
       scheduleRevision: (snapshot['schedule_revision'] as num?)?.toInt() ?? 1,
+      isLastSessionOfStep: snapshot['is_last_session_of_step'] == true,
       expectedOutput: snapshot['expected_output'] as String?,
       sessionGoal: snapshot['session_goal'] as String?,
     );
@@ -143,6 +148,17 @@ class FocusSessionInfo {
         if (sessionGoal != null) 'session_goal': sessionGoal,
         if (microTaskSeconds != null) 'micro_task_seconds': microTaskSeconds,
       };
+
+  /// Tổng thời lượng khung giờ phiên trên lịch (ví dụ 20:00–20:45 → 2700s = 45 phút).
+  /// Chỉ dùng hiển thị nhất quán với UF2; giữ nguyên [workSeconds] cho đếm giờ và UF5/UF7.
+  int get plannedDurationSeconds {
+    final span = scheduledEnd.difference(scheduledStart).inSeconds;
+    if (span > 0) return span;
+    if (workSeconds > 0) {
+      return workSeconds + (restSeconds > 0 ? restSeconds : 0);
+    }
+    return 0;
+  }
 
   List<SessionSegmentModel> get effectiveSegments {
     if (segments.isNotEmpty) {

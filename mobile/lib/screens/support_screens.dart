@@ -39,7 +39,7 @@ class _HelpScreenState extends State<HelpScreen> {
   static const _faqEntries = [
     (
       'Chuỗi tập trung (Streak) hoạt động thế nào?',
-      'Tập trung ≥ 2 phút/ngày trong 3 ngày liên tiếp để mở chuỗi & Khiên.',
+      'Mỗi ngày, tập trung ít nhất 2 phút trong một phiên rồi chọn “Hoàn thành”. Duy trì 3 ngày liên tiếp để mở chuỗi và Khiên.',
     ),
     (
       'Nếu tôi trễ giờ hẹn thì sao?',
@@ -47,7 +47,7 @@ class _HelpScreenState extends State<HelpScreen> {
     ),
     (
       'Dữ liệu của tôi được lưu ở đâu?',
-      'Lưu cục bộ · Cá nhân → Hộp suy nghĩ.',
+      'Ghi chú chữ đồng bộ theo tài khoản, ghi âm chỉ lưu trên máy này · Cá nhân → Kho lưu trữ.',
     ),
     (
       'Tôi có thể bỏ qua quyền hệ thống không?',
@@ -70,20 +70,16 @@ class _HelpScreenState extends State<HelpScreen> {
 
     final tiles = [
       (
-        'Lưu ý tưởng',
-        Icons.lightbulb_outline_rounded,
+        'Kho lưu trữ',
+        Icons.inbox_outlined,
         true,
-        () => Navigator.of(context).pushNamed('/thoughts'),
+        () => _showThoughtInboxGuide(context),
       ),
       (
         'Tập trung',
         Icons.nightlight_outlined,
         false,
-        () => ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Chọn một phiên ở Hôm nay để bắt đầu tập trung.'),
-              ),
-            ),
+        () => _showFocusGuide(context),
       ),
       (
         'Chuỗi ngày',
@@ -119,7 +115,7 @@ class _HelpScreenState extends State<HelpScreen> {
 
     return MelbelPageBackdrop(
       showTopCloud: false,
-      showBottomClouds: true,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
@@ -137,9 +133,10 @@ class _HelpScreenState extends State<HelpScreen> {
                 Padding(
                   padding: const EdgeInsets.only(top: 30),
                   child: MelbelCard(
-                    flatSpecShadow: true,
-                    color: palette.surface,
-                    borderRadius: MelbelMetrics.cardRadius,
+                    elevated: false,
+                    flatSpecShadow: false,
+                    color: MelbelCalmSurface.tintedPanel(isDark),
+                    borderRadius: 18,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 14,
                       vertical: 4,
@@ -189,11 +186,12 @@ class _HelpScreenState extends State<HelpScreen> {
                             decoration: BoxDecoration(
                               color: MelbelFinchColors.goldSoft(isDark),
                               shape: BoxShape.circle,
-                              border: Border.all(
-                                color: palette.amber.withValues(
-                                  alpha: isDark ? 0.55 : 0.42,
-                                ),
-                              ),
+                              border: MediaQuery.highContrastOf(context)
+                                  ? Border.all(
+                                      color: palette.controlOutline,
+                                      width: 1.5,
+                                    )
+                                  : null,
                             ),
                             alignment: Alignment.center,
                             child: Text(
@@ -271,8 +269,9 @@ class _HelpScreenState extends State<HelpScreen> {
             ),
             if (filteredFaqs.isEmpty)
               MelbelCard(
-                flatSpecShadow: true,
-                borderRadius: MelbelMetrics.cardRadius,
+                elevated: false,
+                flatSpecShadow: false,
+                borderRadius: MelbelMetrics.miniCardRadius,
                 padding: const EdgeInsets.all(MelbelMetrics.cardPadding),
                 child: Text(
                   'Chưa tìm thấy mục phù hợp với "$_query".',
@@ -282,28 +281,97 @@ class _HelpScreenState extends State<HelpScreen> {
                 ),
               )
             else ...[
-              MelbelCard(
-                flatSpecShadow: true,
-                color: palette.surface,
-                borderRadius: MelbelMetrics.cardRadius,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 4,
+              for (var i = 0; i < filteredFaqs.length; i++)
+                _Faq(
+                  question: filteredFaqs[i].$1,
+                  answer: filteredFaqs[i].$2,
+                  initiallyExpanded: false,
+                  showDivider: i + 1 < filteredFaqs.length,
                 ),
-                child: Column(
-                  children: [
-                    for (var i = 0; i < filteredFaqs.length; i++)
-                      _Faq(
-                        question: filteredFaqs[i].$1,
-                        answer: filteredFaqs[i].$2,
-                        initiallyExpanded: false,
-                        showDivider: i + 1 < filteredFaqs.length,
-                      ),
-                  ],
-                ),
-              ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+
+  void _showFocusGuide(BuildContext context) {
+    final palette = context.melbel;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Cách bắt đầu tập trung',
+                  style: Theme.of(sheetContext).textTheme.titleLarge),
+              const SizedBox(height: 8),
+              Text(
+                'Mở phiên đã lên lịch từ màn Hôm nay, rồi bấm bắt đầu đếm giờ. Màn hình sẽ hiển thị bước đang làm và thời gian còn lại.',
+                style: Theme.of(sheetContext).textTheme.bodyMedium?.copyWith(
+                      color: palette.onSurfaceVariant,
+                      height: 1.4,
+                    ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showThoughtInboxGuide(BuildContext context) {
+    final palette = context.melbel;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      // Chữ hướng dẫn dài hơn (#91): cho sheet cao theo nội dung và cuộn được
+      // để không tràn ở cỡ chữ lớn, giống _showFocusGuide.
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.inbox_outlined, color: palette.accentInk),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Cách dùng Kho lưu trữ',
+                      style: Theme.of(sheetContext).textTheme.titleLarge,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Khi đang tập trung, hãy bấm nút mic rồi nói (im 4 giây là tự lưu) hoặc bấm "Gõ nhanh suy nghĩ" để cất ý tưởng chợt nảy ra. Ghi chú chữ được đồng bộ theo tài khoản, còn ghi âm chỉ lưu trên máy này. Hết phiên, chọn “Gửi ghi âm để chuyển thành chữ” để gửi tệp cho máy chủ xử lý hoặc chọn “Tự nhập công việc” trong menu của ghi âm.',
+                style: Theme.of(sheetContext).textTheme.bodyMedium?.copyWith(
+                      color: palette.onSurfaceVariant,
+                      height: 1.4,
+                    ),
+              ),
+              const SizedBox(height: 14),
+              SecondaryCta(
+                label: 'Mở Kho lưu trữ',
+                icon: Icons.inbox_outlined,
+                onPressed: () {
+                  Navigator.pop(sheetContext);
+                  Navigator.of(context).pushNamed('/thoughts');
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -329,6 +397,73 @@ class _AccountScreenState extends State<AccountScreen> {
   late final ApiClient _api = widget.api ?? ApiClient();
   late Future<List<Map<String, dynamic>>> _calendarConnections =
       GoogleCalendarApi(_api).connections();
+
+  Future<void> _handleSignOut(AuthService auth) async {
+    FocusProvider? focus;
+    try {
+      focus = context.read<FocusProvider>();
+    } on ProviderNotFoundException {
+      focus = null;
+    }
+    var pendingCount = focus != null
+        ? await focus.flushThoughtsBeforeSignOut(
+            timeout: const Duration(seconds: 3),
+          )
+        : 0;
+    while (pendingCount > 0) {
+      if (!mounted) return;
+      final decision = await showModalBottomSheet<String>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheetContext) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Còn $pendingCount ghi chú chưa đồng bộ lên máy chủ',
+                  style: Theme.of(sheetContext).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Dữ liệu vẫn được lưu cục bộ trên máy này theo tài khoản của bạn.',
+                  style: Theme.of(sheetContext).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 14),
+                PrimaryCta(
+                  label: 'Thử đồng bộ lại',
+                  icon: Icons.sync_rounded,
+                  onPressed: () => Navigator.pop(sheetContext, 'retry'),
+                ),
+                const SizedBox(height: 8),
+                SecondaryCta(
+                  label: 'Vẫn đăng xuất',
+                  icon: Icons.logout_rounded,
+                  onPressed: () => Navigator.pop(sheetContext, 'signout'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (decision == 'retry' && focus != null) {
+        pendingCount = await focus.flushThoughtsBeforeSignOut(
+          timeout: const Duration(seconds: 3),
+        );
+        continue;
+      }
+      if (decision == 'signout') {
+        break;
+      }
+      return;
+    }
+    if (!mounted) return;
+    await auth.signOut();
+  }
 
   Future<void> _openGoogleCalendar() async {
     await Navigator.pushNamed(context, '/google-calendar');
@@ -380,7 +515,6 @@ class _AccountScreenState extends State<AccountScreen> {
     final auth = _maybeWatch<AuthService>(context);
     final focus = _maybeWatch<FocusProvider>(context);
     final task = _maybeWatch<TaskProvider>(context);
-    final streak = StreakProvider.maybeOf(context);
     final canSignOut = !(focus?.isActiveRun ?? false) &&
         !(focus?.isRecording ?? false) &&
         !(focus?.runCommandBusy ?? false) &&
@@ -391,6 +525,16 @@ class _AccountScreenState extends State<AccountScreen> {
     final isDark = theme.brightness == Brightness.dark;
     final hPad =
         MelbelLayout.pageInsets(context, top: 0, bottom: 0).horizontal / 2;
+    final highContrast = MediaQuery.highContrastOf(context);
+
+    final accountCardBg =
+        isDark ? const Color(0xFF40334F) : const Color(0xFFF3E9FF);
+    final secondaryInk =
+        isDark ? const Color(0xFFCAB7D8) : const Color(0xFF87709B);
+    final badgeBg =
+        isDark ? const Color(0xFFCDA6EE) : const Color(0xFFE8D7FA);
+    final badgeFg =
+        isDark ? const Color(0xFF4B2B63) : const Color(0xFF8958CE);
 
     return MelbelPageBackdrop(
       showTopCloud: false,
@@ -405,151 +549,257 @@ class _AccountScreenState extends State<AccountScreen> {
           showTitleRays: false,
         ),
         body: ListView(
-          padding: const EdgeInsets.only(bottom: 20),
+          padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 24),
           children: [
-            MelbelCurvedHillHeader(
-              skyColors: MelbelFinchColors.accountSky(isDark),
-              hillHeight: 16,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 6),
-                child: Row(
-                  children: [
-                    MelbelCatEarAvatar(
-                      photoUrl: auth?.photoUrl,
-                      displayName: auth?.user?['display_name'] as String?,
-                      size: 56,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            auth?.user?['display_name'] as String? ??
-                                'Tài khoản của bạn',
-                            style: theme.textTheme.titleLarge?.copyWith(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.3,
-                              color: palette.onSurface,
-                            ),
-                          ),
-                          if (auth?.user?['email'] case final String email) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              email,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: palette.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                          if (AuthService.isDev && auth?.user == null) ...[
-                            const SizedBox(height: 6),
-                            const MelbelStatusPill(
-                              label: 'Tài khoản phát triển',
-                              icon: Icons.verified_user_outlined,
-                              tone: MelbelCardTone.amber,
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+            Container(
+              key: const ValueKey('account-card'),
+              padding: const EdgeInsets.fromLTRB(16, 14, 10, 14),
+              decoration: BoxDecoration(
+                color: accountCardBg,
+                borderRadius: BorderRadius.circular(18),
+                border: highContrast
+                    ? Border.all(
+                        color: palette.controlOutline,
+                        width: 1.5,
+                      )
+                    : null,
               ),
-            ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Stack(
-                    clipBehavior: Clip.none,
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 24),
-                        child: MelbelGroupedListCard(
-                          children: [
-                            MelbelListRow(
-                              stickerIndex: 2,
-                              icon: Icons.inbox_outlined,
-                              title: 'Hộp suy nghĩ',
-                              onTap: () =>
-                                  Navigator.of(context).pushNamed('/thoughts'),
-                            ),
-                            FutureBuilder<List<Map<String, dynamic>>>(
-                              future: _calendarConnections,
-                              builder: (context, snapshot) => MelbelListRow(
-                                stickerIndex: 0,
-                                icon: Icons.cloud_sync_outlined,
-                                title: 'Google Calendar',
-                                subtitle: _calendarStatus(snapshot),
-                                onTap: _openGoogleCalendar,
-                              ),
-                            ),
-                            MelbelListRow(
-                              stickerIndex: 3,
-                              icon: Icons.tune_rounded,
-                              title: 'Cài đặt trợ lý',
-                              onTap: () =>
-                                  Navigator.of(context).pushNamed('/settings'),
-                            ),
-                            MelbelListRow(
-                              stickerIndex: 1,
-                              icon: Icons.help_outline_rounded,
-                              title: 'Trợ giúp & Hướng dẫn',
-                              onTap: () =>
-                                  Navigator.of(context).pushNamed('/help'),
-                            ),
-                          ],
+                      Flexible(
+                        child: Text(
+                          'Hồ sơ cá nhân',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: secondaryInk,
+                          ),
                         ),
                       ),
-                      Positioned(
-                        top: 0,
-                        right: 16,
-                        child: MelbelMascot(
-                          pose: MelbelPose.peeking,
-                          width: 68,
-                          height: 48,
-                          showBackdrop: false,
-                          expression: streak?.todayDone == true
-                              ? CatExpression.happy
-                              : CatExpression.neutral,
+                      const SizedBox(width: 12),
+                      Flexible(
+                        child: Text(
+                          auth?.user?['email'] as String? ??
+                              (AuthService.isDev
+                                  ? 'Chế độ phát triển'
+                                  : 'Đồng bộ đám mây'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: secondaryInk,
+                            fontFeatures: const [
+                              FontFeature.tabularFigures(),
+                            ],
+                          ),
                         ),
                       ),
                     ],
                   ),
-                  if (auth?.needsSignIn ?? false) ...[
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Hãy đăng nhập lại bằng tài khoản hiện tại để đồng bộ.',
-                    ),
-                    const SizedBox(height: 8),
-                    const GoogleLoginButton(),
-                  ],
-                  if (auth?.error != null) ...[
-                    const SizedBox(height: 10),
-                    Text(auth!.error!),
-                  ],
-                  if (!AuthService.isDev) ...[
-                    const SizedBox(height: 16),
-                    SecondaryCta(
-                      label: 'Đăng xuất',
-                      icon: Icons.logout_rounded,
-                      onPressed: canSignOut && auth != null && !auth.busy
-                          ? auth.signOut
-                          : null,
-                    ),
-                    if (!canSignOut) ...[
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Hãy kết thúc phiên hoặc đợi thao tác hiện tại hoàn tất trước khi đăng xuất.',
+                  const SizedBox(height: 6),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              auth?.user?['display_name'] as String? ??
+                                  'Tài khoản của bạn',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.headlineSmall?.copyWith(
+                                fontSize: 21.5,
+                                height: 1.18,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.35,
+                                color: MelbelCalmSurface.ink(isDark),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            FutureBuilder<List<Map<String, dynamic>>>(
+                              future: _calendarConnections,
+                              builder: (context, snapshot) {
+                                final connected = (snapshot.data ?? const [])
+                                    .any((c) =>
+                                        c['connection_state'] == 'connected');
+                                final pillText = connected
+                                    ? 'Đã liên kết lịch cá nhân'
+                                    : (AuthService.isDev && auth?.user == null
+                                        ? 'Tài khoản phát triển'
+                                        : 'Lưu trữ theo tài khoản');
+                                return Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 11,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: badgeBg,
+                                      borderRadius: BorderRadius.circular(18),
+                                    ),
+                                    child: Text(
+                                      pillText,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style:
+                                          theme.textTheme.labelMedium?.copyWith(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: badgeFg,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      MelbelAvatarFrame(
+                        photoUrl: auth?.photoUrl,
+                        displayName: auth?.user?['display_name'] as String?,
+                        size: 114,
                       ),
                     ],
-                  ],
+                  ),
                 ],
               ),
             ),
+            const SizedBox(height: 18),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      'Tiện ích & Cài đặt',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w700,
+                        color: MelbelCalmSurface.ink(isDark),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '4',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontSize: 17.5,
+                      fontWeight: FontWeight.w600,
+                      color: secondaryInk,
+                      fontFeatures: const [
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            MelbelGroupedListCard(
+              flat: true,
+              dividerIndent: 0,
+              children: [
+                MelbelListRow(
+                  minimal: true,
+                  minimalIconSize: 24,
+                  minimalCircleChevron: false,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 14,
+                  ),
+                  icon: Icons.inbox_outlined,
+                  title: 'Kho lưu trữ',
+                  subtitle: (focus?.thoughts.isNotEmpty ?? false)
+                      ? '${focus!.thoughts.length} ghi chú đã cất'
+                      : 'Cất nhanh ý tưởng chợt đến khi tập trung',
+                  onTap: () => Navigator.of(context).pushNamed('/thoughts'),
+                ),
+                FutureBuilder<List<Map<String, dynamic>>>(
+                  future: _calendarConnections,
+                  builder: (context, snapshot) => MelbelListRow(
+                    minimal: true,
+                    minimalIconSize: 24,
+                    minimalCircleChevron: false,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 14,
+                    ),
+                    icon: Icons.sync_rounded,
+                    title: 'Google Calendar',
+                    subtitle: _calendarStatus(snapshot),
+                    onTap: _openGoogleCalendar,
+                  ),
+                ),
+                MelbelListRow(
+                  minimal: true,
+                  minimalIconSize: 24,
+                  minimalCircleChevron: false,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 14,
+                  ),
+                  icon: Icons.tune_rounded,
+                  title: 'Cài đặt trợ lý',
+                  subtitle: 'Thời lượng phiên, đệm giờ và quyền thiết bị',
+                  onTap: () => Navigator.of(context).pushNamed('/settings'),
+                ),
+                MelbelListRow(
+                  minimal: true,
+                  minimalIconSize: 24,
+                  minimalCircleChevron: false,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 14,
+                  ),
+                  icon: Icons.help_outline_rounded,
+                  title: 'Trợ giúp & Hướng dẫn',
+                  subtitle: 'Cách dùng nhanh từng bước trong ứng dụng',
+                  onTap: () => Navigator.of(context).pushNamed('/help'),
+                ),
+              ],
+            ),
+            if (auth?.needsSignIn ?? false) ...[
+              const SizedBox(height: 12),
+              const Text(
+                'Hãy đăng nhập lại bằng tài khoản hiện tại để đồng bộ.',
+              ),
+              const SizedBox(height: 8),
+              const GoogleLoginButton(),
+            ],
+            if (auth?.error != null) ...[
+              const SizedBox(height: 10),
+              Text(auth!.error!),
+            ],
+            if (!AuthService.isDev) ...[
+              const SizedBox(height: 16),
+              SecondaryCta(
+                label: 'Đăng xuất',
+                icon: Icons.logout_rounded,
+                onPressed: canSignOut && auth != null && !auth.busy
+                    ? () => _handleSignOut(auth)
+                    : null,
+              ),
+              if (!canSignOut) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'Hãy kết thúc phiên hoặc đợi thao tác hiện tại hoàn tất trước khi đăng xuất.',
+                ),
+              ],
+            ],
           ],
         ),
       ),
@@ -560,7 +810,20 @@ class _AccountScreenState extends State<AccountScreen> {
 /// D-14. The screen is navigable without STT or Calendar APIs and shows no
 /// fabricated answer data.
 class CalendarVoiceQuestionScreen extends StatefulWidget {
-  const CalendarVoiceQuestionScreen({super.key});
+  const CalendarVoiceQuestionScreen({
+    super.key,
+    this.recorder,
+    this.client,
+    this.speech,
+    this.voice,
+    this.now,
+  });
+
+  final Uf1VoiceRecorderService? recorder;
+  final ApiClient? client;
+  final OnDeviceSpeechService? speech;
+  final VoicePlaybackService? voice;
+  final DateTime Function()? now;
 
   @override
   State<CalendarVoiceQuestionScreen> createState() =>
@@ -568,11 +831,13 @@ class CalendarVoiceQuestionScreen extends StatefulWidget {
 }
 
 class _CalendarVoiceQuestionScreenState
-    extends State<CalendarVoiceQuestionScreen> {
+    extends State<CalendarVoiceQuestionScreen> with WidgetsBindingObserver {
   final _controller = TextEditingController();
-  final _speech = OnDeviceSpeechService();
-  final _schedule = ScheduleService(ApiClient());
-  final _stt = TwoTierSttService.fromVoiceService(VoiceTranscriptionService());
+  late final _speech = widget.speech ?? OnDeviceSpeechService();
+  late final _schedule = ScheduleService(widget.client ?? ApiClient());
+  late final _stt = TwoTierSttService.fromVoiceService(
+    VoiceTranscriptionService(api: widget.client),
+  );
   Uf1VoiceRecorderService? _recorder;
   VoicePlaybackService? _voice;
   Future<List<Map<String, dynamic>>>? _result;
@@ -582,13 +847,65 @@ class _CalendarVoiceQuestionScreenState
   bool _transcribing = false;
   bool _useOnDevice = false;
   bool _speaking = false;
+  bool _heardInCurrentTurn = false;
   String? _hint;
+  late final _routeCover = MelbelRouteCoverSubscription(_pauseVoiceForOverlay);
 
-  VoicePlaybackService _ensureVoice() => _voice ??=
-      VoicePlaybackService(cache: kIsWeb ? MemoryTtsAudioCache() : null);
+  VoicePlaybackService _ensureVoice() => _voice ??= widget.voice ??
+      VoicePlaybackService(
+        api: widget.client,
+        cache: kIsWeb ? MemoryTtsAudioCache() : null,
+      );
+
+  int _micTurn = 0;
+  int _speakTurn = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeCover.bind(ModalRoute.of(context));
+  }
+
+  void _pauseVoiceForOverlay() {
+    ++_micTurn;
+    _heardInCurrentTurn = false;
+    unawaited(_stopPlaybackIfAny());
+    _stt.cancel();
+    unawaited(_speech.cancel().catchError((_) {}));
+    unawaited(_recorder?.cancel().catchError((_) {}));
+    if (mounted && (_listening || _transcribing || _starting)) {
+      setState(() {
+        _starting = false;
+        _listening = false;
+        _transcribing = false;
+        _hint = 'Đã dừng mic. Bạn chạm để nói lại nhé.';
+      });
+    } else {
+      _starting = false;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.hidden &&
+        state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    _pauseVoiceForOverlay();
+  }
 
   @override
   void dispose() {
+    ++_micTurn;
+    WidgetsBinding.instance.removeObserver(this);
+    _routeCover.dispose();
     _stt.cancel();
     if (_voice != null) {
       unawaited(_voice!.dispose().catchError((_) {}));
@@ -602,28 +919,42 @@ class _CalendarVoiceQuestionScreenState
   }
 
   Future<void> _stopPlaybackIfAny() async {
-    if (_voice != null) {
-      await _voice!.stop();
-    }
+    _speakTurn++;
     if (mounted && _speaking) {
       setState(() => _speaking = false);
     }
+    await _voice?.stop();
   }
 
   Future<void> _toggleMic() async {
     if (_starting || _transcribing) return;
-    await _stopPlaybackIfAny();
+    final turn = _listening ? _micTurn : ++_micTurn;
+    bool current() => mounted && turn == _micTurn;
+    if (!_listening) {
+      setState(() => _starting = true);
+      try {
+        await _stopPlaybackIfAny();
+      } finally {
+        if (current()) setState(() => _starting = false);
+      }
+      if (!current()) return;
+    }
 
     final useNative = !kIsWeb &&
+        widget.speech == null &&
         defaultTargetPlatform == TargetPlatform.android &&
         !_useOnDevice;
     if (useNative) {
-      final recorder = _recorder ??= Uf1VoiceRecorderService();
+      final recorder = _recorder ??= widget.recorder ?? Uf1VoiceRecorderService();
       recorder.onAutoStopped = (rec) {
-        if (mounted) unawaited(_transcribeRecording(rec));
+        if (current() && _listening) {
+          unawaited(_transcribeRecording(rec));
+        } else {
+          unawaited(recorder.deleteRecording(rec.path));
+        }
       };
       recorder.onAutoStopFailed = (error) {
-        if (!mounted) return;
+        if (!current()) return;
         final keepServer = Uf1VoiceRecorderService.shouldKeepServerVoice(error);
         setState(() {
           _listening = false;
@@ -634,19 +965,20 @@ class _CalendarVoiceQuestionScreenState
         });
       };
       if (_listening) {
+        if (recorder.isFinalizing) return;
         setState(() {
           _starting = true;
           _listening = false;
         });
         try {
           final recording = await recorder.stopAndFinalize();
-          if (mounted) {
+          if (current()) {
             await _transcribeRecording(recording);
           } else {
             await recorder.deleteRecording(recording.path);
           }
         } on RecorderException catch (error) {
-          if (mounted) {
+          if (current()) {
             final keepServer =
                 Uf1VoiceRecorderService.shouldKeepServerVoice(error);
             setState(() {
@@ -657,7 +989,7 @@ class _CalendarVoiceQuestionScreenState
             });
           }
         } catch (_) {
-          if (mounted) {
+          if (current()) {
             setState(() {
               _useOnDevice = true;
               _hint =
@@ -665,7 +997,7 @@ class _CalendarVoiceQuestionScreenState
             });
           }
         } finally {
-          if (mounted) setState(() => _starting = false);
+          if (current()) setState(() => _starting = false);
         }
         return;
       }
@@ -677,8 +1009,9 @@ class _CalendarVoiceQuestionScreenState
       });
       try {
         await recorder.start(maxDuration: const Duration(seconds: 25));
+        if (!current()) await recorder.cancel();
       } on RecorderException catch (error) {
-        if (mounted) {
+        if (current()) {
           final keepServer =
               Uf1VoiceRecorderService.shouldKeepServerVoice(error);
           setState(() {
@@ -690,7 +1023,7 @@ class _CalendarVoiceQuestionScreenState
           });
         }
       } catch (_) {
-        if (mounted) {
+        if (current()) {
           setState(() {
             _listening = false;
             _useOnDevice = true;
@@ -698,27 +1031,43 @@ class _CalendarVoiceQuestionScreenState
           });
         }
       } finally {
-        if (mounted) setState(() => _starting = false);
+        if (current()) setState(() => _starting = false);
       }
       return;
     }
 
     if (_listening) {
-      setState(() => _listening = false);
+      setState(() {
+        _starting = true;
+        _listening = false;
+      });
       try {
         await _speech.stop();
+        if (current() &&
+            _heardInCurrentTurn &&
+            _controller.text.trim().isNotEmpty) {
+          _lookup(spoken: true);
+        }
       } catch (_) {
-        if (mounted) setState(() => _hint = 'Bạn có thể nhập bằng chữ.');
+        if (current()) setState(() => _hint = 'Bạn có thể nhập bằng chữ.');
+      } finally {
+        _heardInCurrentTurn = false;
+        if (current()) setState(() => _starting = false);
       }
       return;
     }
+    _heardInCurrentTurn = false;
     setState(() {
       _starting = true;
-      _listening = true;
+      _listening = false;
       _hint = null;
     });
+    // Máy có thể trả kết quả hoặc báo lỗi trước khi start() hoàn tất.
+    var ended = false;
     void done([String? hint]) {
-      if (!mounted) return;
+      if (ended || !current()) return;
+      ended = true;
+      _heardInCurrentTurn = false;
       setState(() {
         _listening = false;
         _hint = hint;
@@ -728,31 +1077,46 @@ class _CalendarVoiceQuestionScreenState
     try {
       final started = await _speech.start(
         onWords: (words, isFinal) {
-          if (!mounted || !_listening) return;
+          if (ended || !current() || (!_starting && !_listening)) return;
+          if (words.trim().isEmpty) {
+            if (isFinal) done('Chưa nghe rõ. Kiểm tra câu hỏi rồi bấm gửi nhé.');
+            return;
+          }
+          _heardInCurrentTurn = true;
           setState(() => _controller.text = words);
-          if (isFinal && words.trim().isNotEmpty) {
+          if (isFinal) {
             done();
-            _lookup();
+            _lookup(spoken: true);
           }
         },
         onError: (_) =>
             done('Chưa nhận được giọng nói. Bạn có thể nhập bằng chữ.'),
         onDone: () {
-          if (!mounted || !_listening) return;
-          final hasQuery = _controller.text.trim().isNotEmpty;
-          done(_hint);
-          if (hasQuery) _lookup();
+          if (ended || !current() || (!_starting && !_listening)) return;
+          if (_heardInCurrentTurn && _controller.text.trim().isNotEmpty) {
+            done();
+            _lookup(spoken: true);
+          } else {
+            done('Chưa nghe rõ. Kiểm tra câu hỏi rồi bấm gửi nhé.');
+          }
         },
       );
-      if (!started) done('Chưa bật được mic. Bạn có thể nhập bằng chữ.');
+      if (!current() || ended) return;
+      if (started) {
+        setState(() => _listening = true);
+      } else {
+        done('Chưa bật được mic. Bạn có thể nhập bằng chữ.');
+      }
     } catch (_) {
       done('Chưa bật được mic. Bạn có thể nhập bằng chữ.');
     } finally {
-      if (mounted) setState(() => _starting = false);
+      if (current()) setState(() => _starting = false);
     }
   }
 
   Future<void> _transcribeRecording(ThoughtRecording recording) async {
+    final turn = _micTurn;
+    bool current() => mounted && turn == _micTurn;
     final recorder = _recorder;
     setState(() {
       _listening = false;
@@ -764,60 +1128,126 @@ class _CalendarVoiceQuestionScreenState
         recording.path,
         recordingId: recording.path,
       );
-      if (!mounted) return;
+      if (!current()) return;
       _controller.text = transcript.text;
-      if (transcript.text.trim().isNotEmpty) _lookup();
+      if (transcript.lowConfidence) {
+        setState(() => _hint = 'Kiểm tra câu hỏi rồi bấm gửi nhé.');
+      } else if (transcript.text.trim().isNotEmpty) {
+        _lookup(spoken: true);
+      }
     } on SttCancelled {
-      if (mounted) setState(() => _hint = null);
+      if (current()) setState(() => _hint = null);
     } on SttNeedsOnDeviceFallback catch (e) {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _useOnDevice = true;
           _hint = e.userMessage;
         });
       }
     } on ApiException catch (e) {
-      if (mounted) setState(() => _hint = e.message);
+      if (current()) setState(() => _hint = e.message);
     } catch (_) {
-      if (mounted)
+      if (current()) {
         setState(
             () => _hint = 'Chưa chuyển được lời nói. Bạn có thể nhập chữ.');
+      }
     } finally {
       if (recorder != null) {
         await recorder.deleteRecording(recording.path);
       }
-      if (mounted) setState(() => _transcribing = false);
+      if (current()) setState(() => _transcribing = false);
     }
   }
 
-  Future<void> _speakSessionsSummary(
-    BuildContext context,
-    List<Map<String, dynamic>> sessions,
-  ) async {
+  Future<void> _speakAnswer(String answer) async {
+    if (_listening || ModalRoute.of(context)?.isCurrent != true) return;
     if (_speaking || (_voice?.isSpeaking ?? false)) {
       await _stopPlaybackIfAny();
       return;
     }
-    if (sessions.isEmpty) return;
-    final first = sessions.first;
-    final firstTitle =
-        (first['step_title'] as String?)?.trim().isNotEmpty == true
-            ? (first['step_title'] as String).trim()
-            : 'phiên tập trung';
-    final firstStart = _time(context, first['scheduled_start']);
-    final summary =
-        'Ngày này bạn có ${sessions.length} phiên trong lịch. Phiên đầu tiên là $firstTitle lúc $firstStart.';
+    final speakTurn = ++_speakTurn;
     setState(() => _speaking = true);
     try {
-      await _ensureVoice().speakText(summary);
+      await _ensureVoice().speakText(answer);
+    } catch (_) {
+      // The text and replay button remain available if playback fails.
     } finally {
-      if (mounted) setState(() => _speaking = false);
+      if (mounted && speakTurn == _speakTurn) {
+        setState(() => _speaking = false);
+      }
     }
   }
 
-  void _lookup() {
+  DateTime get _now => widget.now?.call() ?? DateTime.now();
+
+  String _answer(DateTime day, List<Map<String, dynamic>> sessions) {
+    final today = DateUtils.dateOnly(_now);
+    final isToday = day == today;
+    final label = isToday
+        ? 'Hôm nay'
+        : day == DateTime(today.year, today.month, today.day + 1)
+            ? 'Ngày mai'
+            : 'Ngày ${day.day} tháng ${day.month}';
+    final verb = isToday ? 'còn' : 'có';
+    if (sessions.isEmpty) return '$label bạn không $verb phiên nào.';
+    final count = '$label bạn $verb ${sessions.length} phiên.';
+    final first = sessions.first;
+    final title = first['step_title']?.toString().trim() ?? '';
+    final start = _time(context, first['scheduled_start']);
+    return '$count ${title.isEmpty ? 'Phiên đầu tiên' : title} lúc $start.';
+  }
+
+  Future<List<Map<String, dynamic>>> _loadDay(DateTime day, int? speechTurn) async {
+    final rows = await _schedule.loadSessions(
+      day,
+      DateTime(day.year, day.month, day.day + 1),
+      includeTitles: true,
+    );
+    if (!mounted) return const [];
+    final now = _now;
+    final historical = day.isBefore(DateUtils.dateOnly(now));
+    final focus = context.read<FocusProvider?>();
+    final hiddenId = focus != null &&
+            (focus.stage == FocusStage.ended || focus.isActiveRun)
+        ? focus.session?.sessionId
+        : null;
+    DateTime? parse(Object? value) =>
+        value is String ? DateTime.tryParse(value)?.toLocal() : null;
+    final ids = <String>{};
+    final sessions = rows.where((row) {
+      final start = parse(row['scheduled_start']);
+      final end = parse(row['scheduled_end']);
+      if (start == null ||
+          end == null ||
+          !end.isAfter(start) ||
+          !DateUtils.isSameDay(start, day)) {
+        return false;
+      }
+      // As on Home, a replaced or already finished slot isn't upcoming.
+      if (historical) {
+        if (const {'cancelled', 'canceled', 'skipped'}.contains(row['status'])) {
+          return false;
+        }
+      } else if (row['status'] != 'scheduled' || !end.isAfter(now) ||
+          (hiddenId != null && row['session_id'] == hiddenId)) {
+        return false;
+      }
+      final id = row['session_id']?.toString();
+      return id == null || id.isEmpty || ids.add(id);
+    }).toList()
+      ..sort((a, b) => parse(a['scheduled_start'])!
+          .compareTo(parse(b['scheduled_start'])!));
+    if (speechTurn == _speakTurn) {
+      unawaited(_speakAnswer(_answer(day, sessions)));
+    }
+    return sessions;
+  }
+
+  void _lookup({bool spoken = false}) {
+    unawaited(_stopPlaybackIfAny());
     final query = _controller.text.toLowerCase();
-    final now = DateTime.now();
+    final now = _now;
+    final readAnswer = spoken || query.contains('?') || query.contains('phiên');
     final offset = query.contains('ngày kia')
         ? 2
         : query.contains('ngày mai')
@@ -827,11 +1257,20 @@ class _CalendarVoiceQuestionScreenState
                 : null;
     final date =
         RegExp(r'\b(\d{1,2})/(\d{1,2})(?:/(\d{4}))?\b').firstMatch(query);
+    final naturalDate = RegExp(
+      r'(?:ngày\s+)?(\d{1,2})\s+tháng\s+(\d{1,2})(?:\s+năm\s+(\d{4}))?(?=\s|$|[,.?!])',
+    ).firstMatch(query);
     DateTime? day;
     if (date != null) {
       final d = int.parse(date[1]!);
       final m = int.parse(date[2]!);
       final parsed = DateTime(int.tryParse(date[3] ?? '') ?? now.year, m, d);
+      if (parsed.day == d && parsed.month == m) day = parsed;
+    } else if (naturalDate != null) {
+      final d = int.parse(naturalDate[1]!);
+      final m = int.parse(naturalDate[2]!);
+      final parsed =
+          DateTime(int.tryParse(naturalDate[3] ?? '') ?? now.year, m, d);
       if (parsed.day == d && parsed.month == m) day = parsed;
     } else if (offset != null) {
       day = DateTime(now.year, now.month, now.day + offset);
@@ -843,9 +1282,9 @@ class _CalendarVoiceQuestionScreenState
       _queriedDay = day;
       _result = day == null
           ? null
-          : _schedule.loadSessions(
-              day, DateTime(day.year, day.month, day.day + 1),
-              includeTitles: true);
+          : _loadDay(day, readAnswer ? _speakTurn : null);
+      // A quick second question may replace this future before the next frame.
+      _result?.ignore();
     });
   }
 
@@ -858,21 +1297,24 @@ class _CalendarVoiceQuestionScreenState
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     return MelbelPageBackdrop(
-      showTopCloud: true,
-      showBottomClouds: true,
+      showTopCloud: false,
+      showBottomClouds: false,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: const MelbelAppBar(
           title: 'Hỏi về lịch',
           showBack: true,
           showGlobalActions: false,
-          showTitleRays: true,
+          showTitleRays: false,
         ),
         body: ListView(
           padding: MelbelLayout.pageInsets(context,
               top: MelbelMetrics.pageTop, bottom: 36),
           children: [
             MelbelCard(
+              color: MelbelCalmSurface.warmCard(isDark),
+              elevated: false,
+              flatSpecShadow: false,
               borderRadius: MelbelMetrics.cardRadius,
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
               child: Stack(
@@ -946,7 +1388,9 @@ class _CalendarVoiceQuestionScreenState
                             ? 'Đang chuyển giọng nói…'
                             : _listening
                                 ? 'Đang nghe · tự dừng khi bạn nói xong'
-                                : 'Chạm để hỏi lịch',
+                                : _starting
+                                    ? 'Đang mở micro…'
+                                    : 'Chạm để hỏi lịch',
                         style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w700,
                           color: palette.onSurface,
@@ -960,8 +1404,67 @@ class _CalendarVoiceQuestionScreenState
                         ),
                       ],
                       const SizedBox(height: 16),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          for (final quick in const [
+                            'Hôm nay',
+                            'Ngày mai',
+                            'Ngày kia',
+                          ])
+                            ActionChip(
+                              label: Text(quick),
+                              onPressed: _listening || _transcribing || _starting
+                                  ? null
+                                  : () {
+                                      _controller.text = quick;
+                                      _lookup();
+                                    },
+                            ),
+                          ActionChip(
+                            avatar: const Icon(
+                              Icons.calendar_today_outlined,
+                              size: 16,
+                            ),
+                            label: const Text('Chọn ngày'),
+                            onPressed: _listening || _transcribing || _starting
+                                ? null
+                                : () async {
+                                    unawaited(_stopPlaybackIfAny());
+                                    final now = DateTime.now();
+                                    final firstDate = DateUtils.dateOnly(now)
+                                        .subtract(const Duration(days: 30));
+                                    final lastDate = DateUtils.dateOnly(now)
+                                        .add(const Duration(days: 365));
+                                    final candidate = DateUtils.dateOnly(
+                                      _queriedDay ?? now,
+                                    );
+                                    final initialDate =
+                                        candidate.isBefore(firstDate)
+                                            ? firstDate
+                                            : (candidate.isAfter(lastDate)
+                                                ? lastDate
+                                                : candidate);
+                                    final picked = await showDatePicker(
+                                      context: context,
+                                      initialDate: initialDate,
+                                      firstDate: firstDate,
+                                      lastDate: lastDate,
+                                    );
+                                    if (picked == null || !mounted) return;
+                                    _controller.text =
+                                        '${picked.day.toString().padLeft(2, '0')}/${picked.month.toString().padLeft(2, '0')}/${picked.year}';
+                                    _lookup();
+                                  },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
                       TextField(
                         controller: _controller,
+                        enabled: !_listening && !_transcribing && !_starting,
                         decoration: const InputDecoration(
                           labelText: 'Hỏi lịch theo ngày',
                           hintText: 'Ngày mai tôi có lịch lúc mấy giờ?',
@@ -969,20 +1472,28 @@ class _CalendarVoiceQuestionScreenState
                         textInputAction: TextInputAction.search,
                         onSubmitted: (_) {
                           if (!_listening &&
+                              !_transcribing &&
+                              !_starting &&
                               _controller.text.trim().isNotEmpty) {
                             _lookup();
                           }
                         },
-                        onChanged: (_) => setState(() {
-                          _result = null;
-                          _queriedDay = null;
-                          _hint = null;
-                        }),
+                        onChanged: (_) {
+                          unawaited(_stopPlaybackIfAny());
+                          setState(() {
+                            _result = null;
+                            _queriedDay = null;
+                            _hint = null;
+                          });
+                        },
                       ),
                       const SizedBox(height: 14),
                       PrimaryCta(
                         label: 'Xem lịch ngày này',
-                        onPressed: _listening || _controller.text.trim().isEmpty
+                        onPressed: _listening ||
+                                _transcribing ||
+                                _starting ||
+                                _controller.text.trim().isEmpty
                             ? null
                             : _lookup,
                       ),
@@ -1010,6 +1521,8 @@ class _CalendarVoiceQuestionScreenState
               MelbelCard(
                 borderRadius: MelbelMetrics.cardRadius,
                 tone: MelbelCardTone.amber,
+                elevated: false,
+                flatSpecShadow: false,
                 padding: const EdgeInsets.all(14),
                 child: Semantics(
                   liveRegion: true,
@@ -1035,45 +1548,36 @@ class _CalendarVoiceQuestionScreenState
                     return const MelbelCard(
                       borderRadius: MelbelMetrics.cardRadius,
                       tone: MelbelCardTone.amber,
+                      elevated: false,
+                      flatSpecShadow: false,
                       child: Text('Chưa tải được lịch. Hãy thử lại.'),
                     );
                   }
                   final sessions = snapshot.data ?? const [];
                   final queriedDay = _queriedDay;
-                  if (sessions.isEmpty) {
-                    return MelbelCard(
-                      borderRadius: MelbelMetrics.cardRadius,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (queriedDay != null) ...[
-                            MelbelStatusPill(
-                              label: _dayBadgeText(queriedDay),
-                              icon: Icons.calendar_today_rounded,
-                              tone: MelbelCardTone.sage,
-                            ),
-                            const SizedBox(height: 8),
-                          ],
-                          const Text('Ngày này chưa có phiên trong lịch.'),
-                        ],
-                      ),
-                    );
-                  }
+                  if (queriedDay == null) return const SizedBox.shrink();
+                  final answer = _answer(queriedDay, sessions);
                   return MelbelCard(
+                    color: MelbelCalmSurface.warmCard(isDark),
+                    elevated: false,
+                    flatSpecShadow: false,
                     borderRadius: MelbelMetrics.cardRadius,
                     padding: const EdgeInsets.symmetric(vertical: 4),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (queriedDay != null)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-                            child: MelbelStatusPill(
-                              label: _dayBadgeText(queriedDay),
-                              icon: Icons.calendar_today_rounded,
-                              tone: MelbelCardTone.sage,
-                            ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                          child: MelbelStatusPill(
+                            label: _dayBadgeText(queriedDay),
+                            icon: Icons.calendar_today_rounded,
+                            tone: MelbelCardTone.sage,
                           ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                          child: Text(answer, style: theme.textTheme.titleMedium),
+                        ),
                         for (final session in sessions)
                           ListTile(
                             leading: Container(
@@ -1105,8 +1609,9 @@ class _CalendarVoiceQuestionScreenState
                           child: Align(
                             alignment: Alignment.centerRight,
                             child: TextButton.icon(
-                              onPressed: () =>
-                                  _speakSessionsSummary(context, sessions),
+                              onPressed: _starting || _listening || _transcribing
+                                  ? null
+                                  : () => _speakAnswer(answer),
                               icon: Icon(
                                 _speaking
                                     ? Icons.volume_off_rounded
@@ -1162,9 +1667,12 @@ class _HelpQuickCard extends StatelessWidget {
         : palette.accentInk;
 
     return MelbelCard(
-      flatSpecShadow: true,
-      color: palette.surface,
-      borderRadius: MelbelMetrics.cardRadius,
+      elevated: false,
+      flatSpecShadow: false,
+      color: useHoney
+          ? MelbelCalmSurface.goldWash(isDark)
+          : MelbelCalmSurface.tintedPanel(isDark),
+      borderRadius: 18,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
       onTap: onTap,
       child: Column(

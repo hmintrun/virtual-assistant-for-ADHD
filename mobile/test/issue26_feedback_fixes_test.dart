@@ -428,6 +428,41 @@ void main() {
   });
 
   group('Issue #26 Item 3: Decluttered TaskSummaryScreen & 1-tap default skip', () {
+    testWidgets('deadline picker shows the month being browsed', (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final mock = await _buildSummaryMockTask(initialSummary: {
+        'title': 'Viết báo cáo môn học',
+        'scope': '3 trang',
+        'can_plan': false,
+        'clarification_issues': [],
+      });
+      addTearDown(mock.task.dispose);
+      final initial = DateTime.now().add(const Duration(days: 2));
+      mock.task.setDeadline(initial);
+      await tester.pumpWidget(ChangeNotifierProvider<TaskProvider>.value(
+        value: mock.task,
+        child: MaterialApp(
+          theme: MelbelTheme.themeFor(isDark: false),
+          home: const TaskSummaryScreen(),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Chọn ngày'));
+      await tester.pumpAndSettle();
+      final localizations = MaterialLocalizations.of(
+        tester.element(find.byType(CalendarDatePicker)),
+      );
+      expect(find.text(localizations.formatMonthYear(initial)), findsOneWidget);
+      await tester.tap(find.byTooltip(localizations.nextMonthTooltip));
+      await tester.pumpAndSettle();
+      final nextMonth = DateTime(initial.year, initial.month + 1);
+      expect(find.text(localizations.formatMonthYear(nextMonth)), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets(
         'TaskSummaryScreen hides Cần bổ sung card and unlocks canPlan via direct deadline/availability edits',
         (tester) async {
@@ -555,7 +590,7 @@ void main() {
   group('Issue #26 Item 2: Feasibility adjustment flow on CandidateReviewScreen',
       () {
     testWidgets(
-        'Feasibility hides Nới hạn chót and opens TaskSummaryScreen for Thêm giờ rảnh trước hạn',
+        'Feasibility offers Nới hạn chót and opens TaskSummaryScreen for Thêm giờ rảnh trước hạn',
         (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
@@ -609,7 +644,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('plan-primary-action')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Nới hạn chót'), findsNothing);
+      expect(find.text('Nới hạn chót'), findsOneWidget);
       expect(find.text('Chọn hạn chót mới'), findsNothing);
       expect(find.text('Bổ sung giờ rảnh'), findsOneWidget);
       await tester.tap(find.text('Thêm giờ rảnh trước hạn'));
@@ -677,9 +712,13 @@ void main() {
         expect(find.text('Trang chủ'), findsNothing);
         expect(find.text('Suy nghĩ'), findsNothing);
         expect(find.text('Kết thúc'), findsNothing);
-        expect(find.byTooltip('Về trang chủ'), findsOneWidget);
-        expect(find.byTooltip('Mở hộp suy nghĩ'), findsOneWidget);
-        expect(find.byTooltip('Kết thúc phiên sớm'), findsOneWidget);
+        // Issue #65: đang tập trung chỉ còn nút giữ để kết thúc.
+        expect(find.byTooltip('Về trang chủ'), findsNothing);
+        expect(find.byTooltip('Khóa màn hình tập trung'), findsNothing);
+        expect(find.byTooltip('Mở Kho lưu trữ'), findsNothing);
+        expect(find.byKey(const ValueKey('focus-hold-to-end')), findsOneWidget);
+        expect(find.byKey(const ValueKey('focus-quick-type-thought')),
+            findsOneWidget);
         expect(tester.takeException(), isNull);
 
         final breakFocus = _FixedStageFocusProvider(
@@ -708,9 +747,9 @@ void main() {
         await tester.pump();
 
         expect(find.text('Trang chủ'), findsNothing);
-        expect(find.text('Hộp suy nghĩ'), findsNothing);
+        expect(find.text('Kho lưu trữ'), findsNothing);
         expect(find.byTooltip('Về trang chủ'), findsOneWidget);
-        expect(find.byTooltip('Hộp suy nghĩ'), findsOneWidget);
+        expect(find.byTooltip('Kho lưu trữ'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
         await tester.pumpWidget(const SizedBox.shrink());
@@ -728,7 +767,7 @@ void main() {
   group('Issue #26 Items 5, 6, 7: 5-tab Nav, Nhật ký toggle -> Home, Account',
       () {
     testWidgets(
-        '5-tab MainShellScreen uses icon-only nav bar, declutters Nhật ký, and streamlines Account',
+        '5-tab MainShellScreen uses icon-only navigation, declutters Nhật ký, and streamlines Account',
         (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
@@ -764,10 +803,11 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Initially Home shows streak banner and hides redundant inline Thêm việc CTA.
-        expect(find.text('Mở chuỗi tập trung'), findsOneWidget);
+        // Initially Home hides the locked streak prompt.
+        expect(find.text('Mở chuỗi tập trung'), findsNothing);
+        expect(find.byIcon(Icons.local_fire_department_rounded), findsNothing);
         expect(find.byTooltip('Thêm việc'), findsOneWidget);
-        // Bottom navigation bar renders icons only (no visible text labels).
+        // The visible bar stays compact. Long press still names each tab.
         for (final label
             in const ['Hôm nay', 'Lịch', 'Thêm việc', 'Nhật ký', 'Tài khoản']) {
           expect(
@@ -790,12 +830,13 @@ void main() {
         // Switch back to Hôm nay cleanly.
         await tester.tap(find.byTooltip('Hôm nay'));
         await tester.pumpAndSettle();
-        expect(find.text('Mở chuỗi tập trung'), findsOneWidget);
+        expect(find.text('Mở chuỗi tập trung'), findsNothing);
+        expect(find.byKey(const ValueKey('melbel_room_scene')), findsOneWidget);
 
         // Open Tài khoản tab and confirm streamlined view without repeated items.
         await tester.tap(find.byTooltip('Tài khoản'));
         await tester.pumpAndSettle();
-        expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+        expect(find.text('Kho lưu trữ'), findsOneWidget);
         expect(find.text('Trợ giúp & Hướng dẫn'), findsOneWidget);
         expect(find.text('Thiết lập ban đầu'), findsNothing);
         expect(find.text('Giao diện'), findsNothing);
@@ -849,7 +890,7 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          expect(find.text('Hộp suy nghĩ'), findsOneWidget);
+          expect(find.text('Kho lưu trữ'), findsOneWidget);
           expect(find.text('Google Calendar'), findsOneWidget);
           expect(find.text('Cài đặt trợ lý'), findsOneWidget);
           expect(find.text('Trợ giúp & Hướng dẫn'), findsOneWidget);
@@ -1046,15 +1087,15 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.dragUntilVisible(
-        find.text('Giữ giờ rảnh hiện tại'),
+        find.text('Chốt phần đã xếp lịch'),
         find.byType(ListView),
         const Offset(0, -150),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Giữ giờ rảnh hiện tại'));
+      await tester.tap(find.text('Chốt phần đã xếp lịch'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(PrimaryCta, 'Giữ giờ rảnh hiện tại'));
+      await tester.tap(find.widgetWithText(PrimaryCta, 'Chốt phần đã xếp lịch'));
       for (var i = 0; i < 6; i++) {
         await tester.pump(const Duration(milliseconds: 100));
         await tester.runAsync(

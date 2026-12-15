@@ -268,6 +268,11 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
+      final moreMenu = find.byKey(const ValueKey('checkin-more-menu'));
+      await tester.ensureVisible(moreMenu);
+      await tester.tap(moreMenu);
+      await tester.pumpAndSettle();
+
       final trigger = find.byTooltip('Sửa thời gian thực tế');
       await tester.ensureVisible(trigger);
       await tester.tap(trigger);
@@ -345,7 +350,7 @@ void main() {
   }
 
   testWidgets(
-      'showMelbelTimePicker renders Melbel alarm clock, validates 24h live, and returns TimeOfDay',
+      'showMelbelTimePicker renders digital clock without Melbel, validates 24h live, and returns TimeOfDay',
       (tester) async {
     TimeOfDay? picked;
     await tester.pumpWidget(MaterialApp(
@@ -372,7 +377,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Giờ bắt đầu'), findsOneWidget);
-    expect(find.byType(MelbelMascot), findsOneWidget);
+    expect(find.byType(MelbelMascot), findsNothing);
     expect(find.text('18'), findsOneWidget);
     expect(find.text('00'), findsOneWidget);
 

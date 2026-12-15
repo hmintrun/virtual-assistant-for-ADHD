@@ -11,6 +11,10 @@ import 'package:speech_to_text/speech_to_text.dart';
 
 import '../core/api_client.dart';
 import 'audio_recorder_service.dart';
+import 'voice_endpointing.dart';
+import 'voice_playback_service.dart';
+
+export 'voice_endpointing.dart';
 
 /// DTO kết quả phiên âm từ Backend (`/api/v1/voice/transcriptions`).
 class VoiceTranscriptionResult {
@@ -18,66 +22,27 @@ class VoiceTranscriptionResult {
     required this.text,
     this.inputSource = 'voice',
     this.lowConfidence = false,
+    this.halfComplete = false,
     this.thoughtId,
   });
 
   final String text;
   final String inputSource;
   final bool lowConfidence;
+  final bool halfComplete;
   final String? thoughtId;
 
   factory VoiceTranscriptionResult.fromJson(Map<String, dynamic> json) {
+    final hint = json['checkin_hint'];
     return VoiceTranscriptionResult(
+      halfComplete: json['low_confidence'] != true &&
+          hint is Map && hint['session_outcome'] == 'partial' &&
+          hint['completed_percent'] == 50 && hint['remaining_percent'] == 50,
       text: (json['text'] as String?)?.trim() ?? '',
       inputSource: json['input_source'] as String? ?? 'voice',
       lowConfidence: json['low_confidence'] == true,
       thoughtId: json['thought_id'] as String?,
     );
-  }
-}
-
-/// Bộ theo dõi khoảng lặng tất định (Silence Endpointing) cho UF1 Voice Input.
-///
-/// Chỉ cho phép tự ngắt sau khi người dùng đã thực sự bắt đầu nói
-/// ([hasDetectedSpeech] == true) và duy trì mức âm lượng <= [silenceThresholdDb]
-/// liên tục trong [silenceTimeout] (mặc định 3.8 giây cho người dùng ADHD-I).
-class SilenceEndpointTracker {
-  SilenceEndpointTracker({
-    this.silenceTimeout = const Duration(milliseconds: 3800),
-    this.speechThresholdDb = -40.0,
-    this.silenceThresholdDb = -45.0,
-  });
-
-  final Duration silenceTimeout;
-  final double speechThresholdDb;
-  final double silenceThresholdDb;
-
-  bool hasDetectedSpeech = false;
-  DateTime? _silenceStartedAt;
-
-  void reset() {
-    hasDetectedSpeech = false;
-    _silenceStartedAt = null;
-  }
-
-  bool onSample(double currentDb, DateTime timestamp) {
-    if (currentDb.isNaN || !currentDb.isFinite) {
-      return false;
-    }
-    if (currentDb >= speechThresholdDb) {
-      hasDetectedSpeech = true;
-      _silenceStartedAt = null;
-      return false;
-    }
-    if (!hasDetectedSpeech) {
-      return false;
-    }
-    if (currentDb <= silenceThresholdDb) {
-      _silenceStartedAt ??= timestamp;
-      return timestamp.difference(_silenceStartedAt!) >= silenceTimeout;
-    }
-    _silenceStartedAt = null;
-    return false;
   }
 }
 
@@ -87,20 +52,30 @@ class Uf1VoiceRecorderService {
   Uf1VoiceRecorderService({
     AudioRecorder? recorder,
     Duration silenceTimeout = defaultSilenceTimeout,
+    Duration noSpeechTimeout = kVoiceNoSpeechTimeout,
+    this.startTimeout = kVoiceStartTimeout,
     Future<Directory> Function()? tempDirectoryProvider,
   })  : _recorder = recorder ?? AudioRecorder(),
         _silenceTracker = SilenceEndpointTracker(
           silenceTimeout: silenceTimeout,
+          noSpeechTimeout: noSpeechTimeout,
         ),
-        _tempDirectoryProvider =
-            tempDirectoryProvider ?? getTemporaryDirectory;
+        _tempDirectoryProvider = tempDirectoryProvider ?? getTemporaryDirectory;
 
   static const Duration minDuration = Duration(milliseconds: 600);
   static const Duration defaultMaxDuration = Duration(seconds: 45);
-  static const Duration defaultSilenceTimeout = Duration(milliseconds: 3800);
-  static const Duration amplitudeInterval = Duration(milliseconds: 200);
+  static const Duration defaultSilenceTimeout = kVoiceSilenceTimeout;
+  static const Duration amplitudeInterval = Duration(milliseconds: 100);
 
-  final AudioRecorder _recorder;
+  /// Bộ thu native không khởi động xong trong mức này thì coi là lỗi bật mic.
+  final Duration startTimeout;
+
+  AudioRecorder _recorder;
+  int _captureTurn = 0;
+  bool _starting = false;
+  bool _disposed = false;
+  bool _recordingActivityCounted = false;
+  Future<void>? _cancellation;
   final SilenceEndpointTracker _silenceTracker;
   final Future<Directory> Function() _tempDirectoryProvider;
 
@@ -108,17 +83,40 @@ class Uf1VoiceRecorderService {
   DateTime? _startedAt;
   Timer? _maxDurationTimer;
   StreamSubscription<Amplitude>? _amplitudeSub;
-  StreamSubscription<Amplitude>? _rawAmplitudeSub;
+  StreamSubscription<RecordState>? _stateSub;
   Stream<Amplitude>? _broadcastAmplitudeStream;
   bool _finalizing = false;
+  Future<ThoughtRecording>? _finalization;
 
   void Function(ThoughtRecording recording)? onAutoStopped;
   void Function(RecorderException error)? onAutoStopFailed;
   void Function(double db, bool hasSpeech)? onAmplitudeLevel;
 
   bool get isRecording => _currentPath != null;
+  bool get isStarting => _starting;
   bool get isFinalizing => _finalizing;
   bool get hasDetectedSpeech => _silenceTracker.hasDetectedSpeech;
+
+  void _markRecordingActive(bool active) {
+    if (active == _recordingActivityCounted) return;
+    _recordingActivityCounted = active;
+    if (active) {
+      VoicePlaybackService.beginRecordingActivity();
+    } else {
+      VoicePlaybackService.endRecordingActivity();
+    }
+  }
+
+  Future<void> _closeRecorderStreams() async {
+    final state = _stateSub;
+    final amplitude = _amplitudeSub;
+    _stateSub = null;
+    _amplitudeSub = null;
+    await Future.wait([
+      cancelRecorderSubscription(state),
+      cancelRecorderSubscription(amplitude),
+    ]);
+  }
 
   /// Các lỗi thu âm tạm thời / chưa cấp quyền micro không nên khóa người dùng sang STT trên máy.
   static bool shouldKeepServerVoice(RecorderException error) =>
@@ -127,11 +125,33 @@ class Uf1VoiceRecorderService {
   Future<bool> hasPermission() => _recorder.hasPermission();
 
   Future<void> start({Duration maxDuration = defaultMaxDuration}) async {
-    if (isRecording || _finalizing) return;
+    if (_disposed) {
+      throw const RecorderException('Bộ thu đã đóng.', countsAsFailure: false);
+    }
+    if (isRecording) return;
+    if (_finalizing || _starting) {
+      throw const RecorderException(
+        'Micro đang bận, chạm lại sau một chút nhé.',
+        countsAsFailure: false,
+        errorCode: 'MIC_BUSY',
+      );
+    }
+    _starting = true;
+    final turn = ++_captureTurn;
     String? path;
     var nativeStarted = false;
     try {
-      if (!await _recorder.hasPermission()) {
+      // Chờ hủy xong để lệnh cancel cũ không đóng lượt vừa mở trên cùng mic.
+      final releasing = _cancellation;
+      if (releasing != null) await releasing;
+      if (VoicePlaybackService.hasAudibleOutput) {
+        await VoicePlaybackService.stopAny();
+      }
+      if (_disposed || turn != _captureTurn) {
+        throw const RecorderException('Đã dừng thu âm.',
+            countsAsFailure: false);
+      }
+      if (!await hasPermission().timeout(kVoicePermissionPromptTimeout)) {
         throw const RecorderException(
           'Chưa có quyền dùng micro.',
           countsAsFailure: false,
@@ -139,49 +159,95 @@ class Uf1VoiceRecorderService {
         );
       }
       path = await _newRecordingPath();
+      if (VoicePlaybackService.hasAudibleOutput && turn == _captureTurn) {
+        await VoicePlaybackService.stopAny();
+      }
+      if (_disposed || turn != _captureTurn) {
+        throw const RecorderException('Đã dừng thu âm.',
+            countsAsFailure: false);
+      }
       _silenceTracker.reset();
-      await _recorder.start(
-        const RecordConfig(
-          encoder: AudioEncoder.aacLc,
-          sampleRate: 16000,
-          numChannels: 1,
-          bitRate: 64000,
-          autoGain: true,
-          echoCancel: true,
-          noiseSuppress: true,
-          audioInterruption: AudioInterruptionMode.pauseResume,
-        ),
-        path: path,
-      );
+      // Coi như đã bật trước khi chờ: nếu treo quá [startTimeout] thì nhánh
+      // catch vẫn hủy bộ thu native, không để micro chạy ngầm.
       nativeStarted = true;
+      _markRecordingActive(true);
+      await _recorder
+          .start(
+            const RecordConfig(
+              encoder: AudioEncoder.aacLc,
+              sampleRate: 16000,
+              numChannels: 1,
+              bitRate: 64000,
+              autoGain: true,
+              echoCancel: true,
+              noiseSuppress: true,
+              audioInterruption: AudioInterruptionMode.pauseResume,
+              androidConfig: AndroidRecordConfig(manageBluetooth: false),
+            ),
+            path: path,
+          )
+          .timeout(startTimeout);
+      if (_disposed || turn != _captureTurn) {
+        throw const RecorderException('Đã dừng thu âm.',
+            countsAsFailure: false);
+      }
+      try {
+        final active = await _recorder.isRecording().timeout(startTimeout);
+        if (!active) {
+          throw const RecorderException(
+            'Chưa bắt đầu thu được.',
+            errorCode: 'MIC_START_FAILED',
+          );
+        }
+      } on UnimplementedError {
+        // Test fake chỉ giả lập start/stop không cài isRecording().
+      }
+      await _closeRecorderStreams();
+      if (_disposed || turn != _captureTurn) {
+        throw const RecorderException('Đã dừng thu âm.',
+            countsAsFailure: false);
+      }
       _currentPath = path;
       _startedAt = DateTime.now();
-      await _amplitudeSub?.cancel();
+      try {
+        _stateSub = _recorder.onStateChanged().listen(
+          (state) {
+            if ((state == RecordState.stop || state == RecordState.pause) &&
+                turn == _captureTurn &&
+                isRecording &&
+                !_finalizing) {
+              unawaited(_autoStop());
+            }
+          },
+          onError: (Object _, StackTrace __) {
+            if (turn == _captureTurn && isRecording && !_finalizing) {
+              unawaited(_autoStop());
+            }
+          },
+        );
+      } on UnimplementedError {
+        // Test fake không cài onStateChanged().
+      }
       final rawStream = _recorder.onAmplitudeChanged(amplitudeInterval);
       if (rawStream.isBroadcast) {
         _broadcastAmplitudeStream = rawStream;
       } else {
         // record-5.2.1 tạo mỗi lần gọi một wrapper _ControllerStream trỏ chung
-        // StreamController single-subscription: chỉ gọi asBroadcastStream() 1 lần duy nhất.
-        _broadcastAmplitudeStream ??= rawStream.asBroadcastStream(
-          onListen: (sub) {
-            _rawAmplitudeSub = sub;
-            if (sub.isPaused) sub.resume();
-          },
-          onCancel: (sub) {
-            _rawAmplitudeSub = sub;
-            sub.pause();
-          },
-        );
+        // StreamController single-subscription: không pause khi rảnh để tránh dồn
+        // mẫu cũ của lượt 1 sang lượt 2.
+        _broadcastAmplitudeStream ??= rawStream.asBroadcastStream();
       }
       final amplitudeStream = _broadcastAmplitudeStream!;
       _amplitudeSub = amplitudeStream.listen(
         (amp) {
-          if (!isRecording || _finalizing) return;
+          if (!isRecording || _finalizing || turn != _captureTurn) return;
           final now = DateTime.now();
-          final shouldStopForSilence = _silenceTracker.onSample(amp.current, now);
-          onAmplitudeLevel?.call(amp.current, _silenceTracker.hasDetectedSpeech);
-          final elapsed = _startedAt == null ? Duration.zero : now.difference(_startedAt!);
+          final shouldStopForSilence =
+              _silenceTracker.onSample(amp.current, now);
+          onAmplitudeLevel?.call(
+              amp.current, _silenceTracker.hasDetectedSpeech);
+          final elapsed =
+              _startedAt == null ? Duration.zero : now.difference(_startedAt!);
           if (shouldStopForSilence || elapsed >= maxDuration) {
             unawaited(_autoStop());
           }
@@ -190,32 +256,39 @@ class Uf1VoiceRecorderService {
       );
       _maxDurationTimer = Timer(maxDuration, () => unawaited(_autoStop()));
     } catch (error) {
-      final sub = _amplitudeSub;
-      _amplitudeSub = null;
-      await sub?.cancel();
+      final cleanup = _closeRecorderStreams();
       _maxDurationTimer?.cancel();
       _maxDurationTimer = null;
       _currentPath = null;
       _startedAt = null;
       _silenceTracker.reset();
-      if (nativeStarted) {
-        try {
-          await _recorder.cancel();
-        } catch (_) {}
+      try {
+        if (nativeStarted) await _cancelNative();
+      } finally {
+        _markRecordingActive(false);
+        await cleanup;
+        if (path != null) await _deleteIfExists(path);
       }
-      if (path != null) await _deleteIfExists(path);
       throw error is RecorderException
           ? error
           : const RecorderException(
               'Chưa bắt đầu thu được.',
               errorCode: 'MIC_START_FAILED',
             );
+    } finally {
+      _starting = false;
     }
   }
 
-  Future<ThoughtRecording> stopAndFinalize() async {
+  // Nút dừng và bộ phát hiện im lặng có thể chạy trong cùng một frame.
+  // Cả hai phải chờ cùng một lần đóng tệp trên thiết bị.
+  Future<ThoughtRecording> stopAndFinalize() => _finalization ??=
+      _finalizeRecording().whenComplete(() => _finalization = null);
+
+  Future<ThoughtRecording> _finalizeRecording() async {
     final expectedPath = _currentPath;
     final startedAt = _startedAt;
+    final turn = _captureTurn;
     if (_finalizing || expectedPath == null || startedAt == null) {
       throw const RecorderException(
         'Không có bản thu nào đang chạy.',
@@ -227,17 +300,23 @@ class Uf1VoiceRecorderService {
     _maxDurationTimer = null;
     _currentPath = null;
     _startedAt = null;
-    final sub = _amplitudeSub;
-    _amplitudeSub = null;
-    await sub?.cancel();
-
+    final cleanup = _closeRecorderStreams();
     try {
-      final path = await _recorder.stop() ?? expectedPath;
+      final path = await _recorder.stop().timeout(startTimeout) ?? expectedPath;
       final duration = DateTime.now().difference(startedAt);
+      await cleanup;
+      if (_disposed || turn != _captureTurn) {
+        await _deleteIfExists(path);
+        await _deleteIfExists(expectedPath);
+        throw const RecorderException(
+          'Đã dừng thu âm.',
+          countsAsFailure: false,
+        );
+      }
       if (duration < minDuration) {
         await _deleteIfExists(path);
         throw const RecorderException(
-          'Giữ nút lâu hơn một chút để nói nhé.',
+          'Bản ghi quá ngắn. Nói lâu hơn một chút nhé.',
           countsAsFailure: false,
           errorCode: 'MIC_TOO_SHORT',
         );
@@ -259,6 +338,7 @@ class Uf1VoiceRecorderService {
       }
       return ThoughtRecording(path: path, duration: duration, sizeBytes: size);
     } catch (error) {
+      if (error is! RecorderException) await _cancelNative();
       await _deleteIfExists(expectedPath);
       throw error is RecorderException
           ? error
@@ -267,45 +347,77 @@ class Uf1VoiceRecorderService {
               errorCode: 'MIC_WRITE_FAILED',
             );
     } finally {
+      _markRecordingActive(false);
       _finalizing = false;
       _silenceTracker.reset();
     }
   }
 
-  Future<void> cancel() async {
+  Future<void> cancel() {
+    ++_captureTurn;
+    return _cancellation ??=
+        _cancelRecording().whenComplete(() => _cancellation = null);
+  }
+
+  Future<void> _cancelRecording() async {
     final path = _currentPath;
     _maxDurationTimer?.cancel();
     _maxDurationTimer = null;
     _currentPath = null;
     _startedAt = null;
     _silenceTracker.reset();
-    final sub = _amplitudeSub;
-    _amplitudeSub = null;
-    await sub?.cancel();
-    if (path == null) return;
+    final cleanup = _closeRecorderStreams();
+    if (path == null) return cleanup;
     try {
-      await _recorder.cancel();
-    } catch (_) {}
-    await _deleteIfExists(path);
+      await _cancelNative();
+    } finally {
+      _markRecordingActive(false);
+      await cleanup;
+      await _deleteIfExists(path);
+    }
+  }
+
+  Future<void> _cancelNative() async {
+    if (await cancelFailedRecording(_recorder) || _disposed) return;
+    _recorder = AudioRecorder();
+    _broadcastAmplitudeStream = null;
   }
 
   Future<void> deleteRecording(String path) => _deleteIfExists(path);
 
   Future<void> dispose() async {
+    _disposed = true;
     await cancel();
-    await _rawAmplitudeSub?.cancel();
-    _rawAmplitudeSub = null;
     _broadcastAmplitudeStream = null;
     await _recorder.dispose();
   }
 
   Future<void> _autoStop() async {
     if (!isRecording || _finalizing) return;
+    if (_silenceTracker.hasSamples && !_silenceTracker.hasDetectedSpeech) {
+      // Bấm mic rồi không nói gì: bỏ bản thu, không gửi tệp im lặng đi nhận diện.
+      // Máy không báo âm lượng (không có mẫu) thì vẫn gửi như cũ.
+      final cancelling = cancel();
+      final turn = _captureTurn;
+      await cancelling;
+      if (turn != _captureTurn) return;
+      onAutoStopFailed?.call(const RecorderException(
+        'Chưa nghe thấy bạn nói. Chạm mic để nói lại.',
+        countsAsFailure: false,
+        errorCode: 'MIC_NO_SPEECH',
+      ));
+      return;
+    }
+    final turn = _captureTurn;
     try {
       final recording = await stopAndFinalize();
-      onAutoStopped?.call(recording);
+      if (turn == _captureTurn && onAutoStopped != null) {
+        onAutoStopped!(recording);
+      } else {
+        await deleteRecording(recording.path);
+      }
     } on RecorderException catch (error) {
-      onAutoStopFailed?.call(error);
+      if (turn == _captureTurn) onAutoStopFailed?.call(error);
     }
   }
 
@@ -380,81 +492,224 @@ class Uf1VoiceRecorderService {
   }
 }
 
+// speech_to_text giữ callback của lần initialize đầu tiên. Không giữ
+// callback của màn đầu tiên khi người dùng đã chuyển sang màn khác.
+class _SpeechChannel {
+  OnDeviceSpeechService? current;
+  Object? turn;
+  bool pendingFinal = false;
+  Future<void>? flushing;
+  Future<bool>? initializing;
+
+  void error(String message) => current?._recognitionFailed(message);
+  void status(String value) {
+    if (value == SpeechToText.doneStatus) {
+      current?._recognitionDone();
+    } else if (value == SpeechToText.notListeningStatus) {
+      current?._recognitionStoppedListening();
+    }
+  }
+}
+
 /// Speech recognition handled by the browser or the device, with automatic
 /// silence endpointing so recognition stops shortly after the user finishes
 /// speaking (including web browsers that ignore native `pauseFor` in dictation).
+///
+/// #142: mọi bước có thể treo đều có giới hạn thời gian, để UI không kẹt ở
+/// "Đang nghe…":
+/// - bật mic (khởi tạo, lấy ngôn ngữ, `listen`) quá [startTimeout] → trả false;
+/// - chưa nghe ra chữ nào sau [noSpeechTimeout] → tự dừng;
+/// - chữ không đổi trong [silenceTimeout] → tự dừng;
+/// - nghe quá [maxListen] → tự dừng (không tin hoàn toàn `listenFor` native);
+/// - `stop()` native treo → hủy hẳn.
 class OnDeviceSpeechService {
   OnDeviceSpeechService({
     SpeechToText? speech,
-    this.silenceTimeout = const Duration(milliseconds: 2200),
-    this.noSpeechTimeout = const Duration(seconds: 7),
+    this.silenceTimeout = kVoiceSilenceTimeout,
+    this.noSpeechTimeout = kVoiceNoSpeechTimeout,
+    this.startTimeout = kVoiceStartTimeout,
+    this.permissionPromptTimeout = kVoicePermissionPromptTimeout,
+    this.maxListen = const Duration(seconds: 45),
   }) : _speech = speech ?? SpeechToText();
 
   final SpeechToText _speech;
   final Duration silenceTimeout;
   final Duration noSpeechTimeout;
+  final Duration startTimeout;
+  final Duration permissionPromptTimeout;
+  final Duration maxListen;
 
-  Future<bool>? _initializing;
+  late final _channel = _channels[_speech] ??= _SpeechChannel();
+  bool _awaitingSpeechFinal = false;
   void Function(String words, bool isFinal)? _onWords;
   void Function(String)? _onError;
   void Function()? _onDone;
   Timer? _silenceTimer;
   Timer? _noSpeechTimer;
+  Timer? _maxListenTimer;
+  Timer? _postStopTimer;
+  Completer<void>? _finalGraceCompleter;
+  Future<void>? _finishing;
   bool _sessionActive = false;
   bool _doneFired = false;
+  bool _disposed = false;
   bool _hasRecognizedSpeech = false;
+  bool _speechActivityCounted = false;
+  String _lastWords = '';
 
-  bool get isListening => _speech.isListening;
+  /// Tăng mỗi lần bắt đầu / dừng: bước khởi động tới muộn của lượt cũ không
+  /// được bật lại mic.
+  int _generation = 0;
+
+  static final _channels = Expando<_SpeechChannel>();
+  bool get _ownsMic => identical(_channel.current, this);
+  bool get isListening => _ownsMic && _speech.isListening;
   @visibleForTesting
   bool get hasRecognizedSpeech => _hasRecognizedSpeech;
+
+  void _markSpeechActive(bool active) {
+    if (active == _speechActivityCounted) return;
+    _speechActivityCounted = active;
+    if (active) {
+      VoicePlaybackService.beginRecordingActivity();
+    } else {
+      VoicePlaybackService.endRecordingActivity();
+    }
+  }
+
+  Duration get _graceDuration =>
+      silenceTimeout < const Duration(seconds: 1) ||
+              maxListen < const Duration(seconds: 1)
+          ? const Duration(milliseconds: 10)
+          : const Duration(milliseconds: 500);
 
   void _clearTimers() {
     _silenceTimer?.cancel();
     _silenceTimer = null;
     _noSpeechTimer?.cancel();
     _noSpeechTimer = null;
+    _maxListenTimer?.cancel();
+    _maxListenTimer = null;
+    _postStopTimer?.cancel();
+    _postStopTimer = null;
+  }
+
+  void _resolveFinalGrace() {
+    final c = _finalGraceCompleter;
+    if (c != null && !c.isCompleted) c.complete();
   }
 
   void _notifyDoneOnce() {
     if (_doneFired) return;
     _doneFired = true;
     _sessionActive = false;
+    _markSpeechActive(false);
     _clearTimers();
+    _resolveFinalGrace();
     _onDone?.call();
   }
 
-  Future<void> _autoStop() async {
-    if (!_sessionActive) return;
-    _sessionActive = false;
-    _clearTimers();
+  /// Trả true nếu fallback sang `cancel()` (không nên chờ thêm `finalResult`).
+  Future<bool> _stopNative() async {
+    final owner = _channel.turn;
+    _channel.pendingFinal = _channel.pendingFinal || _awaitingSpeechFinal;
+    _awaitingSpeechFinal = false;
     try {
       await _speech.stop().timeout(const Duration(seconds: 1));
+      return false;
     } catch (_) {
       try {
+        if (_channel.turn != owner) return true;
         await _speech.cancel().timeout(const Duration(milliseconds: 500));
+        if (_channel.turn == owner) _channel.pendingFinal = false;
       } catch (_) {}
-    } finally {
-      _notifyDoneOnce();
+      return true;
     }
   }
 
+  /// Chạm dừng và tự dừng cùng chờ kết quả cuối có giới hạn thời gian.
+  /// Không nâng bản chép tạm thành câu trả lời check-in.
+  Future<void> finishListening() {
+    final pending = _finishing;
+    if (pending != null) return pending;
+    if (!_sessionActive || !_ownsMic) return Future<void>.value();
+    late final Future<void> finishing;
+    finishing = _autoStop().whenComplete(() {
+      if (identical(_finishing, finishing)) _finishing = null;
+    });
+    return _finishing = finishing;
+  }
+
+  Future<void> _autoStop() async {
+    if (!_sessionActive || !_ownsMic) return;
+    final generation = _generation;
+    _sessionActive = false;
+    _clearTimers();
+    final waitGrace = _awaitingSpeechFinal;
+    Completer<void>? graceWaiter;
+    if (waitGrace) {
+      graceWaiter = _finalGraceCompleter = Completer<void>();
+    }
+    var cancelledFallback = false;
+    try {
+      cancelledFallback = await _stopNative();
+      if (_generation == generation) _markSpeechActive(false);
+      if (!cancelledFallback &&
+          graceWaiter != null &&
+          !graceWaiter.isCompleted &&
+          !_doneFired &&
+          _generation == generation &&
+          _ownsMic) {
+        await graceWaiter.future.timeout(_graceDuration, onTimeout: () {});
+      }
+    } finally {
+      if (identical(_finalGraceCompleter, graceWaiter)) {
+        _finalGraceCompleter = null;
+      }
+      if (_generation == generation && _ownsMic) _notifyDoneOnce();
+    }
+  }
+
+  void _recognitionStoppedListening() {
+    // Trên một số máy, notListening tới trước khi Future listen hoàn tất.
+    if (_doneFired || !_awaitingSpeechFinal) return;
+    _postStopTimer?.cancel();
+    final generation = _generation;
+    _postStopTimer = Timer(_graceDuration, () {
+      if (_generation == generation && _ownsMic && !_doneFired) {
+        _recognitionDone();
+      }
+    });
+  }
+
   void _handleSpeechResult(String words, bool isFinal) {
-    _onWords?.call(words, isFinal);
-    final hasText = words.trim().isNotEmpty;
-    if (hasText) {
+    final text = words.trim();
+    if (text.isNotEmpty) {
       _hasRecognizedSpeech = true;
       _noSpeechTimer?.cancel();
       _noSpeechTimer = null;
     }
     if (isFinal) {
+      _awaitingSpeechFinal = false;
+      _channel.pendingFinal = false;
       _clearTimers();
       _sessionActive = false;
+      _markSpeechActive(false);
       _doneFired = true;
+      _resolveFinalGrace();
+      // Nhả mic trước khi UI có thể phát giọng phản hồi ngay trong callback.
+      _onWords?.call(words, true);
       return;
     }
-    if (hasText && _sessionActive) {
+    final generation = _generation;
+    _onWords?.call(words, false);
+    if (generation != _generation) return;
+    // Chỉ đếm lại khi chữ thật sự đổi: có máy gửi lặp cùng một kết quả tạm
+    // liên tục, nếu đếm lại mỗi lần thì không bao giờ đủ 4 giây im.
+    if (text.isNotEmpty && text != _lastWords && _sessionActive) {
+      _lastWords = text;
       _silenceTimer?.cancel();
-      _silenceTimer = Timer(silenceTimeout, () => unawaited(_autoStop()));
+      _silenceTimer = Timer(silenceTimeout, () => unawaited(finishListening()));
     }
   }
 
@@ -472,27 +727,55 @@ class OnDeviceSpeechService {
   }
 
   Future<void> requestAndroidPermission() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (_disposed ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
     try {
-      await _initialize();
+      await _initialize().timeout(permissionPromptTimeout);
     } catch (error) {
       debugPrint('Could not initialize Android speech recognition: $error');
     }
   }
 
-  Future<bool> _initialize() => _initializing ??= _speech
-      .initialize(
-        onError: (error) {
-          _clearTimers();
-          _sessionActive = false;
-          _doneFired = true;
-          _onError?.call(error.errorMsg);
-        },
-        onStatus: (status) {
-          if (status == SpeechToText.doneStatus) _notifyDoneOnce();
-        },
-      )
-      .whenComplete(() => _initializing = null);
+  void _recognitionFailed(String message) {
+    if (!_awaitingSpeechFinal || _doneFired) return;
+    _awaitingSpeechFinal = false;
+    _clearTimers();
+    _sessionActive = false;
+    _markSpeechActive(false);
+    _doneFired = true;
+    _resolveFinalGrace();
+    if (_ownsMic) {
+      _channel.pendingFinal = true;
+      unawaited(_flushCancelled());
+    }
+    _onError?.call(message);
+  }
+
+  void _recognitionDone() {
+    final active = _awaitingSpeechFinal;
+    _awaitingSpeechFinal = false;
+    _channel.pendingFinal = false;
+    if (active) _notifyDoneOnce();
+  }
+
+  Future<bool> _initialize() {
+    final channel = _channel;
+    final current = channel.initializing;
+    if (current != null) return current;
+    final pending = _speech.initialize(
+      // Không để plugin tự nâng đoạn tạm thành lệnh cuối khi hết giờ.
+      finalTimeout: Duration.zero,
+      onError: (error) => channel.error(error.errorMsg),
+      onStatus: channel.status,
+    );
+    channel.initializing = pending;
+    return pending.whenComplete(() {
+      if (identical(channel.initializing, pending)) channel.initializing = null;
+    });
+  }
 
   Future<bool> start({
     required void Function(String words, bool isFinal) onWords,
@@ -500,90 +783,225 @@ class OnDeviceSpeechService {
     required void Function() onDone,
     void Function(double level)? onSoundLevel,
   }) async {
+    // Ví dụ màn ghi chú vừa đóng trong khi đang đợi dừng giọng đọc.
+    if (_disposed) return false;
+    final previous = _channel.current;
+    if (previous != null && previous._awaitingSpeechFinal) {
+      previous._recognitionFailed('Lượt nghe đã được thay thế.');
+      unawaited(previous.cancel());
+    }
+    previous?._markSpeechActive(false);
+    _channel.current = this;
+    final generation = ++_generation;
+    _finishing = null;
     _clearTimers();
     _doneFired = false;
     _hasRecognizedSpeech = false;
     _sessionActive = false;
+    _lastWords = '';
     _onWords = onWords;
     _onError = onError;
     _onDone = onDone;
-    if (!await _initialize()) return false;
 
-    // On web, locales() returns the current recognizer language, which may be unset.
+    if (VoicePlaybackService.hasAudibleOutput) {
+      await VoicePlaybackService.stopAny();
+      if (_disposed || generation != _generation || !_ownsMic) return false;
+    }
+
+    // Lần đầu dùng, khởi tạo sẽ hiện hộp thoại xin quyền micro: cho người
+    // dùng đủ thời gian bấm thay vì coi là treo.
+    final granted = await hasMicPermission()
+        .timeout(const Duration(seconds: 2), onTimeout: () => false);
+    if (generation != _generation || !_ownsMic) return false;
+    final limit = granted ? startTimeout : permissionPromptTimeout;
+    final String? localeId;
+    try {
+      localeId = await _prepareAndListen(
+        generation: generation,
+        onSoundLevel: onSoundLevel,
+        onError: onError,
+      ).timeout(limit);
+    } on TimeoutException {
+      // Bật mic bị treo: bỏ lượt này, lần bấm sau khởi tạo lại từ đầu.
+      if (generation != _generation || !_ownsMic) return false;
+      _generation++;
+      _channel.initializing = null;
+      _doneFired = true;
+      _clearTimers();
+      _markSpeechActive(false);
+      unawaited(_stopNative());
+      return false;
+    } catch (_) {
+      if (generation != _generation || !_ownsMic) return false;
+      if (!_doneFired) {
+        _doneFired = true;
+        _clearTimers();
+        _markSpeechActive(false);
+        if (_awaitingSpeechFinal) {
+          _awaitingSpeechFinal = false;
+          unawaited(_flushCancelled());
+        }
+        onError('Chưa bật được nhận diện giọng nói trên máy.');
+      }
+      return false;
+    }
+    if (localeId == null || generation != _generation || !_ownsMic) {
+      return false;
+    }
+    if (_doneFired) return true;
+    _sessionActive = true;
+    if (_hasRecognizedSpeech) {
+      _silenceTimer = Timer(silenceTimeout, () => unawaited(finishListening()));
+    } else {
+      _noSpeechTimer = Timer(noSpeechTimeout, () => unawaited(finishListening()));
+    }
+    _maxListenTimer = Timer(maxListen, () => unawaited(finishListening()));
+    return true;
+  }
+
+  /// Trả localeId đã bật nghe, hoặc null nếu không bật được (đã báo lỗi).
+  Future<String?> _prepareAndListen({
+    required int generation,
+    required void Function(String message) onError,
+    void Function(double level)? onSoundLevel,
+  }) async {
+    if (!await _initialize()) return null;
+    if (generation != _generation || !_ownsMic) return null;
+
+    // speech_to_text replaces the native listener on listen(). Drain the
+    // previous final result before installing a listener for this turn.
+    if (_channel.pendingFinal || _channel.flushing != null) {
+      await _flushCancelled();
+      if (generation != _generation || !_ownsMic) return null;
+    }
+
+    // Android 13+: locales() chỉ liệt kê gói offline (và một số máy bị treo),
+    // trong khi nhận diện online vi-VN vẫn chạy bình thường → luôn fallback về 'vi-VN'.
     var localeId = 'vi-VN';
     if (!kIsWeb) {
-      final locales = await _speech.locales();
+      List<LocaleName> locales = const <LocaleName>[];
+      try {
+        locales = await _speech.locales().timeout(const Duration(seconds: 2));
+      } catch (_) {
+        locales = const <LocaleName>[];
+      }
+      if (generation != _generation || !_ownsMic) return null;
       if (locales.isNotEmpty) {
         final vietnamese = locales.where(
           (locale) => locale.localeId.toLowerCase().startsWith('vi'),
         );
-        if (vietnamese.isEmpty) {
-          onError('Thiết bị chưa có dịch vụ nhận diện tiếng Việt.');
-          return false;
+        if (vietnamese.isNotEmpty) {
+          localeId = vietnamese.first.localeId;
         }
-        localeId = vietnamese.first.localeId;
       }
     }
 
-    try {
-      await _speech.listen(
-        listenOptions: SpeechListenOptions(
-          listenMode: ListenMode.dictation,
-          partialResults: true,
-          cancelOnError: true,
-          localeId: localeId,
-          listenFor: const Duration(seconds: 45),
-          pauseFor: silenceTimeout,
-        ),
-        onSoundLevelChange: onSoundLevel,
-        onResult: (result) =>
-            _handleSpeechResult(result.recognizedWords, result.finalResult),
-      );
-    } catch (_) {
-      onError('Chưa bật được nhận diện giọng nói trên máy.');
-      return false;
+    if (VoicePlaybackService.hasAudibleOutput) {
+      await VoicePlaybackService.stopAny();
+      if (generation != _generation || !_ownsMic) return null;
     }
-    _sessionActive = true;
-    _noSpeechTimer = Timer(noSpeechTimeout, () => unawaited(_autoStop()));
-    return true;
+    final owner = Object();
+    _channel.turn = owner;
+    _awaitingSpeechFinal = true;
+    _markSpeechActive(true);
+    await _speech.listen(
+      listenOptions: SpeechListenOptions(
+        listenMode: ListenMode.dictation,
+        partialResults: true,
+        cancelOnError: false,
+        localeId: localeId,
+        // start() tự quản lý cả ba mốc: chưa có lời, ngừng nói và
+        // thời lượng tối đa. Timer thứ hai của plugin có thể dừng lượt mới.
+      ),
+      onSoundLevelChange: onSoundLevel == null
+          ? null
+          : (level) {
+              if (generation == _generation && _ownsMic) onSoundLevel(level);
+            },
+      onResult: (result) {
+        if (generation != _generation || !_ownsMic || _doneFired) return;
+        if (result.finalResult && result.recognizedWords.trim().isEmpty) {
+          _recognitionFailed('Chưa nghe rõ. Bạn thử nói lại nhé.');
+          return;
+        }
+        _handleSpeechResult(result.recognizedWords, result.finalResult);
+      },
+    );
+    if (generation != _generation || !_ownsMic) {
+      if (_channel.turn == owner) unawaited(_stopNative());
+      return null;
+    }
+    return localeId;
+  }
+
+  Future<void> _flushCancelled() {
+    return _channel.flushing ??= Future<void>.sync(_speech.cancel)
+        .timeout(const Duration(seconds: 1))
+        .catchError((_) {})
+        .whenComplete(() {
+      _channel.flushing = null;
+      _channel.pendingFinal = false;
+    });
   }
 
   Future<void> stop() {
+    _generation++;
     _clearTimers();
     _sessionActive = false;
+    _markSpeechActive(false);
     _doneFired = true;
-    return _speech.stop();
+    _resolveFinalGrace();
+    if (!_ownsMic) return Future<void>.value();
+    return _stopNative();
   }
 
   Future<void> cancel() {
+    _generation++;
     _clearTimers();
     _sessionActive = false;
+    _markSpeechActive(false);
     _doneFired = true;
-    return _speech.cancel();
+    _awaitingSpeechFinal = false;
+    _resolveFinalGrace();
+    if (!_ownsMic) return Future<void>.value();
+    _channel.current = null;
+    _channel.turn = null;
+    return _flushCancelled();
   }
 
   Future<void> dispose() {
-    _clearTimers();
-    _sessionActive = false;
-    _doneFired = true;
-    return _speech.cancel();
+    _disposed = true;
+    return cancel();
   }
 }
 
 class VoiceTranscriptionService {
-  VoiceTranscriptionService({ApiClient? api}) : _api = api ?? ApiClient();
+  VoiceTranscriptionService({ApiClient? api})
+      : _api = api ?? ApiClient(),
+        _isCheckIn = false;
+
+  VoiceTranscriptionService.forCheckIn({ApiClient? api})
+      : _api = api ?? ApiClient(),
+        _isCheckIn = true;
+
   final ApiClient _api;
+  final bool _isCheckIn;
 
   Future<VoiceTranscriptionResult> transcribeM4aWithMetadata(
     String path, {
     required String recordingId,
     String? thoughtId,
+    CancelToken? cancelToken,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     final device = prefs.getString('focus_device_id') ??
         ApiClient.newIdempotencyKey('device');
     await prefs.setString('focus_device_id', device);
-    final purpose = thoughtId == null ? 'uf1_input' : 'thought_to_draft';
+    final purpose = thoughtId != null
+        ? 'thought_to_draft'
+        : _isCheckIn
+            ? 'uf5_checkin'
+            : 'uf1_input';
     final data = await _api.postData(
       '/voice/transcriptions',
       idempotencyKey: ApiClient.stableIdempotencyKey(
@@ -591,6 +1009,8 @@ class VoiceTranscriptionService {
         '$device:$purpose:$thoughtId:$recordingId',
       ),
       receiveTimeout: const Duration(seconds: 48),
+      sendTimeout: const Duration(seconds: 45),
+      cancelToken: cancelToken,
       data: FormData.fromMap({
         'purpose': purpose,
         'device_id': device,

@@ -450,4 +450,111 @@ class OutboxReplayWorker {
     final slashIdx = sub.indexOf('/');
     return slashIdx >= 0 ? sub.substring(0, slashIdx) : sub;
   }
+
+  /// Đồng bộ khẩn các ghi chú Text Thought còn chờ trước khi Đăng xuất,
+  /// bỏ qua ngưỡng `holdUntil` 5 giây riêng cho `thoughtCapture` (không chạm vào
+  /// Check-in đang chờ Undo) với thời gian chờ tối đa [timeout] (mặc định 3s).
+  /// Trả về số lượng `thoughtCapture` vẫn chưa đồng bộ được.
+  Future<int> flushThoughtsBeforeSignOut({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    stopListening();
+    final deadline = DateTime.now().add(timeout);
+    while (_isReplaying && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    if (_isReplaying) {
+      return await _repository.getPendingThoughtCaptureCount();
+    }
+
+    _isReplaying = true;
+    try {
+      Future<bool> sendAndMark(OutboxRecord record) async {
+        final response = await _sendRecord(record);
+        await _repository.markSynced(record.clientEventId);
+        await _handleThoughtLifecycle(record, response);
+        try {
+          _onRecordSynced?.call(record);
+        } catch (_) {}
+        return true;
+      }
+
+      Future<void> runFlush() async {
+        var attemptedRenew = false;
+        while (true) {
+          if (DateTime.now().isAfter(deadline)) break;
+          final session = ApiSession.current;
+          if (session == null || !session.active) break;
+          final pending = await _repository.fetchPendingThoughtCaptures(limit: 20);
+          if (pending.isEmpty) break;
+          var progressedInBatch = 0;
+          var shouldStop = false;
+          for (final record in pending) {
+            if (DateTime.now().isAfter(deadline)) {
+              shouldStop = true;
+              break;
+            }
+            final activeSession = ApiSession.current;
+            if (activeSession == null || !activeSession.active) {
+              shouldStop = true;
+              break;
+            }
+            try {
+              await sendAndMark(record);
+              progressedInBatch++;
+            } on DioException catch (dioError) {
+              var status = dioError.response?.statusCode;
+              var handled = false;
+              if (status == 401 &&
+                  !attemptedRenew &&
+                  activeSession.renew != null) {
+                attemptedRenew = true;
+                try {
+                  final renewed = await activeSession.renew!.call();
+                  if (renewed) {
+                    await sendAndMark(record);
+                    progressedInBatch++;
+                    handled = true;
+                  }
+                } on DioException catch (retryErr) {
+                  status = retryErr.response?.statusCode;
+                } catch (_) {
+                  shouldStop = true;
+                  break;
+                }
+              }
+              if (handled) continue;
+              if (status != null &&
+                  status >= 400 &&
+                  status < 500 &&
+                  status != 408 &&
+                  status != 429 &&
+                  status != 401) {
+                await _repository.markFailedTerminal(
+                  record.clientEventId,
+                  'HTTP $status: ${dioError.message ?? dioError.toString()}',
+                );
+                progressedInBatch++;
+              } else {
+                shouldStop = true;
+                break;
+              }
+            } catch (_) {
+              shouldStop = true;
+              break;
+            }
+          }
+          if (shouldStop || progressedInBatch == 0) break;
+        }
+      }
+
+      final remainingBudget = deadline.difference(DateTime.now());
+      if (!remainingBudget.isNegative) {
+        await runFlush().timeout(remainingBudget, onTimeout: () {});
+      }
+    } finally {
+      _isReplaying = false;
+    }
+    return await _repository.getPendingThoughtCaptureCount();
+  }
 }

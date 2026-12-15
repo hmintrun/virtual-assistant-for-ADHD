@@ -1210,7 +1210,9 @@ class TestAIService(unittest.TestCase):
 
         # EdgeTtsProvider mock stream
         class _FakeCommunicate:
-            def __init__(self, text: str, voice: str, receive_timeout: int = 15) -> None:
+            def __init__(
+                self, text: str, voice: str, rate: str = "+0%", receive_timeout: int = 15
+            ) -> None:
                 self.text = text
                 self.voice = voice
 
@@ -1596,7 +1598,9 @@ class TestAIService(unittest.TestCase):
         attempts = 0
 
         class _FlakyCommunicate:
-            def __init__(self, text: str, voice: str, receive_timeout: int = 15) -> None:
+            def __init__(
+                self, text: str, voice: str, rate: str = "+0%", receive_timeout: int = 15
+            ) -> None:
                 self.text = text
                 self.voice = voice
 
@@ -1620,7 +1624,9 @@ class TestAIService(unittest.TestCase):
         empty_attempts = 0
 
         class _AlwaysEmptyCommunicate:
-            def __init__(self, text: str, voice: str, receive_timeout: int = 15) -> None:
+            def __init__(
+                self, text: str, voice: str, rate: str = "+0%", receive_timeout: int = 15
+            ) -> None:
                 pass
 
             async def stream(self):  # type: ignore[no-untyped-def]

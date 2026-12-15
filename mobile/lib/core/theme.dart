@@ -647,6 +647,33 @@ class MelbelTheme {
           borderRadius: BorderRadius.circular(24),
         ),
       ),
+      datePickerTheme: DatePickerThemeData(
+        backgroundColor: palette.elevatedSurface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+        ),
+        headerHeadlineStyle: textTheme.headlineSmall?.copyWith(
+          fontSize: 24,
+          height: 1.2,
+        ),
+        headerHelpStyle: textTheme.labelMedium?.copyWith(
+          fontSize: 13,
+          height: 1.2,
+        ),
+        weekdayStyle: textTheme.labelMedium?.copyWith(
+          fontSize: 12.5,
+          height: 1.15,
+        ),
+        dayStyle: textTheme.bodyMedium?.copyWith(
+          fontSize: 13.5,
+          height: 1.15,
+        ),
+        yearStyle: textTheme.bodyMedium?.copyWith(
+          fontSize: 14.5,
+          height: 1.2,
+        ),
+      ),
       dividerTheme: DividerThemeData(
         color: palette.hairline,
         thickness: 1,
@@ -698,15 +725,24 @@ class MelbelTheme {
       ),
       chipTheme: ChipThemeData(
         backgroundColor: palette.mutedSurface,
-        selectedColor: palette.selectedSurface,
+        selectedColor: palette.sageSoft,
         disabledColor: palette.mutedSurface.withValues(alpha: 0.5),
-        side: BorderSide.none,
+        side: highContrast
+            ? BorderSide(color: palette.controlOutline, width: 1.2)
+            : BorderSide.none,
         shape: const StadiumBorder(),
-        labelStyle: textTheme.labelLarge?.copyWith(color: palette.onSurface),
-        secondaryLabelStyle:
-            textTheme.labelLarge?.copyWith(color: palette.onSageSoft),
+        labelStyle: textTheme.labelMedium?.copyWith(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: palette.onSurface,
+        ),
+        secondaryLabelStyle: textTheme.labelMedium?.copyWith(
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
+          color: palette.onSageSoft,
+        ),
         checkmarkColor: palette.onSageSoft,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
@@ -715,17 +751,21 @@ class MelbelTheme {
           color: dark ? palette.onSurface : palette.surface,
         ),
         actionTextColor: palette.amber,
+        closeIconColor: dark ? palette.onSurface : palette.surface,
+        insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
         ),
         elevation: 2,
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: palette.elevatedSurface,
+        backgroundColor: dark
+            ? const Color(0xFF2B2139)
+            : const Color(0xFFFEFAF7),
         surfaceTintColor: Colors.transparent,
         dragHandleColor: palette.controlOutline.withValues(alpha: 0.55),
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(25)),
         ),
       ),
       appBarTheme: AppBarTheme(
@@ -781,6 +821,7 @@ class MelbelTheme {
         style: IconButton.styleFrom(
           minimumSize: const Size(48, 48),
           tapTargetSize: MaterialTapTargetSize.padded,
+          shape: const CircleBorder(),
         ),
       ),
       pageTransitionsTheme: const PageTransitionsTheme(
@@ -801,6 +842,21 @@ class MelbelTheme {
 class MelbelFlowPageTransitionsBuilder extends PageTransitionsBuilder {
   const MelbelFlowPageTransitionsBuilder();
 
+  static final Animatable<Offset> _primarySlide = Tween<Offset>(
+    begin: const Offset(0.06, 0),
+    end: Offset.zero,
+  ).chain(CurveTween(curve: Curves.easeOutCubic));
+
+  static final Animatable<Offset> _secondarySlide = Tween<Offset>(
+    begin: Offset.zero,
+    end: const Offset(-0.025, 0),
+  ).chain(CurveTween(curve: Curves.easeOutCubic));
+
+  static final Animatable<double> _primaryFade = Tween<double>(
+    begin: 0.0,
+    end: 1.0,
+  ).chain(CurveTween(curve: Curves.easeOutCubic));
+
   @override
   Widget buildTransitions<T>(
     PageRoute<T> route,
@@ -811,37 +867,14 @@ class MelbelFlowPageTransitionsBuilder extends PageTransitionsBuilder {
   ) {
     if (MediaQuery.disableAnimationsOf(context)) return child;
 
-    final primary = CurvedAnimation(
-      parent: animation,
-      curve: Curves.easeOutCubic,
-      reverseCurve: Curves.easeInCubic,
-    );
-    final secondary = CurvedAnimation(
-      parent: secondaryAnimation,
-      curve: Curves.easeOutCubic,
-      reverseCurve: Curves.easeInCubic,
-    );
-
     return RepaintBoundary(
       child: SlideTransition(
-        position: Tween<Offset>(
-          begin: Offset.zero,
-          end: const Offset(-0.025, 0),
-        ).animate(secondary),
+        position: secondaryAnimation.drive(_secondarySlide),
         child: SlideTransition(
-          position: Tween<Offset>(
-            begin: const Offset(0.06, 0),
-            end: Offset.zero,
-          ).animate(primary),
-          child: ScaleTransition(
-            scale: Tween<double>(
-              begin: 0.985,
-              end: 1.0,
-            ).animate(primary),
-            child: FadeTransition(
-              opacity: primary,
-              child: child,
-            ),
+          position: animation.drive(_primarySlide),
+          child: FadeTransition(
+            opacity: animation.drive(_primaryFade),
+            child: child,
           ),
         ),
       ),
