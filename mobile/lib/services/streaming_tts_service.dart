@@ -9,8 +9,8 @@ import '../core/api_client.dart';
 import '../core/api_session.dart';
 import 'melbel_voice.dart';
 
-/// Ngân sách chung trước khi chuyển sang giọng máy, chừa thời gian mở loa.
-const ttsStartupBudget = Duration(milliseconds: 700);
+/// Ngân sách chung trước khi chuyển sang giọng dự phòng, đủ cho cold start/TLS + chunk đầu.
+const ttsStartupBudget = Duration(milliseconds: 3500);
 
 class _LocalBudgetTimeoutException implements Exception {
   const _LocalBudgetTimeoutException(this.message);

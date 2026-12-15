@@ -537,7 +537,7 @@ class _VoiceAssistantModalState extends State<VoiceAssistantModal>
                 padding: EdgeInsets.only(top: 6),
                 child: Text('Đang mở micro…'),
               ),
-            if (_listening) const Text('Đang nghe · tự dừng khi bạn nói xong'),
+            if (_listening) const Text('Đang nghe · bấm nút để dừng'),
             if (statusNotice != null)
               ValueListenableBuilder<String?>(
                 valueListenable: statusNotice,

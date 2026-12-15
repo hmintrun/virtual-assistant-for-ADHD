@@ -110,6 +110,7 @@ void main() {
     _FakeRecorder recorder,
     _TestClock clock, {
     InMemoryRunRepository? runRepo,
+    bool autoStopOnSilence = true,
   }) async {
     final provider = FocusProvider(
       clock: clock,
@@ -118,6 +119,7 @@ void main() {
       repository: runRepo ?? InMemoryRunRepository(),
       thoughtRepository: InMemoryThoughtRepository(),
       outboxRepository: InMemoryOutboxRepository(),
+      autoStopOnSilence: autoStopOnSilence,
     );
     await provider.restore();
     return provider;

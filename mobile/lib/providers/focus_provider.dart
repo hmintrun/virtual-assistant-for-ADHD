@@ -226,6 +226,7 @@ class FocusProvider extends ChangeNotifier {
     ReminderApi? reminderApi,
     DeviceTelemetryService? telemetryService,
     VoicePlaybackService? voicePlayback,
+    this.autoStopOnSilence = false,
     String? ownerId,
     ValueChanged<int>? onFocusRecorded,
     VoidCallback? onStreakInvalidated,
@@ -357,6 +358,7 @@ class FocusProvider extends ChangeNotifier {
   final OutboxReplayWorker? _outboxWorker;
   final ClockSyncService? _clockSync;
   final NativeRecoveryChecker? _nativeRecoveryChecker;
+  final bool autoStopOnSilence;
   VoicePlaybackService? _voicePlayback;
   late final ReminderApi _reminderApi;
   late final DeviceTelemetryService _telemetryService;
@@ -2775,7 +2777,9 @@ class FocusProvider extends ChangeNotifier {
         return;
       }
       _isRecording = true;
-      _startFocusSilenceWatch();
+      if (autoStopOnSilence) {
+        _startFocusSilenceWatch();
+      }
       _notify();
     } catch (error) {
       if (stale()) return;
@@ -2976,20 +2980,22 @@ class FocusProvider extends ChangeNotifier {
       unawaited(stopAndSaveInboxRecording());
     });
     _inboxTicker = Timer.periodic(const Duration(seconds: 1), (_) => _notify());
-    try {
-      _inboxAmplitudeSub = recorder.amplitudeDb().listen(
-        (db) {
-          if (!_inboxSilence.onSample(db, _clock.now())) return;
-          if (_inboxSilence.hasDetectedSpeech) {
-            unawaited(stopAndSaveInboxRecording());
-          } else {
-            unawaited(_discardSilentInboxRecording());
-          }
-        },
-        onError: (_) {},
-      );
-    } catch (_) {
-      // Không đọc được âm lượng: vẫn thu, người dùng bấm dừng hoặc chạm giới hạn.
+    if (autoStopOnSilence) {
+      try {
+        _inboxAmplitudeSub = recorder.amplitudeDb().listen(
+          (db) {
+            if (!_inboxSilence.onSample(db, _clock.now())) return;
+            if (_inboxSilence.hasDetectedSpeech) {
+              unawaited(stopAndSaveInboxRecording());
+            } else {
+              unawaited(_discardSilentInboxRecording());
+            }
+          },
+          onError: (_) {},
+        );
+      } catch (_) {
+        // Không đọc được âm lượng: vẫn thu, người dùng bấm dừng hoặc chạm giới hạn.
+      }
     }
     _notify();
   }

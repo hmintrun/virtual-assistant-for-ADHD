@@ -357,14 +357,14 @@ class VoicePlaybackService {
 
   Future<CachedTtsAudio?> _readForPlayback(
     String key,
-    Stopwatch elapsed,
+    Duration budget,
   ) async {
     final interrupted = _pendingCacheRead = Completer<CachedTtsAudio?>();
     try {
       return await Future.any([
         _cache.get(key),
         interrupted.future,
-      ]).timeout(backendTimeout - elapsed.elapsed);
+      ]).timeout(budget);
     } catch (_) {
       return null;
     } finally {
@@ -445,28 +445,23 @@ class VoicePlaybackService {
     }
     final generation = await _beginTurn();
     try {
-      final elapsed = Stopwatch()..start();
       final gemini = await _speakGemini(generation, cleaned, backendTimeout);
       if (gemini != null) return gemini;
       if (generation != _generation) return _cancelled(cleaned);
       final cached = await _readForPlayback(
         cacheKey(cleaned, voice: voice),
-        elapsed,
+        backendTimeout,
       );
       if (generation != _generation) return _cancelled(cleaned);
       if (cached != null) {
         return await _playAudio(generation, cleaned, cached, fromCache: true);
       }
-      final remaining = (_streaming?.lastFailureWasAfterStart == true)
-          ? backendTimeout
-          : backendTimeout - elapsed.elapsed;
-      if (remaining <= Duration.zero || _retry.paused) {
-        return await _speakOnDevice(generation, cleaned,
-            reason: _retry.paused ? 'cooldown' : 'timeout');
+      if (_retry.paused) {
+        return await _speakOnDevice(generation, cleaned, reason: 'cooldown');
       }
       final audio = await _waitForBackend(
         _fetchTts(cleaned, voice: voice),
-        remaining,
+        backendTimeout,
       );
       if (generation != _generation) return _cancelled(cleaned);
       if (audio == null) {
@@ -577,7 +572,6 @@ class VoicePlaybackService {
           playback: _cancelled(fallback),
         );
       }
-      final elapsed = Stopwatch()..start();
       final entry = await _waitForBackend(_fetchPrompt(body), backendTimeout);
       if (generation != _generation) {
         return CheckInPromptPlayback(
@@ -605,7 +599,7 @@ class VoicePlaybackService {
       final gemini = await _speakGemini(
         generation,
         entry.text,
-        backendTimeout - elapsed.elapsed,
+        backendTimeout,
       );
       if (gemini != null) {
         return CheckInPromptPlayback(prompt: entry.prompt, playback: gemini);
@@ -618,20 +612,16 @@ class VoicePlaybackService {
       }
       var cached = await _readForPlayback(
         cacheKey(entry.text, voice: voice),
-        elapsed,
+        backendTimeout,
       );
-      final remaining = (_streaming?.lastFailureWasAfterStart == true)
-          ? backendTimeout
-          : backendTimeout - elapsed.elapsed;
       if (cached == null &&
           _streaming != null &&
           generation == _generation &&
-          !_retry.paused &&
-          remaining > Duration.zero) {
+          !_retry.paused) {
         try {
           cached = await _waitForBackend(
             _fetchTts(entry.text, voice: voice),
-            remaining,
+            backendTimeout,
           );
         } catch (_) {}
       }
@@ -1203,8 +1193,14 @@ class FlutterTtsSpeaker implements DeviceSpeaker {
   Future<bool> _ensureConfigured() async {
     if (_isConfigured) return true;
     final tts = _tts;
-    if (await tts.isLanguageAvailable(language) != true) return false;
-    await tts.setLanguage(language);
+    String? resolvedLanguage;
+    if (await tts.isLanguageAvailable(language) == true) {
+      resolvedLanguage = language;
+    } else if (await tts.isLanguageAvailable('vi') == true) {
+      resolvedLanguage = 'vi';
+    }
+    if (resolvedLanguage == null) return false;
+    await tts.setLanguage(resolvedLanguage);
     await tts.awaitSpeakCompletion(false);
     // Android/iOS dùng thang 0,5 = tốc độ thường; Web dùng thang 1,0.
     await tts.setSpeechRate(

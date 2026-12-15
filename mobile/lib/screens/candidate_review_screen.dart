@@ -1442,7 +1442,7 @@ class _CandidateReviewScreenState extends State<CandidateReviewScreen>
                             : _startingMicNative
                                 ? 'Đang mở micro… chờ một chút nhé'
                                 : _heard.isEmpty
-                                    ? 'Đang nghe… nói xong chạm nút hoặc im vài giây'
+                                    ? 'Đang nghe… nói xong bấm nút để dừng'
                                     : 'Bạn nói: “$_heard”',
                     key: const ValueKey('plan-voice-heard'),
                     textAlign: TextAlign.center,

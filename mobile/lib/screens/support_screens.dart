@@ -355,7 +355,7 @@ class _HelpScreenState extends State<HelpScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Khi đang tập trung, hãy bấm nút mic rồi nói (im 4 giây là tự lưu) hoặc bấm "Gõ nhanh suy nghĩ" để cất ý tưởng chợt nảy ra. Ghi chú chữ được đồng bộ theo tài khoản, còn ghi âm chỉ lưu trên máy này. Hết phiên, chọn “Gửi ghi âm để chuyển thành chữ” để gửi tệp cho máy chủ xử lý hoặc chọn “Tự nhập công việc” trong menu của ghi âm.',
+                'Khi đang tập trung, hãy bấm nút mic rồi nói, nói xong bấm lại để lưu hoặc bấm "Gõ nhanh suy nghĩ" để cất ý tưởng chợt nảy ra. Ghi chú chữ được đồng bộ theo tài khoản, còn ghi âm chỉ lưu trên máy này. Hết phiên, chọn “Gửi ghi âm để chuyển thành chữ” để gửi tệp cho máy chủ xử lý hoặc chọn “Tự nhập công việc” trong menu của ghi âm.',
                 style: Theme.of(sheetContext).textTheme.bodyMedium?.copyWith(
                       color: palette.onSurfaceVariant,
                       height: 1.4,
@@ -1387,7 +1387,7 @@ class _CalendarVoiceQuestionScreenState
                         _transcribing
                             ? 'Đang chuyển giọng nói…'
                             : _listening
-                                ? 'Đang nghe · tự dừng khi bạn nói xong'
+                                ? 'Đang nghe · bấm nút để dừng'
                                 : _starting
                                     ? 'Đang mở micro…'
                                     : 'Chạm để hỏi lịch',

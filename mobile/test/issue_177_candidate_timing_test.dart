@@ -243,7 +243,7 @@ void main() {
     ]);
     expect(find.text('3 phiên · 59 phút'), findsOneWidget);
     expect(find.text('Ước lượng toàn kế hoạch · 59 phút'), findsOneWidget);
-    expect(find.text('13 phút 30 giây'), findsNWidgets(2));
+    expect(find.text('14 phút'), findsNWidgets(2));
     expect(find.text('32 phút'), findsOneWidget);
     expect(find.textContaining('gồm 5 phút nghỉ'), findsNothing);
     await tester.tap(find.byKey(const ValueKey('plan-estimation-rationale')));

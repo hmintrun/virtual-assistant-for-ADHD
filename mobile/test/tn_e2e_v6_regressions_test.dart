@@ -581,7 +581,7 @@ void main() {
 
       listener.startGate.complete(true);
       await tester.pump();
-      expect(find.text('Đang nghe… nói xong chạm nút hoặc im vài giây'),
+      expect(find.text('Đang nghe… nói xong bấm nút để dừng'),
           findsOneWidget);
 
       listener.beginProcessing('Đang chuyển giọng nói thành chữ…');
@@ -622,7 +622,7 @@ void main() {
 
       listener.startGate.complete(true);
       await tester.pump();
-      expect(find.text('Đang nghe… nói xong chạm nút hoặc im vài giây'),
+      expect(find.text('Đang nghe… nói xong bấm nút để dừng'),
           findsOneWidget);
 
       listener.beginProcessing('Đang chuyển giọng nói thành chữ…');

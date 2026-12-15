@@ -492,6 +492,7 @@ void main() {
         final fakeRecorder = _FakeAudioRecorder();
         final service = Uf1VoiceRecorderService(
           recorder: fakeRecorder,
+          autoStopOnSilence: true,
           tempDirectoryProvider: () async => tempDir,
         );
         addTearDown(service.dispose);
@@ -564,6 +565,7 @@ void main() {
         final service = Uf1VoiceRecorderService(
           recorder: fakeRecorder,
           silenceTimeout: const Duration(milliseconds: 200),
+          autoStopOnSilence: true,
           tempDirectoryProvider: () async => tempDir,
         );
         addTearDown(service.dispose);
@@ -609,6 +611,7 @@ void main() {
         final service = Uf1VoiceRecorderService(
           recorder: fakeRecorder,
           noSpeechTimeout: const Duration(milliseconds: 200),
+          autoStopOnSilence: true,
           tempDirectoryProvider: () async => tempDir,
         );
         addTearDown(service.dispose);

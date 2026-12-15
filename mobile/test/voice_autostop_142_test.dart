@@ -513,6 +513,7 @@ void main() {
         speech: speech,
         silenceTimeout: const Duration(milliseconds: 120),
         noSpeechTimeout: const Duration(seconds: 5),
+        autoStopOnSilence: true,
       );
       var doneCount = 0;
       expect(

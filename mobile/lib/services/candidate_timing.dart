@@ -63,11 +63,8 @@ class CandidateTiming {
 
   static String label(int seconds) {
     if (seconds <= 0) return 'Chưa có thời lượng';
-    final minutes = seconds ~/ 60;
-    final remainder = seconds % 60;
-    if (minutes == 0) return '$remainder giây';
-    if (remainder == 0) return '$minutes phút';
-    return '$minutes phút $remainder giây';
+    final minutes = (seconds / 60).ceil();
+    return '$minutes phút';
   }
 
   String get duration => label(seconds);

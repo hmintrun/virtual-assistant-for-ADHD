@@ -1206,7 +1206,7 @@ void main() {
       listener.startGate!.complete(true);
       await tester.pump();
       expect(listener.startCalls, 1);
-      expect(find.text('Đang nghe · tự dừng khi bạn nói xong'), findsOneWidget);
+      expect(find.text('Đang nghe · bấm nút để dừng'), findsOneWidget);
 
       listener.emitWords('Tách bước hai');
       await tester.pump();
