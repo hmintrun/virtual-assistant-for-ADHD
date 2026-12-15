@@ -43,6 +43,7 @@ from app.schemas.task import (
 )
 from app.services import draft_service
 from app.services.plan._facade import datetime_cls
+from app.services.planning.durations import round_up_to_minute_dt
 
 
 @dataclass(frozen=True)
@@ -350,12 +351,15 @@ def _horizon(draft: PlanningDraft, requested: TimeInterval | None) -> TimeInterv
     if terminal is None:
         raise _invalid("Thiếu mốc kết thúc.")
     # Giữ thời gian xem/duyệt và khởi động trước phiên đầu; không tự chốt lịch đã quá giờ.
-    start = max(
-        tc.start_at, datetime_cls().now(UTC) + timedelta(seconds=settings.PLANNING_REVIEW_LEAD_SECONDS)
+    start = round_up_to_minute_dt(
+        max(
+            tc.start_at,
+            datetime_cls().now(UTC) + timedelta(seconds=settings.PLANNING_REVIEW_LEAD_SECONDS),
+        )
     )
     end = min(terminal, start + timedelta(days=settings.DEFAULT_PLANNING_HORIZON_DAYS))
     if requested is not None:
-        start = max(start, requested.start_at)
+        start = round_up_to_minute_dt(max(start, requested.start_at))
         end = min(
             terminal,
             requested.end_at,

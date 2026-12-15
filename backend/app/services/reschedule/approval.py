@@ -55,6 +55,8 @@ from app.services.reschedule.availability import (
     _get_current_schedule_revision,
     _load_external_and_manual_busy_items,
     _load_live_session_intervals_with_runs,
+    _moved_segments,
+    _moved_work_seconds,
     _uuid_or_404,
     _validation_error,
 )
@@ -1611,6 +1613,21 @@ async def approve_proposal(
                 new_start = min_allowed
                 new_end = new_start + timedelta(seconds=s_row.duration_seconds)
 
+        # Chỉ áp dụng phần làm tròn đã hiển thị trong đề xuất. Giữ nguyên các
+        # đề xuất cũ có thời lượng lẻ và không đụng tới phiên đang chạy.
+        proposed_seconds = (new_end - new_start).total_seconds()
+        if proposed_seconds != s_row.duration_seconds:
+            moved_work = _moved_work_seconds(s_row)
+            if s_row.status != "scheduled" or proposed_seconds != moved_work + s_row.rest_seconds:
+                raise AppError(
+                    status_code=409,
+                    code="PREVIEW_STALE",
+                    message="Thời lượng phiên đã thay đổi. Vui lòng tính lại đề xuất.",
+                    next_action="rebuild_and_review",
+                )
+            s_row.segments = [seg.model_dump() for seg in _moved_segments(s_row)]
+            s_row.work_seconds = moved_work
+            s_row.duration_seconds = moved_work + s_row.rest_seconds
         s_row.scheduled_start = new_start
         s_row.scheduled_end = new_end
         s_row.schedule_revision = next_version

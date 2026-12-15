@@ -272,9 +272,9 @@ async def test_adv_p1_uf7_resegment_step_with_completed_session_and_buffer_chang
             assert prop_resp.status_code == 200, prop_resp.text
             adds = prop_resp.json()["data"]["proposed_changes"]["sessions_to_add"]
             total_new_work = sum(item["after"]["work_seconds"] for item in adds)
-            # Chỉ phần scheduled 1500s (1250s base * 1.5 = 1875s) được lên lịch lại, KHÔNG phải 3750s!
-            assert total_new_work == 1875, (
-                f"Đã tính lại cả Session 1 completed! Expected 1875s, got {total_new_work}s"
+            # Chỉ phần scheduled 1500s (1250s base * 1.5 = 1875s -> làm tròn phút 1920s) được lên lịch lại, KHÔNG phải 3750s!
+            assert total_new_work == 1920, (
+                f"Đã tính lại cả Session 1 completed! Expected 1920s, got {total_new_work}s"
             )
     finally:
         app.dependency_overrides.clear()

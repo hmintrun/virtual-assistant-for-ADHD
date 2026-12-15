@@ -13,7 +13,7 @@ from app.models.execution import SessionRun
 from app.models.planning import ScheduleVersion
 from app.models.schedule_proposal import RescheduleProposal
 from app.models.session import Session as SessionRow
-from app.services.planning.durations import calculate_buffered_work
+from app.services.planning.durations import buffered_work_budget, round_up_to_minute_seconds
 
 
 def latest_closed_run_id(owner: UUID):
@@ -97,9 +97,10 @@ def unscheduled_step_work(
     manual_budget_reset: bool = False,
     pace_multiplier: float = 1.0,
 ) -> int:
-    target = calculate_buffered_work(remaining_base, buffer, pace_multiplier=pace_multiplier)
+    # Phiên cũ có thể đã đủ đến từng giây. Chỉ làm tròn phần thực sự còn thiếu.
+    target = buffered_work_budget(remaining_base, buffer, pace_multiplier=pace_multiplier)
     # Phần đã trừ khỏi ước lượng gốc không được ghi công thêm từ lịch sử.
     deducted_base = 0 if manual_budget_reset else max(estimated_base - remaining_base, 0)
     deducted_work = Decimal(deducted_base) * Decimal(str(pace_multiplier)) * Decimal(str(buffer))
     credited_work = max(Decimal(0), historical_work - deducted_work)
-    return max(0, ceil(target - scheduled_work - credited_work))
+    return round_up_to_minute_seconds(max(0, ceil(target - scheduled_work - credited_work)))

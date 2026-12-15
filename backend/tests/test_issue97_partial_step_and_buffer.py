@@ -317,7 +317,9 @@ async def test_resolve_snapshot_context_partial_vs_full_and_mixed_statuses(
     [
         (3750, 2500, 1.2, 1500, 1.2, False),
         (3750, 2500, 1.2, 3000, 1.2, True),
+        (2250, 2250, 1.5, 1499, 1.2, False),
         (2250, 2250, 1.5, 1500, 1.2, True),
+        (2250, 2250, 1.5, 1560, 1.2, True),
         (2250, 2250, 1.0, 900, 1.2, False),
     ],
 )
@@ -772,5 +774,60 @@ async def test_buffer_multiplier_propagation_and_expand_next_horizon_rollback(
             assert all(b == 1.5 for b in recorded_default_buffers)
             added_rb_work = sum(a.after.work_seconds for a in changes_rb.sessions_to_add)
             assert added_rb_work == 1080
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("seconds", "missing"), [(1025, 60), (1026, 0), (1080, 0)])
+async def test_legacy_checkin_only_rounds_remaining_work(seconds, missing):
+    """15 phút × 0,95 × 1,2 đã xếp đủ ở 1.026 giây, kể cả trước khi làm tròn."""
+    engine = make_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(User.metadata.create_all)
+        async with session_factory(engine)() as db:
+            env = await _seed_partial_step_env(
+                db, remaining_base_seconds=900, step_buffer=1.2,
+                scheduled_sessions=[(seconds, "in_progress")],
+            )
+            step = await db.get(StepRow, env["step_id"])
+            current = await db.get(SessionRow, env["session_ids"][0])
+            assert step is not None and current is not None
+            step.estimation_basis = {"pace_multiplier": 0.95}
+            owner = env["user_id"]
+            await db.commit()
+            _, _, last = await run_service.resolve_session_snapshot_context(db, owner, current)
+            assert last == (missing == 0)
+            work = await reschedule_planner._get_unscheduled_pending_steps_with_work(
+                db, owner, env["task_id"],
+            )
+            assert sum(value for _, value in work) == missing
+            now = env["now_ref"] + timedelta(hours=3)
+            run = SessionRun(
+                user_id=owner, session_id=current.id, device_id="qa-222",
+                started_at=current.scheduled_start, ended_at=now, run_state="closed",
+                active_phase="ended", segment_index=0, work_elapsed_seconds=seconds,
+                rest_elapsed_seconds=0, actual_work_seconds=seconds, actual_source="timer_proxy",
+                outcome="completed", settings_snapshot={},
+            )
+            db.add(run)
+            await db.flush()
+            checkin = CheckIn(user_id=owner, run_id=run.id, kind="final", asked_at=now)
+            db.add(checkin)
+            await db.commit()
+            await checkin_service.respond_to_checkin(
+                db, user_id=str(owner), checkin_id=str(checkin.id),
+                idempotency_key="complete-legacy-session",
+                payload=CheckInResponseRequest(
+                    expected_response_revision=0, responded_at=now, session_outcome="completed",
+                ),
+                now=now,
+            )
+            await db.refresh(step)
+            await db.refresh(current)
+            assert current.status == "completed" and current.work_seconds == seconds
+            assert step.status == ("in_progress" if missing else "completed")
+            assert step.remaining_base_seconds == (900 if missing else 0)
     finally:
         await engine.dispose()

@@ -21,7 +21,7 @@ from app.schemas.reschedule import (
     ProposalStatus,
     ProposedChanges,
 )
-from app.services.planning.durations import calculate_buffered_work
+from app.services.planning.durations import calculate_buffered_work, round_up_to_minute_seconds
 from app.services.reschedule.availability import (
     _compute_db_source_revisions,
     _ensure_aware,
@@ -59,8 +59,9 @@ def _interrupted_work_seconds(session: SessionRow, run: SessionRun, step: StepRo
     # Phiên đã gồm buffer. Nếu đã hết giờ mà vẫn chưa xong, chỉ đề xuất
     # làm lại tối đa một phiên và chờ duyệt, không tự ghi lịch.
     remaining = session.work_seconds - int(run.actual_work_seconds or 0)
+    raw_work = remaining if remaining > 0 else session.work_seconds
     return min(
-        remaining if remaining > 0 else session.work_seconds,
+        round_up_to_minute_seconds(raw_work),
         calculate_buffered_work(
             step.remaining_base_seconds, step.buffer_multiplier, pace_multiplier=step.pace_multiplier
         ),

@@ -186,7 +186,7 @@ def test_exports_and_backward_compatibility_legacy_pace_one() -> None:
     assert se_eval_pace_buffer is evaluate_pace_and_buffer
     assert calculate_buffered_work(1500, 1.2) == 1800
     assert calculate_buffered_work(1500, 1.2, pace_multiplier=1.0) == 1800
-    assert calculate_buffered_work(1500, 1.2, pace_multiplier=1.25) == math.ceil(1500 * 1.25 * 1.2)
+    assert calculate_buffered_work(1500, 1.2, pace_multiplier=1.25) == 2280
 
     step = CandidateStep(
         client_step_key="s1",
