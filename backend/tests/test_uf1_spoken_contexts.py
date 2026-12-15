@@ -2370,3 +2370,119 @@ async def test_finding1_weekly_and_daily_merge_preserves_both_and_closed_base_da
     assert prop_overrides["2026-11-20"] == []
     assert prop_overrides["2026-11-18"] == [("08:00", "10:00"), ("19:00", "21:00")]
 
+
+@pytest.mark.parametrize(
+    "case",
+    ["empty", "echo", "negative", "explicit", "mixed", "ambiguous", "current", "legacy", "weekly"],
+)
+async def test_uf1_default_windows_require_user_intent(uf1_api, monkeypatch, case):
+    """QA Joy 4 v12. Lịch cá nhân có 21 khung, chỉ dùng khi chính người dùng yêu cầu."""
+    client, factory = uf1_api
+    await client.get("/api/v1/preferences")
+    rules = [
+        {"weekday": d, "start_local": a, "end_local": b}
+        for d in range(1, 8)
+        for a, b in [("08:00", "12:00"), ("13:30", "17:00"), ("19:00", "21:00")]
+    ]
+    async with factory() as db:
+        db.add(AvailabilityRow(
+            user_id=resolve_user_uuid("user_a"), source="user_confirmed",
+            confirmed_at=FROZEN_NOW.astimezone(UTC), timezone="Asia/Ho_Chi_Minh",
+            weekly_rules=rules, date_overrides=[], task_limits=[],
+        ))
+        await db.commit()
+
+    text = "Ôn tập hai chương mạng máy tính, làm tóm tắt một trang, hạn chót 22 giờ ngày 17 tháng 12."
+    deadline = datetime(2026, 12, 17, 22, tzinfo=VN_TZ)
+    windows = [
+        ExtractedFreeWindowSchema.model_validate({
+            **rule, "kind": "weekly_rule",
+            "raw_phrase": f"Thứ ISO {rule['weekday']}: {rule['start_local']}–{rule['end_local']}",
+        })
+        for rule in rules
+    ]
+    if case in {"current", "weekly", "mixed"}:
+        from app.services.draft.availability_merge import _free_windows
+
+        windows = [
+            ExtractedFreeWindowSchema.model_validate(w)
+            for w in _free_windows(DraftAvailability.model_validate({
+                "timezone": "Asia/Ho_Chi_Minh", "weekly_rules": rules,
+            }))
+        ]
+    if case == "explicit":
+        text += " Dùng giờ rảnh mặc định."
+    elif case == "negative":
+        text += " Không dùng lịch mặc định."
+    elif case == "mixed":
+        text += " Ngày mai mình rảnh từ 08:00 đến 12:00."
+        windows.append(ExtractedFreeWindowSchema(
+            kind="specific_date", date="2026-11-19", start_local="08:00", end_local="12:00",
+            raw_phrase="Ngày mai mình rảnh từ 08:00 đến 12:00",
+        ))
+    elif case == "ambiguous":
+        text += " Mình rảnh tối nay."
+        windows.append(ExtractedFreeWindowSchema(
+            kind="specific_date", date="2026-11-18", raw_phrase="tối nay", is_ambiguous=True,
+            clarification_hint="Tối nay bạn rảnh từ mấy giờ đến mấy giờ?",
+        ))
+    elif case == "weekly":
+        text += " Thứ hai hằng tuần mình rảnh từ 08:00 đến 12:00."
+    elif case in {"empty", "legacy"}:
+        windows = []
+    payload = LLMTaskExtractionPayload(
+        title="Ôn tập mạng máy tính", content="Ôn tập hai chương mạng máy tính",
+        scope="Tóm tắt một trang", time_constraint=_week_tc(start_at=FROZEN_NOW, deadline_at=deadline),
+        deadline=deadline, structured_free_windows=windows, is_complete=bool(windows),
+        summary="Ôn tập mạng máy tính và tóm tắt một trang.",
+    )
+    captured = []
+    _set_ai_sequence(monkeypatch, [payload], captured_prompts=captured)
+    draft = await _create_draft(client, key=f"uf1-iso-{case}", raw_input=text)
+    if case == "legacy":
+        from app.models.planning import PlanningDraft as DraftRow
+        from app.services.draft.persistence import resolve_draft_uuid
+
+        # Nháp lưu trước bản vá đã chứa câu hỏi lẫn cửa sổ mơ hồ trong ai_context.
+        label = "Thứ ISO 1: 08:00–12:00"
+        hint = f"Khung giờ '{label}' bạn rảnh từ mấy giờ đến mấy giờ?"
+        async with factory() as db:
+            row = await db.get(DraftRow, resolve_draft_uuid(draft["draft_id"]))
+            assert row is not None
+            old = dict(row.summary)
+            old["clarification_issues"] = [{
+                "code": "AI_AVAILABILITY_INCOMPLETE", "field_path": "availability",
+                "question": hint, "message": "Khung giờ chưa rõ.", "blocking": True,
+            }]
+            old["_api_meta"]["ai_context"]["availability_windows"] = [{
+                "kind": "weekly_rule", "weekday": 1, "raw_phrase": label,
+                "is_ambiguous": True, "clarification_hint": hint,
+            }]
+            row.summary = old
+            await db.commit()
+    result = await _analyze(client, draft, key=f"uf1-iso-a-{case}", message=text)
+    summary = result["summary"]
+    blocking = [i for i in summary["clarification_issues"] if i["blocking"]]
+    assert "Thứ ISO" not in json.dumps(blocking, ensure_ascii=False)
+    assert len(captured[0]["default_free_windows"]) == (21 if case == "explicit" else 0)
+    assert "Thứ ISO" not in json.dumps(captured[0]["default_free_windows"], ensure_ascii=False)
+    if case == "legacy":
+        assert "Thứ ISO" not in json.dumps(captured, ensure_ascii=False)
+    if case == "weekly":
+        assert _weekly_map(summary["availability"]) == {1: [("08:00", "12:00")]}
+        assert not blocking
+    elif case == "explicit":
+        assert len(summary["availability"]["weekly_rules"]) == 21
+        assert summary["can_plan"] is True
+    elif case == "mixed":
+        assert _override_map(summary["availability"]) == {"2026-11-19": [("08:00", "12:00")]}
+        assert not summary["availability"]["weekly_rules"]
+        assert not blocking
+    else:
+        assert summary["can_plan"] is False
+        assert not summary["availability"] and not summary["availability_ref"]
+        assert len(blocking) == 1, blocking
+        if case == "ambiguous":
+            assert "tối nay" in blocking[0]["question"].lower()
+        else:
+            assert blocking[0]["code"] == "MISSING_AVAILABILITY"

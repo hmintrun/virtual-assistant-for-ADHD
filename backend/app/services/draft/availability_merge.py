@@ -74,7 +74,7 @@ def _free_windows(availability: Availability | DraftAvailability) -> list[dict[s
                 "weekday": rule.weekday,
                 "start_local": rule.start_local.strftime("%H:%M"),
                 "end_local": rule.end_local.strftime("%H:%M"),
-                "raw_phrase": f"Thứ ISO {rule.weekday}: {rule.start_local:%H:%M}–{rule.end_local:%H:%M}",
+                "raw_phrase": f"{_WEEKDAY_SHORT_LABELS[rule.weekday]}: {rule.start_local:%H:%M}–{rule.end_local:%H:%M}",
             }
         )
     for override in availability.date_overrides:
